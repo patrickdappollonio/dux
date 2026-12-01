@@ -161,12 +161,15 @@ impl App {
                 selected,
                 ..
             }) => {
-                // The default is left to the engine, as when nothing was asked,
-                // because it may name a provider that is not configured.
+                // Only a default that is not configured is left to the engine,
+                // which runs it by name; while it is still the default.
                 let provider = options
                     .get(*selected)
-                    .filter(|o| !o.is_current)
-                    .map(|o| o.provider.as_str());
+                    .map(|o| o.provider.as_str())
+                    .filter(|p| {
+                        self.engine.config.providers.commands.contains_key(*p)
+                            || self.engine.config.default_provider().as_str() != *p
+                    });
                 Some(self.plan_standalone_agent(folder, name, provider))
             }
             _ => None,
@@ -238,7 +241,9 @@ impl App {
             }
             CreateAgentRequest::StandaloneInNewFolder { root, title, .. } => (
                 title.clone(),
-                root.join(title).to_string_lossy().to_string(),
+                dux_core::agent_folders::folder_path_for(root, title)
+                    .to_string_lossy()
+                    .to_string(),
             ),
             CreateAgentRequest::NewProject { .. }
             | CreateAgentRequest::PullRequest { .. }
@@ -3254,10 +3259,7 @@ impl App {
             self.set_error("Select a provider first.");
             return Ok(());
         };
-        if matches!(
-            prompt.mode,
-            ChangeAgentProviderMode::NewStandaloneAgent { .. }
-        ) {
+        if let ChangeAgentProviderMode::NewStandaloneAgent { folder, name } = prompt.mode {
             let planned = self.planned_standalone_agent_create();
             self.prompt = PromptState::None;
             match planned {
@@ -3268,7 +3270,18 @@ impl App {
                         self.set_error(format!("Could not create the standalone agent: {err:#}"));
                     }
                 }
-                Some(Err(err)) => self.set_error(err.to_string()),
+                // Back to the name, so confirming it asks again with the
+                // providers as they are now.
+                Some(Err(err)) => {
+                    let mut input = TextInput::new().with_char_map(crate::git::agent_name_char_map);
+                    input.set_text(name);
+                    self.prompt = PromptState::NameStandaloneAgent {
+                        folder,
+                        input,
+                        focus: crate::app::NameStandaloneAgentFocus::Input,
+                    };
+                    self.set_error(format!("Could not create the standalone agent: {err:#}"));
+                }
                 None => {}
             }
             return Ok(());

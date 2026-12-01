@@ -1157,3 +1157,110 @@ fn a_standalone_agent_left_on_an_unlisted_default_runs_that_default() {
     let text = screen(&mut app);
     assert!(text.contains("my-wrapper"), "{text}");
 }
+
+/// Open the provider question for a standalone agent named `name` in a new
+/// folder.
+fn ask_provider_for_new_folder(app: &mut App, name: &str) {
+    app.prompt = PromptState::NameStandaloneAgent {
+        folder: super::StandaloneFolder::New,
+        input: crate::app::text_input::TextInput::new(),
+        focus: super::NameStandaloneAgentFocus::Input,
+    };
+    if let PromptState::NameStandaloneAgent { input, .. } = &mut app.prompt {
+        input.set_text(name.to_string());
+    }
+    press(app, KeyCode::Enter);
+    assert!(
+        matches!(app.prompt, PromptState::ChangeAgentProvider(_)),
+        "the provider question is open"
+    );
+}
+
+/// The question's path line is the folder the engine creates, which spells a
+/// `/` in the name as `-`.
+#[test]
+fn the_provider_question_names_the_folder_dux_creates() {
+    let mut app = test_app(default_bindings());
+    ask_provider_for_new_folder(&mut app, "feat/x");
+
+    let created =
+        dux_core::agent_folders::folder_path_for(&app.engine.standalone_agents_root(), "feat/x");
+    let PromptState::ChangeAgentProvider(prompt) = &app.prompt else {
+        unreachable!()
+    };
+    assert_eq!(prompt.worktree_path, created.to_string_lossy());
+}
+
+/// A confirm the engine refuses (here the chosen provider left the config
+/// while the question was open) goes back to the name with what was typed,
+/// and creates nothing.
+#[test]
+fn a_refused_provider_choice_keeps_the_typed_name() {
+    let mut app = test_app(default_bindings());
+    ask_provider_for_new_folder(&mut app, "talk-to-me");
+    press(&mut app, KeyCode::Down);
+    let chosen = planned_provider(&app);
+    app.engine.config.providers.commands.shift_remove(&chosen);
+
+    press(&mut app, KeyCode::Enter);
+
+    match &app.prompt {
+        PromptState::NameStandaloneAgent { input, folder, .. } => {
+            assert_eq!(input.text, "talk-to-me");
+            assert_eq!(*folder, super::StandaloneFolder::New);
+        }
+        other => panic!("expected the name prompt back, got {other:?}"),
+    }
+    assert!(app.status.text().contains(&chosen), "{}", app.status.text());
+    assert!(
+        !app.engine
+            .is_in_flight(&dux_core::engine::InFlightKey::CreateAgent)
+    );
+}
+
+/// The option shown as the default is the provider the agent runs, even when
+/// the global default changes while the question is open.
+#[test]
+fn the_default_shown_is_the_one_created_when_the_default_changes() {
+    let mut app = test_app(default_bindings());
+    let shown = app.engine.config.default_provider().as_str().to_string();
+    ask_provider_for_new_folder(&mut app, "talk-to-me");
+    let other = app
+        .engine
+        .config
+        .providers
+        .commands
+        .keys()
+        .find(|name| **name != shown)
+        .expect("another configured provider")
+        .clone();
+    app.engine.config.defaults.provider = other;
+
+    assert_eq!(planned_provider(&app), shown);
+}
+
+/// A default that is not configured cannot be sent by name, so when it
+/// changes while the question is open the create is refused rather than run
+/// on the new default.
+#[test]
+fn an_unlisted_default_that_changes_while_asked_is_refused() {
+    let mut app = test_app(default_bindings());
+    app.engine.config.defaults.provider = "my-wrapper".to_string();
+    ask_provider_for_new_folder(&mut app, "talk-to-me");
+    let configured = app
+        .engine
+        .config
+        .providers
+        .commands
+        .keys()
+        .next()
+        .expect("a configured provider")
+        .clone();
+    app.engine.config.defaults.provider = configured;
+
+    let refusal = app
+        .planned_standalone_agent_create()
+        .expect("a create is being planned")
+        .expect_err("the create is refused");
+    assert!(format!("{refusal:#}").contains("my-wrapper"), "{refusal:#}");
+}
