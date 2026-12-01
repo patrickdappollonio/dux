@@ -26,15 +26,15 @@ module.exports = {
     await expectVisibleText(page, "claude", { what: "the claude tab pill" })
     await expectVisibleText(page, "codex", { what: "the codex tab pill" })
     await expectVisibleText(page, "opencode", { what: "the opencode tab pill" })
-    await expectVisible(page, '[aria-label="New tab"]', "the new-tab button")
+    await expectVisible(page, '[aria-label="New agent tab"]', "the new-tab button")
     // The strip's own container gives the vertical band; its right edge is all
     // trailing space, so the crop ends just past the provider chevron.
     const strip = await page.evaluate(() => {
-      const el = document.querySelector('[aria-label="New tab"]').closest("div").parentElement
+      const el = document.querySelector('[aria-label="New agent tab"]').closest("div").parentElement
       const b = el.getBoundingClientRect()
       return { x: b.x, y: b.y, height: b.height }
     })
-    const chevron = await boxOf(page, ['[aria-label="Choose provider for new tab"]'])
+    const chevron = await boxOf(page, ['[aria-label="Choose provider for the new agent tab"]'])
     const x = Math.max(0, Math.round(strip.x - 6))
     const y = Math.max(0, Math.round(strip.y - 8))
     return {

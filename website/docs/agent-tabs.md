@@ -183,7 +183,7 @@ left when it was the last. Closing the
 agent's **last running** tab detaches the whole agent: it leaves the sidebar's active list
 (unless one of its terminals is still running) but stays in Projects, ready to reopen.
 
-![A running tab's menu open over the tab strip, offering Change provider, Stop tab and Close tab.](/screens/agent-tab-actions-menu.png)
+![A running tab's menu open over the tab strip, offering Change provider, Make first tab, Stop tab and Close tab.](/screens/agent-tab-actions-menu.png)
 
 In the browser, a middle click on a tab does the same as **Close tab…** in its menu: it
 asks you to confirm, and nothing closes until you do. Where the menu entry is unavailable,

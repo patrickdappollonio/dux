@@ -28,11 +28,11 @@ module.exports = {
     // the controls rather than from it: whichever of the chevron and the open
     // menu ends furthest right.
     const strip = await page.evaluate(() => {
-      const el = document.querySelector('[aria-label="New tab"]').closest("div").parentElement
+      const el = document.querySelector('[aria-label="New agent tab"]').closest("div").parentElement
       const b = el.getBoundingClientRect()
       return { x: b.x - 6, y: b.y - 8, bottom: b.bottom + 8 }
     })
-    const chevron = await boxOf(page, ['[aria-label="Choose provider for new tab"]'])
+    const chevron = await boxOf(page, ['[aria-label="Choose provider for the new agent tab"]'])
     const menu = await boxOf(page, ['[role="menu"]'])
     const x = Math.max(0, Math.round(Math.min(strip.x, menu.x)))
     const y = Math.max(0, Math.round(Math.min(strip.y, menu.y)))
