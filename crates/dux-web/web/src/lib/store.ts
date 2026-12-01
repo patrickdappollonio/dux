@@ -2382,6 +2382,7 @@ function applyWorkspace(rawSpine: Spine, seq: number, pushed = false): void {
   )
   const prunedDormant = state.startedDormantTabs.filter((id) => !answeredTabIds.has(id))
   const pinMove = keepScreenThroughPinMove(spine)
+  const bareOpenedSlot = selectedBareAddressOpensSlot()
   setState({
     ...pinMove,
     spine,
@@ -2430,9 +2431,9 @@ function applyWorkspace(rawSpine: Spine, seq: number, pushed = false): void {
   // Re-restore a reconnect deep-link once its agent is present and back to
   // `active`, undoing a transient exit-eject that fired during the reconnect.
   restoreReconnectDeepLink(spine)
-  // The address names the first tab by the agent alone, so the pin moving
-  // changes which tab it names.
-  if (pinMove !== null) syncUrl("replace")
+  // The address names the first tab by the agent alone only while the bare
+  // address opens it, so a pin move or a new remembered tab respells it.
+  if (pinMove !== null || selectedBareAddressOpensSlot() !== bareOpenedSlot) syncUrl("replace")
   // The flagged-agent count may have changed with this spine: refresh the
   // browser-tab count prefix and the favicon dot. Backgrounded tabs update too,
   // since spines arrive from server pushes without a visit.
@@ -3354,9 +3355,8 @@ function agentAddress(
   return { target: { kind: "agent", sessionId, tabId } }
 }
 
-// The hash for a target (or the bare path when nothing is selected). The `/tab/`
-// segment is emitted ONLY for an extra tab; the session-slot tab stays the bare
-// `#/agent/<sid>` so existing bookmarks remain valid.
+// The hash for a target (or the bare path when nothing is selected); an agent's
+// tab is spelled by `agentAddressHash`.
 function selectionHash(target: SelectedTarget | null): string {
   if (!target) return ""
   if (target.kind === "terminal") {
@@ -3381,9 +3381,15 @@ function selectionHash(target: SelectedTarget | null): string {
   return agentAddressHash(target.sessionId, { tabId: target.tabId, terminalId: null })
 }
 
-// The hash an agent's address is written as. The slot tab stays the bare
-// `#/agent/<sid>` so existing bookmarks remain valid; an extra tab adds its
-// `/tab/` segment and a terminal in the dock its `/terminal/` one, tab first.
+// Whether the selected agent's bare address opens its first tab, which
+// decides how `agentAddressHash` spells that tab; `null` with no such agent.
+function selectedBareAddressOpensSlot(): boolean | null {
+  const session = state.spine?.sessions.find((s) => s.id === state.selectedSessionId)
+  return session ? isFirstTab(session, resolveFocusedTab(session)) : null
+}
+
+// The hash an agent's address is written as: any other tab adds its `/tab/`
+// segment and a terminal in the dock its `/terminal/` one, tab first.
 function agentAddressHash(sessionId: string, stack: AgentAddress): string {
   const base = `#/agent/${encodeURIComponent(sessionId)}`
   // The bare address opens the remembered tab, so the slot tab is named by

@@ -3494,6 +3494,49 @@ describe("entries that went away, and identical neighbours", () => {
     // address reopens the remembered b2 on a reload.
     expect(entries).toEqual([OUTSIDE_ENTRY, "#/agent/s1/tab/s1-slot", "#/agent/s1/tab/b2"])
   })
+
+  it("renames the first tab's address when another screen changes the remembered tab", async () => {
+    const mod = await loadStore("", [{ id: "s1", project_id: "p1", tabs: ["tc"] }])
+    mod.selectSession("s1")
+    await settle()
+    expect(loc.hash).toBe("#/agent/s1")
+
+    // Another screen focuses tc: the bare address would now reopen tc.
+    await pushSpine(mod, [{ id: "s1", project_id: "p1", tabs: ["tc"], focused: "tc" }])
+    await settle()
+    expect(mod.getSnapshot().selectedTarget).toEqual({ kind: "agent", sessionId: "s1", tabId: "s1-slot" })
+    expect(loc.hash).toBe("#/agent/s1/tab/s1-slot")
+
+    // It goes back to the first tab: the bare address opens it again.
+    await pushSpine(mod, [{ id: "s1", project_id: "p1", tabs: ["tc"] }])
+    await settle()
+    expect(loc.hash).toBe("#/agent/s1")
+    // Both rewrites stayed on the agent's one entry.
+    expect(entries).toEqual([OUTSIDE_ENTRY, "/", "#/agent/s1"])
+  })
+
+  it("never leaves two neighbouring entries on the first tab in its two spellings", async () => {
+    const mod = await loadStore("", [{ id: "s1", project_id: "p1", tabs: ["tc"] }])
+    mod.selectSession("s1")
+    await settle()
+    await pushSpine(mod, [{ id: "s1", project_id: "p1", tabs: ["tc"], focused: "tc" }])
+    await settle()
+    mod.clickTab("s1", "tc")
+    await settle()
+    mod.clickTab("s1", "s1-slot")
+    await settle()
+    await pushSpine(mod, [{ id: "s1", project_id: "p1", tabs: ["tc"] }])
+    await settle()
+    const live = entries.slice(DUX_ENTRY_INDEX)
+    for (let i = 1; i < live.length; i++) {
+      expect(mod.routePushKey(mod.parseRoute(live[i]))).not.toBe(
+        mod.routePushKey(mod.parseRoute(live[i - 1])),
+      )
+    }
+    history.back()
+    await settle()
+    expect(mod.getSnapshot().selectedTarget).toMatchObject({ tabId: "tc" })
+  })
 })
 
 // Seen by a fuzzer and kept as the shortest journeys that broke a rule: the
