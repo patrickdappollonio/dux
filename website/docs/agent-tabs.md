@@ -215,7 +215,9 @@ same process if it was running, same link. It simply becomes the tab the agent o
 Any tab can be made the agent's first tab. The pin moves to it, and from then on it is the
 tab that starts and resumes the agent, and the agent's provider is the one it runs. Stop
 the agent and start it again and it comes back on that tab. Nothing else changes: the
-strip keeps its order, and no tab restarts or loses its conversation. dux confirms the
+strip keeps its order, and no tab restarts or loses its conversation. A stopped tab you
+make first stays stopped, even on a browser that has it on screen, until you start it or
+open the agent again. dux confirms the
 move naming the tab, and says so when the tab already was first.
 
 - **On the web:** **Make first tab** in the menu of any tab that is not already first.

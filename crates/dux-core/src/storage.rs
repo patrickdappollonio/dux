@@ -2502,9 +2502,8 @@ impl SessionStore {
     /// in it as an extra one, in ONE transaction, and answer that tab's row.
     ///
     /// The pointer names `new_slot_tab_id`, the session's `provider` mirror
-    /// follows it, and no row is added, removed or moved. The focus memory
-    /// keeps naming the same tab: absence meant the old slot tab, which is
-    /// now named, and a memory of the new slot tab becomes absence.
+    /// follows it, the focus memory becomes `last_focused_tab`, and no row is
+    /// added, removed or moved.
     ///
     /// Refuses when either tab is not a row of `session_id`.
     pub(crate) fn move_slot_to_tab(
@@ -2513,6 +2512,7 @@ impl SessionStore {
         new_slot_tab_id: &str,
         old_slot_tab_id: &str,
         provider: &str,
+        last_focused_tab: Option<&str>,
         updated_at: DateTime<Utc>,
     ) -> Result<AgentTab> {
         let tx =
@@ -2545,10 +2545,7 @@ impl SessionStore {
         let sessions_updated = tx
             .execute(
                 "update agent_sessions set slot_tab_id = ?2, provider = ?3, updated_at = ?4, \
-                 last_focused_tab = case \
-                     when last_focused_tab is null then ?5 \
-                     when last_focused_tab = ?2 then null \
-                     else last_focused_tab end \
+                 last_focused_tab = ?6 \
                  where id = ?1 and slot_tab_id = ?5",
                 params![
                     session_id,
@@ -2556,6 +2553,7 @@ impl SessionStore {
                     provider,
                     updated_at.to_rfc3339(),
                     old_slot_tab_id,
+                    last_focused_tab,
                 ],
             )
             .context("failed to point the agent at its new first tab")?;

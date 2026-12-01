@@ -419,7 +419,9 @@ async fn make_tab_first(
     match result {
         Ok(Some(op)) => operation_accepted(&op),
         Ok(None) => StatusCode::OK.into_response(),
-        Err(e) if e.contains("unknown tab") => (StatusCode::NOT_FOUND, e).into_response(),
+        Err(e) if e == dux_core::engine::MAKE_FIRST_UNKNOWN_TAB => {
+            (StatusCode::NOT_FOUND, e).into_response()
+        }
         Err(e) => refusal(e, StatusCode::BAD_REQUEST),
     }
 }

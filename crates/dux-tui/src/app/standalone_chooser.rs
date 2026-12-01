@@ -1127,3 +1127,33 @@ fn a_standalone_agent_runs_the_provider_chosen_after_its_name() {
         );
     }
 }
+
+/// A global default that is not among the configured providers is still the
+/// one a user who presses on gets, as before the question was asked.
+#[test]
+fn a_standalone_agent_left_on_an_unlisted_default_runs_that_default() {
+    let mut app = test_app(default_bindings());
+    app.engine.config.defaults.provider = "my-wrapper".to_string();
+    assert!(
+        app.engine.config.providers.commands.len() >= 2
+            && !app
+                .engine
+                .config
+                .providers
+                .commands
+                .contains_key("my-wrapper")
+    );
+    app.prompt = PromptState::NameStandaloneAgent {
+        folder: super::StandaloneFolder::New,
+        input: crate::app::text_input::TextInput::new(),
+        focus: super::NameStandaloneAgentFocus::Input,
+    };
+    if let PromptState::NameStandaloneAgent { input, .. } = &mut app.prompt {
+        input.set_text("talk-to-me".to_string());
+    }
+    press(&mut app, KeyCode::Enter);
+
+    assert_eq!(planned_provider(&app), "my-wrapper");
+    let text = screen(&mut app);
+    assert!(text.contains("my-wrapper"), "{text}");
+}

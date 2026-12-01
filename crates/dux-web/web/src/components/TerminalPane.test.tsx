@@ -418,6 +418,9 @@ class FakePtySocket {
   onBeat: (n: number) => void = () => {}
   dropForRetry = vi.fn()
   resumeNow = vi.fn()
+  readdress = vi.fn((url: string) => {
+    this.url = url
+  })
   park = vi.fn()
   // Mirrors the real socket's `isOpen` getter; a test flips it to false to
   // model a disconnected socket (the compose bar's Send checks it).
@@ -1692,6 +1695,33 @@ describe("TerminalPane project-terminal owner resolution", () => {
       />,
     )
     expect(last().url).toMatch(/\/ws\/sessions\/s1\/pty$/)
+  })
+
+  // The pin moving between two tabs on screen changes which address each is
+  // dialled at next, never the connection it has: closing it would end the
+  // pane's hold on driving the row and show the attaching cover for nothing.
+  it("keeps a tab's connection when the pin moves to it or away from it", () => {
+    const base = makeState()
+    const session = base.spine!.sessions[0] as unknown as {
+      slot_tab_id: string
+      tabs: { id: string; has_live_process?: boolean }[]
+    }
+    session.slot_tab_id = "s1-slot"
+    session.tabs[0].id = "s1-slot"
+    session.tabs.push({ ...session.tabs[0], id: "b2" })
+    mockState = base
+    const { rerender } = render(
+      <TerminalPane kind="agent" id="b2" sessionId="s1" slotTabId="s1-slot" />,
+    )
+    const pane = last()
+    expect(pane.url).toMatch(/\/ws\/sessions\/s1\/tabs\/b2\/pty$/)
+
+    rerender(<TerminalPane kind="agent" id="b2" sessionId="s1" slotTabId="b2" />)
+
+    expect(FakePtySocket.instances).toEqual([pane])
+    expect(pane.dispose).not.toHaveBeenCalled()
+    expect(pane.close).not.toHaveBeenCalled()
+    expect(pane.url).toMatch(/\/ws\/sessions\/s1\/pty$/)
   })
 
   it("titles desktop notifications with the project name, not 'Agent'", () => {

@@ -36,9 +36,14 @@ pub(crate) const TERMINAL_STOP_REFUSAL: &str = "A terminal is closed rather than
 
 /// What making a terminal the first tab says, from the palette and a bound key
 /// alike.
-pub(crate) const TERMINAL_MAKE_FIRST_REFUSAL: &str = "Only an agent's own tabs can be its first \
-     tab, not a terminal: focus the agent's tab strip, choose the tab there and run \
-     make-first-tab again.";
+pub(crate) fn terminal_make_first_refusal() -> dux_core::status_text::StatusText {
+    dux_core::status_text![
+        "Only an agent's own tabs can be its first tab, not a terminal: focus the agent's tab \
+         strip, choose the tab there and run ",
+        n("make-first-tab"),
+        " again."
+    ]
+}
 
 /// The words the layout control shows, in cycle order.
 const LAYOUTS: [DockLayout; 3] = [DockLayout::Agent, DockLayout::Split, DockLayout::Term];
@@ -62,6 +67,18 @@ enum LayoutControl {
 const MIN_PART_ROWS: u16 = 4;
 
 impl App {
+    /// Refuse making a terminal of the dock the first tab.
+    pub(crate) fn refuse_make_terminal_first(&mut self) {
+        self.status.set_scoped(
+            std::time::Instant::now(),
+            None,
+            super::StatusTone::Error,
+            terminal_make_first_refusal(),
+            dux_core::statusline::StatusScope::All,
+            dux_core::statusline::Stickiness::Dismisses,
+        );
+    }
+
     /// Whether the selected agent's two strips show. Both show, or neither.
     /// Under the take-over card the agent's strip shows as it would for an
     /// agent with no terminals.

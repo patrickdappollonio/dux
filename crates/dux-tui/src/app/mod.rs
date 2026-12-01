@@ -7584,7 +7584,7 @@ impl App {
                 Ok(())
             }
             "make-first-tab" if self.dock_has_focus() => {
-                self.set_error(dock::TERMINAL_MAKE_FIRST_REFUSAL);
+                self.refuse_make_terminal_first();
                 Ok(())
             }
             "make-first-tab" => {

@@ -161,7 +161,12 @@ impl App {
                 selected,
                 ..
             }) => {
-                let provider = options.get(*selected).map(|o| o.provider.as_str());
+                // The default is left to the engine, as when nothing was asked,
+                // because it may name a provider that is not configured.
+                let provider = options
+                    .get(*selected)
+                    .filter(|o| !o.is_current)
+                    .map(|o| o.provider.as_str());
                 Some(self.plan_standalone_agent(folder, name, provider))
             }
             _ => None,
@@ -189,25 +194,27 @@ impl App {
     }
 
     /// The options of the standalone agent's provider question: every
-    /// configured provider, the global default marked.
+    /// configured provider, the global default marked, and the default first
+    /// when it is not one of them.
     fn standalone_provider_options(&self) -> Vec<ChangeAgentProviderOption> {
         let default = self.engine.config.default_provider();
-        self.engine
-            .config
-            .providers
-            .commands
-            .keys()
-            .map(|name| {
-                let provider = ProviderKind::new(name.clone());
-                let supports_resume =
-                    provider_config(&self.engine.config, &provider).supports_session_resume();
-                ChangeAgentProviderOption {
-                    is_current: provider == default,
-                    provider,
-                    supports_resume,
-                    resume_available: false,
-                }
-            })
+        let option = |provider: ProviderKind| ChangeAgentProviderOption {
+            is_current: provider == default,
+            supports_resume: provider_config(&self.engine.config, &provider)
+                .supports_session_resume(),
+            provider,
+            resume_available: false,
+        };
+        let configured = &self.engine.config.providers.commands;
+        let unlisted_default =
+            (!configured.contains_key(default.as_str())).then(|| option(default.clone()));
+        unlisted_default
+            .into_iter()
+            .chain(
+                configured
+                    .keys()
+                    .map(|name| option(ProviderKind::new(name.clone()))),
+            )
             .collect()
     }
 

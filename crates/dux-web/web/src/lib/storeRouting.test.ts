@@ -225,6 +225,10 @@ interface SessionSpec {
   focused?: string
   // Its tabs have a running process.
   live?: boolean
+  // Only these tabs have a running process.
+  liveTabs?: string[]
+  // The tab holding the pin, when it is not the generated first tab.
+  first?: string
 }
 
 function makeSpine(
@@ -261,9 +265,9 @@ function makeSpine(
       // The slot tab is a GENERATED id the session points at, deliberately not
       // the session id, so a URL that names the agent by the bare form has to
       // come from the pointer rather than from the two strings matching.
-      slot_tab_id: `${s.id}-slot`,
+      slot_tab_id: s.first ?? `${s.id}-slot`,
       tabs: [{ id: `${s.id}-slot` }, ...(s.tabs ?? []).map((id) => ({ id }))].map((tab) =>
-        s.live ? { ...tab, has_live_process: true } : tab,
+        s.live || s.liveTabs?.includes(tab.id) ? { ...tab, has_live_process: true } : tab,
       ),
     })) as unknown as Spine["sessions"],
     // Every terminal, of every owner, in one flat owner-tagged collection: the
@@ -518,7 +522,7 @@ async function pushSpine(
   // owner-tagged collection now, so their identity here is id + owner.
   const shape = (spine: Spine | null) =>
     JSON.stringify({
-      sessions: spine?.sessions.map((s) => [s.id, s.tabs.map((t) => t.id)]) ?? [],
+      sessions: spine?.sessions.map((s) => [s.id, s.slot_tab_id, s.tabs.map((t) => t.id)]) ?? [],
       terminals: spine?.terminals.map((t) => [t.id, ownerKey(t.owner)]) ?? [],
     })
   const want = shape(spineBody)
@@ -3952,3 +3956,80 @@ describe("a seeded walk keeps the address and history true", () => {
   }
 })
 
+
+describe("moving an agent's pin to another tab", () => {
+  // What the agent's stack shows for the tab on top, read the way the
+  // computer layout reads it: a "dormant" tab shows its Start session card,
+  // and anything else mounts the pane, whose socket starts a stopped tab.
+  async function stackOnScreen(mod: Awaited<ReturnType<typeof loadStore>>) {
+    const { agentStackModel } = await import("@/components/agentStackModel")
+    const { readStackMemory } = await import("./stackMemory")
+    const s = mod.getSnapshot()
+    const session = s.spine!.sessions.find((x) => x.id === "s1")!
+    return agentStackModel({
+      target: s.selectedTarget!,
+      session,
+      terminals: s.spine!.terminals,
+      stackLayouts: s.stackLayouts,
+      stackTerminals: s.stackTerminals,
+      stackTabs: s.stackTabs,
+      memory: readStackMemory("s1"),
+      startedDormantTabs: s.startedDormantTabs,
+      pendingSlotTab: s.pendingSlotTab,
+      endedInViewTab: s.endedInViewTab,
+      pendingTerminalOrder: s.pendingTerminalOrder,
+      alwaysShowTabStrip: false,
+      theater: false,
+    })
+  }
+
+  it("leaves a stopped tab on screen on its Start session card when it becomes the first tab", async () => {
+    const mod = await loadStore("#/agent/s1/tab/b2", [
+      { id: "s1", project_id: "p1", tabs: ["b2"], liveTabs: ["s1-slot"] },
+    ])
+    expect((await stackOnScreen(mod)).agentTab).toBe("dormant")
+    fetchMock.mockClear()
+
+    await pushSpine(mod, [
+      { id: "s1", project_id: "p1", tabs: ["b2"], liveTabs: ["s1-slot"], first: "b2" },
+    ])
+
+    const shown = await stackOnScreen(mod)
+    expect(shown.tabId).toBe("b2")
+    expect(shown.agentTab).toBe("dormant")
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).includes("/start"))).toEqual([])
+  })
+
+  it("rewrites the address to name the tab on screen, not the first tab", async () => {
+    const mod = await loadStore("#/agent/s1", [
+      { id: "s1", project_id: "p1", tabs: ["b2"], live: true },
+    ])
+    const depth = index
+
+    await pushSpine(mod, [{ id: "s1", project_id: "p1", tabs: ["b2"], live: true, first: "b2" }])
+
+    expect(mod.getSnapshot().selectedTarget).toEqual({
+      kind: "agent",
+      sessionId: "s1",
+      tabId: "s1-slot",
+    })
+    expect(loc.hash).toBe("#/agent/s1/tab/s1-slot")
+    expect(index).toBe(depth)
+  })
+
+  it("keeps the tab above the dock where it was when the page remembers none", async () => {
+    const mod = await loadStore("", [
+      { id: "s1", project_id: "p1", tabs: ["b2"], terminals: ["t1"], live: true },
+    ])
+    mod.selectTerminal("t1", { kind: "session", sessionId: "s1" })
+    expect(mod.getSnapshot().stackTabs.s1).toBeUndefined()
+    expect((await stackOnScreen(mod)).tabId).toBe("s1-slot")
+
+    await pushSpine(mod, [
+      { id: "s1", project_id: "p1", tabs: ["b2"], terminals: ["t1"], live: true, first: "b2" },
+    ])
+
+    expect((await stackOnScreen(mod)).tabId).toBe("s1-slot")
+    expect(loc.hash).toBe("#/agent/s1/tab/s1-slot/terminal/t1")
+  })
+})

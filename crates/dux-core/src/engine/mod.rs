@@ -7544,7 +7544,10 @@ impl Engine {
     ) -> anyhow::Result<MakeTabFirstOutcome> {
         if self.closing_sessions.contains(session_id) || self.pending_deletions.contains(session_id)
         {
-            anyhow::bail!("this agent is being deleted, and its tabs go with it");
+            anyhow::bail!(
+                "This agent is being deleted, and its tabs go with it, so its first tab was not \
+                 changed."
+            );
         }
         let sid = SessionIdRef::new(session_id);
         if self.is_slot_tab_of(sid, TabIdRef::new(tab_id)) {
@@ -7552,17 +7555,42 @@ impl Engine {
         }
         let provider = match self.agent_tabs.get(TabIdRef::new(tab_id)) {
             Some(tab) if tab.session_id == session_id => tab.provider.clone(),
-            _ => anyhow::bail!("unknown tab: {tab_id} is not a tab of agent {session_id}"),
+            _ => anyhow::bail!("{MAKE_FIRST_UNKNOWN_TAB}"),
         };
         let old_slot = self.slot_tab_id_of(sid).to_owned();
+        // The memory spells the first tab as absence, so the tab the user is
+        // on stays named: the old first tab gets its name, and the new one
+        // becomes absence. Worked out from memory, which is ahead of any
+        // focus switch still waiting to be saved.
+        let last_focused_tab = match self
+            .session_by_id(session_id)
+            .and_then(|s| s.last_focused_tab.as_deref())
+        {
+            None => Some(old_slot.as_str().to_string()),
+            Some(id) if id == tab_id => None,
+            Some(other) => Some(other.to_string()),
+        };
         let updated_at = Utc::now();
         let old_row = self.session_store.move_slot_to_tab(
             session_id,
             tab_id,
             old_slot.as_str(),
             provider.as_str(),
+            last_focused_tab.as_deref(),
             updated_at,
-        )?;
+        )
+        .map_err(|err| {
+            crate::logger::warn(&format!(
+                "could not store {tab_id} as the first tab of agent {session_id}: {err:#}"
+            ));
+            anyhow::anyhow!(
+                "The new first tab could not be saved, so the first tab did not move. Try again, \
+                 and see dux.log if it keeps failing."
+            )
+        })?;
+        // A focus switch still waiting to be saved lands after the move; this
+        // save, queued behind it, puts the memory back.
+        self.persist_last_focused_tab(session_id, last_focused_tab.clone());
         // The extras map holds exactly the tabs that are not in the slot, so
         // the two tabs trade places between it and the slot's own entries.
         if let Some(promoted) = self.agent_tabs.remove(TabIdRef::new(tab_id)) {
@@ -7578,12 +7606,7 @@ impl Engine {
             session.slot_tab_id = tab_id.to_string();
             session.provider = provider;
             session.updated_at = updated_at;
-            // The in-memory half of the focus rule the transaction stored.
-            session.last_focused_tab = match session.last_focused_tab.take() {
-                None => Some(old_slot.into_string()),
-                Some(id) if id == tab_id => None,
-                other => other,
-            };
+            session.last_focused_tab = last_focused_tab;
         }
         Ok(MakeTabFirstOutcome::Moved)
     }
@@ -7936,6 +7959,10 @@ impl std::fmt::Debug for ReconnectPlan {
         }
     }
 }
+
+/// Why [`Engine::make_tab_first`] refuses a tab that is not one of the agent's.
+pub const MAKE_FIRST_UNKNOWN_TAB: &str = "That tab is not one of this agent's tabs, so the first \
+     tab did not move. Choose one of the agent's own tabs and try again.";
 
 /// Result of [`Engine::make_tab_first`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14867,6 +14894,36 @@ mod tab_ops_tests {
                 "the stored memory agrees after a restart"
             );
         }
+    }
+
+    /// A focus switch still waiting to be saved when the pin moves lands after
+    /// the move, and must not leave the stored memory naming another tab than
+    /// the one the user was on.
+    #[test]
+    fn a_focus_switch_saved_after_the_pin_moves_keeps_the_memory_on_the_same_tab() {
+        let (mut engine, _tmp) = test_engine();
+        agent_with_tabs(&mut engine, &[("t2", "codex"), ("t3", "opencode")]);
+        engine.set_last_focused_tab("s1", Some("t3")).unwrap();
+        engine.wait_for_focused_tab_writes();
+        let earlier =
+            crate::changes_lane::ticket(&focused_tab_lane(&engine.paths.sessions_db_path)).wait();
+        engine.set_last_focused_tab("s1", None).unwrap();
+
+        engine.make_tab_first("s1", "t2").expect("move the pin");
+        drop(earlier);
+        engine.wait_for_focused_tab_writes();
+
+        assert_eq!(
+            engine.sessions[0].last_focused_tab.as_deref(),
+            Some("s1-slot")
+        );
+        assert_eq!(
+            restarted_from(&engine).0.sessions[0]
+                .last_focused_tab
+                .as_deref(),
+            Some("s1-slot"),
+            "the stored memory names the tab the user was on"
+        );
     }
 
     #[test]

@@ -2381,7 +2381,9 @@ function applyWorkspace(rawSpine: Spine, seq: number, pushed = false): void {
     ),
   )
   const prunedDormant = state.startedDormantTabs.filter((id) => !answeredTabIds.has(id))
+  const pinMove = keepScreenThroughPinMove(spine)
   setState({
+    ...pinMove,
     spine,
     startedDormantTabs:
       prunedDormant.length === state.startedDormantTabs.length ? state.startedDormantTabs : prunedDormant,
@@ -2428,6 +2430,9 @@ function applyWorkspace(rawSpine: Spine, seq: number, pushed = false): void {
   // Re-restore a reconnect deep-link once its agent is present and back to
   // `active`, undoing a transient exit-eject that fired during the reconnect.
   restoreReconnectDeepLink(spine)
+  // The address names the first tab by the agent alone, so the pin moving
+  // changes which tab it names.
+  if (pinMove !== null) syncUrl("replace")
   // The flagged-agent count may have changed with this spine: refresh the
   // browser-tab count prefix and the favicon dot. Backgrounded tabs update too,
   // since spines arrive from server pushes without a visit.
@@ -2435,6 +2440,35 @@ function applyWorkspace(rawSpine: Spine, seq: number, pushed = false): void {
   // Only now that every step above survived does this revision count as
   // applied; see the comment at the staleness check.
   if (rev !== undefined) appliedWorkspaceRev = rev
+}
+
+// What keeps the screen as it was when the selected agent's pin moves to
+// another of its tabs and the tab that held it stays (a close hands the pin on
+// with the closed tab gone, and its own landing decides what shows). A stopped
+// tab taking the pin keeps its Start session card, since a mounted pane would
+// start it, and the tab above the dock stays the one shown. `null` when the pin
+// did not move that way.
+function keepScreenThroughPinMove(spine: Spine): Partial<DuxState> | null {
+  const sessionId = state.selectedSessionId
+  if (sessionId === null) return null
+  const before = state.spine?.sessions.find((s) => s.id === sessionId)
+  const after = spine.sessions.find((s) => s.id === sessionId)
+  if (before === undefined || after === undefined) return null
+  const was = slotTabIdOf(sessionId, before, state.pendingSlotTab)
+  const now = after.slot_tab_id
+  if (was === undefined || was === now || !after.tabs.some((t) => t.id === was)) return null
+  const patch: Partial<DuxState> = {}
+  const taking = after.tabs.find((t) => t.id === now)
+  if (taking !== undefined && !taking.has_live_process && !state.startedDormantTabs.includes(now)) {
+    patch.endedInViewTab = now
+  }
+  const remembered = state.stackTabs[sessionId] ?? readStackMemory(sessionId).tab
+  const shownTabRemembered =
+    remembered !== null && remembered !== undefined && after.tabs.some((t) => t.id === remembered)
+  if (state.selectedTarget?.kind === "terminal" && !shownTabRemembered) {
+    patch.stackTabs = { ...state.stackTabs, [sessionId]: was }
+  }
+  return patch
 }
 
 // Drop editor-tab state for any root whose target has left the spine, and close

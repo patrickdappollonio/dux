@@ -1886,7 +1886,7 @@ impl App {
             Action::NewTab => self.show_companion_terminal(),
             Action::CloseTab => self.confirm_close_focused_terminal(),
             Action::StopTab => self.set_error(super::dock::TERMINAL_STOP_REFUSAL),
-            Action::MakeTabFirst => self.set_error(super::dock::TERMINAL_MAKE_FIRST_REFUSAL),
+            Action::MakeTabFirst => self.refuse_make_terminal_first(),
             Action::MoveTabLeft => self.move_dock_terminal(MoveDir::Up),
             Action::MoveTabRight => self.move_dock_terminal(MoveDir::Down),
             _ => return false,

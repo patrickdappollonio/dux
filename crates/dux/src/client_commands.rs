@@ -684,8 +684,9 @@ fn change_on_dux(
     workspace::perform(&client, &planned, wait)
 }
 
-/// A guarded change: the same, going ahead over whoever is attached, or over
-/// the device driving what it changes, only when asked to in so many words.
+/// A guarded change: the same, going ahead over a device that drives what it
+/// changes, or lost its connection while driving it, only when asked to in so
+/// many words.
 fn guarded_on_dux(
     selection: &Selection,
     err: &mut impl Write,

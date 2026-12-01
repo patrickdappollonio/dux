@@ -7,7 +7,8 @@
 // wiring writes come from named channels, and the rest is an explicit port.
 //
 // `ptyUrl` is derived here rather than handed in, because it is a function of
-// the target and nothing else.
+// the target and nothing else. For an agent tab it depends on whether the tab
+// holds the pin, and the pin moving only re-addresses the open socket.
 //
 // Everything below registers inside the one effect and is disposed by the one
 // cleanup. The pane's own separate registration effects are inventoried in
@@ -167,6 +168,9 @@ export function useTerminalLifecycle(
         ? agentPtyUrl(target.sessionId)
         : tabPtyUrl(target.sessionId, target.id)
       : terminalSocketUrl(target.owner, target.id)
+  // What the connection is to: an agent tab's two addresses reach the same
+  // tab, so which one it is dialled at is not part of it.
+  const terminalUrl = target.kind === "agent" ? null : ptyUrl
 
   const {
     hostRef,
@@ -485,5 +489,13 @@ export function useTerminalLifecycle(
     // its closures through a stable container, channel or port, and listing a
     // component-body function here would rebuild the terminal every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [kind, id, sessionId, ptyUrl])
+  }, [kind, id, sessionId, terminalUrl])
+
+  // The pin moving to or from this tab: the next dial uses the tab's address
+  // as it is now, and the open connection stays, because the server keeps it
+  // on the tab it was opened for. Closing it would drop this page's hold on
+  // driving the row until the new socket's claim landed.
+  useEffect(() => {
+    ptyRef.current?.readdress(ptyUrl)
+  }, [ptyRef, ptyUrl])
 }
