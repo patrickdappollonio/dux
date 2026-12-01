@@ -1168,15 +1168,15 @@ async fn delete_agent_once_free(addr: SocketAddr, id: &str, connection: Option<&
 
 /// The server's connections list names each browser tab with its address and
 /// what it streams. A browser tab's terminal sockets name its events
-/// connection, so the tab deleting the agent it drives is not in its own way;
-/// a second tab on the same machine, with the same address and the same
-/// `User-Agent`, that drove the agent before it and lost its socket while
-/// looking at it is.
+/// connection, so a tab deleting the agent is not in its own way; a second tab
+/// on the same machine, with the same address and the same `User-Agent`, that
+/// drove the agent and lost its socket while looking at it is, listed once,
+/// while the row is free, and is not once the asking tab has taken it over.
 #[tokio::test]
-async fn a_browser_tab_is_listed_and_not_in_its_own_way_but_a_second_tab_on_the_same_machine_is() {
+async fn a_lost_second_tab_on_the_same_machine_is_in_the_way_until_the_asking_tab_takes_over() {
     let (addr, _tmp) = boot().await;
     let (_events_a, tab_a) = connect_events_as(addr, "dux-same-browser").await;
-    let (mut events_b, tab_b) = connect_events_as(addr, "dux-same-browser").await;
+    let (_events_b, tab_b) = connect_events_as(addr, "dux-same-browser").await;
     let page_a = "0123456789abcdef0123456789abcdef";
     let mut pty_a = connect_pty_as(
         addr,
@@ -1215,7 +1215,6 @@ async fn a_browser_tab_is_listed_and_not_in_its_own_way_but_a_second_tab_on_the_
     }
 
     lose_while_driving(addr, pty_b, &tab_b).await;
-    take_over(addr, &mut pty_a, &tab_a).await;
     let delete_as_tab_a = || async {
         let resp = reqwest::Client::new()
             .delete(format!("http://{addr}/api/v1/sessions/s1"))
@@ -1227,32 +1226,22 @@ async fn a_browser_tab_is_listed_and_not_in_its_own_way_but_a_second_tab_on_the_
         let status = resp.status().as_u16();
         (status, resp.json().await.unwrap_or(serde_json::Value::Null))
     };
+    // Nobody drives the row now: tab a asks without having taken it over.
     let (status, refused) = delete_as_tab_a().await;
     assert_eq!(status, 409, "{refused}");
     assert_eq!(
         refused["blockers"].as_array().map(Vec::len),
         Some(1),
-        "only the other tab is in the way: {refused}"
+        "only the lost tab is in the way, once, and tab a is not in its own: {refused}"
     );
-    assert_eq!(
-        refused["blockers"][0]["driving"], false,
-        "the driving tab is not in its own way: {refused}"
-    );
+    assert_eq!(refused["blockers"][0]["device"], "dux-same-browser");
+    assert_eq!(refused["blockers"][0]["driving"], false, "{refused}");
 
-    // The other tab closes, which ends what it still counted.
-    events_b.close(None).await.unwrap();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        let (status, body) = delete_as_tab_a().await;
-        if status == 204 {
-            break;
-        }
-        assert!(
-            status == 409 && tokio::time::Instant::now() < deadline,
-            "{status} {body}"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    // Taking the row over ends what the lost tab still counted, though its
+    // events connection is still open.
+    take_over(addr, &mut pty_a, &tab_a).await;
+    let (status, body) = delete_as_tab_a().await;
+    assert_eq!(status, 204, "{body}");
 }
 
 /// Two tabs naming the same browser id (`?browser=`) are one browser in the
