@@ -13809,6 +13809,12 @@ mod tests {
             "{}",
             show.message
         );
+        assert_eq!(
+            show.tone,
+            crate::statusline::StatusTone::Warning,
+            "{}",
+            show.message
+        );
         let moved = engine
             .move_pull_request("s1", &eleven, crate::pr_list::MoveTo::Top)
             .unwrap();
@@ -13817,7 +13823,36 @@ mod tests {
             "{}",
             moved.message
         );
+        assert_eq!(
+            moved.tone,
+            crate::statusline::StatusTone::Warning,
+            "{}",
+            moved.message
+        );
         assert_eq!(shown_numbers(&engine), vec![12]);
+        // A client following either change reads it as not made.
+        for (json, kind) in [
+            (
+                r#"{"command":"show_pull_request","args":{"session_id":"s1","pr":{"host":"github.com","owner_repo":"o/r","number":11}}}"#,
+                crate::operations::OperationKind::PrShow,
+            ),
+            (
+                r#"{"command":"move_pull_request","args":{"session_id":"s1","pr":{"host":"github.com","owner_repo":"o/r","number":11},"to":"top"}}"#,
+                crate::operations::OperationKind::PrMove,
+            ),
+        ] {
+            let command: crate::wire::WireCommand = serde_json::from_str(json).expect(json);
+            let outcome = engine.apply_wire_operation(command, kind).expect(json);
+            let id = outcome.operation_id.expect(json);
+            let record = engine.operations.view(&id, Instant::now()).expect(json);
+            assert_eq!(
+                record.state,
+                crate::operations::OperationState::Failed,
+                "{json}: {}",
+                record.message
+            );
+            assert!(record.message.contains("because it is finished"), "{json}");
+        }
 
         let off = engine.toggle_hide_finished_pull_requests();
         assert_eq!(off.message, pull_requests::HIDE_FINISHED_OFF);

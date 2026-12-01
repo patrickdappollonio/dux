@@ -1130,7 +1130,7 @@ pub struct PrView {
 }
 
 /// Why one of an agent's pull requests is listed with the hidden ones.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PrHiddenReason {
     /// The user hid it, and can show it again.

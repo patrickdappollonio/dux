@@ -89,7 +89,7 @@ struct Pr {
     #[serde(default)]
     attached: bool,
     #[serde(default)]
-    hidden_reason: Option<String>,
+    hidden_reason: Option<crate::viewmodel::PrHiddenReason>,
     #[serde(default)]
     created_at: Option<String>,
     #[serde(default)]
@@ -146,11 +146,16 @@ impl Pr {
     /// [`Self::list_line`] for a hidden one, saying so when the setting
     /// hides it rather than the user.
     fn hidden_line(&self) -> String {
-        if self.hidden_reason.as_deref() == Some("finished") {
+        if self.hidden_as_finished() {
             format!("{} (hidden because it is finished)", self.list_line())
         } else {
             self.list_line()
         }
+    }
+
+    /// Whether the setting that hides finished pull requests hides it.
+    fn hidden_as_finished(&self) -> bool {
+        self.hidden_reason == Some(crate::viewmodel::PrHiddenReason::Finished)
     }
 
     /// Whether it is the pull request `key` names; host and repository
@@ -788,7 +793,7 @@ pub fn prs_ls(client: &Client, query: &str, shape: Shape) -> Result<String, CliE
             cells: vec![
                 position.map_or_else(
                     || {
-                        if pr.hidden_reason.as_deref() == Some("finished") {
+                        if pr.hidden_as_finished() {
                             "hidden (finished)".to_string()
                         } else {
                             "hidden".to_string()
@@ -2783,7 +2788,8 @@ pub fn prs_sort(
 ///
 /// Fails when the dux cannot be reached or refuses, the agent or the pull
 /// request is not named by exactly one, the agent is a standalone one, or the
-/// pull request is hidden or `to` is a position past the ones it shows.
+/// user hid the pull request or `to` is a position past the ones it shows. One
+/// the setting hides because it is finished is left to the dux to answer.
 pub fn prs_move(
     client: &Client,
     query: &str,
@@ -2793,7 +2799,7 @@ pub fn prs_move(
     use crate::wire::{PullRequestMove, PullRequestMoveNamed};
     let (agent, pr) = pr_address(client, query, reference)?;
     let name = agent.name();
-    if !agent.prs.iter().any(|shown| shown.url == pr.url) {
+    if !pr.hidden_as_finished() && !agent.prs.iter().any(|shown| shown.url == pr.url) {
         return Err(CliError::new(
             Exit::Usage,
             crate::engine::pull_requests::hidden_move_refusal(&pr.label(), &name),
@@ -4647,5 +4653,42 @@ mod pull_request_tests {
             perform(&dux.client, &moved, Some(Duration::from_secs(5))).unwrap(),
             format!("{MOVED}\n")
         );
+    }
+
+    /// One the setting hides because it is finished is asked about rather
+    /// than refused here, so the engine's own reason is what the command
+    /// prints, and the change it did not make ends the command as failed.
+    #[test]
+    fn moving_or_showing_one_hidden_because_it_is_finished_fails_with_the_engines_reason() {
+        const FINISHED: &str = "#390 on \"store-tab-rows\" is hidden because it is finished and \
+                                an open or draft one is showing; turn off the setting that hides \
+                                finished pull requests to move it.";
+        let dux = dux(|seen| match (seen.method.as_str(), seen.path.as_str()) {
+            (
+                "POST",
+                "/api/v1/sessions/a1/pull-requests/move?operation=1"
+                | "/api/v1/sessions/a1/pull-requests/show?operation=1",
+            ) => Reply::json(
+                202,
+                &format!(
+                    r#"{{"id":"op-3","kind":"pr.move","state":"failed","message":{},"created":[],"removed":[],"parts":[]}}"#,
+                    json!(FINISHED)
+                ),
+            ),
+            _ => Reply::json(404, "{}"),
+        });
+        let moved = prs_move(
+            &dux.client,
+            "a1",
+            "#390",
+            PullRequestMove::Named(PullRequestMoveNamed::Top),
+        )
+        .expect("asked, not refused here");
+        let unhidden = prs_unhide(&dux.client, "a1", "#390").expect("asked, not refused here");
+        for planned in [moved, unhidden] {
+            let failed = perform(&dux.client, &planned, Some(Duration::from_secs(5))).unwrap_err();
+            assert_eq!(failed.exit, Exit::Failed, "{}", failed.message);
+            assert!(failed.message.contains(FINISHED), "{}", failed.message);
+        }
     }
 }

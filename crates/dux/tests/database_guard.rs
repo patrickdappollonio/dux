@@ -115,6 +115,11 @@ const VETTED: &[(&str, Vetted, &str)] = &[
         "the named places a pull-request move goes; it has no code of its own",
     ),
     (
+        "dux_core::viewmodel::PrHiddenReason",
+        Vetted::Data,
+        "why a hidden pull request is hidden, as a server answers with it; it has no code of its own",
+    ),
+    (
         "dux_core::pr_reference::parse_typed_reference",
         Vetted::Function(
             "crates/dux-core/src/pr_reference.rs",

@@ -281,7 +281,8 @@ palette, or `hide_finished_pull_requests` under `[ui]` in `config.toml`. A chang
 them reaches every browser and the terminal UI at once. Both surfaces' lists and branch views
 mark such a pull request "hidden because it is finished", `dux agents show` adds
 "(hidden because it is finished)" to it, and `dux agents prs ls` lists it as
-`hidden (finished)`.
+`hidden (finished)`. `dux agents prs unhide` and `dux agents prs move` on one say it is hidden
+because it is finished, change nothing and exit with code 1.
 
 ### Ordering
 

@@ -503,7 +503,7 @@ impl Engine {
         let index = change.index_of(key)?;
         let label = change.label(index);
         if change.hidden_as_finished(index) {
-            return Ok(StatusUpdate::info(crate::status_text![
+            return Ok(StatusUpdate::warning(crate::status_text![
                 n(label),
                 " on ",
                 q(change.agent),
@@ -649,7 +649,7 @@ impl Engine {
                 q(agent),
                 "."
             ])),
-            ArrangeOutcome::Stale if as_finished => Ok(StatusUpdate::info(crate::status_text![
+            ArrangeOutcome::Stale if as_finished => Ok(StatusUpdate::warning(crate::status_text![
                 n(label),
                 " on ",
                 q(agent),
