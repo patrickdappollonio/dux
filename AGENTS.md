@@ -80,7 +80,7 @@ When a change conflicts with a rule here, the rule wins.
 - A row is an agent with its tabs and terminals, or one project or standalone terminal; one device drives it at a time, and only a press of Take over moves it to another.
 - While a device drives a row, every other device and client is refused anything that changes that agent or writes in its folder.
 - `Engine::admit_row_change` in `crates/dux-core/src/engine/row_guard.rs` is the one question; a new request that changes a row gets a `RowChange` variant, turned into rows in `Engine::rows_changed`, never a check at its call site.
-- A change that would end a terminal another device is driving, or was driving when its connection dropped within the presence grace, is refused, naming who, through the attachment registry in `dux-core`; `force_connected=true` goes ahead over it. A device that only shows the take-over card is never in the way.
+- A change that would end a terminal another device is driving is refused, naming who, through the attachment registry in `dux-core`; `force_connected=true` goes ahead over it. So is one over a device that dropped while driving and being looked at, for the presence grace, while it has no socket open and nobody else has driven the row since. A device that only shows the take-over card is never in the way.
 
 ## Command line
 
