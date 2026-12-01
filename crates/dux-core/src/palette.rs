@@ -623,6 +623,13 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         // the Preferences dialog), not an app-menu entry.
     },
     PaletteCommand {
+        action: Action::ToggleHideFinishedPrs,
+        name: "toggle-hide-finished-prs",
+        description: "Toggle hiding merged and closed pull requests while an agent has an open one",
+        // The web toggles it from the pull request bar's menu and a Preferences
+        // row (ui.hide_finished_pull_requests), not an app-menu entry.
+    },
+    PaletteCommand {
         action: Action::ToggleTabReachesAgent,
         name: "toggle-tab-to-agent",
         description: "Toggle whether Tab reaches the agent instead of moving between panes",

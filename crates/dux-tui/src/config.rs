@@ -975,6 +975,13 @@ fn config_schema() -> Vec<ConfigEntry> {
             value_fn: |c| FieldValue::Str(c.ui.pr_banner_position.clone()),
         },
         ConfigEntry::Field {
+            key: "hide_finished_pull_requests",
+            comment: Some(CommentSource::Static(
+                "# Hide an agent's merged and closed pull requests while it has an open or\n# draft one showing. They stay listed under Hidden in the pull requests\n# dialog, marked as hidden because they are finished. An agent whose pull\n# requests are all finished shows them all, and one you attached by hand is\n# never hidden this way. Default false.\n# Toggle at runtime from the TUI command palette, the menu of the web UI's\n# pull request bar, or its Preferences dialog.",
+            )),
+            value_fn: |c| FieldValue::Bool(c.ui.hide_finished_pull_requests),
+        },
+        ConfigEntry::Field {
             key: "agent_sort",
             comment: Some(CommentSource::Static(
                 "# Agent-list sort mode, persisted across restarts and shared by the TUI\n# and the web. One of:\n#   \"active\"    (default) working / needs-attention agents float to the top\n#   \"updated\"   most recently updated first\n#   \"created\"   most recently created first\n#   \"name\"      by name, A to Z\n#   \"name_desc\" by name, Z to A\n#   \"manual\"    the hand-placed order (the stored global order)\n# The TUI cycles the five non-manual modes via the \"sort-agents\" palette\n# command and hand-places rows with the \"move-agent-*\" and\n# \"move-terminal-*\" commands; the web sets the mode from its sidebar sort\n# control and hand-places rows by dragging. Either surface's hand-placing\n# switches the mode to \"manual\" automatically. Each surface offers its own\n# subset but displays whatever value the other set. Anything else sorts as\n# \"active\", with a note in dux.log.",

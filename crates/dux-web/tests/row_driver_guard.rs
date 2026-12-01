@@ -426,6 +426,7 @@ const DECISIONS: &[(&str, Decision)] = &[
     ("recheck_github", CONFIG),
     ("toggle_copy_on_select", CONFIG),
     ("toggle_always_show_tab_strip", CONFIG),
+    ("toggle_hide_finished_pull_requests", CONFIG),
     ("set_instance_identity", CONFIG),
     ("set_settings", CONFIG),
     ("set_tailscale_mode", CONFIG),

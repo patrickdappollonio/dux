@@ -12868,11 +12868,8 @@ impl App {
             .save_lazy(self.engine.config.clone());
     }
 
-    /// Flip `ui.always_show_tab_strip` and persist it to `config.toml`, mirroring
-    /// `toggle_git_pane_removed`'s lazy-write pattern. Shared by the TUI and web
-    /// command palettes (the web toggles the same field via
-    /// `WireCommand::ToggleAlwaysShowTabStrip`), so both surfaces agree on the
-    /// next `config.changed`/render.
+    /// Flip `ui.always_show_tab_strip` and persist it to `config.toml`, as the
+    /// web's Preferences row does through the settings patch.
     pub(crate) fn toggle_always_show_tab_strip(&mut self) {
         let next = !self.engine.config.ui.always_show_tab_strip;
         self.engine.config.ui.always_show_tab_strip = next;
@@ -25880,19 +25877,19 @@ not_a_real_action = ["x"]
     {
         let mut app = test_app(default_bindings());
         assert!(
-            app.filtered_palette_commands("pull-requests").is_empty(),
+            !palette_names(&app, "pull-requests").contains(&"pull-requests"),
             "the integration is off"
         );
         app.engine.github_integration_enabled = true;
         assert!(
-            !app.filtered_palette_commands("pull-requests").is_empty(),
+            palette_names(&app, "pull-requests").contains(&"pull-requests"),
             "offered without gh"
         );
         app.engine.sessions[0].workspace = dux_core::model::AgentWorkspace::Folder(
             dux_core::model::FolderWorkspace::chosen("/tmp/notes".to_string()),
         );
         assert!(
-            app.filtered_palette_commands("pull-requests").is_empty(),
+            !palette_names(&app, "pull-requests").contains(&"pull-requests"),
             "a standalone agent has no branch for pull requests"
         );
     }
@@ -25908,7 +25905,7 @@ not_a_real_action = ["x"]
         app.engine.gh_status = dux_core::model::GhStatus::Available;
         attach_in_memory(&mut app, &pinned_stored_pr("session-1"));
         assert!(
-            !app.filtered_palette_commands("pull-requests").is_empty(),
+            palette_names(&app, "pull-requests").contains(&"pull-requests"),
             "pull-requests is offered before the attach starts"
         );
 
@@ -25917,7 +25914,7 @@ not_a_real_action = ["x"]
                 "session-1".to_string(),
             ));
         assert!(
-            app.filtered_palette_commands("pull-requests").is_empty(),
+            !palette_names(&app, "pull-requests").contains(&"pull-requests"),
             "pull-requests must be hidden while an attach is resolving for this agent"
         );
 
@@ -25936,7 +25933,7 @@ not_a_real_action = ["x"]
                 "session-1".to_string(),
             ));
         assert!(
-            !app.filtered_palette_commands("pull-requests").is_empty(),
+            palette_names(&app, "pull-requests").contains(&"pull-requests"),
             "pull-requests comes back once this agent's attach is done"
         );
     }

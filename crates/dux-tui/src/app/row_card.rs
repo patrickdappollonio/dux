@@ -167,6 +167,7 @@ pub(crate) fn changes_agent_row(action: Action) -> bool {
         | Action::ViewServerLog
         | Action::SetTailscaleMode
         | Action::ToggleAlwaysShowTabs
+        | Action::ToggleHideFinishedPrs
         | Action::ToggleTabReachesAgent
         | Action::ToggleNerdFontIcons
         | Action::OpenAgentInfo
@@ -882,6 +883,7 @@ mod tests {
         (Action::ToggleDiffLineNumbers, "a preference"),
         (Action::TogglePrBannerPosition, "a preference"),
         (Action::ToggleAlwaysShowTabs, "a preference"),
+        (Action::ToggleHideFinishedPrs, "a preference"),
         (Action::ToggleTabReachesAgent, "a preference"),
         (Action::ToggleNerdFontIcons, "a preference"),
         (Action::ToggleRandomizedPetNameDefault, "a preference"),

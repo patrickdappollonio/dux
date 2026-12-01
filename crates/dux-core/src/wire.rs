@@ -336,6 +336,10 @@ pub enum WireCommand {
     /// refetch carries the new value so the web shows (or stops showing) the
     /// agent tab strip at a single tab. Low-stakes preference, lazy write.
     ToggleAlwaysShowTabStrip {},
+    /// Flip `ui.hide_finished_pull_requests` and persist it, mirroring the
+    /// TUI's `toggle-hide-finished-prs` palette command; the answer says what
+    /// the setting now does.
+    ToggleHideFinishedPullRequests {},
     /// Flip `ui.tab_reaches_agent` and persist it, mirroring the TUI's
     /// `toggle-tab-to-agent` palette command. Only the TUI acts on the value; the
     /// web carries the toggle so the setting can be changed from a browser.
@@ -946,6 +950,9 @@ pub struct SettingsPatch {
     pub web_notifications: Option<bool>,
     /// `ui.always_show_tab_strip`: whether the agent tab strip shows with a single tab.
     pub always_show_tab_strip: Option<bool>,
+    /// `ui.hide_finished_pull_requests`: whether finished pull requests step
+    /// aside while their agent shows a live one.
+    pub hide_finished_pull_requests: Option<bool>,
     /// `ui.tab_reaches_agent`: whether the TUI's typeable center pane hands Tab
     /// and Shift-Tab to the agent. A plain field write the TUI reads live, so it
     /// rides the generic settings path even though nothing in the web reads it.
@@ -1147,6 +1154,7 @@ impl WireCommand {
                 | WireCommand::ToggleCopyOnSelect {}
                 | WireCommand::ToggleGithubIntegration {}
                 | WireCommand::ToggleAlwaysShowTabStrip {}
+                | WireCommand::ToggleHideFinishedPullRequests {}
                 | WireCommand::ToggleTabReachesAgent {}
                 | WireCommand::SetTailscaleMode { .. }
         )
@@ -2031,6 +2039,7 @@ struct SettingsUiBehaviorPatch {
     auto_reopen_agents: Option<bool>,
     show_changes_pane: Option<bool>,
     always_show_tab_strip: Option<bool>,
+    hide_finished_pull_requests: Option<bool>,
     tab_reaches_agent: Option<bool>,
     extended_keys: Option<String>,
 }
@@ -2061,6 +2070,9 @@ impl SettingsUiBehaviorPatch {
         }
         if let Some(value) = self.always_show_tab_strip {
             config.ui.always_show_tab_strip = value;
+        }
+        if let Some(value) = self.hide_finished_pull_requests {
+            config.ui.hide_finished_pull_requests = value;
         }
         if let Some(value) = self.tab_reaches_agent {
             config.ui.tab_reaches_agent = value;
@@ -2740,6 +2752,10 @@ impl Engine {
                     status,
                 )))
             }
+            WireCommand::ToggleHideFinishedPullRequests {} => {
+                let update = self.toggle_hide_finished_pull_requests();
+                Ok(pull_request_change_answer(&update))
+            }
             WireCommand::ToggleTabReachesAgent {} => {
                 let status = self.toggle_tab_reaches_agent();
                 Ok(WireDispatch::handled(WireCommandOutcome::with_status(
@@ -2969,6 +2985,7 @@ impl Engine {
             show_changes_pane,
             web_notifications,
             always_show_tab_strip,
+            hide_finished_pull_requests,
             tab_reaches_agent,
             extended_keys,
             nerd_font_icons,
@@ -2996,6 +3013,7 @@ impl Engine {
             auto_reopen_agents,
             show_changes_pane,
             always_show_tab_strip,
+            hide_finished_pull_requests,
             tab_reaches_agent,
             extended_keys,
         }
@@ -6062,6 +6080,7 @@ impl Engine {
             | WireCommand::ToggleGithubIntegration {}
             | WireCommand::RecheckGithub {}
             | WireCommand::ToggleAlwaysShowTabStrip {}
+            | WireCommand::ToggleHideFinishedPullRequests {}
             | WireCommand::ToggleTabReachesAgent {}
             | WireCommand::SetTailscaleMode { .. }
             | WireCommand::KillSessionPty { .. }
@@ -6087,7 +6106,7 @@ impl Engine {
             | WireCommand::ReorderAgentTabs { .. }
             | WireCommand::WatchChangedFiles { .. } => {
                 unreachable!(
-                    "changes commands are mapped before the remaining wire_to_command dispatch; rename/reconnect/rerun-startup-command/checkout-default-branch/add-project-checkout-default/change-provider/create-agent-from-pr/set-changes-pane-visible/set-instance-identity/set-settings/toggle-randomized-pet-name-default/toggle-pr-banner-position/set-agent-sort/toggle-copy-on-select/toggle-github-integration/toggle-always-show-tab-strip/toggle-tab-reaches-agent/kill-session-pty/detach-agent/recreate-working-copy/close-agent-tab/stop-agent-tab/change-agent-tab-provider/make-agent-tab-first/set-last-focused-tab are handled in apply_wire before wire_to_command"
+                    "changes commands are mapped before the remaining wire_to_command dispatch; rename/reconnect/rerun-startup-command/checkout-default-branch/add-project-checkout-default/change-provider/create-agent-from-pr/set-changes-pane-visible/set-instance-identity/set-settings/toggle-randomized-pet-name-default/toggle-pr-banner-position/set-agent-sort/toggle-copy-on-select/toggle-github-integration/toggle-always-show-tab-strip/toggle-hide-finished-pull-requests/toggle-tab-reaches-agent/kill-session-pty/detach-agent/recreate-working-copy/close-agent-tab/stop-agent-tab/change-agent-tab-provider/make-agent-tab-first/set-last-focused-tab are handled in apply_wire before wire_to_command"
                 )
             }
         })
@@ -7778,6 +7797,10 @@ mod tests {
             (
                 r#"{"command":"toggle_always_show_tab_strip","args":{}}"#,
                 WireCommand::ToggleAlwaysShowTabStrip {},
+            ),
+            (
+                r#"{"command":"toggle_hide_finished_pull_requests","args":{}}"#,
+                WireCommand::ToggleHideFinishedPullRequests {},
             ),
             (
                 r#"{"command":"toggle_tab_reaches_agent","args":{}}"#,
@@ -17520,6 +17543,13 @@ mod tests {
                 expect: "true",
             },
             SettingsFieldRow {
+                key: "hide_finished_pull_requests",
+                seed: |c| c.ui.hide_finished_pull_requests = false,
+                sent: serde_json::json!(true),
+                read: |c| c.ui.hide_finished_pull_requests.to_string(),
+                expect: "true",
+            },
+            SettingsFieldRow {
                 key: "tab_reaches_agent",
                 seed: |c| c.ui.tab_reaches_agent = false,
                 sent: serde_json::json!(true),
@@ -17678,7 +17708,7 @@ mod tests {
         let rows = settings_field_rows();
         assert_eq!(
             rows.len(),
-            24,
+            25,
             "add a row when you add a field to SettingsPatch"
         );
         for row in rows {
@@ -17725,6 +17755,7 @@ mod tests {
             show_changes_pane: Some(!before.ui.show_changes_pane),
             web_notifications: Some(!before.capabilities.web_notifications),
             always_show_tab_strip: Some(!before.ui.always_show_tab_strip),
+            hide_finished_pull_requests: Some(!before.ui.hide_finished_pull_requests),
             tab_reaches_agent: Some(!before.ui.tab_reaches_agent),
             extended_keys: Some(if before.ui.extended_keys == "off" {
                 "on".to_string()
@@ -17834,6 +17865,10 @@ mod tests {
         assert_eq!(
             after.ui.always_show_tab_strip,
             !before.ui.always_show_tab_strip
+        );
+        assert_eq!(
+            after.ui.hide_finished_pull_requests,
+            !before.ui.hide_finished_pull_requests
         );
         assert_eq!(after.ui.tab_reaches_agent, !before.ui.tab_reaches_agent);
         assert_eq!(after.ui.extended_keys, "off");

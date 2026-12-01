@@ -71,6 +71,10 @@ export interface PrView {
   found?: boolean
   /** The user attached it; detach is offered only for one of these. */
   attached?: boolean
+  /** Why a hidden one is hidden: the user hid it, or it is finished and
+   * `ui.hide_finished_pull_requests` hides it, so it cannot be shown by hand.
+   * Absent on one the agent shows. */
+  hidden_reason?: "by_you" | "finished"
   created_at?: string
   updated_at?: string
   closed_at?: string

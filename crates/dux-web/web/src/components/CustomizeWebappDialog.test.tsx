@@ -230,7 +230,7 @@ describe("CustomizeWebappDialog", () => {
       "Appearance, some changed from default7, 7 settings",
       "Typing and touch6, 6 settings",
       "Attention and messages5, 5 settings",
-      "New agents and startup, some changed from default6, 6 settings",
+      "New agents and startup, some changed from default7, 7 settings",
       "Sign-in and network2, 2 settings",
       "Terminal app3, 3 settings",
     ])

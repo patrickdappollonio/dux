@@ -14,7 +14,7 @@ use super::{
 };
 use crate::git::GitHubRemote;
 use crate::model::{AgentPr, PrKey, PrPrefs, PrState};
-use crate::pr_list::{self, Arrange, ArrangeOutcome, MoveTo, PrSortMode};
+use crate::pr_list::{self, Arrange, ArrangeOutcome, FinishedPrs, MoveTo, PrSortMode};
 use crate::status_text::StatusText;
 use crate::statusline::QuietSurfaces;
 use crate::viewmodel::{PrBranchView, PrBranchesView, PrKeyView};
@@ -111,6 +111,19 @@ pub(crate) fn position_out_of_range_refusal(agent: &str, visible: usize) -> Stri
     )
 }
 
+/// What turning `[ui] hide_finished_pull_requests` on says.
+pub(crate) const HIDE_FINISHED_ON: &str = "Merged and closed pull requests are now hidden while their \
+                                    agent has an open or draft one showing; Pull requests… \
+                                    still lists them under Hidden.";
+
+/// What turning it off says.
+pub(crate) const HIDE_FINISHED_OFF: &str =
+    "Merged and closed pull requests show again on every agent, beside the open ones.";
+
+/// The tail that says the setting, not the user, hides a pull request.
+const HIDDEN_AS_FINISHED: &str = " is hidden because it is finished and an open or draft one is \
+                                  showing; turn off Hide finished pull requests to ";
+
 fn key_label(key: &PrKey) -> String {
     format!("{}#{}", key.owner_repo, key.number)
 }
@@ -121,6 +134,7 @@ struct PrChange {
     rows: Vec<AgentPr>,
     prefs: PrPrefs,
     own: Option<GitHubRemote>,
+    finished: FinishedPrs,
 }
 
 impl PrChange {
@@ -142,8 +156,14 @@ impl PrChange {
         )
     }
 
+    /// Whether the row at `index` is hidden by the setting, not by hand.
+    fn hidden_as_finished(&self, index: usize) -> bool {
+        pr_list::order(&self.rows, self.prefs.sort_mode, self.finished)
+            .hidden_as_finished(&self.rows[index])
+    }
+
     fn visible_len(&self) -> usize {
-        pr_list::order(&self.rows, self.prefs.sort_mode)
+        pr_list::order(&self.rows, self.prefs.sort_mode, self.finished)
             .visible
             .len()
     }
@@ -186,6 +206,7 @@ pub(crate) fn attach_message(
     key: &PrKey,
     earlier: Option<AttachedBefore>,
     mode: PrSortMode,
+    finished: FinishedPrs,
 ) -> StatusText {
     let own = OwnRepository::of(own, rows);
     let label = rows
@@ -208,7 +229,7 @@ pub(crate) fn attach_message(
             "; it is now attached too, so it stays even if you hide what dux finds."
         ],
         None => {
-            let ordered = pr_list::order(rows, mode);
+            let ordered = pr_list::order(rows, mode, finished);
             let count = ordered.visible.len();
             let shown = ordered.visible.first().map(|row| pr_label(own, row));
             let tail = match (mode, shown) {
@@ -275,6 +296,7 @@ impl Engine {
             rows,
             prefs,
             own,
+            finished: self.finished_prs(),
         })
     }
 
@@ -480,6 +502,15 @@ impl Engine {
         let mut change = self.begin_pr_change(session_id)?;
         let index = change.index_of(key)?;
         let label = change.label(index);
+        if change.hidden_as_finished(index) {
+            return Ok(StatusUpdate::info(crate::status_text![
+                n(label),
+                " on ",
+                q(change.agent),
+                HIDDEN_AS_FINISHED,
+                "see it again."
+            ]));
+        }
         let row = &mut change.rows[index];
         if !row.hidden {
             return Ok(StatusUpdate::info(crate::status_text![
@@ -497,6 +528,20 @@ impl Engine {
             ", in the place it had."
         ];
         Ok(self.finish_pr_change(session_id, change, StatusUpdate::info(done)))
+    }
+
+    /// Flip `[ui] hide_finished_pull_requests`, save it, and say what it now
+    /// does. Nothing is written to any pull request, so turning it off brings
+    /// every finished one back at once.
+    pub fn toggle_hide_finished_pull_requests(&mut self) -> StatusUpdate {
+        let next = !self.config.ui.hide_finished_pull_requests;
+        self.config.ui.hide_finished_pull_requests = next;
+        self.config_writer.save_lazy(self.config.clone());
+        StatusUpdate::info(crate::status_text![if next {
+            HIDE_FINISHED_ON
+        } else {
+            HIDE_FINISHED_OFF
+        }])
     }
 
     /// Order an agent's pull requests automatically or in the user's own
@@ -557,10 +602,12 @@ impl Engine {
         let label = change.label(index);
         let agent = change.agent.clone();
         let visible = change.visible_len();
+        let as_finished = change.hidden_as_finished(index);
         let mode = change.prefs.sort_mode;
         match pr_list::arrange(
             &mut change.rows,
             mode,
+            change.finished,
             Arrange::Move {
                 key: key.clone(),
                 to,
@@ -601,6 +648,9 @@ impl Engine {
                 q(agent),
                 "."
             ])),
+            ArrangeOutcome::Stale if as_finished => {
+                anyhow::bail!("{label} on \"{agent}\"{HIDDEN_AS_FINISHED}move it.")
+            }
             ArrangeOutcome::Stale => anyhow::bail!(hidden_move_refusal(&label, &agent)),
             ArrangeOutcome::OutOfRange { .. } => {
                 anyhow::bail!(position_out_of_range_refusal(&agent, visible))
@@ -624,7 +674,7 @@ impl Engine {
         let mut change = self.begin_pr_change(session_id)?;
         let agent = change.agent.clone();
         let mode = change.prefs.sort_mode;
-        let before: Vec<PrKey> = pr_list::order(&change.rows, mode)
+        let before: Vec<PrKey> = pr_list::order(&change.rows, mode, change.finished)
             .visible
             .iter()
             .map(|row| row.key())
@@ -637,6 +687,7 @@ impl Engine {
         match pr_list::arrange(
             &mut change.rows,
             mode,
+            change.finished,
             Arrange::Drop {
                 visible_order: order.to_vec(),
             },
@@ -722,6 +773,7 @@ impl Engine {
             self.pr_prefs
                 .get(session_id)
                 .map_or_default(|prefs| prefs.sort_mode),
+            self.finished_prs(),
         );
         let every: Vec<&AgentPr> = ordered.visible.into_iter().chain(ordered.hidden).collect();
         let mut history: Vec<crate::branch_history::BranchHistoryEntry> = self
@@ -811,6 +863,7 @@ impl Engine {
             self.pr_prefs
                 .get(session_id)
                 .map_or_default(|prefs| prefs.sort_mode),
+            self.finished_prs(),
         );
         let own = OwnRepository::of(self.pr_own_repos.get(session_id), rows);
         let open = |row: &AgentPr| matches!(row.state, PrState::Open | PrState::Draft);

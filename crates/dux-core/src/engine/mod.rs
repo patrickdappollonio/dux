@@ -5232,7 +5232,14 @@ impl Engine {
         crate::pr_list::shown(
             self.agent_prs.get(session_id)?,
             self.pr_sort_mode(session_id),
+            self.finished_prs(),
         )
+    }
+
+    /// Whether finished pull requests step aside for live ones, from
+    /// `[ui] hide_finished_pull_requests`.
+    pub fn finished_prs(&self) -> crate::pr_list::FinishedPrs {
+        self.config.ui.hide_finished_pull_requests.into()
     }
 
     /// How an agent's pull requests are ordered.
@@ -6168,6 +6175,7 @@ impl Engine {
             &key,
             earlier,
             prefs.sort_mode,
+            self.finished_prs(),
         );
         self.commit_pr_change(session_id, &agent_name, rows, prefs)
             .map_err(|failure| anyhow::anyhow!(failure.to_string()))?;
@@ -13771,6 +13779,49 @@ mod tests {
 
     /// A hide and a show each outlive a restart: the rows are rebuilt from
     /// the database exactly as a fresh start does.
+    /// Hiding finished pull requests is a live rule over every reader: the
+    /// merged one leaves the list beside an open one without its flag being
+    /// written, cannot be shown or moved by hand while hidden, and comes back
+    /// when the setting goes off.
+    #[test]
+    fn hiding_finished_pull_requests_is_a_live_rule_the_toggle_confirms() {
+        let mut merged = found_pr(11, 1, "feat");
+        merged.state = crate::model::PrState::Merged;
+        let (mut engine, _tmp) = engine_with_prs(&[found_pr(12, 2, "feat"), merged]);
+        let eleven = crate::model::PrKey::new("github.com", "o/r", 11);
+
+        let on = engine.toggle_hide_finished_pull_requests();
+        assert!(engine.config.ui.hide_finished_pull_requests);
+        assert_eq!(on.message, pull_requests::HIDE_FINISHED_ON);
+        assert_eq!(shown_numbers(&engine), vec![12]);
+        let view = &engine.spine().sessions[0];
+        assert_eq!(view.prs_hidden.len(), 1);
+        assert_eq!(
+            view.prs_hidden[0].hidden_reason,
+            Some(crate::viewmodel::PrHiddenReason::Finished)
+        );
+        assert!(
+            !stored_row(&engine, 11).unwrap().hidden,
+            "no flag is written"
+        );
+
+        let show = engine.show_pull_request("s1", &eleven).unwrap();
+        assert!(
+            show.message.contains("because it is finished"),
+            "{}",
+            show.message
+        );
+        let moved = engine
+            .move_pull_request("s1", &eleven, crate::pr_list::MoveTo::Top)
+            .unwrap_err()
+            .to_string();
+        assert!(moved.contains("because it is finished"), "{moved}");
+
+        let off = engine.toggle_hide_finished_pull_requests();
+        assert_eq!(off.message, pull_requests::HIDE_FINISHED_OFF);
+        assert_eq!(shown_numbers(&engine), vec![12, 11]);
+    }
+
     #[test]
     fn a_hide_survives_a_restart_and_a_show_survives_one_too() {
         fn reboot(engine: &mut Engine) {

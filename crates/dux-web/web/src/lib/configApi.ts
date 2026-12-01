@@ -151,6 +151,10 @@ export const configApi = {
   // because the row is sent only when it changed.
   toggleGithubIntegration: () =>
     send("POST", "/api/v1/ui/toggle-github-integration", {}),
+  // The pull request bar's menu item; the server's info status says what the
+  // setting now does.
+  toggleHideFinishedPullRequests: () =>
+    send("POST", "/api/v1/ui/toggle-hide-finished-pull-requests", {}),
   // Asks `gh` again right now: neither a preference nor a config write, but the way
   // back from a failure that has since passed, for someone who cannot restart dux
   // without taking every running agent with it. A changed answer refetches every

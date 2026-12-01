@@ -1553,6 +1553,13 @@ pub(crate) const BINDING_DEFS: &[BindingDef] = &[
         hint_contexts: &[],
     },
     BindingDef {
+        action: Action::ToggleHideFinishedPrs,
+        default_keys: &[],
+        scopes: &[],
+        help: None,
+        hint_contexts: &[],
+    },
+    BindingDef {
         action: Action::ToggleTabReachesAgent,
         default_keys: &[],
         scopes: &[],
@@ -4186,7 +4193,7 @@ mod tests {
     }
 
     /// The TUI palette's command set, sorted, kept by hand.
-    const EXPECTED_PALETTE_COMMANDS: [&str; 88] = [
+    const EXPECTED_PALETTE_COMMANDS: [&str; 89] = [
         "add-project",
         "agent-info",
         "change-agent-provider",
@@ -4266,6 +4273,7 @@ mod tests {
         "toggle-diff-line-numbers",
         "toggle-git-pane",
         "toggle-github-integration",
+        "toggle-hide-finished-prs",
         "toggle-nerd-font-icons",
         "toggle-pr-banner-position",
         "toggle-project",

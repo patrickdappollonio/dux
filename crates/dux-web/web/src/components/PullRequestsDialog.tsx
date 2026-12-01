@@ -627,7 +627,11 @@ function HiddenSection({ sessionId, hidden }: { sessionId: string; hidden: PrVie
                   <div className="flex min-w-48 flex-1 basis-48 items-center gap-2">
                     <PrRowText pr={pr} muted />
                   </div>
-                  {key ? (
+                  {pr.hidden_reason === "finished" ? (
+                    <span className="shrink-0 text-xs text-muted-foreground">
+                      Hidden because it is finished; Hide finished pull requests is on.
+                    </span>
+                  ) : key ? (
                     <Button
                       variant="outline"
                       className="h-8 shrink-0 pointer-coarse:h-10"

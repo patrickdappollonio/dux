@@ -89,6 +89,8 @@ struct Pr {
     #[serde(default)]
     attached: bool,
     #[serde(default)]
+    hidden_reason: Option<String>,
+    #[serde(default)]
     created_at: Option<String>,
     #[serde(default)]
     updated_at: Option<String>,
@@ -774,7 +776,16 @@ pub fn prs_ls(client: &Client, query: &str, shape: Shape) -> Result<String, CliE
         .map(|(pr, position): (&Pr, Option<usize>)| Row {
             id: pr.url.clone(),
             cells: vec![
-                position.map_or_else(|| "hidden".to_string(), |n| n.to_string()),
+                position.map_or_else(
+                    || {
+                        if pr.hidden_reason.as_deref() == Some("finished") {
+                            "hidden (finished)".to_string()
+                        } else {
+                            "hidden".to_string()
+                        }
+                    },
+                    |n| n.to_string(),
+                ),
                 pr.label(),
                 pr.state.clone(),
                 pr.branch().unwrap_or_default().to_string(),
@@ -786,6 +797,7 @@ pub fn prs_ls(client: &Client, query: &str, shape: Shape) -> Result<String, CliE
                 "position": position,
                 "shown": position == Some(1),
                 "hidden": position.is_none(),
+                "hidden_reason": pr.hidden_reason,
                 "host": pr.host,
                 "owner_repo": pr.owner_repo,
                 "number": pr.number,
@@ -4118,6 +4130,11 @@ mod pull_request_tests {
         })
     }
 
+    fn hidden_because(reason: &str, mut pr: Value) -> Value {
+        pr["hidden_reason"] = json!(reason);
+        pr
+    }
+
     fn agents() -> String {
         let shown = [
             pr(418, "octo/hello", "open", Some("store-tab-rows"), "found"),
@@ -4139,7 +4156,16 @@ mod pull_request_tests {
             "pr_sort": "manual",
             "pr": shown[0],
             "prs": shown,
-            "prs_hidden": [pr(402, "octo/hello", "closed", Some("spike"), "found")],
+            "prs_hidden": [
+                hidden_because(
+                    "by_you",
+                    pr(402, "octo/hello", "closed", Some("spike"), "found"),
+                ),
+                hidden_because(
+                    "finished",
+                    pr(390, "octo/hello", "merged", Some("spike"), "found"),
+                ),
+            ],
         }, {
             "id": "a2",
             "title": "notes",
@@ -4258,7 +4284,10 @@ mod pull_request_tests {
         );
         assert_eq!(
             field("pull_requests_hidden"),
-            json!(["#402 closed spike https://github.com/octo/hello/pull/402"])
+            json!([
+                "#402 closed spike https://github.com/octo/hello/pull/402",
+                "#390 merged spike https://github.com/octo/hello/pull/390",
+            ])
         );
     }
 
@@ -4343,7 +4372,7 @@ mod pull_request_tests {
             lines[0].starts_with("POS") && lines[0].ends_with("TITLE"),
             "{table}"
         );
-        let cells: Vec<Vec<&str>> = lines[1..6]
+        let cells: Vec<Vec<&str>> = lines[1..7]
             .iter()
             .map(|line| {
                 line.split("   ")
@@ -4366,7 +4395,11 @@ mod pull_request_tests {
             ["hidden", "#402", "closed", "spike", "found"]
         );
         assert_eq!(
-            lines[6],
+            cells[5][..5],
+            ["hidden (finished)", "#390", "merged", "spike", "found"]
+        );
+        assert_eq!(
+            lines[7],
             "In your own order (dux agents prs sort store-tab-rows auto goes back)."
         );
 
@@ -4377,13 +4410,15 @@ mod pull_request_tests {
         assert_eq!(json[1]["shown"], false);
         assert_eq!(json[4]["position"], Value::Null);
         assert_eq!(json[4]["hidden"], true);
+        assert_eq!(json[4]["hidden_reason"], "by_you");
+        assert_eq!(json[5]["hidden_reason"], "finished");
         assert_eq!(json[2]["state"], "draft");
 
         assert_eq!(
             prs_ls(&dux.client, "a1", Shape::Ids).unwrap(),
             "https://github.com/octo/hello/pull/418\nhttps://github.com/acme/infra/pull/77\n\
              https://github.com/acme/api/pull/77\nhttps://github.com/octo/hello/pull/415\n\
-             https://github.com/octo/hello/pull/402\n"
+             https://github.com/octo/hello/pull/402\nhttps://github.com/octo/hello/pull/390\n"
         );
     }
 

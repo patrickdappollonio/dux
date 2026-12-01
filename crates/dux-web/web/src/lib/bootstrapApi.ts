@@ -100,6 +100,8 @@ export interface Bootstrap {
   /** Mirrors `config.ui.pr_banner_position`: "bottom" places the PR lane below the
    * terminal, anything else above. The server sends a free string. */
   pr_banner_position: "top" | "bottom"
+  /** Mirrors `config.ui.hide_finished_pull_requests`. Absent is false. */
+  hide_finished_pull_requests?: boolean
   /** Mirrors `config.ui.agent_sort`: the agent-list sort mode, persisted server-side
    * so every client agrees. Falls back to "active". */
   agent_sort?: FlatSortKey

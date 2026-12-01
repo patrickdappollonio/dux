@@ -355,6 +355,8 @@ pub enum Action {
     SetTailscaleMode,
     /// Toggle always showing the agent tab strip, even with a single tab.
     ToggleAlwaysShowTabs,
+    /// Toggle hiding finished pull requests while an agent shows a live one.
+    ToggleHideFinishedPrs,
     /// Flip `ui.tab_reaches_agent`: whether the typeable center pane sends Tab
     /// and Shift-Tab to the agent instead of cycling panes with them.
     ToggleTabReachesAgent,
@@ -543,6 +545,7 @@ impl Action {
             Action::ViewServerLog => "view_server_log",
             Action::SetTailscaleMode => "set_tailscale_mode",
             Action::ToggleAlwaysShowTabs => "toggle_always_show_tabs",
+            Action::ToggleHideFinishedPrs => "toggle_hide_finished_prs",
             Action::ToggleTabReachesAgent => "toggle_tab_reaches_agent",
             Action::ToggleNerdFontIcons => "toggle_nerd_font_icons",
             Action::OpenAgentInfo => "open_agent_info",
@@ -843,6 +846,9 @@ impl Action {
             Action::ToggleAlwaysShowTabs => {
                 "Toggle always showing the agent tab strip, even with a single tab."
             }
+            Action::ToggleHideFinishedPrs => {
+                "Toggle hiding merged and closed pull requests while an agent has an open or draft one."
+            }
             Action::ToggleTabReachesAgent => {
                 "Toggle whether Tab and Shift-Tab reach the agent instead of moving between panes."
             }
@@ -955,6 +961,7 @@ impl Action {
             | Action::SetTailscaleMode
             | Action::CloneProject
             | Action::ToggleAlwaysShowTabs
+            | Action::ToggleHideFinishedPrs
             | Action::ToggleTabReachesAgent
             | Action::ToggleNerdFontIcons
             | Action::OpenAgentInfo

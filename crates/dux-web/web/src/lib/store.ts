@@ -7039,6 +7039,13 @@ function toastPullRequestRefusal(fallback: string): (e: unknown) => void {
   return (e) => notifyError(e instanceof Error ? e.message : fallback)
 }
 
+// Flip `ui.hide_finished_pull_requests` for every agent.
+export function toggleHideFinishedPullRequests(): void {
+  configApi
+    .toggleHideFinishedPullRequests()
+    .catch(toastPullRequestRefusal("Could not change whether finished pull requests are hidden."))
+}
+
 // Hide a pull request dux found. Reversible from the dialog's Hidden section,
 // so no confirm; the server's info status says where it went.
 export function hidePullRequest(sessionId: string, pr: PrKeyView): void {

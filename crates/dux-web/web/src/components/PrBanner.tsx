@@ -2,7 +2,7 @@ import { ChevronLeft, ChevronRight, GitPullRequest } from "lucide-react"
 
 import { EllipsisMenuTrigger } from "@/components/EllipsisMenuTrigger"
 import { BANNER_CONTROL_BOX, BANNER_STRIP_HEIGHT as STRIP_HEIGHT } from "@/components/ellipsisPlacements"
-import { PrListMenuItems } from "@/components/PrListMenu"
+import { type FinishedPrsToggle, PrListMenuItems } from "@/components/PrListMenu"
 import { SimpleTooltip } from "@/components/SimpleTooltip"
 import { Button } from "@/components/ui/button"
 import {
@@ -40,6 +40,7 @@ export function PrBanner({
   cursor,
   onCursor,
   onManage,
+  finished,
   position = "top",
 }: {
   /** The agent's shown pull requests, in its order; never empty. */
@@ -49,6 +50,7 @@ export function PrBanner({
   onCursor: (key: PrKeyView) => void
   /** Opens the Pull requests dialog. */
   onManage: () => void
+  finished: FinishedPrsToggle
   position?: "top" | "bottom"
 }) {
   const index = prCursorIndex(prs, cursor)
@@ -134,7 +136,7 @@ export function PrBanner({
             side={position === "top" ? "bottom" : "top"}
             className="md:w-[min(27.5rem,calc(100vw-2rem))]"
           >
-            <PrListMenuItems prs={prs} onManage={onManage} />
+            <PrListMenuItems prs={prs} onManage={onManage} finished={finished} />
           </DropdownMenuContent>
         </DropdownMenu>
       </div>

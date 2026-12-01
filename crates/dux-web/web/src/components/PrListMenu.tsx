@@ -1,4 +1,4 @@
-import { ExternalLink, GitBranch, GitPullRequest } from "lucide-react"
+import { Eye, EyeOff, ExternalLink, GitBranch, GitPullRequest } from "lucide-react"
 
 import {
   DropdownMenuGroup,
@@ -11,6 +11,9 @@ import { prIconClass, prName, prOrigin, prStateLabel } from "@/lib/pr"
 import { cn } from "@/lib/utils"
 import type { PrView } from "@/lib/types"
 
+/** `ui.hide_finished_pull_requests` as the menu shows it, and its flip. */
+export type FinishedPrsToggle = { hidden: boolean; onToggle: () => void }
+
 // The list behind the banner's `⋯` and the phone chip: every shown pull
 // request in the agent's order, each a link to it, then the way into the Pull
 // requests dialog. One body, so the desktop dropdown and the phone sheet (the
@@ -18,9 +21,11 @@ import type { PrView } from "@/lib/types"
 export function PrListMenuItems({
   prs,
   onManage,
+  finished,
 }: {
   prs: PrView[]
   onManage: () => void
+  finished: FinishedPrsToggle
 }) {
   return (
     <>
@@ -36,6 +41,10 @@ export function PrListMenuItems({
       <DropdownMenuItem onClick={onManage}>
         <GitPullRequest />
         Pull requests…
+      </DropdownMenuItem>
+      <DropdownMenuItem onClick={finished.onToggle}>
+        {finished.hidden ? <Eye /> : <EyeOff />}
+        {finished.hidden ? "Show finished pull requests" : "Hide finished pull requests"}
       </DropdownMenuItem>
     </>
   )

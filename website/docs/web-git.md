@@ -178,7 +178,9 @@ The right end of the strip holds its controls, which are not part of the link:
   only changes what this banner shows; it changes nothing on the agent.
 - **The `⋯` button**, always there. It lists every pull request the agent shows, each with
   its state and the branch it was found on (or "attached by you"), and a click on one opens
-  it. **Pull requests…** at the bottom opens the dialog below.
+  it. **Pull requests…** at the bottom opens the dialog below, and **Hide finished pull
+  requests** under it turns on [hiding finished pull requests](#hiding-finished-pull-requests)
+  for every agent (it reads **Show finished pull requests** while that is on).
 
 ![The banner's ⋯ list open over the terminal: three pull requests, the open one on fix-login-redirect, a draft attached from acme/infra and a merged one on an earlier branch, with Pull requests… underneath.](/screens/pr-banner-list.png)
 
@@ -238,7 +240,7 @@ or a bare number resolved against the project's remote.
 Attaching **adds** to the agent's list; it never replaces a pull request it already has,
 and autodetection keeps running beside it. A pull request from another repository works
 too, and the list names it with its repository (`acme/infra#77`) so it is never confused
-with one of the agent's own. Agent Info lists the pull requests the agent shows, not the ones you hid, in the browser
+with one of the agent's own. Agent Info lists the pull requests the agent shows, not the hidden ones, in the browser
 and the terminal UI alike, and marks the ones you attached as manually attached.
 
 ### Hiding and detaching
@@ -257,6 +259,26 @@ more keeps its pull request until you hide it.
 Attaching needs GitHub integration and a signed-in `gh`; hiding, showing again and
 detaching do not, so an association never outlives your ability to remove it. With GitHub
 integration off entirely, the banner and the badge are hidden until you switch it back on.
+
+### Hiding finished pull requests
+
+Once an agent's work has moved on, its merged and closed pull requests can step aside for
+the live ones. With **Hide finished pull requests** on, an agent that has an open or draft
+pull request showing keeps its merged and closed ones out of the banner and the list:
+
+- They wait under **Hidden**, each saying it is hidden because it is finished, with no
+  **Show again**. Turning the setting off brings every one of them back at once, in the
+  place it had.
+- An agent whose pull requests are all finished shows them all, so an agent's only pull
+  request is never hidden this way.
+- One you attached is never hidden this way, and one reopened on GitHub comes back by
+  itself.
+
+It is off until you turn it on, and it covers every agent: from the banner's `⋯`, a row in
+**Preferences**, `toggle-hide-finished-prs` in the terminal UI's palette, or
+`hide_finished_pull_requests` under `[ui]` in `config.toml`. The terminal UI's picker marks
+such a row "hidden because it is finished", and `dux agents prs ls` lists it as
+`hidden (finished)`.
 
 ### Ordering
 

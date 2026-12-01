@@ -267,6 +267,29 @@ describe("PullRequestsDialog rows", () => {
     })
   })
 
+  it("says a pull request the setting hides is hidden because it is finished, and offers no Show again for it", () => {
+    seed(
+      session({
+        prs_hidden: [
+          hidden,
+          pr({
+            number: 390,
+            state: "merged",
+            title: "Retire the old tab table",
+            url: "https://github.com/acme/api/pull/390",
+            hidden_reason: "finished",
+          }),
+        ],
+      }),
+    )
+    render(<PullRequestsDialog />)
+    fireEvent.click(screen.getByRole("button", { name: /Hidden/ }))
+    const row = screen.getByText("Retire the old tab table").closest("li") as HTMLElement
+    expect(within(row).getByText(/Hidden because it is finished/)).toBeTruthy()
+    expect(within(row).queryByRole("button", { name: "Show again" })).toBeNull()
+    expect(screen.getAllByRole("button", { name: "Show again" })).toHaveLength(1)
+  })
+
   it("keeps a row's details on one line with the branch giving way first, beside a small muted Attached tag, and gives the title the width on a phone", () => {
     const twoDaysAgo = new Date(Date.now() - 2 * 24 * 3600e3).toISOString()
     seed(session({ prs: [found, attached, { ...both, merged_at: twoDaysAgo }] }))

@@ -12,7 +12,7 @@ import { TheaterPill } from "@/components/TheaterPill"
 import { Welcome } from "@/components/Welcome"
 import { shouldShowTabStrip } from "@/lib/agentTabs"
 import { prKeyOf, samePrKey, sessionPrs } from "@/lib/pr"
-import { openPullRequests, useDux } from "@/lib/store"
+import { openPullRequests, toggleHideFinishedPullRequests, useDux } from "@/lib/store"
 import type { Bootstrap } from "@/lib/bootstrapApi"
 import { readStackMemory } from "@/lib/stackMemory"
 import { ownerSessionId } from "@/lib/terminalOwner"
@@ -28,6 +28,7 @@ function PrLane({
   onCursor,
   atBottom,
   position,
+  finishedHidden,
 }: {
   sessionId: string | null
   prs: PrView[]
@@ -35,6 +36,7 @@ function PrLane({
   onCursor: (sessionId: string, key: PrKeyView) => void
   atBottom: boolean
   position: "top" | "bottom"
+  finishedHidden: boolean
 }) {
   if (!sessionId || prs.length === 0 || atBottom !== (position === "bottom")) return null
   return (
@@ -43,6 +45,7 @@ function PrLane({
       cursor={cursors[sessionId] ?? null}
       onCursor={(key) => onCursor(sessionId, key)}
       onManage={() => openPullRequests(sessionId)}
+      finished={{ hidden: finishedHidden, onToggle: toggleHideFinishedPullRequests }}
       position={position}
     />
   )
@@ -285,6 +288,7 @@ export function TerminalArea() {
           onCursor={stepPr}
           atBottom={bannerAtBottom}
           position="top"
+          finishedHidden={bootstrap?.hide_finished_pull_requests ?? false}
         />
         {stack === null ? (
           <AgentTabLane
@@ -328,6 +332,7 @@ export function TerminalArea() {
           onCursor={stepPr}
           atBottom={bannerAtBottom}
           position="bottom"
+          finishedHidden={bootstrap?.hide_finished_pull_requests ?? false}
         />
       </TheaterChrome>
     </div>

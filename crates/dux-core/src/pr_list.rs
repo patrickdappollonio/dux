@@ -39,14 +39,46 @@ impl PrSortMode {
     }
 }
 
-/// An agent's pull requests in order: the ones it shows, then the ones the
-/// user hid, which are listed in automatic order whatever the mode.
+/// Whether merged and closed pull requests step aside while their agent
+/// shows a live one, as `[ui] hide_finished_pull_requests` says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FinishedPrs {
+    /// Listed with the rest.
+    #[default]
+    Listed,
+    /// Hidden while the agent shows an open or draft one; one the user
+    /// attached is never hidden this way.
+    HiddenBesideLive,
+}
+
+impl From<bool> for FinishedPrs {
+    fn from(hide: bool) -> Self {
+        if hide {
+            Self::HiddenBesideLive
+        } else {
+            Self::Listed
+        }
+    }
+}
+
+/// An agent's pull requests in order: the ones it shows, then the hidden
+/// ones, which are listed in automatic order whatever the mode.
 #[derive(Debug, PartialEq, Eq)]
 pub struct OrderedPrs<'a> {
     /// The rows not hidden, in the mode's order.
     pub visible: Vec<&'a AgentPr>,
-    /// The hidden rows, in automatic order.
+    /// The rows the user hid and the finished ones [`FinishedPrs`] hides, in
+    /// automatic order.
     pub hidden: Vec<&'a AgentPr>,
+}
+
+impl OrderedPrs<'_> {
+    /// Whether `row` is hidden only because it is finished, so the user did
+    /// not hide it and cannot show it again by hand.
+    #[must_use]
+    pub fn hidden_as_finished(&self, row: &AgentPr) -> bool {
+        !row.hidden && self.hidden.iter().any(|hidden| hidden.is(&row.key()))
+    }
 }
 
 /// Which way to step through the visible list.
@@ -158,26 +190,37 @@ fn sequence(rows: &[AgentPr], mode: PrSortMode) -> Vec<usize> {
     indices
 }
 
+/// Whether `row` is out of sight among `rows`: the user hid it, or it is
+/// finished, unattached, and `finished` hides it beside a live one showing.
+fn out_of_sight(rows: &[AgentPr], row: &AgentPr, finished: FinishedPrs) -> bool {
+    let live = |r: &AgentPr| matches!(r.state, PrState::Open | PrState::Draft);
+    row.hidden
+        || (finished == FinishedPrs::HiddenBesideLive
+            && !live(row)
+            && !row.attached
+            && rows.iter().any(|r| live(r) && !r.hidden))
+}
+
 /// An agent's rows in order.
 #[must_use]
-pub fn order(rows: &[AgentPr], mode: PrSortMode) -> OrderedPrs<'_> {
+pub fn order(rows: &[AgentPr], mode: PrSortMode, finished: FinishedPrs) -> OrderedPrs<'_> {
     let visible = sequence(rows, mode)
         .into_iter()
         .map(|i| &rows[i])
-        .filter(|row| !row.hidden)
+        .filter(|row| !out_of_sight(rows, row, finished))
         .collect();
     let hidden = sequence(rows, PrSortMode::Automatic)
         .into_iter()
         .map(|i| &rows[i])
-        .filter(|row| row.hidden)
+        .filter(|row| out_of_sight(rows, row, finished))
         .collect();
     OrderedPrs { visible, hidden }
 }
 
 /// The pull request the agent shows: the first visible one.
 #[must_use]
-pub fn shown(rows: &[AgentPr], mode: PrSortMode) -> Option<&AgentPr> {
-    order(rows, mode).visible.into_iter().next()
+pub fn shown(rows: &[AgentPr], mode: PrSortMode, finished: FinishedPrs) -> Option<&AgentPr> {
+    order(rows, mode, finished).visible.into_iter().next()
 }
 
 /// The place one step from `from` in a list of `len`, wrapping at both ends.
@@ -266,8 +309,13 @@ fn place(full: &mut Vec<PrKey>, visible: &[PrKey], key: &PrKey) {
 /// a dense manual slot. In automatic mode the order on screen is the
 /// starting point and replaces any manual order saved earlier; the caller
 /// then switches the mode to manual, as the outcome says.
-pub fn arrange(rows: &mut [AgentPr], mode: PrSortMode, change: Arrange) -> ArrangeOutcome {
-    let visible: Vec<PrKey> = order(rows, mode)
+pub fn arrange(
+    rows: &mut [AgentPr],
+    mode: PrSortMode,
+    finished: FinishedPrs,
+    change: Arrange,
+) -> ArrangeOutcome {
+    let visible: Vec<PrKey> = order(rows, mode, finished)
         .visible
         .iter()
         .map(|row| row.key())
@@ -355,7 +403,7 @@ mod tests {
     }
 
     fn visible(rows: &[AgentPr], mode: PrSortMode) -> Vec<u64> {
-        numbers(&order(rows, mode).visible)
+        numbers(&order(rows, mode, FinishedPrs::Listed).visible)
     }
 
     fn key(number: u64) -> PrKey {
@@ -382,14 +430,14 @@ mod tests {
         other_repo.owner_repo = "Ada/Aardvark".to_string();
         other_repo.first_recorded_at = at(4);
         rows.push(other_repo);
-        let ordered = order(&rows, PrSortMode::Automatic);
+        let ordered = order(&rows, PrSortMode::Automatic, FinishedPrs::Listed);
         assert_eq!(numbers(&ordered.visible), vec![5, 4, 8, 8, 7, 3, 6, 2, 1]);
         assert_eq!(
             ordered.visible[2].owner_repo, "Ada/Aardvark",
             "equal in every other way, the repository decides"
         );
         assert_eq!(
-            shown(&rows, PrSortMode::Automatic).map(|r| r.number),
+            shown(&rows, PrSortMode::Automatic, FinishedPrs::Listed).map(|r| r.number),
             Some(5)
         );
     }
@@ -419,7 +467,7 @@ mod tests {
         rows[1].hidden = true;
         rows[0].manual_slot = Some(0);
         rows[1].manual_slot = Some(1);
-        let ordered = order(&rows, PrSortMode::Manual);
+        let ordered = order(&rows, PrSortMode::Manual, FinishedPrs::Listed);
         assert_eq!(numbers(&ordered.visible), vec![3]);
         assert_eq!(numbers(&ordered.hidden), vec![2, 1]);
     }
@@ -439,6 +487,7 @@ mod tests {
             arrange(
                 &mut rows,
                 PrSortMode::Manual,
+                FinishedPrs::Listed,
                 Arrange::Move {
                     key: key(3),
                     to: MoveTo::Up,
@@ -469,6 +518,7 @@ mod tests {
         let outcome = arrange(
             &mut rows,
             PrSortMode::Automatic,
+            FinishedPrs::Listed,
             Arrange::Move {
                 key: key(1),
                 to: MoveTo::Top,
@@ -510,20 +560,20 @@ mod tests {
             to: MoveTo::Position(n),
         };
         assert_eq!(
-            arrange(&mut rows, PrSortMode::Automatic, to(4)),
+            arrange(&mut rows, PrSortMode::Automatic, FinishedPrs::Listed, to(4)),
             ArrangeOutcome::OutOfRange { visible: 3 }
         );
         assert_eq!(
-            arrange(&mut rows, PrSortMode::Automatic, to(0)),
+            arrange(&mut rows, PrSortMode::Automatic, FinishedPrs::Listed, to(0)),
             ArrangeOutcome::OutOfRange { visible: 3 }
         );
         assert_eq!(
-            arrange(&mut rows, PrSortMode::Automatic, to(1)),
+            arrange(&mut rows, PrSortMode::Automatic, FinishedPrs::Listed, to(1)),
             ArrangeOutcome::AtEdge
         );
         assert!(rows.iter().all(|row| row.manual_slot.is_none()));
         assert!(matches!(
-            arrange(&mut rows, PrSortMode::Automatic, to(2)),
+            arrange(&mut rows, PrSortMode::Automatic, FinishedPrs::Listed, to(2)),
             ArrangeOutcome::Moved { .. }
         ));
         assert_eq!(visible(&rows, PrSortMode::Manual), vec![2, 1, 3]);
@@ -540,15 +590,30 @@ mod tests {
             to,
         };
         assert_eq!(
-            arrange(&mut rows, PrSortMode::Automatic, mv(1, MoveTo::Up)),
+            arrange(
+                &mut rows,
+                PrSortMode::Automatic,
+                FinishedPrs::Listed,
+                mv(1, MoveTo::Up)
+            ),
             ArrangeOutcome::AtEdge
         );
         assert_eq!(
-            arrange(&mut rows, PrSortMode::Automatic, mv(2, MoveTo::Down)),
+            arrange(
+                &mut rows,
+                PrSortMode::Automatic,
+                FinishedPrs::Listed,
+                mv(2, MoveTo::Down)
+            ),
             ArrangeOutcome::AtEdge
         );
         assert_eq!(
-            arrange(&mut rows, PrSortMode::Automatic, mv(9, MoveTo::Top)),
+            arrange(
+                &mut rows,
+                PrSortMode::Automatic,
+                FinishedPrs::Listed,
+                mv(9, MoveTo::Top)
+            ),
             ArrangeOutcome::Stale,
             "a pull request the agent does not have"
         );
@@ -567,13 +632,23 @@ mod tests {
         };
         for stale in [vec![2], vec![2, 1, 3], vec![2, 2], vec![2, 4]] {
             assert_eq!(
-                arrange(&mut rows, PrSortMode::Automatic, drop(stale.clone())),
+                arrange(
+                    &mut rows,
+                    PrSortMode::Automatic,
+                    FinishedPrs::Listed,
+                    drop(stale.clone())
+                ),
                 ArrangeOutcome::Stale,
                 "{stale:?}"
             );
         }
         assert!(matches!(
-            arrange(&mut rows, PrSortMode::Automatic, drop(vec![2, 1])),
+            arrange(
+                &mut rows,
+                PrSortMode::Automatic,
+                FinishedPrs::Listed,
+                drop(vec![2, 1])
+            ),
             ArrangeOutcome::Moved { .. }
         ));
         assert_eq!(visible(&rows, PrSortMode::Manual), vec![2, 1]);
@@ -581,12 +656,22 @@ mod tests {
         // A reversal is more than one move.
         rows[2].hidden = false;
         assert!(matches!(
-            arrange(&mut rows, PrSortMode::Manual, drop(vec![3, 1, 2])),
+            arrange(
+                &mut rows,
+                PrSortMode::Manual,
+                FinishedPrs::Listed,
+                drop(vec![3, 1, 2])
+            ),
             ArrangeOutcome::Moved { .. }
         ));
         assert_eq!(visible(&rows, PrSortMode::Manual), vec![3, 1, 2]);
         assert!(matches!(
-            arrange(&mut rows, PrSortMode::Manual, drop(vec![2, 1, 3])),
+            arrange(
+                &mut rows,
+                PrSortMode::Manual,
+                FinishedPrs::Listed,
+                drop(vec![2, 1, 3])
+            ),
             ArrangeOutcome::Moved { .. }
         ));
         assert_eq!(visible(&rows, PrSortMode::Manual), vec![2, 1, 3]);
@@ -602,12 +687,172 @@ mod tests {
         ];
         rows[2].hidden = true;
         assert!(matches!(
-            arrange(&mut rows, PrSortMode::Automatic, drop(vec![2, 1, 4, 3])),
+            arrange(
+                &mut rows,
+                PrSortMode::Automatic,
+                FinishedPrs::Listed,
+                drop(vec![2, 1, 4, 3])
+            ),
             ArrangeOutcome::Moved { .. }
         ));
         assert_eq!(visible(&rows, PrSortMode::Manual), vec![2, 1, 4, 3]);
         rows[2].hidden = false;
         assert_eq!(visible(&rows, PrSortMode::Manual), vec![2, 1, 9, 4, 3]);
+    }
+
+    /// How a test row came to the agent.
+    #[derive(Clone, Copy)]
+    enum Mark {
+        Found,
+        HiddenByHand,
+        Attached,
+    }
+
+    /// Rows from `(number, state, mark)`; earlier rows are newer, so a tie in
+    /// state keeps the order written.
+    fn rows_of(spec: &[(u64, PrState, Mark)]) -> Vec<AgentPr> {
+        spec.iter()
+            .enumerate()
+            .map(|(i, (number, state, mark))| {
+                let mut r = row(*number, state.clone(), Some(9 - u32::try_from(i).unwrap()));
+                match mark {
+                    Mark::Found => {}
+                    Mark::HiddenByHand => r.hidden = true,
+                    Mark::Attached => {
+                        r.attached = true;
+                        r.found = false;
+                    }
+                }
+                r
+            })
+            .collect()
+    }
+
+    /// One case of the hide-finished rule: its name, the setting, the rows,
+    /// then the numbers visible, hidden by the setting and hidden by hand.
+    type FinishedCase = (
+        &'static str,
+        FinishedPrs,
+        Vec<(u64, PrState, Mark)>,
+        [Vec<u64>; 3],
+    );
+
+    fn finished_cases() -> Vec<FinishedCase> {
+        use Mark::{Attached, Found, HiddenByHand};
+        use PrState::{Closed, Draft, Merged, Open};
+        let on = FinishedPrs::HiddenBesideLive;
+        vec![
+            (
+                "setting off",
+                FinishedPrs::Listed,
+                vec![(1, Open, Found), (2, Merged, Found)],
+                [vec![1, 2], vec![], vec![]],
+            ),
+            (
+                "one finished only",
+                on,
+                vec![(1, Merged, Found)],
+                [vec![1], vec![], vec![]],
+            ),
+            (
+                "several, all finished",
+                on,
+                vec![(1, Merged, Found), (2, Closed, Found)],
+                [vec![1, 2], vec![], vec![]],
+            ),
+            (
+                "open and merged",
+                on,
+                vec![(1, Merged, Found), (2, Open, Found)],
+                [vec![2], vec![1], vec![]],
+            ),
+            (
+                "draft and closed",
+                on,
+                vec![(1, Closed, Found), (2, Draft, Found)],
+                [vec![2], vec![1], vec![]],
+            ),
+            (
+                "open hidden by hand, merged",
+                on,
+                vec![(1, Open, HiddenByHand), (2, Merged, Found)],
+                [vec![2], vec![], vec![1]],
+            ),
+            (
+                "merged attached beside open",
+                on,
+                vec![(1, Merged, Attached), (2, Open, Found)],
+                [vec![2, 1], vec![], vec![]],
+            ),
+        ]
+    }
+
+    /// The rule `[ui] hide_finished_pull_requests` applies, case by case: a
+    /// finished pull request is hidden only while the agent shows a live one,
+    /// never when it is attached by hand, and never by writing its flag.
+    #[test]
+    fn finished_pull_requests_step_aside_only_beside_a_live_one() {
+        for (name, finished, spec, [visible, as_finished, by_hand]) in finished_cases() {
+            let rows = rows_of(&spec);
+            let ordered = order(&rows, PrSortMode::Automatic, finished);
+            assert_eq!(numbers(&ordered.visible), visible, "{name}");
+            let hidden = |by_setting: bool| -> Vec<u64> {
+                ordered
+                    .hidden
+                    .iter()
+                    .filter(|row| ordered.hidden_as_finished(row) == by_setting)
+                    .map(|row| row.number)
+                    .collect()
+            };
+            assert_eq!(hidden(true), as_finished, "{name}");
+            assert_eq!(hidden(false), by_hand, "{name}");
+        }
+
+        // A merged one reopened on the forge is live again, so it shows.
+        let mut rows = rows_of(&[
+            (1, PrState::Merged, Mark::Found),
+            (2, PrState::Open, Mark::Found),
+        ]);
+        rows[0].state = PrState::Open;
+        let on = FinishedPrs::HiddenBesideLive;
+        assert_eq!(
+            numbers(&order(&rows, PrSortMode::Automatic, on).visible),
+            vec![1, 2]
+        );
+    }
+
+    #[test]
+    fn a_drag_over_live_ones_keeps_the_finished_ones_in_their_places() {
+        let mut rows = vec![
+            row(1, PrState::Open, Some(5)),
+            row(2, PrState::Merged, Some(4)),
+            row(3, PrState::Open, Some(3)),
+        ];
+        let on = FinishedPrs::HiddenBesideLive;
+        assert_eq!(
+            numbers(&order(&rows, PrSortMode::Automatic, on).visible),
+            vec![1, 3]
+        );
+        assert!(matches!(
+            arrange(
+                &mut rows,
+                PrSortMode::Automatic,
+                on,
+                Arrange::Drop {
+                    visible_order: vec![key(3), key(1)],
+                },
+            ),
+            ArrangeOutcome::Moved { .. }
+        ));
+        assert_eq!(
+            numbers(&order(&rows, PrSortMode::Manual, on).visible),
+            vec![3, 1]
+        );
+        assert_eq!(
+            numbers(&order(&rows, PrSortMode::Manual, FinishedPrs::Listed).visible),
+            vec![3, 1, 2],
+            "turning the setting off brings the finished one back after the one it followed"
+        );
     }
 
     #[test]

@@ -25,6 +25,7 @@ const sampleBootstrap: Bootstrap = {
   hyperlinks: false,
   clipboard_passthrough: "focused",
   pr_banner_position: "top",
+  hide_finished_pull_requests: true,
   agent_scrollback_lines: 10000,
   show_changes_pane: false,
   tailscale_mode: "yes",
@@ -94,6 +95,7 @@ describe("settingsDescriptors", () => {
         "ui.extended_keys",
         "ui.pr_banner_position",
         "capabilities.hyperlinks",
+        "ui.hide_finished_pull_requests",
         "ui.github_integration",
         "server.tailscale",
         "ui.disable_automated_welcome_screen",
@@ -161,6 +163,7 @@ describe("settingsDescriptors", () => {
     expect(byKey["ui.pr_banner_position"]).toBe("top")
     expect(byKey["capabilities.hyperlinks"]).toBe(false)
     expect(byKey["ui.github_integration"]).toBe(false)
+    expect(byKey["ui.hide_finished_pull_requests"]).toBe(true)
     expect(byKey["server.tailscale"]).toBe("yes")
     expect(byKey["defaults.enable_randomized_pet_name_by_default"]).toBe(false)
     expect(byKey["defaults.provider"]).toBe("codex")
@@ -294,6 +297,7 @@ describe("settingsDescriptors", () => {
       "ui.disable_automated_welcome_screen",
       "ui.disable_release_notes",
       "ui.extended_keys",
+      "ui.hide_finished_pull_requests",
       "ui.mobile_accessory_bar",
       "ui.nerd_font_icons",
       "ui.pr_banner_position",

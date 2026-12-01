@@ -2981,6 +2981,89 @@ mod tests {
         assert_eq!(view["branches"][0]["current"], true);
     }
 
+    /// With the hide-finished toggle on, the agent's own read lists the merged
+    /// pull request under the hidden ones, marked as hidden because it is
+    /// finished; showing it by hand changes nothing, and toggling again brings
+    /// it back.
+    #[tokio::test]
+    async fn the_hide_finished_toggle_moves_a_merged_pull_request_under_hidden_in_the_api() {
+        let (_tmp, app) = router_with_seeded_session_prepared("s1", |engine, _| {
+            engine.github_integration_enabled = true;
+            let row = |number: u64, state: dux_core::model::PrState| {
+                let mut row = dux_core::model::AgentPr::found(
+                    &dux_core::model::PrInfo {
+                        number,
+                        host: "github.com".to_string(),
+                        owner_repo: "o/r".to_string(),
+                        state,
+                        title: format!("PR {number}"),
+                        ..Default::default()
+                    },
+                    chrono::Utc::now(),
+                );
+                row.head_branch = Some("feat".to_string());
+                row
+            };
+            engine
+                .session_store
+                .replace_agent_prs(
+                    "s1",
+                    &[
+                        row(12, dux_core::model::PrState::Open),
+                        row(11, dux_core::model::PrState::Merged),
+                    ],
+                    &dux_core::model::PrPrefs::default(),
+                )
+                .unwrap();
+            engine.seed_pull_requests_from_store();
+        });
+        let session = |app: axum::Router| async move {
+            let resp = send_json(&app, "GET", "/api/v1/sessions/s1", None).await;
+            let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+        };
+        let numbers = |list: &serde_json::Value| -> Vec<u64> {
+            list.as_array()
+                .unwrap()
+                .iter()
+                .map(|pr| pr["number"].as_u64().unwrap())
+                .collect()
+        };
+        assert_eq!(numbers(&session(app.clone()).await["prs"]), vec![12, 11]);
+
+        let resp = send_json(
+            &app,
+            "POST",
+            "/api/v1/ui/toggle-hide-finished-pull-requests",
+            None,
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let view = session(app.clone()).await;
+        assert_eq!(numbers(&view["prs"]), vec![12]);
+        assert_eq!(numbers(&view["prs_hidden"]), vec![11]);
+        assert_eq!(view["prs_hidden"][0]["hidden_reason"], "finished");
+
+        let resp = send_json(
+            &app,
+            "POST",
+            "/api/v1/sessions/s1/pull-requests/show",
+            Some(serde_json::json!({ "host": "github.com", "owner_repo": "o/r", "number": 11 })),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(numbers(&session(app.clone()).await["prs_hidden"]), vec![11]);
+
+        send_json(
+            &app,
+            "POST",
+            "/api/v1/ui/toggle-hide-finished-pull-requests",
+            None,
+        )
+        .await;
+        assert_eq!(numbers(&session(app.clone()).await["prs"]), vec![12, 11]);
+    }
+
     /// While an attach is resolving for the agent, every one of its
     /// pull-request routes answers 409 with the engine's own refusal text: the
     /// same busy-refusal code the create and delete in-flight guards use.

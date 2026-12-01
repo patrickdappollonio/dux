@@ -73,7 +73,11 @@ impl App {
             .agent_prs
             .get(session_id)
             .map_or(&[][..], Vec::as_slice);
-        dux_core::pr_list::order(rows, self.engine.pr_sort_mode(session_id))
+        dux_core::pr_list::order(
+            rows,
+            self.engine.pr_sort_mode(session_id),
+            self.engine.finished_prs(),
+        )
     }
 
     /// The pull request the band shows for `session_id`: the one the user
@@ -406,7 +410,8 @@ impl App {
         let Some(row) = self.agent_pr(&prompt.session_id, &key) else {
             return;
         };
-        let outcome = if row.hidden {
+        let outcome = if row.hidden || self.ordered_prs(&prompt.session_id).hidden_as_finished(row)
+        {
             self.engine.show_pull_request(&prompt.session_id, &key)
         } else if row.attached {
             self.engine.detach_pull_request(&prompt.session_id, &key)
@@ -631,6 +636,8 @@ impl App {
                     Some(ModalRow::Pr(pr)) => self.agent_pr(&prompt.session_id, pr),
                     _ => None,
                 };
+                let ordered = self.ordered_prs(&prompt.session_id);
+                let as_finished = row.is_some_and(|row| ordered.hidden_as_finished(row));
                 let hide_word = match row {
                     Some(row) if row.hidden => "show again",
                     Some(row) if row.attached => "detach",
@@ -647,10 +654,10 @@ impl App {
                     Hint::key(key(Action::Confirm), "open"),
                     Hint::key(key(Action::PullRequestsAttach), "attach"),
                 ];
-                if row.is_some() {
+                if row.is_some() && !as_finished {
                     hints.push(Hint::key(key(Action::PullRequestHideOrDetach), hide_word));
                 }
-                if !self.ordered_prs(&prompt.session_id).hidden.is_empty() {
+                if !ordered.hidden.is_empty() {
                     hints.push(Hint::key(
                         key(Action::PullRequestsToggleHidden),
                         hidden_word,
@@ -658,7 +665,7 @@ impl App {
                 }
                 hints.push(Hint::key(key(Action::PullRequestsToggleView), "branches"));
                 hints.push(Hint::key(key(Action::PullRequestsToggleSort), "order"));
-                if row.is_some_and(|row| !row.hidden) {
+                if row.is_some_and(|row| !row.hidden) && !as_finished {
                     hints.push(Hint::keys(
                         [
                             key(Action::PullRequestMoveDown),
@@ -711,16 +718,7 @@ impl App {
                 let Some(pr) = self.agent_pr(&prompt.session_id, key) else {
                     return vec![Span::raw("")];
                 };
-                let band = self
-                    .band_pr(&prompt.session_id)
-                    .is_some_and(|band| band.pr.is(key));
-                let tag = if pr.hidden {
-                    "hidden"
-                } else if band {
-                    "in the band"
-                } else {
-                    ""
-                };
+                let tag = self.pr_row_tag(&prompt.session_id, pr);
                 let where_from = match &pr.head_branch {
                     Some(branch) if pr.found => branch.clone(),
                     _ if pr.attached => "attached by you".to_string(),
@@ -780,6 +778,22 @@ impl App {
                 }
                 ellipsize_spans(left, u16::try_from(width).unwrap_or(u16::MAX))
             }
+        }
+    }
+
+    /// What sets a row apart, on its right.
+    fn pr_row_tag(&self, session_id: &str, pr: &AgentPr) -> &'static str {
+        if pr.hidden {
+            "hidden"
+        } else if self.ordered_prs(session_id).hidden_as_finished(pr) {
+            "hidden because it is finished"
+        } else if self
+            .band_pr(session_id)
+            .is_some_and(|band| band.pr.is(&pr.key()))
+        {
+            "in the band"
+        } else {
+            ""
         }
     }
 
@@ -1142,6 +1156,52 @@ mod tests {
         press(&mut app, KeyCode::Down, KeyModifiers::NONE);
         press(&mut app, KeyCode::Char('h'), KeyModifiers::NONE);
         assert!(!row(&app).hidden, "{}", app.status.message());
+    }
+
+    #[test]
+    fn the_palette_toggle_hides_a_finished_one_from_the_band_and_marks_it_under_hidden() {
+        let mut app = test_app(default_bindings());
+        three_prs(&mut app);
+        app.execute_command("toggle-hide-finished-prs")
+            .expect("toggle");
+        assert!(app.engine.config.ui.hide_finished_pull_requests);
+        assert!(
+            app.status
+                .message()
+                .starts_with("Merged and closed pull requests are now hidden"),
+            "{}",
+            app.status.message()
+        );
+        assert_eq!(
+            app.band_pr("session-1").map(|band| band.count),
+            Some(2),
+            "the merged #415 left the band"
+        );
+        app.status.set_clear_after(std::time::Duration::ZERO);
+
+        open_modal(&mut app);
+        press(&mut app, KeyCode::Char('s'), KeyModifiers::NONE);
+        let shown = screen(&draw(&mut app, 160, 40));
+        let row = shown
+            .lines()
+            .find(|line| line.contains(" #415 "))
+            .expect(&shown);
+        assert!(row.contains("hidden because it is finished"), "{row}");
+
+        press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+        press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+        press(&mut app, KeyCode::Char('h'), KeyModifiers::NONE);
+        assert!(
+            app.status.message().contains("because it is finished"),
+            "{}",
+            app.status.message()
+        );
+        assert!(
+            app.engine.agent_prs["session-1"]
+                .iter()
+                .all(|row| !row.hidden),
+            "the hide key writes no flag on a row the setting hides"
+        );
     }
 
     #[test]

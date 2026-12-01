@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import type { ReactNode } from "react"
 
 import { PrBanner } from "@/components/PrBanner"
+import type { FinishedPrsToggle } from "@/components/PrListMenu"
 import type { PrKeyView, PrView } from "@/lib/types"
 import { sessionPrs } from "@/lib/pr"
 import { stubMatchMedia } from "@/test/matchMedia"
@@ -47,9 +48,16 @@ function banner(
   cursor: PrKeyView | null = null,
   onCursor: (key: PrKeyView) => void = () => {},
   onManage: () => void = () => {},
+  finished: FinishedPrsToggle = { hidden: false, onToggle: () => {} },
 ) {
   return (
-    <PrBanner prs={prs} cursor={cursor} onCursor={onCursor} onManage={onManage} />
+    <PrBanner
+      prs={prs}
+      cursor={cursor}
+      onCursor={onCursor}
+      onManage={onManage}
+      finished={finished}
+    />
   )
 }
 
@@ -200,6 +208,31 @@ describe("PrBanner with several pull requests", () => {
       const manage = screen.getByText("Pull requests…")
       fireEvent.click(manage)
       expect(onManage).toHaveBeenCalled()
+    } finally {
+      media.restore()
+    }
+  })
+
+  it("offers to hide finished pull requests, or to show them again while they are hidden", async () => {
+    const media = stubMatchMedia()
+    const onToggle = vi.fn()
+    try {
+      const { rerender } = render(
+        banner([a, b], null, () => {}, () => {}, { hidden: false, onToggle }),
+      )
+      await act(async () => {
+        fireEvent.click(screen.getByLabelText("All pull requests"))
+      })
+      fireEvent.click(screen.getByText("Hide finished pull requests"))
+      expect(onToggle).toHaveBeenCalledTimes(1)
+
+      rerender(banner([a, b], null, () => {}, () => {}, { hidden: true, onToggle }))
+      await act(async () => {
+        fireEvent.click(screen.getByLabelText("All pull requests"))
+      })
+      expect(screen.queryByText("Hide finished pull requests")).toBeNull()
+      fireEvent.click(screen.getByText("Show finished pull requests"))
+      expect(onToggle).toHaveBeenCalledTimes(2)
     } finally {
       media.restore()
     }

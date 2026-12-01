@@ -372,7 +372,12 @@ mod tests {
         // is there at all; the exact-name hit leads by a wide margin.
         assert_eq!(
             ranked_match_names("open pr"),
-            vec!["open-current-pr", "add-project", "new-terminal-for-project"]
+            vec![
+                "open-current-pr",
+                "add-project",
+                "new-terminal-for-project",
+                "toggle-hide-finished-prs"
+            ]
         );
     }
 
@@ -442,6 +447,7 @@ mod tests {
                 "cycle-terminal-layout",
                 "recreate-working-copy",
                 "toggle-always-show-tabs",
+                "toggle-hide-finished-prs",
                 "toggle-randomized-pet-name-default",
                 "toggle-pr-banner-position",
                 "toggle-project",

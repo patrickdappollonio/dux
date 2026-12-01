@@ -2247,6 +2247,12 @@ fn patch_ui_web_and_attention(doc: &mut DocumentMut, config: &Config) {
         "pr_banner_position",
         &config.ui.pr_banner_position,
     );
+    patch_table_value(
+        doc,
+        "ui",
+        "hide_finished_pull_requests",
+        config.ui.hide_finished_pull_requests,
+    );
     patch_table_str(doc, "ui", "agent_sort", &config.ui.agent_sort);
     patch_table_str(doc, "ui", "theme", &config.ui.theme);
     patch_table_value(doc, "ui", "nerd_font_icons", config.ui.nerd_font_icons);

@@ -405,6 +405,18 @@ export const SETTINGS: SettingDescriptor[] = [
     read: (b) => b.hyperlinks ?? true,
   },
   {
+    key: "ui.hide_finished_pull_requests",
+    label: "Hide finished pull requests",
+    description:
+      "Hides an agent's merged and closed pull requests while it has an open or draft one showing. They stay under Hidden in the Pull requests dialog. An agent whose pull requests are all finished shows them all, and one you attached is never hidden this way.",
+    surface: "both",
+    topic: "agents",
+    control: { kind: "bool" },
+    default: false,
+    writeTarget: "settings",
+    read: (b) => b.hide_finished_pull_requests ?? false,
+  },
+  {
     key: "ui.github_integration",
     label: "GitHub integration",
     description:

@@ -2093,6 +2093,10 @@ pub struct UiConfig {
     pub disable_release_notes: bool,
     /// Where the pull-request banner sits in the agent pane: `top` or `bottom`.
     pub pr_banner_position: String,
+    /// Hide an agent's merged and closed pull requests while it shows an open
+    /// or draft one; they stay listed under Hidden. One you attached is never
+    /// hidden this way.
+    pub hide_finished_pull_requests: bool,
     /// The agent-list sort mode, persisted so a chosen order (and the manual
     /// drag order it enables) survives restarts and is shared across clients:
     /// "active" (working/attention float up, the default), "updated", "created",
@@ -2582,6 +2586,7 @@ impl Default for UiConfig {
             disable_automated_welcome_screen: false,
             disable_release_notes: false,
             pr_banner_position: "bottom".to_string(),
+            hide_finished_pull_requests: false,
             agent_sort: "active".to_string(),
             theme: crate::theme::DEFAULT_THEME_NAME.to_string(),
             nerd_font_icons: false,
@@ -3394,6 +3399,7 @@ impl Default for Config {
                 disable_automated_welcome_screen: false,
                 disable_release_notes: false,
                 pr_banner_position: "bottom".to_string(),
+                hide_finished_pull_requests: false,
                 agent_sort: "active".to_string(),
                 theme: crate::theme::DEFAULT_THEME_NAME.to_string(),
                 nerd_font_icons: false,

@@ -44,7 +44,9 @@ import {
   openPullRequests,
   selectSession,
   selectTerminal,
+  toggleHideFinishedPullRequests,
   useDux,
+  useDuxSelector,
 } from "@/lib/store"
 import {
   prAriaLabel,
@@ -392,6 +394,9 @@ function TerminalHeader({
 // with several it reads "#418 +2" in the shown one's color and opens the list
 // of them as a bottom sheet (the shared dropdown primitive at phone width).
 function HeaderPrChip({ session }: { session: SessionView }) {
+  const finishedHidden = useDuxSelector(
+    (s) => s.bootstrap?.hide_finished_pull_requests ?? false,
+  )
   const shown = session.pr!
   const prs = sessionPrs(session)
   const chipClass = cn(
@@ -427,7 +432,11 @@ function HeaderPrChip({ session }: { session: SessionView }) {
           {face}
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          <PrListMenuItems prs={prs} onManage={() => openPullRequests(session.id)} />
+          <PrListMenuItems
+            prs={prs}
+            onManage={() => openPullRequests(session.id)}
+            finished={{ hidden: finishedHidden, onToggle: toggleHideFinishedPullRequests }}
+          />
         </DropdownMenuContent>
       </DropdownMenu>
     )

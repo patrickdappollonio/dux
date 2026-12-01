@@ -189,6 +189,9 @@ pub struct BootstrapView {
     /// "bottom", matching the TUI's `pr_banner_at_bottom` semantics. Mobile
     /// ignores this and always renders the banner on top.
     pub pr_banner_position: String,
+    /// Mirrors `config.ui.hide_finished_pull_requests`, which the pull request
+    /// bar's menu and the Preferences dialog show and flip.
+    pub hide_finished_pull_requests: bool,
     /// Mirrors `config.ui.agent_sort`. The web flat agent list initializes its
     /// sort control from this so a chosen order (including the manual drag order)
     /// survives restarts and is shared across clients. Older servers omit it, so
@@ -1109,6 +1112,9 @@ pub struct PrView {
     pub found: bool,
     /// The user attached it.
     pub attached: bool,
+    /// Why a hidden one is hidden; absent on one the agent shows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden_reason: Option<PrHiddenReason>,
     /// When it was opened on GitHub (RFC 3339).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
@@ -1121,6 +1127,17 @@ pub struct PrView {
     /// When it was merged.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub merged_at: Option<String>,
+}
+
+/// Why one of an agent's pull requests is listed with the hidden ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrHiddenReason {
+    /// The user hid it, and can show it again.
+    ByYou,
+    /// It is finished and `[ui] hide_finished_pull_requests` hides it beside a
+    /// live one, so only turning the setting off shows it again.
+    Finished,
 }
 
 /// Which pull request a change names: its host, repository and number.
@@ -1433,6 +1450,7 @@ impl PrView {
             head_branch: pr.head_branch.clone(),
             found: pr.found,
             attached: pr.attached,
+            hidden_reason: None,
             created_at: time(pr.gh_created_at),
             updated_at: time(pr.gh_updated_at),
             closed_at: time(pr.gh_closed_at),
@@ -1637,7 +1655,7 @@ impl Engine {
         let rows = self.agent_prs.get(&s.id).map_or(&[][..], Vec::as_slice);
         let own =
             crate::engine::pull_requests::OwnRepository::of(self.pr_own_repos.get(&s.id), rows);
-        let ordered = crate::pr_list::order(rows, self.pr_sort_mode(&s.id));
+        let ordered = crate::pr_list::order(rows, self.pr_sort_mode(&s.id), self.finished_prs());
         let prs: Vec<PrView> = ordered
             .visible
             .iter()
@@ -1646,7 +1664,14 @@ impl Engine {
         let prs_hidden: Vec<PrView> = ordered
             .hidden
             .iter()
-            .map(|pr| PrView::from_pr(own, pr))
+            .map(|pr| PrView {
+                hidden_reason: Some(if ordered.hidden_as_finished(pr) {
+                    PrHiddenReason::Finished
+                } else {
+                    PrHiddenReason::ByYou
+                }),
+                ..PrView::from_pr(own, pr)
+            })
             .collect();
         SessionView {
             id: s.id.clone(),
@@ -1822,6 +1847,14 @@ impl Engine {
             .to_string()
     }
 
+    /// How the agent list is sorted, by name.
+    fn agent_sort_name(&self) -> String {
+        crate::config_effective::agent_sort_name(crate::config_effective::effective_agent_sort(
+            &self.config.ui.agent_sort,
+        ))
+        .to_string()
+    }
+
     /// Where the pull-request banner sits, by name.
     fn pr_banner_position_name(&self) -> String {
         crate::config_effective::effective_pr_banner_position(&self.config.ui.pr_banner_position)
@@ -1887,14 +1920,12 @@ impl Engine {
             // untouched above.
             clipboard_passthrough: self.clipboard_passthrough_name(),
             pr_banner_position: self.pr_banner_position_name(),
+            hide_finished_pull_requests: self.config.ui.hide_finished_pull_requests,
             tailscale_mode: self.config.server.tailscale_mode().as_str().to_string(),
             // Always `false` here: `--no-tailscale` is the serving process's own
             // fact, and the bootstrap ROUTE injects it. See the field's doc.
             tailscale_forced_no: false,
-            agent_sort: crate::config_effective::agent_sort_name(
-                crate::config_effective::effective_agent_sort(&self.config.ui.agent_sort),
-            )
-            .to_string(),
+            agent_sort: self.agent_sort_name(),
             agent_scrollback_lines: self.config.ui.agent_scrollback_lines,
             show_changes_pane: self.config.ui.show_changes_pane,
             global_env: self.config.env.clone(),
@@ -3984,6 +4015,7 @@ mod tests {
             "hyperlinks",
             "clipboard_passthrough",
             "pr_banner_position",
+            "hide_finished_pull_requests",
             "agent_scrollback_lines",
             "show_changes_pane",
             "global_env",

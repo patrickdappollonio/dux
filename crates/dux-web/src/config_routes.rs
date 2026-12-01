@@ -79,6 +79,10 @@ pub fn routes() -> Router<AppState> {
             post(toggle_always_show_tab_strip),
         )
         .route(
+            "/api/v1/ui/toggle-hide-finished-pull-requests",
+            post(toggle_hide_finished_pull_requests),
+        )
+        .route(
             "/api/v1/config/instance-identity",
             post(set_instance_identity),
         )
@@ -486,6 +490,21 @@ async fn toggle_always_show_tab_strip(
     dispatch(&state, &headers, WireCommand::ToggleAlwaysShowTabStrip {}).await
 }
 
+/// `POST /api/v1/ui/toggle-hide-finished-pull-requests`. Flip whether finished
+/// pull requests step aside while their agent shows a live one
+/// (`ui.hide_finished_pull_requests`).
+async fn toggle_hide_finished_pull_requests(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    dispatch(
+        &state,
+        &headers,
+        WireCommand::ToggleHideFinishedPullRequests {},
+    )
+    .await
+}
+
 // ── Instance identity (customize-webapp dialog) ──────────────────────────────
 
 /// The instance identity body. Both fields are `#[serde(default)]` so a single-field
@@ -545,6 +564,7 @@ struct UiSettingsPatch {
     auto_reopen_agents: Option<bool>,
     show_changes_pane: Option<bool>,
     always_show_tab_strip: Option<bool>,
+    hide_finished_pull_requests: Option<bool>,
     tab_reaches_agent: Option<bool>,
     /// Whether the TUI asks its host terminal for extended keys (`auto`, `on`
     /// or `off`). TUI-only, carried so the Preferences dialog can change it
@@ -647,6 +667,7 @@ async fn set_settings(
             show_changes_pane: body.ui.show_changes_pane,
             web_notifications: body.capabilities.web_notifications,
             always_show_tab_strip: body.ui.always_show_tab_strip,
+            hide_finished_pull_requests: body.ui.hide_finished_pull_requests,
             tab_reaches_agent: body.ui.tab_reaches_agent,
             extended_keys: body.ui.extended_keys,
             nerd_font_icons: body.ui.nerd_font_icons,
@@ -2267,6 +2288,7 @@ mod tests {
             "/api/v1/ui/toggle-github-integration",
             "/api/v1/ui/toggle-copy-on-select",
             "/api/v1/ui/toggle-always-show-tab-strip",
+            "/api/v1/ui/toggle-hide-finished-pull-requests",
         ] {
             let (_tmp, app) = router_no_auth();
             let resp = app

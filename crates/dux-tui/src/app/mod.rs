@@ -7397,9 +7397,11 @@ impl App {
         match action {
             Action::OpenCurrentPullRequest => self.current_pr_info().is_some(),
             // Gated on the integration being on and NOT on the current status:
-            // this is the way back from an unusable `gh`, so it has to be there
-            // precisely when `gh` is unusable.
-            Action::RecheckGithub => self.engine.github_integration_enabled,
+            // the re-check is the way back from an unusable `gh`, and with the
+            // integration off no pull request shows for the toggle to hide.
+            Action::RecheckGithub | Action::ToggleHideFinishedPrs => {
+                self.engine.github_integration_enabled
+            }
             // The PR flows require GitHub integration plus an authenticated gh.
             Action::NewAgentFromPr => self.github_pr_agent_command_available(),
             // Attach is additionally hidden while one is already resolving for
@@ -7799,6 +7801,11 @@ impl App {
             }
             "toggle-always-show-tabs" => {
                 self.toggle_always_show_tab_strip();
+                Ok(())
+            }
+            "toggle-hide-finished-prs" => {
+                let update = self.engine.toggle_hide_finished_pull_requests();
+                self.apply_reaction(dux_core::engine::EventReaction::Status(update));
                 Ok(())
             }
             "toggle-tab-to-agent" => {
