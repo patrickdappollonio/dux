@@ -1366,9 +1366,53 @@ fn a_worker_refusal_behind_another_dialog_waits_for_it_to_close() {
         app.prompt
     );
 
+    // The user dismisses the refusal's sentence before the dialog closes.
+    while app.status.text().contains("already there") {
+        let shown = app.status.showing().expect("a message on the line");
+        assert!(app.status.clear_shown(&shown, std::time::Instant::now()));
+    }
+    assert!(
+        !app.status.text().contains("already there"),
+        "{}",
+        app.status.text()
+    );
+
     app.prompt = PromptState::None;
-    app.reopen_refused_standalone_name();
+    app.prepare_run_tick();
     assert_name_step(&app, "talk-to-me");
+    assert!(
+        app.status.text().contains("already there"),
+        "the name step comes back with why: {}",
+        app.status.text()
+    );
+}
+
+/// A create refused while a dialog is open and a later one refused once it
+/// closed both come back to their name steps, the later first, so neither
+/// loses what was typed.
+#[test]
+fn every_refused_create_comes_back_to_its_name_step() {
+    let mut app = test_app(default_bindings());
+    let refuse = |app: &mut App, op_id: &str, name: &str| {
+        app.standalone_create = Some(super::StandaloneCreate {
+            op_id: op_id.to_string(),
+            folder: super::StandaloneFolder::New,
+            name: name.to_string(),
+        });
+        app.standalone_create_refused(op_id);
+    };
+    app.prompt = PromptState::Command {
+        input: crate::app::text_input::TextInput::new(),
+        selected: 0,
+    };
+    refuse(&mut app, "op-first", "first-name");
+    app.prompt = PromptState::None;
+    refuse(&mut app, "op-second", "second-name");
+    assert_name_step(&app, "second-name");
+
+    app.prompt = PromptState::None;
+    app.prepare_run_tick();
+    assert_name_step(&app, "first-name");
 }
 
 /// A create whose provider cannot start is taken back, so it is a refusal

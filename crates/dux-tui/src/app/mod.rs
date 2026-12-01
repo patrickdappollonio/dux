@@ -788,9 +788,9 @@ pub(crate) struct App {
     /// The standalone create this surface dispatched, until its final: a
     /// refusal reopens the name step with what was typed.
     pub(crate) standalone_create: Option<StandaloneCreate>,
-    /// A refused standalone create whose name step waits for the dialog
-    /// that was open when the refusal came to close.
-    pub(crate) standalone_refused: Option<StandaloneCreate>,
+    /// Refused standalone creates whose name steps wait for the open dialog
+    /// to close; the newest reopens first.
+    pub(crate) standalone_refused: Vec<HeldStandaloneRefusal>,
     /// What the clone form held when it last started a clone, until that
     /// clone succeeds or another submit replaces it.
     pub(crate) clone_draft: Option<CloneDraft>,
@@ -3566,6 +3566,14 @@ pub(crate) struct StandaloneCreate {
     pub(crate) name: String,
 }
 
+/// A refused standalone create waiting to reopen its name step, with the
+/// refusal its final put on the status line once that final was applied.
+#[derive(Clone, Debug)]
+pub(crate) struct HeldStandaloneRefusal {
+    pub(crate) draft: StandaloneCreate,
+    pub(crate) reason: Option<dux_core::statusline::KeyedWireStatus>,
+}
+
 /// Where a standalone agent named in [`PromptState::NameStandaloneAgent`]
 /// runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -5939,7 +5947,7 @@ impl App {
             tui_launched_ptys: HashSet::default(),
             pull_request_create: None,
             standalone_create: None,
-            standalone_refused: None,
+            standalone_refused: Vec::new(),
             clone_draft: None,
             macro_editor_version: None,
             pending_pty_takeover: None,

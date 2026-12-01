@@ -487,6 +487,7 @@ impl App {
             self.notify_companion(&reaction);
             self.apply_routed_reaction(reaction, &routing);
             self.apply_drained_event_metadata(metadata, chains_forward);
+            self.note_held_standalone_refusals();
         }
     }
 

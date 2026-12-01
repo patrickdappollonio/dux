@@ -325,17 +325,60 @@ impl App {
         let Some(draft) = self.standalone_create.take_if(|draft| draft.op_id == op_id) else {
             return;
         };
-        self.standalone_refused = Some(draft);
+        self.standalone_refused
+            .push(crate::app::HeldStandaloneRefusal {
+                draft,
+                reason: None,
+            });
         self.reopen_refused_standalone_name();
     }
 
-    pub(crate) fn reopen_refused_standalone_name(&mut self) {
-        if matches!(self.prompt, PromptState::None)
-            && let Some(draft) = self.standalone_refused.take()
+    /// Keep the refusal each held create's final put on the status line, so
+    /// its name step can say why when it reopens later.
+    pub(crate) fn note_held_standalone_refusals(&mut self) {
+        if self
+            .standalone_refused
+            .iter()
+            .all(|held| held.reason.is_some())
         {
-            self.reopen_standalone_name(draft.folder, draft.name);
-            self.mark_frame_dirty();
+            return;
         }
+        let shown = self.status.snapshot();
+        for held in &mut self.standalone_refused {
+            if held.reason.is_none() {
+                held.reason = shown
+                    .iter()
+                    .find(|status| status.key.as_deref() == Some(held.draft.op_id.as_str()))
+                    .cloned();
+            }
+        }
+    }
+
+    pub(crate) fn reopen_refused_standalone_name(&mut self) {
+        if !matches!(self.prompt, PromptState::None) {
+            return;
+        }
+        let Some(held) = self.standalone_refused.pop() else {
+            return;
+        };
+        self.reopen_standalone_name(held.draft.folder, held.draft.name);
+        if let Some(reason) = held.reason
+            && !self
+                .status
+                .snapshot()
+                .iter()
+                .any(|status| status.message == reason.message)
+        {
+            self.status.set_scoped(
+                Instant::now(),
+                None,
+                dux_core::statusline::StatusTone::from_wire(&reason.tone),
+                dux_core::status_text::StatusText::from_parts(reason.message, reason.segments),
+                dux_core::statusline::StatusScope::All,
+                dux_core::statusline::Stickiness::Dismisses,
+            );
+        }
+        self.mark_frame_dirty();
     }
 
     /// Send a planned standalone create, remembering what was typed so a
@@ -6370,7 +6413,7 @@ mod tests {
             tui_launched_ptys: HashSet::default(),
             pull_request_create: None,
             standalone_create: None,
-            standalone_refused: None,
+            standalone_refused: Vec::new(),
             clone_draft: None,
             macro_editor_version: None,
             pending_pty_takeover: None,
