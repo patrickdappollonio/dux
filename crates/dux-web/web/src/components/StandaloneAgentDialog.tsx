@@ -10,6 +10,13 @@ import { usePrefersReducedMotion } from "@/hooks/use-reduced-motion"
 import { FormGroup } from "@/components/ui/form-group"
 import { InlineCode } from "@/components/ui/inline-code"
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
+import {
   agentFolderName,
   INVALID_AGENT_NAME,
   isValidAgentName,
@@ -49,6 +56,37 @@ function newFolderBlocker(name: string, taken: FolderTaken | null): string | Pro
   return null
 }
 
+/** Which provider the new agent runs. A standalone agent has no project to take
+ * one from, so it is asked for; it starts on the global default, which is what
+ * the server uses when none is sent. */
+function ProviderField({
+  provider,
+  onChange,
+}: {
+  provider: string
+  onChange: (provider: string) => void
+}) {
+  const providers = useDux().bootstrap?.available_providers ?? []
+  return (
+    <FormGroup layout="stacked" control="single" label="Provider">
+      {(field) => (
+        <Select value={provider} onValueChange={(value) => onChange(value ?? provider)}>
+          <SelectTrigger {...field} className="w-full">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {providers.map((p) => (
+              <SelectItem key={p} value={p}>
+                {p}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      )}
+    </FormGroup>
+  )
+}
+
 /** What one step puts in the modal: its words, its submit and its body. */
 interface StepParts {
   title: string
@@ -61,7 +99,11 @@ interface StepParts {
  * is refused here, and again atomically by the server's create. The box starts
  * with a generated name only while random names are on by default, as every
  * new-agent name does. */
-function useNewFolderStep(onUseExisting: () => void): StepParts {
+function useNewFolderStep(
+  onUseExisting: () => void,
+  provider: string,
+  onProvider: (provider: string) => void,
+): StepParts {
   const randomizeByDefault = useDux().bootstrap?.randomize_agent_names_by_default ?? false
   // Read once, at opening, as the New agent dialog reads it.
   const [randomize] = useState(randomizeByDefault)
@@ -135,7 +177,7 @@ function useNewFolderStep(onUseExisting: () => void): StepParts {
 
   function handleCreate() {
     if (blocker !== null || generating) return
-    createStandaloneAgentInNewFolder(name)
+    createStandaloneAgentInNewFolder(name, provider)
     closeStandaloneAgentPicker()
   }
 
@@ -175,6 +217,7 @@ function useNewFolderStep(onUseExisting: () => void): StepParts {
             />
           )}
         </FormGroup>
+        <ProviderField provider={provider} onChange={onProvider} />
         {/* 40px under a finger and on a phone; on a computer its neighbours, the
           * field and the footer's rule, are clear of it by the body's gap. */}
         <Button
@@ -220,7 +263,10 @@ function newAgentFolderLabel(rootLabel: string | null, name: string | null): str
  * Every refusal is the server's and arrives as a toast, shared with the terminal
  * UI so the two surfaces cannot answer the same question differently.
  */
-function useExistingFolderStep(): StepParts {
+function useExistingFolderStep(
+  provider: string,
+  onProvider: (provider: string) => void,
+): StepParts {
   const { browsePath, browseEntries, browseLoading, standaloneProjectShortcuts, spine } =
     useDux()
   // One shortcut row per project, so the projects the app already holds say
@@ -266,7 +312,7 @@ function useExistingFolderStep(): StepParts {
 
   function handleCreate() {
     if (!selected || invalidName) return
-    createStandaloneAgent(selected, name)
+    createStandaloneAgent(selected, name, provider)
     setSelected(null)
     setPickedProject(null)
     setName("")
@@ -382,6 +428,7 @@ function useExistingFolderStep(): StepParts {
               />
             )}
           </FormGroup>
+          <ProviderField provider={provider} onChange={onProvider} />
         </div>
       ) : null}
       </>
@@ -393,8 +440,11 @@ function useExistingFolderStep(): StepParts {
  * keeps what it holds while the other is shown. */
 function StandaloneAgentSteps({ open, onClosed }: { open: boolean; onClosed: () => void }) {
   const [step, setStep] = useState<"name" | "folder">("name")
-  const named = useNewFolderStep(() => setStep("folder"))
-  const existing = useExistingFolderStep()
+  // One choice for both steps, so going back and forth keeps it.
+  const defaultProvider = useDux().bootstrap?.global_default_provider ?? "claude"
+  const [provider, setProvider] = useState(defaultProvider)
+  const named = useNewFolderStep(() => setStep("folder"), provider, setProvider)
+  const existing = useExistingFolderStep(provider, setProvider)
   const shown = step === "name" ? named : existing
   return (
     <Modal

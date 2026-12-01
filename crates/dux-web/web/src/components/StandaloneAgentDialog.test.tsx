@@ -76,7 +76,11 @@ const SHORTCUTS: ProjectShortcutListView = {
 
 function seed(shortcuts: ProjectShortcutListView | null, projects = 2, randomize = true) {
   mockState = {
-    bootstrap: { randomize_agent_names_by_default: randomize },
+    bootstrap: {
+      randomize_agent_names_by_default: randomize,
+      available_providers: ["claude", "codex", "opencode"],
+      global_default_provider: "codex",
+    },
     spine: { projects: Array.from({ length: projects }, (_, i) => ({ id: `p-${i}` })) },
     standaloneAgentPickerOpen: true,
     standaloneProjectShortcuts: shortcuts,
@@ -139,7 +143,7 @@ describe("StandaloneAgentDialog project shortcuts", () => {
     expect(shortcutRows()[0].dataset.picked).toBe("")
     // The folder is now the target, exactly as the pinned row would make it.
     fireEvent.click(createButton())
-    expect(createStandaloneAgent).toHaveBeenCalledWith("/home/u/code/site", "")
+    expect(createStandaloneAgent).toHaveBeenCalledWith("/home/u/code/site", "", "codex")
   })
 
   it("brings the name field into view once a folder is chosen, without taking focus", async () => {
@@ -333,6 +337,36 @@ describe("StandaloneAgentDialog name step", () => {
   }
   const nameField = () => screen.getByRole<HTMLInputElement>("textbox", { name: "Agent name" })
 
+  it("creates the agent in a new folder with the provider chosen, starting on the default", async () => {
+    seed(SHORTCUTS)
+    render(<StandaloneAgentDialog />)
+    await settle()
+    const select = screen.getByRole("combobox", { name: "Provider" })
+    expect(select.textContent).toContain("codex")
+    fireEvent.click(select)
+    const option = await screen.findByRole("option", { name: "opencode" })
+    // base-ui commits a click only after a pointerdown on the same item.
+    fireEvent.pointerDown(option, { pointerType: "mouse" })
+    fireEvent.click(option)
+    fireEvent.click(createButton())
+    expect(createStandaloneAgentInNewFolder).toHaveBeenCalledWith("brave-otter", "opencode")
+  })
+
+  it("creates the agent in a chosen folder with the provider chosen", async () => {
+    seed(SHORTCUTS)
+    renderOnFolderStep()
+    await pick(shortcutRows()[0])
+    const select = screen.getByRole("combobox", { name: "Provider" })
+    expect(select.textContent).toContain("codex")
+    fireEvent.click(select)
+    const option = await screen.findByRole("option", { name: "claude" })
+    // base-ui commits a click only after a pointerdown on the same item.
+    fireEvent.pointerDown(option, { pointerType: "mouse" })
+    fireEvent.click(option)
+    fireEvent.click(createButton())
+    expect(createStandaloneAgent).toHaveBeenCalledWith("/home/u/code/site", "", "claude")
+  })
+
   it("asks for a name, pre-filled with a generated one, and names the folder dux creates", async () => {
     seed(SHORTCUTS)
     render(<StandaloneAgentDialog />)
@@ -344,7 +378,7 @@ describe("StandaloneAgentDialog name step", () => {
       "The agent runs in ~/.config/dux/agents/brave-otter. dux creates the folder.",
     )
     fireEvent.click(createButton())
-    expect(createStandaloneAgentInNewFolder).toHaveBeenCalledWith("brave-otter")
+    expect(createStandaloneAgentInNewFolder).toHaveBeenCalledWith("brave-otter", "codex")
     expect(closeStandaloneAgentPicker).toHaveBeenCalled()
   })
 
