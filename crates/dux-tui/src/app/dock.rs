@@ -34,6 +34,12 @@ use super::components::{CardContent, PaneCardBlock};
 pub(crate) const TERMINAL_STOP_REFUSAL: &str = "A terminal is closed rather than stopped: close it \
      with close-tab, or press Ctrl-C in it to stop what is running there and keep the shell.";
 
+/// What making a terminal the first tab says, from the palette and a bound key
+/// alike.
+pub(crate) const TERMINAL_MAKE_FIRST_REFUSAL: &str = "Only an agent's own tabs can be its first \
+     tab, not a terminal: focus the agent's tab strip, choose the tab there and run \
+     make-first-tab again.";
+
 /// The words the layout control shows, in cycle order.
 const LAYOUTS: [DockLayout; 3] = [DockLayout::Agent, DockLayout::Split, DockLayout::Term];
 

@@ -181,7 +181,8 @@ pub fn row_change(command: &WireCommand) -> RowChange {
         | WireCommand::ReorderAgentTabs { session_id, .. }
         | WireCommand::CloseAgentTab { session_id, .. }
         | WireCommand::StopAgentTab { session_id, .. }
-        | WireCommand::ChangeAgentTabProvider { session_id, .. } => {
+        | WireCommand::ChangeAgentTabProvider { session_id, .. }
+        | WireCommand::MakeAgentTabFirst { session_id, .. } => {
             RowChange::Agent(session_id.clone())
         }
         // Each of these starts the agent, or tabs of it.

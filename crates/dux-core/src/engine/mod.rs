@@ -7523,6 +7523,71 @@ impl Engine {
         Ok(new_slot)
     }
 
+    /// Make `tab_id` the agent's first tab: the one that starts and resumes
+    /// the agent, whose provider is the agent's.
+    ///
+    /// Only the pointer moves, as in a promotion: every tab keeps its id, its
+    /// place in the strip, its process and its sockets, and nothing restarts.
+    /// The tab that held the pin becomes an extra tab running what it ran.
+    ///
+    /// Persist-first: the one transaction lands before memory moves, so a
+    /// storage failure leaves the agent exactly as it was.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the agent is being deleted, the tab is not one of
+    /// the agent's, or the session database cannot store the move.
+    pub fn make_tab_first(
+        &mut self,
+        session_id: &str,
+        tab_id: &str,
+    ) -> anyhow::Result<MakeTabFirstOutcome> {
+        if self.closing_sessions.contains(session_id) || self.pending_deletions.contains(session_id)
+        {
+            anyhow::bail!("this agent is being deleted, and its tabs go with it");
+        }
+        let sid = SessionIdRef::new(session_id);
+        if self.is_slot_tab_of(sid, TabIdRef::new(tab_id)) {
+            return Ok(MakeTabFirstOutcome::AlreadyFirst);
+        }
+        let provider = match self.agent_tabs.get(TabIdRef::new(tab_id)) {
+            Some(tab) if tab.session_id == session_id => tab.provider.clone(),
+            _ => anyhow::bail!("unknown tab: {tab_id} is not a tab of agent {session_id}"),
+        };
+        let old_slot = self.slot_tab_id_of(sid).to_owned();
+        let updated_at = Utc::now();
+        let old_row = self.session_store.move_slot_to_tab(
+            session_id,
+            tab_id,
+            old_slot.as_str(),
+            provider.as_str(),
+            updated_at,
+        )?;
+        // The extras map holds exactly the tabs that are not in the slot, so
+        // the two tabs trade places between it and the slot's own entries.
+        if let Some(promoted) = self.agent_tabs.remove(TabIdRef::new(tab_id)) {
+            self.slot_tab_positions
+                .insert(session_id.to_string(), promoted.sort_order);
+            self.slot_tab_created_ms.insert(
+                session_id.to_string(),
+                promoted.created_at.timestamp_millis(),
+            );
+        }
+        self.agent_tabs.insert(old_slot.clone(), old_row);
+        if let Some(session) = self.sessions.iter_mut().find(|s| s.id == session_id) {
+            session.slot_tab_id = tab_id.to_string();
+            session.provider = provider;
+            session.updated_at = updated_at;
+            // The in-memory half of the focus rule the transaction stored.
+            session.last_focused_tab = match session.last_focused_tab.take() {
+                None => Some(old_slot.into_string()),
+                Some(id) if id == tab_id => None,
+                other => other,
+            };
+        }
+        Ok(MakeTabFirstOutcome::Moved)
+    }
+
     /// Close one of an agent's tabs.
     ///
     /// Closing the tab in the session slot PROMOTES the leftmost other tab
@@ -7870,6 +7935,15 @@ impl std::fmt::Debug for ReconnectPlan {
                 .finish_non_exhaustive(),
         }
     }
+}
+
+/// Result of [`Engine::make_tab_first`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MakeTabFirstOutcome {
+    /// The pin moved to the tab.
+    Moved,
+    /// The tab already was the agent's first tab, so nothing changed.
+    AlreadyFirst,
 }
 
 /// Result of [`Engine::close_tab`].
@@ -14706,6 +14780,125 @@ mod tab_ops_tests {
 
         reorder(&mut engine, &["t3", "t2"]).expect("reorder the new slot too");
         assert_eq!(strip(&engine), vec!["t3", "t2"]);
+    }
+
+    /// An engine seeded from the store the way startup seeds one, on the same
+    /// file as `engine`.
+    fn restarted_from(engine: &Engine) -> (Engine, crate::test_scratch::ScratchDir) {
+        let reopened =
+            crate::storage::SessionStore::open(&engine.paths.sessions_db_path).expect("reopen");
+        let (mut restarted, tmp) = test_engine();
+        restarted.sessions = reopened.load_sessions().unwrap();
+        restarted.agent_tabs = reopened
+            .load_extra_agent_tabs()
+            .unwrap()
+            .into_iter()
+            .map(|t| (TabId::new(t.id.clone()), t))
+            .collect();
+        restarted.slot_tab_positions = reopened.load_slot_tab_positions().unwrap();
+        restarted.slot_tab_created_ms = reopened.load_slot_tab_created_ms().unwrap();
+        (restarted, tmp)
+    }
+
+    #[test]
+    fn making_a_tab_first_moves_the_pin_and_nothing_else_and_survives_a_restart() {
+        let (mut engine, _tmp) = test_engine();
+        agent_with_tabs(&mut engine, &[("t2", "codex"), ("t3", "opencode")]);
+        reorder(&mut engine, &["t3", "s1-slot", "t2"]).expect("reorder");
+
+        let outcome = engine.make_tab_first("s1", "t2").expect("move the pin");
+
+        assert_eq!(outcome, MakeTabFirstOutcome::Moved);
+        for engine in [&engine, &restarted_from(&engine).0] {
+            assert_eq!(
+                strip(engine),
+                vec!["t3", "s1-slot", "t2"],
+                "every tab is listed once, where it was"
+            );
+            let session = &engine.sessions[0];
+            assert_eq!(session.slot_tab_id().as_str(), "t2");
+            assert_eq!(
+                session.provider.as_str(),
+                "codex",
+                "the agent's provider is its first tab's"
+            );
+            assert_eq!(
+                engine
+                    .tab_running_provider(session, TabIdRef::new("s1-slot"))
+                    .as_str(),
+                "claude",
+                "the tab that gave up the pin keeps running its own provider"
+            );
+        }
+        assert_eq!(engine.session_store.count_agent_tabs("s1").unwrap(), 3);
+    }
+
+    #[test]
+    fn making_the_first_tab_first_changes_nothing() {
+        let (mut engine, _tmp) = test_engine();
+        agent_with_tabs(&mut engine, &[("t2", "codex")]);
+
+        let outcome = engine.make_tab_first("s1", "s1-slot").expect("no-op");
+
+        assert_eq!(outcome, MakeTabFirstOutcome::AlreadyFirst);
+        assert_eq!(engine.sessions[0].slot_tab_id().as_str(), "s1-slot");
+        assert_eq!(engine.sessions[0].provider.as_str(), "claude");
+    }
+
+    #[test]
+    fn making_a_tab_first_keeps_the_focus_memory_on_the_same_tab() {
+        // The memory spells the first tab as absence, so the tab the user was
+        // on must be named again once the pin leaves it, and the tab taking the
+        // pin is spelled as absence from then on.
+        for (remembered, after) in [(None, Some("s1-slot")), (Some("t2"), None)] {
+            let (mut engine, _tmp) = test_engine();
+            agent_with_tabs(&mut engine, &[("t2", "codex"), ("t3", "opencode")]);
+            engine.set_last_focused_tab("s1", remembered).unwrap();
+            engine.wait_for_focused_tab_writes();
+
+            engine.make_tab_first("s1", "t2").expect("move the pin");
+
+            assert_eq!(engine.sessions[0].last_focused_tab.as_deref(), after);
+            assert_eq!(
+                restarted_from(&engine).0.sessions[0]
+                    .last_focused_tab
+                    .as_deref(),
+                after,
+                "the stored memory agrees after a restart"
+            );
+        }
+    }
+
+    #[test]
+    fn making_a_tab_first_refuses_a_tab_of_another_agent_or_none() {
+        let (mut engine, _tmp) = test_engine();
+        agent_with_tabs(&mut engine, &[("t2", "codex")]);
+        let other = sample_session("s2", "p1", "other");
+        engine.session_store.create_session(&other).unwrap();
+        engine.sessions.push(other);
+
+        assert!(engine.make_tab_first("s1", "s2-slot").is_err());
+        assert!(engine.make_tab_first("s1", "ghost").is_err());
+        assert_eq!(engine.sessions[0].slot_tab_id().as_str(), "s1-slot");
+    }
+
+    #[test]
+    fn a_failure_to_store_a_new_first_tab_leaves_everything_as_it_was() {
+        let (mut engine, _tmp) = test_engine();
+        agent_with_tabs(&mut engine, &[("t2", "codex")]);
+        engine
+            .session_store
+            .break_sessions_table_for_test()
+            .unwrap();
+
+        assert!(engine.make_tab_first("s1", "t2").is_err());
+
+        let session = &engine.sessions[0];
+        assert_eq!(session.slot_tab_id().as_str(), "s1-slot");
+        assert_eq!(session.provider.as_str(), "claude");
+        assert!(engine.agent_tabs.contains_key(TabIdRef::new("t2")));
+        assert!(!engine.agent_tabs.contains_key(TabIdRef::new("s1-slot")));
+        assert_eq!(strip(&engine), vec!["s1-slot", "t2"]);
     }
 
     #[test]

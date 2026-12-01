@@ -51,6 +51,7 @@ import { usePillSort } from "@/hooks/use-pill-sort"
 import {
   addTab,
   clickTab,
+  makeTabFirst,
   openCloseTab,
   openStopTab,
   reorderTabs,
@@ -143,6 +144,7 @@ export function AgentTabsStrip({
             active={tab.id === activeTabId}
             providers={providers}
             pinned={tabs.length >= 2 && isFirstTab(shown, tab.id)}
+            first={isFirstTab(shown, tab.id)}
             block={block}
           />
         ))}
@@ -230,6 +232,7 @@ function AgentTabPill({
   active,
   providers,
   pinned,
+  first,
   block,
 }: {
   session: SessionView
@@ -239,6 +242,8 @@ function AgentTabPill({
   providers: string[]
   /** This is the agent's first tab and the agent has two or more. */
   pinned: boolean
+  /** This is the agent's first tab. */
+  first: boolean
   /** Why nothing here may change the agent, or null when it may. */
   block: RowBlock | null
 }) {
@@ -329,6 +334,18 @@ function AgentTabPill({
                 })}
               </DropdownMenuSubContent>
             </DropdownMenuSub>
+            {/* Moves the pin here at once: not destructive, so no dialog and
+                no trailing ellipsis. The first tab has nothing to move to. */}
+            {first ? null : (
+              <DropdownMenuItem
+                disabled={changesBlocked}
+                aria-describedby={changeReason.describedBy}
+                onClick={() => makeTabFirst(session.id, tab.id)}
+              >
+                <Pin />
+                Make first tab
+              </DropdownMenuItem>
+            )}
             <DropdownMenuSeparator />
             {/* Unlike Close, the only tab can stop too, since the tab stays.
                 Absent rather than disabled with no process, like Detach. */}

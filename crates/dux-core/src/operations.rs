@@ -56,6 +56,7 @@
 //! | `DELETE /sessions/{id}/tabs/{tab}` | inside the call |
 //! | `POST /sessions/{id}/tabs/{tab}/start` | inside the call when the tab already runs, else its launch report |
 //! | `POST /sessions/{id}/tabs/{tab}/stop` | inside the call |
+//! | `POST /sessions/{id}/tabs/{tab}/make-first` | inside the call |
 //! | `POST` and `DELETE` on the three terminal addresses | inside the call |
 //! | `PUT` and `DELETE` on `/macros/{name}` and `/global-env/{name}` | inside the call |
 //! | `POST /config/reload` | its reload's owner saying how it ended (`Engine::finish_config_reload_operations`) |
@@ -131,6 +132,9 @@ pub enum OperationKind {
     /// Stopping a tab.
     #[serde(rename = "tab.stop")]
     TabStop,
+    /// Making a tab the agent's first tab.
+    #[serde(rename = "tab.make_first")]
+    TabMakeFirst,
     /// Opening a terminal.
     #[serde(rename = "terminal.create")]
     TerminalCreate,
@@ -188,6 +192,7 @@ impl OperationKind {
             Self::TabClose => "closing a tab",
             Self::TabStart => "starting a tab",
             Self::TabStop => "stopping a tab",
+            Self::TabMakeFirst => "making a tab the first tab",
             Self::TerminalCreate => "opening a terminal",
             Self::TerminalClose => "closing a terminal",
             Self::MacroSet => "saving a macro",

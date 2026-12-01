@@ -26233,6 +26233,7 @@ mod tests {
                 "close-tab",
                 "move-tab-left",
                 "move-tab-right",
+                "make-first-tab",
             ],
             "rendered palette rows"
         );

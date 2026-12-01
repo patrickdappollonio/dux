@@ -41,8 +41,8 @@ The one difference is a small pin after the first tab's name, shown whenever the
 two or more tabs. It marks the agent's first tab. On the web, selecting a stopped agent
 starts that tab, wherever it sits in the strip, and the pin's tooltip says so. The terminal
 UI draws the pin as `⚲`, and there nothing starts just because you looked at an agent, so
-the pin only says which tab is first. The pin moves only when the first tab closes and its
-place passes on.
+the pin only says which tab is first. The pin moves when you move it, or when the first
+tab closes and its place passes on.
 
 ![The terminal UI tab strip with the first pill wearing the ⚲ pin after its name.](/screens/tui-tabs-strip-ordinals.png)
 
@@ -209,6 +209,22 @@ same process if it was running, same link. It simply becomes the tab the agent o
 >
 > Add another tab first, or detach the agent to stop everything it is running (the Task
 > Manager's **Force stop** on the agent's row does the same, without the shutdown wait).
+
+### Choosing the first tab
+
+Any tab can be made the agent's first tab. The pin moves to it, and from then on it is the
+tab that starts and resumes the agent, and the agent's provider is the one it runs. Stop
+the agent and start it again and it comes back on that tab. Nothing else changes: the
+strip keeps its order, and no tab restarts or loses its conversation. dux confirms the
+move naming the tab, and says so when the tab already was first.
+
+- **On the web:** **Make first tab** in the menu of any tab that is not already first.
+- **In the terminal UI:** the `make-first-tab` palette command, which acts on the focused
+  tab.
+- **From the command line:** `dux agents tabs make-first <agent> <tab>`.
+
+While another device is driving the agent, the move is refused like any other change to
+it; on the web the entry is greyed out with the reason.
 
 ### Stopping a tab keeps it
 

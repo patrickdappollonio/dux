@@ -650,6 +650,13 @@ pub(crate) const BINDING_DEFS: &[BindingDef] = &[
         hint_contexts: &[],
     },
     BindingDef {
+        action: Action::MakeTabFirst,
+        default_keys: &[],
+        scopes: &[],
+        help: None,
+        hint_contexts: &[],
+    },
+    BindingDef {
         action: Action::MoveTabLeft,
         default_keys: &[],
         scopes: &[],
@@ -3833,6 +3840,7 @@ mod tests {
         assert_eq!(
             palette_names(&matches.other),
             vec![
+                "make-first-tab",
                 "rerun-startup-command-on-agent",
                 "copy-path",
                 "open-worktree",
@@ -4178,7 +4186,7 @@ mod tests {
     }
 
     /// The TUI palette's command set, sorted, kept by hand.
-    const EXPECTED_PALETTE_COMMANDS: [&str; 87] = [
+    const EXPECTED_PALETTE_COMMANDS: [&str; 88] = [
         "add-project",
         "agent-info",
         "change-agent-provider",
@@ -4207,6 +4215,7 @@ mod tests {
         "help",
         "input-debugging",
         "kill-running",
+        "make-first-tab",
         "manage-projects",
         "manage-worktrees",
         "move-agent-bottom",

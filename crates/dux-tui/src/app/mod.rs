@@ -7576,6 +7576,14 @@ impl App {
                 self.stop_focused_tab_prompt();
                 Ok(())
             }
+            "make-first-tab" if self.dock_has_focus() => {
+                self.set_error(dock::TERMINAL_MAKE_FIRST_REFUSAL);
+                Ok(())
+            }
+            "make-first-tab" => {
+                self.make_focused_tab_first();
+                Ok(())
+            }
             "move-tab-left" if self.dock_has_focus() => {
                 self.move_dock_terminal(reorder::MoveDir::Up);
                 Ok(())

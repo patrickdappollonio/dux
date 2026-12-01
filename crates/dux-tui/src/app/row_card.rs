@@ -38,6 +38,7 @@ pub(crate) fn changes_agent_row(action: Action) -> bool {
         | Action::NewTab
         | Action::CloseTab
         | Action::StopTab
+        | Action::MakeTabFirst
         | Action::MoveTabLeft
         | Action::MoveTabRight
         | Action::ShowTerminal
@@ -1381,6 +1382,7 @@ mod tests {
             | Action::ToggleAgentAutoReopen
             | Action::MoveTabLeft
             | Action::MoveTabRight
+            | Action::MakeTabFirst
             | Action::ShowTerminal
             | Action::CycleTerminalLayout
             | Action::NewTerminal

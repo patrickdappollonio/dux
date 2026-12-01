@@ -6367,6 +6367,17 @@ export async function retargetTab(
   }
 }
 
+// Make a tab the agent's first tab. Nothing is shown ahead of the server: the
+// pin moves when the workspace document says so, on every device at once, and
+// the server's status confirms it. A refusal says why.
+export function makeTabFirst(sessionId: string, tabId: string): void {
+  tabsApi
+    .makeFirst(sessionId, tabId)
+    .catch((e) =>
+      notifyError(e instanceof Error ? e.message : "Could not make the tab the first tab."),
+    )
+}
+
 // Explicitly start a dormant tab from its dormant card. Selection is immediate,
 // because it is what the press meant and navigating away mid-flight must stick.
 // The latch waits for the server's answer, so the card stays up and no PTY

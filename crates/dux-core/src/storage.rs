@@ -2498,6 +2498,78 @@ impl SessionStore {
         Ok(())
     }
 
+    /// Point a session's slot at another of its tabs, keeping the tab that was
+    /// in it as an extra one, in ONE transaction, and answer that tab's row.
+    ///
+    /// The pointer names `new_slot_tab_id`, the session's `provider` mirror
+    /// follows it, and no row is added, removed or moved. The focus memory
+    /// keeps naming the same tab: absence meant the old slot tab, which is
+    /// now named, and a memory of the new slot tab becomes absence.
+    ///
+    /// Refuses when either tab is not a row of `session_id`.
+    pub(crate) fn move_slot_to_tab(
+        &self,
+        session_id: &str,
+        new_slot_tab_id: &str,
+        old_slot_tab_id: &str,
+        provider: &str,
+        updated_at: DateTime<Utc>,
+    ) -> Result<AgentTab> {
+        let tx =
+            immediate_tx(&self.conn).context("failed to start moving the agent's first tab")?;
+        let owner: Option<String> = tx
+            .query_row(
+                "select session_id from agent_tabs where id = ?1",
+                params![new_slot_tab_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .context("failed to read the new first tab's owning agent")?;
+        if owner.as_deref() != Some(session_id) {
+            anyhow::bail!("unknown tab {new_slot_tab_id}: it is not a tab of agent {session_id}");
+        }
+        let old_row = tx
+            .query_row(
+                "select id, session_id, provider, sort_order, created_at from agent_tabs \
+                 where id = ?1 and session_id = ?2",
+                params![old_slot_tab_id, session_id],
+                read_agent_tab,
+            )
+            .optional()
+            .context("failed to read the agent's first tab")?
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "the first tab {old_slot_tab_id} of agent {session_id} has no stored row"
+                )
+            })?;
+        let sessions_updated = tx
+            .execute(
+                "update agent_sessions set slot_tab_id = ?2, provider = ?3, updated_at = ?4, \
+                 last_focused_tab = case \
+                     when last_focused_tab is null then ?5 \
+                     when last_focused_tab = ?2 then null \
+                     else last_focused_tab end \
+                 where id = ?1 and slot_tab_id = ?5",
+                params![
+                    session_id,
+                    new_slot_tab_id,
+                    provider,
+                    updated_at.to_rfc3339(),
+                    old_slot_tab_id,
+                ],
+            )
+            .context("failed to point the agent at its new first tab")?;
+        if sessions_updated == 0 {
+            anyhow::bail!(
+                "agent {session_id} does not have {old_slot_tab_id} as its first tab, so it was \
+                 not moved"
+            );
+        }
+        tx.commit()
+            .context("failed to commit the agent's new first tab")?;
+        Ok(old_row)
+    }
+
     /// Retarget an extra tab's provider (effective on its next launch).
     pub(crate) fn update_agent_tab_provider(&self, tab_id: &str, provider: &str) -> Result<()> {
         let affected = self.conn.execute(

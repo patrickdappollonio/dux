@@ -864,6 +864,16 @@ pub(crate) enum TabsSub {
         #[command(flatten)]
         guarded: GuardedChangeFlags,
     },
+    /// Make a tab the agent's first tab: the one that starts and resumes the
+    /// agent, whose provider becomes the agent's. Nothing restarts.
+    MakeFirst {
+        /// An agent's id or name; a name two agents share is refused with both ids.
+        agent: String,
+        /// A tab's id or the label the tab strip shows it under.
+        tab: String,
+        #[command(flatten)]
+        guarded: GuardedChangeFlags,
+    },
 }
 
 #[derive(Args, Debug)]

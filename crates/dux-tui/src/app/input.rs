@@ -1824,6 +1824,7 @@ impl App {
                     | Action::NewTab
                     | Action::CloseTab
                     | Action::StopTab
+                    | Action::MakeTabFirst
                     | Action::MoveTabLeft
                     | Action::MoveTabRight
                     | Action::SelectTab1
@@ -1843,6 +1844,7 @@ impl App {
             Action::NewTab => self.open_new_tab_provider_prompt()?,
             Action::CloseTab => self.close_focused_tab_prompt(),
             Action::StopTab => self.stop_focused_tab_prompt(),
+            Action::MakeTabFirst => self.make_focused_tab_first(),
             Action::MoveTabLeft => self.move_focused_tab(super::reorder::MoveDir::Up),
             Action::MoveTabRight => self.move_focused_tab(super::reorder::MoveDir::Down),
             Action::SelectTab1 => self.focus_tab_index(0),
@@ -1884,6 +1886,7 @@ impl App {
             Action::NewTab => self.show_companion_terminal(),
             Action::CloseTab => self.confirm_close_focused_terminal(),
             Action::StopTab => self.set_error(super::dock::TERMINAL_STOP_REFUSAL),
+            Action::MakeTabFirst => self.set_error(super::dock::TERMINAL_MAKE_FIRST_REFUSAL),
             Action::MoveTabLeft => self.move_dock_terminal(MoveDir::Up),
             Action::MoveTabRight => self.move_dock_terminal(MoveDir::Down),
             _ => return false,
@@ -25507,23 +25510,24 @@ not_a_real_action = ["x"]
                 "toggle-tab-to-agent",
                 "close-tab",
                 "move-tab-left",
-                "move-tab-right"
+                "move-tab-right",
+                "make-first-tab"
             ]
         );
     }
 
     #[test]
     fn palette_movement_clamps_at_both_ends() {
-        // Seven commands, and the cursor stops at each end of them.
+        // Eight commands, and the cursor stops at each end of them.
         let mut app = palette_app("agent tab", 0);
         let down = KeyEvent::new(KeyCode::Down, KeyModifiers::NONE);
         let up = KeyEvent::new(KeyCode::Up, KeyModifiers::NONE);
 
-        for expected in [1, 2, 3, 4, 5, 6, 6] {
+        for expected in [1, 2, 3, 4, 5, 6, 7, 7] {
             app.handle_key(down).unwrap();
             assert_eq!(palette_selection(&app), expected, "moving down");
         }
-        for expected in [5, 4, 3, 2, 1, 0, 0] {
+        for expected in [6, 5, 4, 3, 2, 1, 0, 0] {
             app.handle_key(up).unwrap();
             assert_eq!(palette_selection(&app), expected, "moving up");
         }

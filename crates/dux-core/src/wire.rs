@@ -709,6 +709,16 @@ pub enum WireCommand {
         /// The provider's name.
         provider: String,
     },
+    /// Make one tab the agent's first tab: the one that starts and resumes the
+    /// agent, whose provider becomes the agent's. Only the pin moves; the strip's
+    /// order, every tab's process and every connection stay. Naming the tab that
+    /// already is first changes nothing and says so.
+    MakeAgentTabFirst {
+        /// The agent the tab belongs to.
+        session_id: String,
+        /// The tab to make first.
+        tab_id: String,
+    },
     /// Remember the tab the user last focused on this agent, so switching away
     /// and back (either surface, and across restarts) restores it. `tab_id` of
     /// `None` (or equal to `session_id`, or naming a tab that doesn't belong to
@@ -2653,6 +2663,12 @@ impl Engine {
                     status,
                 )))
             }
+            WireCommand::MakeAgentTabFirst { session_id, tab_id } => {
+                let status = self.make_tab_first_wire(&session_id, &tab_id)?;
+                Ok(WireDispatch::handled(WireCommandOutcome::with_status(
+                    status,
+                )))
+            }
             WireCommand::SetLastFocusedTab { session_id, tab_id } => {
                 self.set_last_focused_tab(&session_id, tab_id.as_deref())?;
                 // Focus changes are high-frequency and user-paced, so they do
@@ -3598,6 +3614,41 @@ impl Engine {
         };
         let detached = outcome.detached || !self.any_tab_active(session_id);
         Ok((WireStatus::new("info", message), detached))
+    }
+
+    /// Make one tab the agent's first tab and confirm it, naming the tab. A
+    /// small pin moving is easy to miss, so the move is always said, and so is
+    /// asking for the tab that already was first.
+    fn make_tab_first_wire(
+        &mut self,
+        session_id: &str,
+        tab_id: &str,
+    ) -> anyhow::Result<WireStatus> {
+        let sid = SessionIdRef::new(session_id);
+        let tab = self
+            .tab_prose_label(sid, TabIdRef::new(tab_id))
+            .unwrap_or_else(|| tab_id.to_string());
+        let agent = self.session_by_id(session_id).map_or_else(
+            || session_id.to_string(),
+            crate::model::AgentSession::display_label,
+        );
+        let message = match self.make_tab_first(session_id, tab_id)? {
+            crate::engine::MakeTabFirstOutcome::Moved => crate::status_text![
+                "The ",
+                n(tab),
+                " tab is the first tab of ",
+                n(agent),
+                " now, so it is the one that starts and resumes the agent."
+            ],
+            crate::engine::MakeTabFirstOutcome::AlreadyFirst => crate::status_text![
+                "The ",
+                n(tab),
+                " tab already is the first tab of ",
+                n(agent),
+                ", so nothing changed."
+            ],
+        };
+        Ok(WireStatus::new("info", message))
     }
 
     /// Retarget one tab's provider, validating the choice server-side. The
@@ -6019,6 +6070,7 @@ impl Engine {
             | WireCommand::CloseAgentTab { .. }
             | WireCommand::StopAgentTab { .. }
             | WireCommand::ChangeAgentTabProvider { .. }
+            | WireCommand::MakeAgentTabFirst { .. }
             | WireCommand::SetLastFocusedTab { .. }
             | WireCommand::PersistGlobalEnv { .. }
             | WireCommand::ReloadConfig {}
@@ -6035,7 +6087,7 @@ impl Engine {
             | WireCommand::ReorderAgentTabs { .. }
             | WireCommand::WatchChangedFiles { .. } => {
                 unreachable!(
-                    "changes commands are mapped before the remaining wire_to_command dispatch; rename/reconnect/rerun-startup-command/checkout-default-branch/add-project-checkout-default/change-provider/create-agent-from-pr/set-changes-pane-visible/set-instance-identity/set-settings/toggle-randomized-pet-name-default/toggle-pr-banner-position/set-agent-sort/toggle-copy-on-select/toggle-github-integration/toggle-always-show-tab-strip/toggle-tab-reaches-agent/kill-session-pty/detach-agent/recreate-working-copy/close-agent-tab/stop-agent-tab/change-agent-tab-provider/set-last-focused-tab are handled in apply_wire before wire_to_command"
+                    "changes commands are mapped before the remaining wire_to_command dispatch; rename/reconnect/rerun-startup-command/checkout-default-branch/add-project-checkout-default/change-provider/create-agent-from-pr/set-changes-pane-visible/set-instance-identity/set-settings/toggle-randomized-pet-name-default/toggle-pr-banner-position/set-agent-sort/toggle-copy-on-select/toggle-github-integration/toggle-always-show-tab-strip/toggle-tab-reaches-agent/kill-session-pty/detach-agent/recreate-working-copy/close-agent-tab/stop-agent-tab/change-agent-tab-provider/make-agent-tab-first/set-last-focused-tab are handled in apply_wire before wire_to_command"
                 )
             }
         })
@@ -8430,6 +8482,55 @@ mod tests {
             !status.quiet_on.web,
             "closing a tab is destructive, so the browser is told in words"
         );
+    }
+
+    /// Making a tab first is confirmed naming the tab and the agent as chips,
+    /// and asking again for the tab that is first now says nothing changed.
+    #[test]
+    fn apply_wire_make_agent_tab_first_says_which_tab_took_the_pin() {
+        let (mut engine, _tmp) = test_engine();
+        let session = sample_session("s1", "p1", "feat");
+        engine.session_store.create_session(&session).unwrap();
+        engine.sessions.push(session);
+        let tab = crate::model::AgentTab {
+            id: "t2".to_string(),
+            session_id: "s1".to_string(),
+            provider: crate::model::ProviderKind::new("codex"),
+            sort_order: 1,
+            created_at: chrono::Utc::now(),
+        };
+        engine.session_store.insert_agent_tab(&tab).unwrap();
+        engine.agent_tabs.insert(TabId::new("t2"), tab);
+        let make_first = || WireCommand::MakeAgentTabFirst {
+            session_id: "s1".to_string(),
+            tab_id: "t2".to_string(),
+        };
+
+        let moved = engine.apply_wire(make_first()).expect("move the pin");
+        let again = engine.apply_wire(make_first()).expect("ask again");
+
+        let moved = moved.status.expect("a confirmation");
+        assert_eq!(
+            moved.message,
+            "The Codex tab is the first tab of s1-title now, so it is the one that starts and \
+             resumes the agent."
+        );
+        let names: Vec<_> = moved
+            .segments
+            .iter()
+            .flatten()
+            .filter_map(|segment| match segment {
+                ProseSegment::Name { name, .. } => Some(name.as_str()),
+                ProseSegment::Text(_) => None,
+            })
+            .collect();
+        assert_eq!(names, vec!["Codex", "s1-title"]);
+        assert!(!moved.quiet_on.web, "a moved pin is too small to see");
+        assert_eq!(
+            again.status.expect("a confirmation").message,
+            "The Codex tab already is the first tab of s1-title, so nothing changed."
+        );
+        assert_eq!(engine.sessions[0].slot_tab_id().as_str(), "t2");
     }
 
     /// Stopping a tab ends its process and keeps the tab: the agent detaches

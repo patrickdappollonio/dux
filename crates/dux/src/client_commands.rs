@@ -959,6 +959,13 @@ fn tabs(command: TabsSub, selection: &Selection, err: &mut impl Write) -> Result
         } => guarded_on_dux(selection, err, &guarded, |client, force| {
             workspace::tabs_stop(client, &agent, &tab, force)
         }),
+        TabsSub::MakeFirst {
+            agent,
+            tab,
+            guarded,
+        } => guarded_on_dux(selection, err, &guarded, |client, force| {
+            workspace::tabs_make_first(client, &agent, &tab, force)
+        }),
     }
 }
 

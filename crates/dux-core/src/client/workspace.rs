@@ -2583,6 +2583,28 @@ pub fn tabs_stop(
     .forced(if_attached))
 }
 
+/// `dux agents tabs make-first <a> <tab>`.
+///
+/// # Errors
+///
+/// Fails when the dux cannot be reached or refuses, or the agent or tab is not named by exactly
+/// one.
+pub fn tabs_make_first(
+    client: &Client,
+    agent: &str,
+    tab: &str,
+    if_attached: IfAttached,
+) -> Result<Planned, CliError> {
+    let (agent, label, path) = tab_address(client, agent, tab)?;
+    Ok(Planned::new(
+        format!("Make the {label} tab the first tab of agent {agent}"),
+        Method::Post,
+        format!("{path}/make-first"),
+        None,
+    )
+    .forced(if_attached))
+}
+
 /// `dux agents prs attach <a> <ref>`. The reference goes as typed: the dux
 /// resolves a bare number against the agent's own repository.
 ///

@@ -81,6 +81,18 @@ impl App {
         }))
     }
 
+    pub(crate) fn row_make_tab_first(
+        &mut self,
+        session_id: &str,
+        tab_id: &str,
+    ) -> Option<Result<WireCommandOutcome>> {
+        let session_id = self.permitted_row(session_id)?;
+        Some(self.engine.apply_wire(WireCommand::MakeAgentTabFirst {
+            session_id: session_id.to_string(),
+            tab_id: tab_id.to_string(),
+        }))
+    }
+
     pub(crate) fn row_change_tab_provider(
         &mut self,
         session_id: &str,
@@ -388,6 +400,7 @@ mod tests {
         "CloseAgentTab",
         "ChangeAgentProvider",
         "ChangeAgentTabProvider",
+        "MakeAgentTabFirst",
         "DeleteSession",
         "DetachAgent",
         "RecreateWorkingCopy",

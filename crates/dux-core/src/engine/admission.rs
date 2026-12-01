@@ -175,7 +175,8 @@ impl Engine {
                 })
             }
             WireCommand::CloseAgentTab { session_id, tab_id }
-            | WireCommand::StopAgentTab { session_id, tab_id } => {
+            | WireCommand::StopAgentTab { session_id, tab_id }
+            | WireCommand::MakeAgentTabFirst { session_id, tab_id } => {
                 Some(self.tab_admission(session_id, TabId::new(tab_id.clone())))
             }
             WireCommand::DeleteTerminal { terminal_id } => {

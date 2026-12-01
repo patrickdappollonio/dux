@@ -357,6 +357,33 @@ fn the_agents_tabs(root: &Path, port: u16, agent: &str) {
     ));
     assert!(run.stdout().starts_with("Stopped the "), "{}", run.stdout());
     drop(covered);
+    // The stopped tab takes the pin, and asking again says it already has it.
+    let run = ok(dux(
+        root,
+        &["agents", "tabs", "make-first", "feat-a", &tab, "--yes"],
+        "",
+    ));
+    assert!(
+        run.stdout().ends_with(
+            " tab is the first tab of feat-a now, so it is the one that starts and resumes the \
+             agent.\n"
+        ),
+        "{}",
+        run.stdout()
+    );
+    let run = ok(dux(
+        root,
+        &["agents", "tabs", "make-first", "feat-a", &tab, "--yes"],
+        "",
+    ));
+    assert!(
+        run.stdout()
+            .ends_with(" tab already is the first tab of feat-a, so nothing changed.\n"),
+        "{}",
+        run.stdout()
+    );
+    let listed = get(port, &format!("/api/v1/sessions/{agent}"));
+    assert_eq!(listed["slot_tab_id"], tab.as_str(), "{listed}");
     ok(dux(
         root,
         &["agents", "tabs", "rm", "feat-a", &tab, "--yes"],

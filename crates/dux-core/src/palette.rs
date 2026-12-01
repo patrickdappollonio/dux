@@ -128,6 +128,14 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         // Per-tab: the web has it as "Stop tab…" in each running tab's menu.
     },
     PaletteCommand {
+        action: Action::MakeTabFirst,
+        name: "make-first-tab",
+        description: "Make the focused tab the selected agent's first tab, the one that starts and resumes it",
+        // Per-tab: the web has it as "Make first tab" in the menu of each tab
+        // that is not the first, and the command line as
+        // `dux agents tabs make-first`.
+    },
+    PaletteCommand {
         action: Action::MoveTabLeft,
         name: "move-tab-left",
         description: "Move the focused tab of the selected agent, or its docked terminal, one place left",

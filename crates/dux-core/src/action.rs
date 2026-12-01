@@ -87,6 +87,9 @@ pub enum Action {
     CloseTab,
     /// Stop the focused tab of the selected agent; the tab stays, ready to start again.
     StopTab,
+    /// Make the focused tab of the selected agent its first tab, the one that starts and resumes
+    /// it.
+    MakeTabFirst,
     /// Move the focused tab of the selected agent one place to the left.
     MoveTabLeft,
     /// Move the focused tab of the selected agent one place to the right.
@@ -433,6 +436,7 @@ impl Action {
             Action::NewTab => "new_tab",
             Action::CloseTab => "close_tab",
             Action::StopTab => "stop_tab",
+            Action::MakeTabFirst => "make_tab_first",
             Action::MoveTabLeft => "move_tab_left",
             Action::MoveTabRight => "move_tab_right",
             Action::SelectTab1 => "select_tab_1",
@@ -631,6 +635,9 @@ impl Action {
             Action::CloseTab => "Close the focused tab of the selected agent.",
             Action::StopTab => {
                 "Stop the focused tab of the selected agent; the tab stays, ready to start again."
+            }
+            Action::MakeTabFirst => {
+                "Make the focused tab of the selected agent its first tab, the one that starts and resumes it; nothing restarts."
             }
             Action::MoveTabLeft => {
                 "Move the focused tab of the selected agent one place left, or its terminal while its terminal dock has focus."
@@ -974,6 +981,7 @@ impl Action {
             | Action::NewTab
             | Action::CloseTab
             | Action::StopTab
+            | Action::MakeTabFirst
             | Action::MoveTabLeft
             | Action::MoveTabRight
             | Action::SelectTab1

@@ -394,6 +394,7 @@ mod tests {
                 "close-tab",
                 "move-tab-left",
                 "move-tab-right",
+                "make-first-tab",
                 "toggle-always-show-tabs"
             ]
         );
@@ -444,6 +445,7 @@ mod tests {
                 "toggle-randomized-pet-name-default",
                 "toggle-pr-banner-position",
                 "toggle-project",
+                "make-first-tab",
                 "change-default-provider",
                 "change-project-default-provider",
                 "start-web-server",

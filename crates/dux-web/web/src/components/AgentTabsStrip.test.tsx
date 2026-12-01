@@ -16,6 +16,7 @@ let mockState: DuxState
 const addTabMock = vi.fn()
 const openCloseTabMock = vi.fn()
 const openStopTabMock = vi.fn()
+const makeTabFirstMock = vi.fn()
 const clickTabMock = vi.fn()
 const reorderTabsMock = vi.fn()
 // The real strip, with its props captured. A drag runs under jsdom, but every
@@ -44,6 +45,7 @@ vi.mock("@/lib/store", async (importOriginal) => {
     addTab: (...args: unknown[]) => addTabMock(...args),
     openCloseTab: (...args: unknown[]) => openCloseTabMock(...args),
     openStopTab: (...args: unknown[]) => openStopTabMock(...args),
+    makeTabFirst: (...args: unknown[]) => makeTabFirstMock(...args),
     clickTab: (...args: unknown[]) => clickTabMock(...args),
     reorderTabs: (...args: unknown[]) => reorderTabsMock(...args),
   }
@@ -93,6 +95,7 @@ beforeEach(() => {
   addTabMock.mockClear()
   openCloseTabMock.mockClear()
   openStopTabMock.mockClear()
+  makeTabFirstMock.mockClear()
   clickTabMock.mockClear()
   reorderTabsMock.mockClear()
   mockState = {
@@ -236,6 +239,18 @@ describe("AgentTabsStrip", () => {
     expect(openCloseTabMock).toHaveBeenCalledWith("s1", "b2")
   })
 
+  // Only a tab that is not the first can take the pin; it asks nothing.
+  it("offers Make first tab on every tab but the first, and moves the pin at once", async () => {
+    render(<AgentTabsStrip session={session()} activeTabId="s1" maxTabs={20} />)
+    fireEvent.click(screen.getAllByLabelText("Tab actions")[0])
+    expect(within(await screen.findByRole("menu")).queryByText("Make first tab")).toBeNull()
+    cleanup()
+    render(<AgentTabsStrip session={session()} activeTabId="s1" maxTabs={20} />)
+    fireEvent.click(screen.getAllByLabelText("Tab actions")[1])
+    fireEvent.click(within(await screen.findByRole("menu")).getByText("Make first tab"))
+    expect(makeTabFirstMock).toHaveBeenCalledWith("s1", "b2")
+  })
+
   // A tab that is not running has no process to stop, so the item is absent,
   // as the agent menu's Detach is with nothing running.
   it("offers no Stop item on a tab that is not running", async () => {
@@ -288,12 +303,14 @@ describe("AgentTabsStrip on a row another device drives", () => {
     fireEvent.click(screen.getAllByLabelText("Tab actions")[1])
     const menu = within(await screen.findByRole("menu"))
     expect(menu.getByText(/active on another device/i)).toBeTruthy()
-    for (const label of ["Change provider…", "Stop tab…", "Close tab…"]) {
+    for (const label of ["Change provider…", "Make first tab", "Stop tab…", "Close tab…"]) {
       const item = menu.getByText(label).closest("[role='menuitem']")
       expect(item?.getAttribute("aria-disabled"), label).toBe("true")
     }
     fireEvent.click(menu.getByText("Close tab…"))
     expect(openCloseTabMock).not.toHaveBeenCalled()
+    fireEvent.click(menu.getByText("Make first tab"))
+    expect(makeTabFirstMock).not.toHaveBeenCalled()
     fireEvent.keyDown(screen.getAllByRole("tab")[1], { key: "Enter" })
     expect(clickTabMock).toHaveBeenCalledWith("s1", "b2")
   })

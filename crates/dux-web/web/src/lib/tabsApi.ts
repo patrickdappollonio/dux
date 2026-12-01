@@ -76,6 +76,13 @@ export const tabsApi = {
       `/api/v1/sessions/${encodeURIComponent(sessionId)}/tabs/${encodeURIComponent(tabId)}/stop` +
         forceConnectedQuery(accepted, true),
     ),
+  // Make a tab the agent's first tab: only the pin moves, nothing restarts. The
+  // confirmation arrives as a status, like a retarget's.
+  makeFirst: (sessionId: string, tabId: string) =>
+    request<void>(
+      "POST",
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/tabs/${encodeURIComponent(tabId)}/make-first`,
+    ),
   // Persist a new left-to-right order for the agent's tabs, the slot tab included. `tabIds`
   // must be the complete set. Which tab holds the slot does not change.
   reorder: (sessionId: string, tabIds: string[]) =>

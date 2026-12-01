@@ -2090,6 +2090,43 @@ impl App {
         };
     }
 
+    /// Make the selected agent's focused tab its first tab. Not destructive, so
+    /// it asks nothing; the engine's sentence confirms it, or says the tab
+    /// already was first.
+    pub(crate) fn make_focused_tab_first(&mut self) {
+        let Some(session) = self.selected_session() else {
+            return;
+        };
+        let session_id = session.id.clone();
+        let tab_id = self.focused_tab_id(&session_id);
+        let Some(made) = self.row_make_tab_first(&session_id, &tab_id) else {
+            return;
+        };
+        match made {
+            Ok(outcome) => {
+                if let Some(status) = outcome.status {
+                    // The parts, not the flattened message, so the tab and the
+                    // agent are drawn as chips.
+                    let text = match status.segments {
+                        Some(segments) => dux_core::status_text::StatusText::from(
+                            dux_core::prose::Prose::from_segments(segments),
+                        ),
+                        None => dux_core::status_text::StatusText::plain(status.message),
+                    };
+                    self.status.set_scoped(
+                        Instant::now(),
+                        None,
+                        StatusTone::Info,
+                        text,
+                        dux_core::statusline::StatusScope::All,
+                        dux_core::statusline::Stickiness::Dismisses,
+                    );
+                }
+            }
+            Err(error) => self.set_error(format!("{error:#}")),
+        }
+    }
+
     /// Stop the selected agent's focused tab: one with nothing running gets only
     /// a line saying so, a running one is confirmed first.
     pub(crate) fn stop_focused_tab_prompt(&mut self) {
@@ -10491,6 +10528,52 @@ mod tests {
         );
         // Still a confirmation: nothing has been asked to stop yet.
         assert!(!app.engine.providers.is_empty());
+    }
+
+    /// The palette command moves the pin to the focused tab with no dialog,
+    /// leaves focus where it was, confirms naming the tab, and says so when
+    /// the tab already was first.
+    #[test]
+    fn make_first_tab_moves_the_pin_to_the_focused_tab_and_says_so() {
+        let session = make_session("s1", "claude", "/tmp/wt/a");
+        let mut app = test_app_with_sessions(vec![session], vec![make_project("p1", "claude")]);
+        app.selected_left = 1;
+        let stored = app.engine.sessions[0].clone();
+        app.engine.session_store.create_session(&stored).unwrap();
+        let tab = dux_core::model::AgentTab {
+            id: "tab-2".to_string(),
+            session_id: "s1".to_string(),
+            provider: ProviderKind::new("codex"),
+            sort_order: 1,
+            created_at: chrono::Utc::now(),
+        };
+        app.engine.session_store.insert_agent_tab(&tab).unwrap();
+        app.engine.agent_tabs.insert(TabId::new("tab-2"), tab);
+        app.set_focused_tab("s1", "tab-2");
+
+        app.execute_command("make-first-tab").unwrap();
+
+        assert!(
+            matches!(app.prompt, PromptState::None),
+            "nothing to confirm"
+        );
+        assert_eq!(app.engine.sessions[0].slot_tab_id().as_str(), "tab-2");
+        assert_eq!(app.engine.sessions[0].provider.as_str(), "codex");
+        assert_eq!(app.focused_tab_id("s1"), "tab-2");
+        assert!(
+            app.status
+                .text()
+                .starts_with("The Codex tab is the first tab of "),
+            "{}",
+            app.status.text()
+        );
+
+        app.execute_command("make-first-tab").unwrap();
+        assert!(
+            app.status.text().ends_with(", so nothing changed."),
+            "{}",
+            app.status.text()
+        );
     }
 
     /// Cancelling abandons, exactly as Escape does, and touches nothing. A

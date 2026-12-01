@@ -561,6 +561,61 @@ async fn delete_slot_tab_promotes_the_next_tab() {
     );
 }
 
+/// Making an extra tab first moves the pin and nothing else: the session names
+/// it as its slot tab, the strip keeps its order, the tab keeps its running
+/// process, and the followed record carries the confirmation naming the tab. A
+/// tab of another agent is unknown here.
+#[tokio::test]
+async fn make_first_moves_the_pin_to_a_running_tab_without_reordering() {
+    let (addr, _tmp) = boot().await;
+    let client = reqwest::Client::new();
+    let slot = slot_tab_id(&client, addr, "s1").await;
+    let extra = create_extra_tab(&client, addr, "s1").await;
+
+    let resp = client
+        .post(format!(
+            "http://{addr}/api/v1/sessions/s1/tabs/{extra}/make-first?operation=1"
+        ))
+        .send()
+        .await
+        .unwrap();
+    let record = followed_outcome(&client, addr, resp).await;
+
+    assert_eq!(record["state"], "succeeded", "{record}");
+    assert_eq!(record["kind"], "tab.make_first", "{record}");
+    assert!(
+        record["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("first tab of")),
+        "the record says the pin moved: {record}"
+    );
+    let session = wait_for_session(&client, addr, "s1", |s| {
+        s["slot_tab_id"].as_str() == Some(extra.as_str())
+    })
+    .await;
+    assert_eq!(session["slot_tab_id"].as_str(), Some(extra.as_str()));
+    let order: Vec<&str> = session["tabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["id"].as_str())
+        .collect();
+    assert_eq!(order, vec![slot.as_str(), extra.as_str()], "{session}");
+    assert!(
+        tab_has_live_process(&session, &extra),
+        "the tab keeps the process it had: {session}"
+    );
+
+    let foreign = client
+        .post(format!(
+            "http://{addr}/api/v1/sessions/s2/tabs/{extra}/make-first"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(foreign.status(), 404);
+}
+
 /// A reorder names every tab of the agent. The strip the spine publishes then
 /// follows it with the slot tab anywhere, the slot pointer stays where it was,
 /// and a list that is not the exact set is refused.

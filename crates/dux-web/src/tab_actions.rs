@@ -18,6 +18,10 @@
 //! `POST .../tabs/:tab/stop` ends one tab's process and keeps the tab; the
 //! agent detaches only when it was the last running one.
 //!
+//! `POST .../tabs/:tab/make-first` moves the agent's pin to `:tab`: the pointer
+//! moves and nothing else, and naming the tab already first is a no-op that says
+//! so.
+//!
 //! `POST .../tabs/:tab/start` is the only start that gets past a recorded launch
 //! failure: opening a failed tab's PTY socket deliberately refuses to launch it, so
 //! a tab that cannot come up never relaunches itself.
@@ -55,6 +59,10 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/api/v1/sessions/{id}/tabs/{tab}", patch(retarget_tab))
         .route("/api/v1/sessions/{id}/tabs/{tab}/start", post(start_tab))
         .route("/api/v1/sessions/{id}/tabs/{tab}/stop", post(stop_tab))
+        .route(
+            "/api/v1/sessions/{id}/tabs/{tab}/make-first",
+            post(make_tab_first),
+        )
         .route(
             "/api/v1/sessions/{id}/focused-tab",
             put(set_focused_tab_route),
@@ -345,6 +353,53 @@ async fn stop_tab(
         command,
         &headers,
         OperationKind::TabStop,
+        &operation,
+        &force,
+        &client,
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(refused) => return refused.into_response(),
+    };
+    let result = result.and_then(|guarded| {
+        if operation.asked() {
+            guarded.followed().map(|(_, op)| Some(op))
+        } else {
+            Ok(None)
+        }
+    });
+    match result {
+        Ok(Some(op)) => operation_accepted(&op),
+        Ok(None) => StatusCode::OK.into_response(),
+        Err(e) if e.contains("unknown tab") => (StatusCode::NOT_FOUND, e).into_response(),
+        Err(e) => refusal(e, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// `POST /api/v1/sessions/:id/tabs/:tab/make-first` - make `:tab` the agent's
+/// first tab. Refused while another device drives the agent, unless
+/// `force_connected`.
+async fn make_tab_first(
+    State(state): State<AppState>,
+    Path((id, tab)): Path<(String, String)>,
+    Query(operation): Query<OperationQuery>,
+    Query(force): Query<ForceConnectedQuery>,
+    client: crate::server::SocketClient,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = resolve_tab_of_session(&state, &id, &tab).await {
+        return *resp;
+    }
+    let command = WireCommand::MakeAgentTabFirst {
+        session_id: id,
+        tab_id: tab,
+    };
+    let result = match dispatch_guarded(
+        &state,
+        command,
+        &headers,
+        OperationKind::TabMakeFirst,
         &operation,
         &force,
         &client,
