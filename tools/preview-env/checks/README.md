@@ -117,6 +117,7 @@ once the workspace is seeded.
 | `phone-tree-card` | phone, computer | On a phone a long press on a file in the editor's tree opens its menu as a card over the bottom of the screen that its own opening touch chooses nothing from, a tap outside it and the browser's Back close it without moving the page, a tap on an item chooses it, and while another device drives the agent the card says why its writes are greyed. |
 | `standalone-new-folder` | computer | New standalone agent: the name box opens pre-filled while random names are on by default and empty while they are off, and says the folder dux creates; Use an existing folder or project… opens the picker at its own height and Back returns with the name kept; Create agent makes an agent whose folder dux created. |
 | `task-manager-long-names` | computer, phone | In the Task Manager, an agent with a very long name keeps every column and its Force stop button inside the dialog on a wide computer, a narrow computer and a phone, nothing scrolls sideways, the name is shortened with an ellipsis, and its full name shows in a tooltip. |
+| `computer-tab-middle-click-close` | computer | On a computer, a real middle-button click on a tab of an agent with two tabs opens the Close tab confirmation, and after Cancel both tabs are still there in the same order. |
 
 The last column is each check's own `protects` sentence, word for word:
 `run.sh --list` prints those sentences, and the runner (and `--list`) refuses
