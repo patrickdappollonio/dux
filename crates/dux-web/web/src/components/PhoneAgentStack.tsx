@@ -37,7 +37,6 @@ export function PhoneAgentStack({
       kind: "agent",
       id: model.tabId,
       sessionId,
-      slotTabId: model.slotTabId,
       onScreen: on.agent,
     })
   }

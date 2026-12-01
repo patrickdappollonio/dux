@@ -31,7 +31,7 @@ export const ONLY_TAB_CLOSE_REFUSAL =
   "This is the agent's only tab, so closing it would leave the agent with no tab at all. Detach the agent instead to stop everything it is running, or add another tab first."
 
 // Slot-ness for layers that hold two ids and no session record (the URL
-// grammar, the PTY socket URL, the selection target). The session id is only a
+// grammar, the selection target). The session id is only a
 // placeholder for the real slot tab id, so pass `slotTabId` whenever the spine
 // has published it: without it this says "not the slot tab" about the slot tab.
 // Callers holding a `SessionView` use `isFirstTab` instead.

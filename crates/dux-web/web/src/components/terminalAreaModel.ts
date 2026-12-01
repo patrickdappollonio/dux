@@ -20,7 +20,6 @@ export type TerminalAreaModel = {
   session: SessionView | undefined
   tabs: AgentTabView[]
   focusedTab: AgentTabView | undefined
-  slotTabId: string | undefined
   dormant: boolean
 }
 
@@ -95,7 +94,6 @@ export function terminalAreaModel(ctx: {
     session,
     tabs,
     focusedTab,
-    slotTabId,
     // Whether this tab gets the "Start session" card instead of the pane. The
     // helper owns the whole rule (a dormant extra tab waits; the agent's first
     // tab starts on selection unless its last run failed or just ended under

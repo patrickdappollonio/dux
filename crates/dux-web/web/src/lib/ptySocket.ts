@@ -193,11 +193,6 @@ export class PtySocket extends ReconnectingSocket {
     return `${this.url}${separator}${params.join("&")}`
   }
 
-  // Dial `url` from the next open on, leaving the open connection as it is.
-  readdress(url: string): void {
-    this.url = url
-  }
-
   // A lifecycle close (`pagehide`) keeps the gate subscription, as it keeps the
   // wake signals: the gate opening is one of the ways a PTY socket comes back.
   // Only a real teardown retires it.

@@ -1544,3 +1544,131 @@ async fn both_address_forms_of_the_slot_tab_reach_the_same_pty() {
         "a write through the bare form must reach the pty the per-tab form streams"
     );
 }
+
+/// Write `line` through `writer` until `same` sees it, then report whether
+/// `other` saw it too. `same` and `other` are sockets opened at two different
+/// tabs' own addresses, so this says which tab `writer` is attached to.
+async fn attached_to_same_not_other(writer_url: &str, same_url: &str, other_url: &str, line: &str) {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let (mut writer, _) = tokio_tungstenite::connect_async(writer_url)
+        .await
+        .unwrap_or_else(|e| panic!("connect {writer_url}: {e}"));
+    let (mut same, _) = tokio_tungstenite::connect_async(same_url)
+        .await
+        .unwrap_or_else(|e| panic!("connect {same_url}: {e}"));
+    let (mut other, _) = tokio_tungstenite::connect_async(other_url)
+        .await
+        .unwrap_or_else(|e| panic!("connect {other_url}: {e}"));
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut seen_same = String::new();
+    let mut seen_other = String::new();
+    while !seen_same.contains(line) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{writer_url} never reached the tab at {same_url}; the tab at {other_url} saw {seen_other:?}"
+        );
+        writer
+            .send(Message::Binary(format!("{line}\n").into_bytes().into()))
+            .await
+            .expect("write through the socket");
+        let until = tokio::time::Instant::now() + std::time::Duration::from_millis(300);
+        while let Ok(Some(Ok(msg))) = tokio::time::timeout_at(until, same.next()).await {
+            if let Message::Binary(b) = msg {
+                seen_same.push_str(&String::from_utf8_lossy(&b));
+            }
+        }
+        while let Ok(Some(Ok(msg))) =
+            tokio::time::timeout(std::time::Duration::from_millis(50), other.next()).await
+        {
+            if let Message::Binary(b) = msg {
+                seen_other.push_str(&String::from_utf8_lossy(&b));
+            }
+        }
+    }
+    let until = tokio::time::Instant::now() + std::time::Duration::from_millis(500);
+    while let Ok(Some(Ok(msg))) = tokio::time::timeout_at(until, other.next()).await {
+        if let Message::Binary(b) = msg {
+            seen_other.push_str(&String::from_utf8_lossy(&b));
+        }
+    }
+    assert!(
+        !seen_other.contains(line),
+        "{writer_url} is attached to the tab at {other_url}, not the one at {same_url}"
+    );
+}
+
+/// The address a browser pane dials for a tab names that tab, so a pane that
+/// shows the old first tab and (re)connects after the pin moved elsewhere is
+/// still attached to the tab it shows. The bare per-agent alias resolves the
+/// pin when the socket opens, which after the move is the other tab: a pane
+/// that dialled it would show one tab and stream and type into another.
+#[tokio::test]
+async fn a_pane_dialled_for_the_old_first_tab_after_the_pin_moved_is_attached_to_it() {
+    let (addr, _tmp) = boot().await;
+    let client = reqwest::Client::new();
+    let launch = client
+        .post(format!("http://{addr}/api/v1/sessions/s1/reconnect"))
+        .json(&serde_json::json!({ "force": false }))
+        .send()
+        .await
+        .unwrap();
+    assert!(launch.status().is_success(), "reconnect should launch s1");
+    let old_first = slot_tab_id(&client, addr, "s1").await;
+    wait_for_session(&client, addr, "s1", |s| tab_has_live_process(s, &old_first)).await;
+    let new_first = create_extra_tab(&client, addr, "s1").await;
+    let resp = client
+        .post(format!(
+            "http://{addr}/api/v1/sessions/s1/tabs/{new_first}/make-first?operation=1"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        followed_outcome(&client, addr, resp).await["state"],
+        "succeeded"
+    );
+    let session = wait_for_session(&client, addr, "s1", |s| {
+        s["slot_tab_id"].as_str() == Some(new_first.as_str())
+    })
+    .await;
+    assert_eq!(session["slot_tab_id"].as_str(), Some(new_first.as_str()));
+
+    let old_address = format!("ws://{addr}/ws/sessions/s1/tabs/{old_first}/pty");
+    let new_address = format!("ws://{addr}/ws/sessions/s1/tabs/{new_first}/pty");
+    // A pane dials the tab it shows at that tab's own address.
+    let pane = old_address.clone();
+    attached_to_same_not_other(&pane, &old_address, &new_address, "paneline").await;
+    attached_to_same_not_other(
+        &format!("ws://{addr}/ws/sessions/s1/pty"),
+        &new_address,
+        &old_address,
+        "aliasline",
+    )
+    .await;
+}
+
+/// The first tab dialled at its own address is admitted like the bare alias:
+/// it takes no place in the per-agent quota on extra-tab sockets, which a
+/// browser showing the agent's first tab would otherwise use up.
+#[tokio::test]
+async fn the_first_tab_at_its_own_address_is_outside_the_per_agent_tab_quota() {
+    let (addr, _tmp) = boot_with_tab_per_agent(1).await;
+    let client = reqwest::Client::new();
+    let slot = slot_tab_id(&client, addr, "s1").await;
+    let extra = create_extra_tab(&client, addr, "s1").await;
+
+    let (_extra_socket, _) =
+        tokio_tungstenite::connect_async(format!("ws://{addr}/ws/sessions/s1/tabs/{extra}/pty"))
+            .await
+            .expect("the extra tab's socket fills the agent's quota");
+    let first =
+        tokio_tungstenite::connect_async(format!("ws://{addr}/ws/sessions/s1/tabs/{slot}/pty"))
+            .await;
+    assert!(
+        first.is_ok(),
+        "the first tab's own address is refused with the extra-tab quota full: {:?}",
+        first.err()
+    );
+}

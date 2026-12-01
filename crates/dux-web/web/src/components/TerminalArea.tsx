@@ -98,13 +98,11 @@ function LiveTerminalPane({
   target,
   paneKey,
   targetId,
-  slotTabId,
   overlay,
 }: {
   target: SelectedTarget
   paneKey: string
   targetId: string
-  slotTabId: string | undefined
   overlay: ReactNode
 }) {
   if (target.kind === "agent") {
@@ -114,7 +112,6 @@ function LiveTerminalPane({
         kind="agent"
         id={targetId}
         sessionId={target.sessionId}
-        slotTabId={slotTabId}
         overlay={overlay}
       />
     )
@@ -134,7 +131,6 @@ function TerminalSurface({
   target,
   paneKey,
   targetId,
-  slotTabId,
   dormant,
   focusedTab,
   overlay,
@@ -142,7 +138,6 @@ function TerminalSurface({
   target: SelectedTarget
   paneKey: string
   targetId: string
-  slotTabId: string | undefined
   dormant: boolean
   focusedTab: AgentTabView | undefined
   overlay: ReactNode
@@ -171,7 +166,6 @@ function TerminalSurface({
           target={target}
           paneKey={paneKey}
           targetId={targetId}
-          slotTabId={slotTabId}
           overlay={overlay}
         />
       </Suspense>
@@ -230,7 +224,6 @@ export function TerminalArea() {
     session,
     tabs,
     focusedTab,
-    slotTabId,
     dormant,
   } = terminalAreaModel({
     target: selectedTarget,
@@ -317,7 +310,6 @@ export function TerminalArea() {
             target={selectedTarget}
             paneKey={paneKey}
             targetId={targetId}
-            slotTabId={slotTabId}
             dormant={dormant}
             focusedTab={focusedTab}
             overlay={

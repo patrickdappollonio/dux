@@ -70,8 +70,8 @@ import {
 /// upload sink, paste handling and IME guard.
 export type TerminalPartProps = (
   // The streamed target. `id` is the focused tab id for an agent and the terminal
-  // id for a terminal; `slotTabId` names the slot tab, never the session id.
-  | { kind: "agent"; id: string; sessionId: string; slotTabId?: string }
+  // id for a terminal.
+  | { kind: "agent"; id: string; sessionId: string }
   | { kind: "terminal"; id: string; owner: TerminalOwnerRef }
 ) & {
   /// Whether this part is on screen. A part off screen stays mounted in a real

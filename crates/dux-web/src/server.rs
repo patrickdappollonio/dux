@@ -2039,22 +2039,13 @@ impl Drop for TabWsGuard {
 }
 
 /// Upgrade handler for `GET /ws/sessions/:id/tabs/:tab/pty`: stream one tab's
-/// provider PTY. This is the stable address of EVERY tab of `:id`, the
-/// session-slot tab included; `/ws/sessions/:id/pty` is a convenience alias that
-/// resolves the slot tab id and reaches the identical PTY. Validates origin, id
-/// bounds, session existence, and (for an extra tab) ownership that `:tab`
-/// belongs to `:id`, then takes a permit from the DEDICATED tab-socket pool
-/// (`ws_tab_semaphore`, sized by `max_websocket_tab_connections`), separate
-/// from the agent-PTY pool, so tab sockets can never 503 the bare agent streams.
-/// Each failing branch is a 404/503 BEFORE the upgrade.
-///
-/// A slot tab arriving HERE therefore consumes the extra-tab permit pool and the
-/// per-agent tab sub-quota, while the same PTY reached through the bare alias
-/// consumes the agent pool. That is deliberate: admission class is a property of
-/// the address a client dialled, not of the PTY behind it, and it keeps this
-/// route's caps meaning "sockets opened at the per-tab address". An established
-/// connection keeps the class it was admitted under until it reconnects, so a
-/// client moving between the two forms changes pool only on its next dial.
+/// provider PTY. This is the stable address of every tab of `:id`, the
+/// session-slot tab included, and the address the browser dials for each tab.
+/// The slot tab is admitted as the bare `/ws/sessions/:id/pty` alias is, from
+/// the agent-PTY pool; an extra tab takes the per-agent sub-quota and a permit
+/// from the separate tab pool (`max_websocket_tab_connections`). Slot-ness is
+/// judged when the socket is admitted, and each failing branch is a 404/503
+/// before the upgrade.
 async fn ws_tab_pty_upgrade(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
@@ -2077,19 +2068,39 @@ async fn ws_tab_pty_upgrade(
     if state.engine.session_worktree(id.clone()).await.is_none() {
         return (StatusCode::NOT_FOUND, "unknown session").into_response();
     }
-    // Every owned tab of `:id` is addressable here, the session-slot tab
-    // included: it is a real tab and this is its stable address, reaching the
-    // same PTY the bare `/ws/sessions/:id/pty` alias does. Slot-ness is asked of
-    // the resolver rather than inferred from "the slot tab has no `agent_tabs`
-    // row", and a slot tab needs no ownership lookup because the resolver has
-    // already answered whose slot tab it is. `EngineHandle::tab_session` knows
-    // only the stored extra tabs, so the two questions are asked in this order.
-    if !state.engine.is_slot_tab(id.clone(), &tab).await {
-        // Extra-tab ownership: `:tab` must belong to `:id`.
-        match state.engine.tab_session(tab.clone()).await {
-            Some(owner) if owner == id => {}
-            _ => return (StatusCode::NOT_FOUND, "unknown tab").into_response(),
-        }
+    // Asked first: the resolver already answers whose slot tab it is, and
+    // `EngineHandle::tab_session` knows only the stored extra tabs.
+    if state.engine.is_slot_tab(id.clone(), &tab).await {
+        let Some(permit) = acquire_ws_permit(
+            &state.ws_agent_semaphore,
+            peer.ip(),
+            "/ws/sessions/:id/tabs/:tab/pty",
+            "max_websocket_agent_connections",
+        ) else {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "too many WebSocket connections; try again shortly",
+            )
+                .into_response();
+        };
+        return upgrade_pty_socket(
+            PtyUpgrade {
+                ws,
+                client,
+                socket_auth,
+                peer_ip: peer.ip(),
+                headers: &headers,
+            },
+            &state,
+            PtyTarget::Tab(tab),
+            Some(&id),
+            permit,
+        );
+    }
+    // Extra-tab ownership: `:tab` must belong to `:id`.
+    match state.engine.tab_session(tab.clone()).await {
+        Some(owner) if owner == id => {}
+        _ => return (StatusCode::NOT_FOUND, "unknown tab").into_response(),
     }
     // Per-agent fairness sub-quota: refuse a new tab socket for a session already
     // at `max_ws_tabs_per_agent` BEFORE taking a shared tab-pool permit, so one

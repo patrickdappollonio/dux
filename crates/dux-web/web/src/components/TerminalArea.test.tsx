@@ -582,7 +582,6 @@ describe("TerminalArea slot tab identity", () => {
       kind: "agent",
       id: "s1-slot",
       sessionId: "s1",
-      slotTabId: "s1-slot",
     })
   })
 })
@@ -1312,7 +1311,6 @@ describe("terminalAreaModel", () => {
     expect(m.session?.id).toBe("s1")
     expect(m.tabs.map((t) => t.id)).toEqual(["s1", "b2"])
     expect(m.focusedTab?.id).toBe("b2")
-    expect(m.slotTabId).toBe("s1")
   })
 
   it("puts the pull-request lane below the terminal only on the bottom setting", () => {

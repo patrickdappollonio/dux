@@ -7,8 +7,7 @@
 // wiring writes come from named channels, and the rest is an explicit port.
 //
 // `ptyUrl` is derived here rather than handed in, because it is a function of
-// the target and nothing else. For an agent tab it depends on whether the tab
-// holds the pin, and the pin moving only re-addresses the open socket.
+// the target and nothing else.
 //
 // Everything below registers inside the one effect and is disposed by the one
 // cleanup. The pane's own separate registration effects are inventoried in
@@ -25,7 +24,7 @@ import {
   tabPtyUrl,
   terminalSocketUrl,
 } from "@/lib/ptySocket"
-import { isSlotTabTarget } from "@/lib/agentTabs"
+import { slotTabTargetId } from "@/lib/agentTabs"
 import { shouldSendViewed, visibleSinceAfterTransition } from "@/lib/viewedPing"
 import { createHeartbeat, type Heartbeat } from "@/lib/heartbeat"
 import { onServerRunUnconfirmed } from "@/lib/serverRun"
@@ -54,11 +53,8 @@ import { disposeTerminalLifecycle } from "./lifecycleCleanup"
 
 /// The streamed target: an agent tab, or a companion terminal of either owner.
 /// `id` is the FOCUSED TAB id for an agent and the terminal id for a terminal.
-/// `slotTabId` is the agent's slot tab as the spine names it, absent only while
-/// the spine has not arrived; slot-ness is decided against it, never against
-/// the session id.
 export type TerminalTarget =
-  | { kind: "agent"; id: string; sessionId: string; slotTabId?: string }
+  | { kind: "agent"; id: string; sessionId: string }
   | { kind: "terminal"; id: string; owner: TerminalOwnerRef }
 
 /// Everything the lifecycle needs that is neither a read-only setting nor one
@@ -156,21 +152,15 @@ export function useTerminalLifecycle(
   // session-owned terminal's parent. A PROJECT or STANDALONE terminal has none.
   const sessionId =
     target.kind === "agent" ? target.sessionId : ownerSessionId(target.owner)
-  // For an agent, the slot tab uses the session PTY route and an extra tab its
-  // own nested route; a terminal uses its owner's nested route. Slot-ness is
-  // decided against the spine's `slotTabId`, never the session id. Both forms
-  // address the slot tab's identical PTY; the session route is the one used
-  // here, which keeps the slot tab out of the per-tab socket quota.
-  const slotTabId = target.kind === "agent" ? target.slotTabId : undefined
+  // Every agent tab, the first included, is dialled at its own address, so the
+  // pin moving never changes which tab a pane is connected to. The placeholder
+  // names no tab, so it takes the per-agent alias, which the server resolves.
   const ptyUrl =
     target.kind === "agent"
-      ? isSlotTabTarget(target.sessionId, target.id, slotTabId)
+      ? target.id === slotTabTargetId(target.sessionId)
         ? agentPtyUrl(target.sessionId)
         : tabPtyUrl(target.sessionId, target.id)
       : terminalSocketUrl(target.owner, target.id)
-  // What the connection is to: an agent tab's two addresses reach the same
-  // tab, so which one it is dialled at is not part of it.
-  const terminalUrl = target.kind === "agent" ? null : ptyUrl
 
   const {
     hostRef,
@@ -489,13 +479,5 @@ export function useTerminalLifecycle(
     // its closures through a stable container, channel or port, and listing a
     // component-body function here would rebuild the terminal every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [kind, id, sessionId, terminalUrl])
-
-  // The pin moving to or from this tab: the next dial uses the tab's address
-  // as it is now, and the open connection stays, because the server keeps it
-  // on the tab it was opened for. Closing it would drop this page's hold on
-  // driving the row until the new socket's claim landed.
-  useEffect(() => {
-    ptyRef.current?.readdress(ptyUrl)
-  }, [ptyRef, ptyUrl])
+  }, [kind, id, sessionId, ptyUrl])
 }
