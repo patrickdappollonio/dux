@@ -2038,14 +2038,9 @@ impl Drop for TabWsGuard {
     }
 }
 
-/// Upgrade handler for `GET /ws/sessions/:id/tabs/:tab/pty`: stream one tab's
-/// provider PTY. This is the stable address of every tab of `:id`, the
-/// session-slot tab included, and the address the browser dials for each tab.
-/// The slot tab is admitted as the bare `/ws/sessions/:id/pty` alias is, from
-/// the agent-PTY pool; an extra tab takes the per-agent sub-quota and a permit
-/// from the separate tab pool (`max_websocket_tab_connections`). Slot-ness is
-/// judged when the socket is admitted, and each failing branch is a 404/503
-/// before the upgrade.
+/// Upgrade handler for `GET /ws/sessions/:id/tabs/:tab/pty`, the address of every tab of `:id`.
+/// The slot tab, as of admission, takes the agent-PTY pool like the bare alias; an extra tab
+/// takes the per-agent sub-quota and the tab pool.
 async fn ws_tab_pty_upgrade(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
