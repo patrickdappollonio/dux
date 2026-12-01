@@ -199,7 +199,8 @@ long it waits.
 
 Closing an agent's first tab promotes the **leftmost remaining tab** to first, and the
 confirmation names it before you commit. The promoted tab is untouched otherwise: same conversation,
-same process if it was running, same link. It simply becomes the tab the agent opens on.
+same process if it was running. It simply becomes the tab the agent opens on, and the agent's
+own link now opens it; a link saved to the tab itself still opens it too.
 
 > [!IMPORTANT]
 > An agent always has a first tab, so its **only** tab cannot be closed. dux says so
@@ -215,10 +216,11 @@ same process if it was running, same link. It simply becomes the tab the agent o
 Any tab can be made the agent's first tab. The pin moves to it, and from then on it is the
 tab that starts and resumes the agent, and the agent's provider is the one it runs. Stop
 the agent and start it again and it comes back on that tab. Nothing else changes: the
-strip keeps its order, and no tab restarts or loses its conversation. A stopped tab you
-make first stays stopped, even on a browser that has it on screen, until you start it or
-open the agent again. dux confirms the
-move naming the tab, and says so when the tab already was first.
+strip keeps its order, and no tab restarts or loses its conversation. The move itself
+starts nothing: a browser that has the stopped tab on screen keeps its **Start session**
+card. From then on it starts the way a stopped first tab does: on the web, clicking its
+pill starts it, and so does opening the agent from the list when it opens on that tab. dux confirms the move naming the
+tab, and says so when the tab already was first.
 
 - **On the web:** **Make first tab** in the menu of any tab that is not already first.
 - **In the terminal UI:** the `make-first-tab` palette command, which acts on the focused

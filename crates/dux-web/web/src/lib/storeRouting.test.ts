@@ -4000,6 +4000,26 @@ describe("moving an agent's pin to another tab", () => {
     expect(fetchMock.mock.calls.filter(([url]) => String(url).includes("/start"))).toEqual([])
   })
 
+  // Only the tab on screen keeps its card through the move: a stopped tab
+  // that becomes first while elsewhere starts when it is reached, as any
+  // stopped first tab does.
+  it("starts a stopped tab that became first off screen when Back reaches it", async () => {
+    const mod = await loadStore("#/agent/s1/tab/b2", [
+      { id: "s1", project_id: "p1", tabs: ["b2"], liveTabs: ["s1-slot"] },
+    ])
+    mod.clickTab("s1", "s1-slot")
+    expect((await stackOnScreen(mod)).tabId).toBe("s1-slot")
+
+    await pushSpine(mod, [
+      { id: "s1", project_id: "p1", tabs: ["b2"], liveTabs: ["s1-slot"], first: "b2" },
+    ])
+    history.back()
+
+    const shown = await stackOnScreen(mod)
+    expect(shown.tabId).toBe("b2")
+    expect(shown.agentTab).not.toBe("dormant")
+  })
+
   it("rewrites the address to name the tab on screen, not the first tab", async () => {
     const mod = await loadStore("#/agent/s1", [
       { id: "s1", project_id: "p1", tabs: ["b2"], live: true },

@@ -303,7 +303,8 @@ a tab on the default provider or a new terminal, whether or not the strip is sho
 - **Retarget or close** from a pill's `⋯` menu. Closing the tab you are looking at lands
   you on the tab to its right, or the one to its left when it was the last.
 - **Make first tab** from the `⋯` menu of any tab that is not already first moves the pin
-  to it. Nothing restarts, and a stopped tab stays stopped until you start it.
+  to it. Nothing restarts, and a stopped tab on screen keeps its **Start session** card;
+  after that it starts like any first tab, when you click its pill or the agent opens on it.
 
 There is no privileged "main" tab. The agent's first tab wears a small pin while there are
 two or more tabs: it is the tab that starts when you open a stopped agent, wherever you

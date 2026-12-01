@@ -2445,8 +2445,8 @@ function applyWorkspace(rawSpine: Spine, seq: number, pushed = false): void {
 // What keeps the screen as it was when the selected agent's pin moves to
 // another of its tabs and the tab that held it stays (a close hands the pin on
 // with the closed tab gone, and its own landing decides what shows). A stopped
-// tab taking the pin keeps its Start session card, since a mounted pane would
-// start it, and the tab above the dock stays the one shown. `null` when the pin
+// tab on screen taking the pin keeps its Start session card, since a mounted
+// pane would start it, and the tab above the dock stays the one shown. `null` when the pin
 // did not move that way.
 function keepScreenThroughPinMove(spine: Spine): Partial<DuxState> | null {
   const sessionId = state.selectedSessionId
@@ -2458,14 +2458,28 @@ function keepScreenThroughPinMove(spine: Spine): Partial<DuxState> | null {
   const now = after.slot_tab_id
   if (was === undefined || was === now || !after.tabs.some((t) => t.id === was)) return null
   const patch: Partial<DuxState> = {}
-  const taking = after.tabs.find((t) => t.id === now)
-  if (taking !== undefined && !taking.has_live_process && !state.startedDormantTabs.includes(now)) {
-    patch.endedInViewTab = now
-  }
   const remembered = state.stackTabs[sessionId] ?? readStackMemory(sessionId).tab
   const shownTabRemembered =
     remembered !== null && remembered !== undefined && after.tabs.some((t) => t.id === remembered)
-  if (state.selectedTarget?.kind === "terminal" && !shownTabRemembered) {
+  const target = state.selectedTarget
+  const shown =
+    target?.kind === "agent"
+      ? isSlotTabTarget(sessionId, target.tabId)
+        ? was
+        : target.tabId
+      : shownTabRemembered
+        ? remembered
+        : was
+  const taking = after.tabs.find((t) => t.id === now)
+  if (
+    shown === now &&
+    taking !== undefined &&
+    !taking.has_live_process &&
+    !state.startedDormantTabs.includes(now)
+  ) {
+    patch.endedInViewTab = now
+  }
+  if (target?.kind === "terminal" && !shownTabRemembered) {
     patch.stackTabs = { ...state.stackTabs, [sessionId]: was }
   }
   return patch
