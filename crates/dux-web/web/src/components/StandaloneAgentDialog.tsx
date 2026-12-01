@@ -5,17 +5,11 @@ import { AgentNameInput } from "@/components/AgentNameFields"
 import { FolderBrowseList } from "@/components/FolderBrowseList"
 import { Modal, type ModalButtonAction, useModalLifetime } from "@/components/modal"
 import { ProjectShortcutList } from "@/components/ProjectShortcutList"
+import { ProviderSelect } from "@/components/ProviderSelect"
 import { Button } from "@/components/ui/button"
 import { usePrefersReducedMotion } from "@/hooks/use-reduced-motion"
 import { FormGroup } from "@/components/ui/form-group"
 import { InlineCode } from "@/components/ui/inline-code"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select"
 import {
   agentFolderName,
   INVALID_AGENT_NAME,
@@ -56,37 +50,6 @@ function newFolderBlocker(name: string, taken: FolderTaken | null): string | Pro
   return null
 }
 
-/** Which provider the new agent runs. A standalone agent has no project to take
- * one from, so it is asked for; it starts on the global default, which is what
- * the server uses when none is sent. */
-function ProviderField({
-  provider,
-  onChange,
-}: {
-  provider: string
-  onChange: (provider: string) => void
-}) {
-  const providers = useDux().bootstrap?.available_providers ?? []
-  return (
-    <FormGroup layout="stacked" control="single" label="Provider">
-      {(field) => (
-        <Select value={provider} onValueChange={(value) => onChange(value ?? provider)}>
-          <SelectTrigger {...field} className="w-full">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {providers.map((p) => (
-              <SelectItem key={p} value={p}>
-                {p}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      )}
-    </FormGroup>
-  )
-}
-
 /** What one step puts in the modal: its words, its submit and its body. */
 interface StepParts {
   title: string
@@ -101,7 +64,7 @@ interface StepParts {
  * new-agent name does. */
 function useNewFolderStep(
   onUseExisting: () => void,
-  provider: string,
+  provider: string | undefined,
   onProvider: (provider: string) => void,
 ): StepParts {
   const randomizeByDefault = useDux().bootstrap?.randomize_agent_names_by_default ?? false
@@ -217,7 +180,7 @@ function useNewFolderStep(
             />
           )}
         </FormGroup>
-        <ProviderField provider={provider} onChange={onProvider} />
+        <ProviderSelect labelled provider={provider ?? ""} onChange={onProvider} />
         {/* 40px under a finger and on a phone; on a computer its neighbours, the
           * field and the footer's rule, are clear of it by the body's gap. */}
         <Button
@@ -264,7 +227,7 @@ function newAgentFolderLabel(rootLabel: string | null, name: string | null): str
  * UI so the two surfaces cannot answer the same question differently.
  */
 function useExistingFolderStep(
-  provider: string,
+  provider: string | undefined,
   onProvider: (provider: string) => void,
 ): StepParts {
   const { browsePath, browseEntries, browseLoading, standaloneProjectShortcuts, spine } =
@@ -428,7 +391,7 @@ function useExistingFolderStep(
               />
             )}
           </FormGroup>
-          <ProviderField provider={provider} onChange={onProvider} />
+          <ProviderSelect labelled provider={provider ?? ""} onChange={onProvider} />
         </div>
       ) : null}
       </>
@@ -440,9 +403,12 @@ function useExistingFolderStep(
  * keeps what it holds while the other is shown. */
 function StandaloneAgentSteps({ open, onClosed }: { open: boolean; onClosed: () => void }) {
   const [step, setStep] = useState<"name" | "folder">("name")
-  // One choice for both steps, so going back and forth keeps it.
-  const defaultProvider = useDux().bootstrap?.global_default_provider ?? "claude"
-  const [provider, setProvider] = useState(defaultProvider)
+  // One choice for both steps, so going back and forth keeps it. Until the
+  // user picks, it is the global default; with neither, no provider is sent
+  // and the server applies the global default itself.
+  const defaultProvider = useDux().bootstrap?.global_default_provider
+  const [picked, setProvider] = useState<string | null>(null)
+  const provider = picked ?? defaultProvider
   const named = useNewFolderStep(() => setStep("folder"), provider, setProvider)
   const existing = useExistingFolderStep(provider, setProvider)
   const shown = step === "name" ? named : existing

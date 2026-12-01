@@ -477,7 +477,7 @@ describe("auto-focus the agent this client created", () => {
   it("focuses a standalone agent this client created", async () => {
     const mod = await loadStore()
     await pushSpine(mod, [{ id: "s1", project_id: "p1" }])
-    mod.createStandaloneAgent("/home/dev/scratch", "scratch")
+    mod.createStandaloneAgent("/home/dev/scratch", "scratch", "claude")
     await pushSpine(mod, [
       { id: "s1", project_id: "p1" },
       { id: "sa1", folder: "/home/dev/scratch" },
@@ -491,7 +491,7 @@ describe("auto-focus the agent this client created", () => {
   it("does not let a standalone create grab a new agent in a project", async () => {
     const mod = await loadStore()
     await pushSpine(mod, [{ id: "s1", project_id: "p1" }])
-    mod.createStandaloneAgent("/home/dev/scratch", "scratch")
+    mod.createStandaloneAgent("/home/dev/scratch", "scratch", "claude")
     // Another client's project agent lands first: it is not the one we created.
     await pushSpine(mod, [
       { id: "s1", project_id: "p1" },

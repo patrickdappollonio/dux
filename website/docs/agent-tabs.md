@@ -185,6 +185,11 @@ agent's **last running** tab detaches the whole agent: it leaves the sidebar's a
 
 ![A running tab's menu open over the tab strip, offering Change provider, Stop tab and Close tab.](/screens/agent-tab-actions-menu.png)
 
+In the browser, a middle click on a tab does the same as **Close tab…** in its menu: it
+asks you to confirm, and nothing closes until you do. Where the menu entry is unavailable,
+on an agent's only tab or on a row another device is driving, the middle click does
+nothing. It never selects the tab or reorders the strip.
+
 A separate **Detach agent** action stops every one of the agent's tabs at once and parks
 it in Projects. Deleting the agent takes every tab with it. See
 [Detaching an agent](/docs/web-agents#detaching-an-agent) for what detaching does and how

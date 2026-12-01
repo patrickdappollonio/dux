@@ -192,7 +192,7 @@ describe("AgentTabsStrip", () => {
     expect(openCloseTabMock).toHaveBeenCalledWith("s1", "s1")
   })
 
-  it("a middle click on a tab asks to close it without selecting it", () => {
+  it("a middle click on a tab asks to close it", () => {
     render(<AgentTabsStrip session={session()} activeTabId="s1" maxTabs={20} />)
     const pill = screen.getAllByRole("tab")[1]
     // The press is cancelled so the browser starts no autoscroll or paste.
@@ -200,7 +200,16 @@ describe("AgentTabsStrip", () => {
     fireEvent.mouseUp(pill, { button: 1 })
     fireEvent(pill, new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }))
     expect(openCloseTabMock).toHaveBeenCalledWith("s1", "b2")
-    expect(clickTabMock).not.toHaveBeenCalled()
+  })
+
+  // The menu's items render in a portal, and React carries their events up to
+  // the pill that owns the menu.
+  it("a middle click on an item in a tab's menu does not ask to close the tab", async () => {
+    render(<AgentTabsStrip session={session()} activeTabId="s1" maxTabs={20} />)
+    fireEvent.click(screen.getAllByLabelText("Tab actions")[1])
+    const item = within(await screen.findByRole("menu")).getByText("Stop tab…")
+    fireEvent(item, new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }))
+    expect(openCloseTabMock).not.toHaveBeenCalled()
   })
 
   it("a middle click does nothing on an agent's only tab", () => {

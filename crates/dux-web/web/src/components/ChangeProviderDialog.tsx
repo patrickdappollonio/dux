@@ -1,15 +1,8 @@
 import { useState } from "react"
 
 import { Modal, useHeldWhileClosed, useModalLifetime } from "@/components/modal"
-import { FormGroup } from "@/components/ui/form-group"
+import { ProviderSelect } from "@/components/ProviderSelect"
 import { InlineCode } from "@/components/ui/inline-code"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select"
 import {
   changeAgentProvider,
   closeChangeProvider,
@@ -33,7 +26,7 @@ export function ChangeProviderDialog() {
 }
 
 function ChangeProviderForm({ open, onClosed }: { open: boolean; onClosed: () => void }) {
-  const { changeProviderTarget, spine, bootstrap } = useDux()
+  const { changeProviderTarget, spine } = useDux()
   // The agent this open is about, kept while the close animates.
   const [targetId] = useState(changeProviderTarget)
   // The agent as it was when the close began, kept while the close animates,
@@ -42,7 +35,6 @@ function ChangeProviderForm({ open, onClosed }: { open: boolean; onClosed: () =>
     open,
     spine?.sessions.find((s) => s.id === targetId),
   )
-  const providers = bootstrap?.available_providers ?? []
   // A standalone agent works in the user's folder, not a worktree.
   const place = session ? workspacePlace(session.workspace) : "worktree"
   const [provider, setProvider] = useState<string>(() => session?.provider ?? "")
@@ -103,22 +95,7 @@ function ChangeProviderForm({ open, onClosed }: { open: boolean; onClosed: () =>
         disabledReason: unchanged ? "Pick a provider other than the one this agent uses." : null,
       }}
     >
-      <FormGroup layout="stacked" control="single" spokenName="Provider">
-        {(field) => (
-          <Select value={provider} onValueChange={(value) => setProvider(value ?? provider)}>
-            <SelectTrigger {...field} className="w-full">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {providers.map((p) => (
-                <SelectItem key={p} value={p}>
-                  {p}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        )}
-      </FormGroup>
+      <ProviderSelect provider={provider} onChange={setProvider} />
     </Modal>
   )
 }

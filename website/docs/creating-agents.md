@@ -942,6 +942,15 @@ and dux creates that folder and starts the agent in it.
 
 The same command line create is `dux agents add --new-folder --name <name>`.
 
+### Choosing the provider
+
+A standalone agent has no project to take a provider from, so in the browser the dialog
+asks: a **Provider** field sits under the name, in both the name box and the folder step,
+and it starts on your global default. Pick another and the agent runs that provider. Going
+back and forth between the two steps keeps your choice. The terminal UI does not ask yet,
+and a standalone agent made there runs the global default; the command line takes a
+`--provider` option on `dux agents add`.
+
 ### Using a folder you already have
 
 Below the name box, **Use an existing folder or project…** (a button under the field in
@@ -1120,8 +1129,9 @@ name = "web-app"
 default_provider = "claude"
 ```
 
-With no project-level default, and for a standalone agent, which has no project, dux
-falls back to the global default:
+With no project-level default, dux falls back to the global default. So does a standalone
+agent, which has no project, unless you pick a provider for it when you create it in the
+browser or with `--provider` on the command line:
 
 ```toml
 [defaults]

@@ -47,4 +47,20 @@ describe("SortableStrip drag in flight", () => {
     })
     expect(onReorder).not.toHaveBeenCalled()
   })
+
+  // A middle press that moves is no drag: a strip may act on the middle click
+  // that follows (agent tabs ask to close), and a reorder must not come first.
+  it("starts no drag from the middle button", () => {
+    const onReorder = vi.fn()
+    render(<Strip disabled={false} onReorder={onReorder} />)
+    const pill = screen.getByTestId("b")
+    fireEvent.mouseDown(pill, { button: 1, clientX: 50, clientY: 10 })
+    fireEvent.mouseMove(document, { clientX: 40, clientY: 10 })
+    fireEvent.mouseMove(document, { clientX: 20, clientY: 10 })
+    expect(pill.style.transform).toBe("")
+    act(() => {
+      fireEvent.mouseUp(document, { clientX: 20, clientY: 10 })
+    })
+    expect(onReorder).not.toHaveBeenCalled()
+  })
 })

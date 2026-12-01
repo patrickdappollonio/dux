@@ -34,7 +34,24 @@ interface CancelSink {
   onCancellable?: (cancel: () => void) => void
 }
 
+// Only the main button drags. dnd-kit's own sensor takes every button but the
+// right one, so a middle press that moved would reorder the strip and then
+// still deliver its middle click.
 class StripMouseSensor extends MouseSensor {
+  static activators = [
+    {
+      eventName: "onMouseDown" as const,
+      handler: (
+        { nativeEvent }: { nativeEvent: MouseEvent },
+        { onActivation }: MouseSensorOptions,
+      ) => {
+        if (nativeEvent.button !== 0) return false
+        onActivation?.({ event: nativeEvent })
+        return true
+      },
+    },
+  ]
+
   constructor(props: SensorProps<MouseSensorOptions & CancelSink>) {
     super(props)
     props.options.onCancellable?.(props.onCancel)

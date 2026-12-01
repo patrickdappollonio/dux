@@ -7500,7 +7500,7 @@ export function closeStandaloneAgentPicker(): void {
  * Every refusal (a relative path, a folder that already hosts one) is the
  * server's, shared with the terminal UI, so the two surfaces cannot answer
  * differently. */
-export function createStandaloneAgent(folder: string, name: string, provider: string): void {
+export function createStandaloneAgent(folder: string, name: string, provider?: string): void {
   // The same auto-focus token every other creation path arms, scoped to "an
   // agent with no project" because that is what a standalone agent is. Without
   // it the agent lands in the sidebar and the URL stays where it was, which is
@@ -7520,7 +7520,7 @@ export function createStandaloneAgent(folder: string, name: string, provider: st
 /** Create a standalone agent in a new folder the server creates for it, named
  * after the agent, in the standalone agents folder. A name whose folder is
  * already there is the server's refusal, said in a toast. */
-export function createStandaloneAgentInNewFolder(name: string, provider: string): void {
+export function createStandaloneAgentInNewFolder(name: string, provider?: string): void {
   armCreateFocus({ kind: "standalone" })
   void sessionsApi
     .create({ kind: "standalone_new_folder", name, provider })

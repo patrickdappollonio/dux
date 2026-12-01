@@ -382,6 +382,15 @@ describe("StandaloneAgentDialog name step", () => {
     expect(closeStandaloneAgentPicker).toHaveBeenCalled()
   })
 
+  it("sends no provider when the app has none to start from, leaving it to the server", async () => {
+    seed(SHORTCUTS)
+    delete mockState.bootstrap!.global_default_provider
+    render(<StandaloneAgentDialog />)
+    await settle()
+    fireEvent.click(createButton())
+    expect(createStandaloneAgentInNewFolder).toHaveBeenCalledWith("brave-otter", undefined)
+  })
+
   it("starts empty, generating nothing, when random names are off by default", async () => {
     seed(SHORTCUTS, 2, false)
     render(<StandaloneAgentDialog />)
