@@ -516,7 +516,7 @@ fn attached(blockers: &[crate::attachments::Blocker]) -> CliError {
     let _ = write!(
         message,
         "Nothing was changed. {}, or add --dangerously-ignore-connected to go ahead anyway.",
-        crate::attachments::in_the_way_advice(blockers)
+        crate::attachments::in_the_way_advice(blockers, crate::attachments::AskedFrom::CommandLine,)
     );
     CliError::new(Exit::Refused, message)
 }

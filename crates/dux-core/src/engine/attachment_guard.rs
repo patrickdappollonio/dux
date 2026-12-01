@@ -36,7 +36,10 @@ impl std::fmt::Display for Attached {
              to go ahead over everybody listed.",
             crate::attachments::in_the_way_lead(&self.blockers),
             who.join("; "),
-            crate::attachments::in_the_way_advice(&self.blockers),
+            crate::attachments::in_the_way_advice(
+                &self.blockers,
+                crate::attachments::AskedFrom::Device,
+            ),
         )
     }
 }
@@ -480,6 +483,10 @@ mod tests {
                 Err(refused) => refused.to_string(),
             };
             assert!(refused.contains("192.168.1.5"), "{refused}");
+            assert!(
+                refused.contains("Take it over on this device, or wait for them"),
+                "{refused}"
+            );
         }
         assert!(engine.providers.contains_key(&TabId::new("s2-slot")));
     }

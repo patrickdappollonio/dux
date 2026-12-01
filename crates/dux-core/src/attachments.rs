@@ -402,13 +402,25 @@ pub fn in_the_way_lead(blockers: &[Blocker]) -> &'static str {
     }
 }
 
+/// Where a refused change was asked from, which decides what the asker can do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AskedFrom {
+    /// A browser or the terminal UI, which can take a row over.
+    Device,
+    /// The command line, which cannot.
+    CommandLine,
+}
+
 /// What the asker can do short of going ahead over `blockers`, true of every
-/// one listed: a device typing in it can close it, and one that lost its
-/// connection is listed only while nobody has driven its row since, so it can
-/// come back, drive and close it, or stops counting when the grace runs out.
-pub fn in_the_way_advice(blockers: &[Blocker]) -> &'static str {
+/// one listed. A device that lost its connection stops counting once anyone
+/// else drives its row, so an asker at a device is told to take it over.
+pub fn in_the_way_advice(blockers: &[Blocker], from: AskedFrom) -> &'static str {
     match in_the_way_kinds(blockers) {
         (true, false) => "Ask them to close it first",
+        (false, true) if from == AskedFrom::Device => {
+            "Take it over on this device, or wait for them to come back and close it or for \
+             the presence grace to run out"
+        }
         (false, true) => {
             "Wait for them to come back and close it, or for the presence grace to run out"
         }
@@ -516,6 +528,9 @@ struct Attachment {
     /// When the last beat on it said its page was being looked at; `None`
     /// when the last beat said it was not, or there was none.
     viewed_at: Option<Instant>,
+    /// Its page or tab attached `target` again on a newer socket, whose ending
+    /// says from then on whether the page left or was lost.
+    superseded: bool,
 }
 
 /// A terminal whose socket was lost while it drove and its page was being
@@ -725,9 +740,10 @@ impl Attachments {
         });
     }
 
-    /// The attachment ended. Lost while it drove and its page was looked at, it
-    /// counts until `grace` after its last viewed beat while its tab is gone and
-    /// nobody else drives the row; ended deliberately, nothing of its row is left.
+    /// The attachment ended. Lost while it drove and its page was looked at, and
+    /// not attached again since by its page, it counts until `grace` after its
+    /// last viewed beat while its tab is gone and nobody else has driven the row
+    /// since; ended deliberately, nothing of its row is left.
     pub fn detach(&self, token: u64, ending: Ending, now: Instant, grace: Duration) {
         self.with(|state| {
             let Some(attachment) = state.attachments.remove(&token) else {
@@ -744,6 +760,7 @@ impl Attachments {
                 attachment.facts.clone(),
                 attachment.pty_conn,
             ) && viewed_at + grace > now
+                && !attachment.superseded
                 && state.drove(&attachment)
             {
                 // One record per tab and row: a later loss supersedes an
@@ -820,6 +837,7 @@ impl Attachments {
                         page: None,
                         link: None,
                         viewed_at: None,
+                        superseded: false,
                     },
                 );
             }
@@ -1059,6 +1077,13 @@ impl State {
         let tab = link.as_deref().unwrap_or(connection);
         self.presences
             .retain(|presence| !presence.left_by(tab, page.as_ref()));
+        for earlier in self.attachments.values_mut() {
+            if earlier.target == target
+                && (earlier.tab() == tab || (page.is_some() && earlier.page == page))
+            {
+                earlier.superseded = true;
+            }
+        }
         self.next += 1;
         let token = self.next;
         let facts = self
@@ -1076,6 +1101,7 @@ impl State {
                 page,
                 link,
                 viewed_at: None,
+                superseded: false,
             },
         );
         Ok(token)
@@ -1709,6 +1735,55 @@ mod tests {
         let listed = attachments.blockers(&agent_scope("s1"), Some(TERMINAL_UI_CONNECTION), now);
         assert_eq!(listed.len(), 1, "{listed:?}");
         assert!(!listed[0].driving, "{listed:?}");
+    }
+
+    /// A driving page changes network and comes back on a new socket that
+    /// shares its old one's seat, then the user leaves the agent on purpose:
+    /// whether the old socket is reaped before or after the new one ends, the
+    /// page left on purpose, so nobody is in the way.
+    #[test]
+    fn a_page_back_and_gone_on_purpose_is_not_listed_as_lost_whenever_its_old_socket_is_reaped() {
+        for old_reaped_first in [false, true] {
+            let (attachments, owners) = with_owners();
+            let now = Instant::now();
+            let page = PageId::parse(&"p".repeat(32)).unwrap();
+            owners.join_row("s1-slot", RowKey::Agent("s1".to_string()));
+            attachments.register("e1", browser("10.0.0.2", "Safari"), Some(Heard::at(now)));
+            let (old_seat, old) = seat_and_attach(
+                &attachments,
+                &owners,
+                &page,
+                "p1",
+                tab("s1-slot", "s1"),
+                now,
+            );
+            owners.claim("s1-slot", old_seat.id());
+            let (new_seat, new) = seat_and_attach(
+                &attachments,
+                &owners,
+                &page,
+                "p2",
+                tab("s1-slot", "s1"),
+                now,
+            );
+
+            if old_reaped_first {
+                lose(&attachments, old, now);
+                owners.leave_seat(&old_seat);
+            }
+            attachments.detach(new, Ending::Deliberate, now, GRACE);
+            owners.leave_seat(&new_seat);
+            if !old_reaped_first {
+                lose(&attachments, old, now);
+                owners.leave_seat(&old_seat);
+            }
+
+            assert_eq!(
+                attachments.blockers(&agent_scope("s1"), Some(TERMINAL_UI_CONNECTION), now),
+                Vec::<Blocker>::new(),
+                "old socket reaped first: {old_reaped_first}"
+            );
+        }
     }
 
     /// A page drives an agent and the terminal docked under it, one seat, two

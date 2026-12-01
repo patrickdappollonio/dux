@@ -460,6 +460,11 @@ fn the_worktrees_then_the_delete(root: &Path, port: u16, repo: &Path, project: &
         );
     }
     assert!(
+        !refused.stderr().contains("Take it over"),
+        "{}",
+        refused.stderr()
+    );
+    assert!(
         Path::new(&worktree).exists(),
         "a refused delete changes nothing"
     );

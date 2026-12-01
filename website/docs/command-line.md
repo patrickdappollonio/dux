@@ -169,7 +169,7 @@ pick agents without a `show` for each.
 > [!NOTE]
 > `BROWSERS` counts the browsers with the agent open now, under the take-over card or not,
 > plus every one whose connection to it was lost while it drove the agent, within the last
-> `[server] presence_grace_seconds` and while nobody else drives it (see below). Each browser counts once however many tabs
+> `[server] presence_grace_seconds` and while nobody has driven it since (see below). Each browser counts once however many tabs
 > or terminals it has open. So it can be higher than the count on the agent's row in the
 > terminal UI, which shows only the browsers that have it open right now.
 
