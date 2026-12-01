@@ -265,6 +265,18 @@ function AgentTabPill({
       active={active}
       sort={sort}
       onSelect={select}
+      // A middle click asks to close, as the menu's Close tab… does, and only
+      // where that item is enabled. The press is cancelled so the browser
+      // starts no autoscroll or paste. The target check keeps a middle click
+      // inside the ⋯ menu, which bubbles here through its portal, out of it.
+      onMouseDown={(e) => {
+        if (e.button === 1) e.preventDefault()
+      }}
+      onAuxClick={(e) => {
+        if (e.button !== 1 || !e.currentTarget.contains(e.target as Node)) return
+        if (soleTab || changesBlocked) return
+        openCloseTab(session.id, tab.id)
+      }}
       // The same glyph cue as the sidebar, on the pill's own ladder: typing and
       // needs-you outrank working, so either one stands the cue down.
       icon={

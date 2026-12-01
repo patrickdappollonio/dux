@@ -192,6 +192,28 @@ describe("AgentTabsStrip", () => {
     expect(openCloseTabMock).toHaveBeenCalledWith("s1", "s1")
   })
 
+  it("a middle click on a tab asks to close it without selecting it", () => {
+    render(<AgentTabsStrip session={session()} activeTabId="s1" maxTabs={20} />)
+    const pill = screen.getAllByRole("tab")[1]
+    // The press is cancelled so the browser starts no autoscroll or paste.
+    expect(fireEvent.mouseDown(pill, { button: 1 })).toBe(false)
+    fireEvent.mouseUp(pill, { button: 1 })
+    fireEvent(pill, new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }))
+    expect(openCloseTabMock).toHaveBeenCalledWith("s1", "b2")
+    expect(clickTabMock).not.toHaveBeenCalled()
+  })
+
+  it("a middle click does nothing on an agent's only tab", () => {
+    const sole = session()
+    sole.tabs = [sole.tabs[0]]
+    render(<AgentTabsStrip session={sole} activeTabId="s1" maxTabs={20} />)
+    fireEvent(
+      screen.getAllByRole("tab")[0],
+      new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }),
+    )
+    expect(openCloseTabMock).not.toHaveBeenCalled()
+  })
+
   it("keeps an extra tab's Close and Stop items enabled and acting", async () => {
     render(<AgentTabsStrip session={session()} activeTabId="s1" maxTabs={20} />)
     fireEvent.click(screen.getAllByLabelText("Tab actions")[1])
@@ -265,6 +287,16 @@ describe("AgentTabsStrip on a row another device drives", () => {
     expect(openCloseTabMock).not.toHaveBeenCalled()
     fireEvent.keyDown(screen.getAllByRole("tab")[1], { key: "Enter" })
     expect(clickTabMock).toHaveBeenCalledWith("s1", "b2")
+  })
+
+  it("ignores a middle click while another device drives the row", () => {
+    watch("other")
+    render(<AgentTabsStrip session={session()} activeTabId="s1" maxTabs={20} />)
+    fireEvent(
+      screen.getAllByRole("tab")[1],
+      new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }),
+    )
+    expect(openCloseTabMock).not.toHaveBeenCalled()
   })
 
   it("gates all of it while nobody drives the row, and says so truthfully", async () => {
