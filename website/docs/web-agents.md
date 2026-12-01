@@ -501,9 +501,9 @@ What dux deletes, and what it never does:
 
 ### When somebody else is connected
 
-Some changes end terminals, and somebody else may be looking at one: another browser tab, a
-phone, or the terminal app. dux refuses these while anybody else is connected to what they
-would end:
+Some changes end terminals, and somebody else may be using one: another browser tab, a
+phone, or the terminal app. dux refuses these while another device is driving what they
+would end, or was looking at it when its connection dropped a moment ago:
 
 - deleting an agent, detaching it, force-stopping it, restarting it from scratch;
 - stopping or closing a tab, closing a terminal;
@@ -511,16 +511,20 @@ would end:
 - starting an agent that would stop another agent already working in the same folder.
 
 An agent's tabs and terminals count as one thing here. Closing or stopping one of an
-agent's tabs, or closing one of its terminals, is refused over anyone who has any of that
-agent's tabs or terminals open, not only the one being closed, and the dialog names them
+agent's tabs, or closing one of its terminals, is refused over anyone in the way of any of
+that agent's tabs or terminals, not only the one being closed, and the dialog names them
 with the same option to go ahead anyway. A project or standalone terminal counts on its
 own.
+
+A device that only has the take-over card up sees nothing of the terminal and cannot type
+into it, so it is never in the way and never named: the device driving an agent deletes it
+even while a second computer has the same agent open under the card.
 
 The refusal says who, and changes nothing. It gives:
 
 - the device;
 - the address it connects from (marked unverified when dux cannot vouch for it);
-- whether they are typing in it or watching;
+- whether they are typing in it, or lost their connection while looking at it;
 - which tab or terminal.
 
 The delete, detach, force stop, force recreate, stop tab, close tab, close terminal, recreate
@@ -545,10 +549,11 @@ Some details:
 - Quitting the terminal app while somebody else is connected to one of its terminals asks
   the same way, with **Quit anyway**.
 - Only the connection asking is left out. The browser tab you are using is never in its own
-  way, and neither is the terminal app deleting the agent it shows, but a second tab open on
-  the same computer counts like any other device.
-- The terminal app counts as connected to exactly the terminals it is drawing: an agent that
-  is selected but not on screen, because a diff fills the center pane, protects nothing.
+  way, and neither is the terminal app deleting the agent it shows, but a second tab on the
+  same computer that drives the agent counts like any other device.
+- The terminal app counts as connected to exactly the terminals it is drawing and driving:
+  an agent that is selected but not on screen, because a diff fills the center pane,
+  protects nothing, and neither does one under its take-over card.
 
 > [!IMPORTANT]
 > **A phone in your pocket still counts.** When a browser tab was showing a terminal and that
@@ -558,8 +563,8 @@ Some details:
 >
 > It stops counting at once when the tab closes the terminal on purpose (you close the tab,
 > navigate away, or open another agent or terminal in it), when it signs out, or when
-> somebody goes ahead anyway. A device that was not showing the terminal stops counting once
-> it has been silent for 75 seconds.
+> somebody goes ahead anyway. A driving device that was not showing the terminal stops
+> counting once it has been silent for 75 seconds.
 
 ### What a delete with the worktree waits for
 

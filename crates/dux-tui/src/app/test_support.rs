@@ -532,6 +532,34 @@ pub(crate) fn watch_from_a_browser(app: &App, pty_id: &str, agent: &str) -> u64 
         .unwrap()
 }
 
+/// The browser tab [`watch_from_a_browser`] would open, whose connection was
+/// lost while it was looking at `pty_id`: in the way of a change to the row
+/// for the presence grace, with no socket open. A browser that only has a row
+/// open sits under the take-over card and is in nobody's way.
+pub(crate) fn lost_while_looking_from_a_browser(app: &App, pty_id: &str, agent: &str) {
+    lose_while_looked_at(app, watch_from_a_browser(app, pty_id, agent));
+}
+
+/// Attachment `token`'s page was being looked at when its socket was lost,
+/// so it stays in the way for the presence grace.
+pub(crate) fn lose_while_looked_at(app: &App, token: u64) {
+    let now = std::time::Instant::now();
+    app.engine.attachments.note_viewed(token, now);
+    app.engine.attachments.detach(
+        token,
+        dux_core::attachments::Ending::Lost,
+        now,
+        std::time::Duration::from_secs(300),
+    );
+}
+
+/// The browser [`lost_while_looking_from_a_browser`] left behind signs out.
+pub(crate) fn sign_out_the_browser(app: &App) {
+    app.engine
+        .attachments
+        .deregister("browser-tab", dux_core::attachments::Ending::Deliberate);
+}
+
 /// The browser tab [`watch_from_a_browser`] opened closes its terminal.
 pub(crate) fn stop_watching(app: &App, token: u64) {
     app.engine.attachments.detach(

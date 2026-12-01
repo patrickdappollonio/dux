@@ -30,13 +30,13 @@ describe("a guarded dialog told who is in the way", () => {
     render(<AttachedSection blockers={blockers} />)
     expect(screen.getByText(/only the device driving it can change it\. Take it over/)).toBeTruthy()
     expect(screen.getByText(/typing in tab/)).toBeTruthy()
-    expect(screen.getByText(/watching tab/)).toBeTruthy()
+    expect(screen.getByText(/lost its connection while in tab/)).toBeTruthy()
     const action = guardedConfirmAction({ verb: "Remove", blockers, pending: false, onConfirm: () => {} })
     expect(action.label).toBe("Remove")
     expect(action.disabledReason).not.toBeNull()
   })
 
-  it("offers to go ahead over devices that only have it open", () => {
+  it("offers to go ahead over a device that lost its connection while looking at it", () => {
     const blockers = [blocker("b", false)]
     render(<AttachedSection blockers={blockers} />)
     expect(screen.queryByText(/Take it over/)).toBeNull()
@@ -83,7 +83,7 @@ describe("the refusal after a destructive press", () => {
       fireEvent.click(screen.getByText("Delete"))
     })
     const alert = screen.getByRole("alert")
-    expect(alert.textContent).toMatch(/watching tab/)
+    expect(alert.textContent).toMatch(/lost its connection while in tab/)
     expect(document.activeElement).toBe(screen.getByText("Cancel"))
   })
 

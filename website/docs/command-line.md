@@ -167,8 +167,8 @@ hidden ones as `pull_requests_hidden`. In `dux agents ls --format json`, each ag
 pick agents without a `show` for each.
 
 > [!NOTE]
-> `BROWSERS` counts the browsers that would stop a change to the agent: every one with it
-> open now, plus every one whose connection to it was lost within the last
+> `BROWSERS` counts the browsers with the agent open now, under the take-over card or not,
+> plus every one whose connection to it was lost within the last
 > `[server] presence_grace_seconds` (see below). Each browser counts once however many tabs
 > or terminals it has open. So it can be higher than the count on the agent's row in the
 > terminal UI, which shows only the browsers that have it open right now.
@@ -220,12 +220,14 @@ change is still working on, from anywhere, is refused with what is in the way.
 ## Nobody gets cut off by accident
 
 Deleting or stopping an agent, closing or stopping a tab, closing a terminal
-and removing a project are refused while somebody else is connected to what they would
-end: a browser watching the agent, or the terminal UI showing it. The refusal lists them:
+and removing a project are refused while somebody else is using what they would end: the
+terminal UI showing it, or a browser that was looking at it when its connection dropped. A
+device driving it is refused as below instead, and a browser or terminal UI that only shows
+the take-over card is in nobody's way. The refusal lists them:
 
 ```text
 Someone else is using this right now:
-  a browser at 100.101.102.103, watching tab <tab id>
+  a browser at 100.101.102.103, lost its connection while in tab <tab id>
 Nothing was changed. Ask them to close it first, or add --dangerously-ignore-connected to go ahead and cut them off.
 ```
 

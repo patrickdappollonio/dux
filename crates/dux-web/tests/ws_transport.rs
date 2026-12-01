@@ -1045,30 +1045,53 @@ async fn a_half_done_delete_reports_a_sticky_error_to_the_watching_connection() 
         serde_json::json!({"part": "branch", "subject": "s2", "outcome": "kept"})
     );
 
-    // A delete of s3 while a browser watches it, from a client with no
-    // connection of its own, is refused naming that browser and where it is;
-    // told to go ahead over it, the delete runs.
-    let _watcher = connect_pty_as(addr, "/ws/sessions/s3/pty", "dux-test-browser").await;
+    // A browser with s3 open that has not claimed it sees only the take-over
+    // card, so a delete of s3 from a client with no connection of its own
+    // goes ahead without it.
+    let _covered = connect_pty_as(addr, "/ws/sessions/s3/pty", "dux-test-browser").await;
     let resp = client
         .delete(format!("http://{addr}/api/v1/sessions/s3"))
         .send()
         .await
         .expect("DELETE session");
-    assert_eq!(resp.status().as_u16(), 409);
-    let refused: serde_json::Value = resp.json().await.unwrap();
-    assert_eq!(refused["error"], "attached");
-    assert_eq!(refused["blockers"].as_array().map(Vec::len), Some(1));
-    assert_eq!(refused["blockers"][0]["device"], "dux-test-browser");
-    assert_eq!(refused["blockers"][0]["address"], "127.0.0.1");
-    assert_eq!(refused["blockers"][0]["target"]["agent"], "s3");
-    let resp = client
-        .delete(format!(
-            "http://{addr}/api/v1/sessions/s3?force_connected=true"
-        ))
-        .send()
-        .await
-        .expect("DELETE session");
     assert_eq!(resp.status().as_u16(), 204);
+}
+
+/// Send a beat on terminal socket `pty` saying its page is looked at, then
+/// lose the socket without closing it, and wait until the server has seen it
+/// go from events connection `tab`'s listing: the page is in the way of a
+/// change to the agent for the presence grace.
+async fn lose_while_looking(addr: SocketAddr, mut pty: ClientWs, tab: &str) {
+    pty.send(Message::Text(r#"{"beat":1,"viewed":true}"#.into()))
+        .await
+        .expect("send the beat");
+    next_event_frame(&mut pty, "beat", Duration::from_secs(8))
+        .await
+        .expect("the beat is answered");
+    drop(pty);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+    loop {
+        let listed: serde_json::Value =
+            reqwest::get(format!("http://{addr}/api/v1/server/connections"))
+                .await
+                .expect("GET connections")
+                .json()
+                .await
+                .expect("a JSON listing");
+        let open = listed
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["id"] == tab))
+            .and_then(|row| row["attachments"].as_array().map(Vec::len))
+            .unwrap_or(0);
+        if open == 0 {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{tab}'s socket is still attached: {listed}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 /// Open a terminal socket at `path` (query included) presenting
@@ -1126,12 +1149,12 @@ async fn delete_agent_once_free(addr: SocketAddr, id: &str, connection: Option<&
 /// what it streams. A browser tab's terminal sockets name its events
 /// connection, so the tab deleting the agent it is viewing is not in its own
 /// way; a second tab on the same machine, with the same address and the same
-/// `User-Agent`, is.
+/// `User-Agent`, that lost its socket while looking at the agent is.
 #[tokio::test]
 async fn a_browser_tab_is_listed_and_not_in_its_own_way_but_a_second_tab_on_the_same_machine_is() {
     let (addr, _tmp) = boot().await;
     let (_events_a, tab_a) = connect_events_as(addr, "dux-same-browser").await;
-    let (_events_b, tab_b) = connect_events_as(addr, "dux-same-browser").await;
+    let (mut events_b, tab_b) = connect_events_as(addr, "dux-same-browser").await;
     let _pty_a = connect_pty_as(
         addr,
         &format!("/ws/sessions/s1/pty?events={tab_a}"),
@@ -1168,6 +1191,7 @@ async fn a_browser_tab_is_listed_and_not_in_its_own_way_but_a_second_tab_on_the_
         assert_eq!(entry["attachments"].as_array().map(Vec::len), Some(1));
     }
 
+    lose_while_looking(addr, pty_b, &tab_b).await;
     let (status, refused) = delete_agent_as(addr, "s1", Some(&tab_a)).await;
     assert_eq!(status, 409, "{refused}");
     assert_eq!(
@@ -1176,14 +1200,16 @@ async fn a_browser_tab_is_listed_and_not_in_its_own_way_but_a_second_tab_on_the_
         "only the other tab is in the way: {refused}"
     );
 
-    drop(pty_b);
+    // The other tab closes, which ends what it still counted.
+    events_b.close(None).await.unwrap();
     assert_eq!(delete_agent_once_free(addr, "s1", Some(&tab_a)).await, 204);
 }
 
 /// Two tabs naming the same browser id (`?browser=`) are one browser in the
-/// agent's count and share a code in the listing, yet the other tab is still in
-/// the way of a delete: the id counts and groups, and decides nothing. A
-/// malformed id is no id at all.
+/// agent's count and share a code in the listing, yet the other tab, having
+/// lost its socket while looking at the agent, is still in the way of a
+/// delete: the id counts and groups, and decides nothing. A malformed id is no
+/// id at all.
 #[tokio::test]
 async fn tabs_of_one_browser_count_once_but_still_block_each_other() {
     let (addr, _tmp) = boot().await;
@@ -1233,6 +1259,7 @@ async fn tabs_of_one_browser_count_once_but_still_block_each_other() {
     assert_eq!(browser_of(&tab_b), "01234567");
     assert_eq!(browser_of(&tab_c), serde_json::Value::Null);
 
+    lose_while_looking(addr, ptys.pop().expect("tab b's socket"), &tab_b).await;
     let (status, refused) = delete_agent_as(addr, "s1", Some(&tab_a)).await;
     assert_eq!(status, 409, "the other tab is in the way: {refused}");
 }

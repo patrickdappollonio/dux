@@ -404,9 +404,45 @@ mod tests {
     use crate::ids::TabId;
     use crate::wire::WireCommand;
 
+    /// `id`, a browser at `address` whose connection was lost while it was
+    /// looking at `target`: in the way of a change to `target`'s row for the
+    /// presence grace, with no socket open and nobody driving the row. A device
+    /// that drives a row is in the way too, but only of a change from a device
+    /// the row guard refuses first.
+    fn lost_while_looked_at(
+        engine: &crate::engine::Engine,
+        id: &str,
+        device: Option<&str>,
+        address: &str,
+        target: Target,
+    ) {
+        engine.attachments.register(
+            id,
+            ConnectionFacts {
+                surface: Surface::Browser,
+                device: device.map(str::to_string),
+                address: Some(address.parse().unwrap()),
+                verified: false,
+                events: true,
+                browser: None,
+            },
+            None,
+        );
+        let token = engine.attachments.attach(id, target, None, None).unwrap();
+        let now = std::time::Instant::now();
+        engine.attachments.note_viewed(token, now);
+        engine.attachments.detach(
+            token,
+            crate::attachments::Ending::Lost,
+            now,
+            std::time::Duration::from_secs(300),
+        );
+    }
+
     /// Starting an agent stops any other agent running in the same folder, so
-    /// the start is refused, naming who, while somebody else watches that
-    /// other agent, forced or not; the other agent keeps running.
+    /// the start is refused, naming who, while a device that was looking at
+    /// that other agent has just lost its connection, forced or not; the other
+    /// agent keeps running.
     #[test]
     fn a_start_that_would_stop_a_watched_agent_in_the_same_folder_is_refused() {
         let (mut engine, tmp) = test_engine();
@@ -427,31 +463,17 @@ mod tests {
         let running = crate::pty::PtyClient::spawn("/bin/sh", &args, &shared, 24, 80, 100)
             .expect("spawn the running agent");
         engine.providers.insert(TabId::new("s2-slot"), running);
-        engine.attachments.register(
+        lost_while_looked_at(
+            &engine,
             "e1",
-            ConnectionFacts {
-                surface: Surface::Browser,
-                device: Some("Firefox".to_string()),
-                address: Some("192.168.1.5".parse().unwrap()),
-                verified: false,
-                events: true,
-                browser: None,
+            Some("Firefox"),
+            "192.168.1.5",
+            Target {
+                kind: TargetKind::Tab,
+                id: "s2-slot".to_string(),
+                agent: Some("s2".to_string()),
             },
-            None,
         );
-        engine
-            .attachments
-            .attach(
-                "e1",
-                Target {
-                    kind: TargetKind::Tab,
-                    id: "s2-slot".to_string(),
-                    agent: Some("s2".to_string()),
-                },
-                None,
-                None,
-            )
-            .unwrap();
 
         for force in [false, true] {
             let refused = match engine.apply_wire(WireCommand::ReconnectSession {
@@ -506,8 +528,8 @@ mod tests {
     }
 
     /// An engine with agent `s1` (a real working copy), one of its terminals,
-    /// a standalone terminal, and a browser `e1` that has only the agent's
-    /// first tab open.
+    /// a standalone terminal, and a browser `e1` that lost its connection while
+    /// looking at the agent's first tab, and at nothing else.
     fn engine_with_a_watched_agent_and_terminals() -> (
         crate::engine::Engine,
         crate::test_scratch::ScratchDir,
@@ -533,31 +555,17 @@ mod tests {
         let (standalone, _) = engine
             .create_standalone_terminal(24, 80)
             .expect("a standalone terminal");
-        engine.attachments.register(
+        lost_while_looked_at(
+            &engine,
             "e1",
-            ConnectionFacts {
-                surface: Surface::Browser,
-                device: Some("Firefox".to_string()),
-                address: Some("192.168.1.5".parse().unwrap()),
-                verified: false,
-                events: true,
-                browser: None,
+            Some("Firefox"),
+            "192.168.1.5",
+            Target {
+                kind: TargetKind::Tab,
+                id: "s1-slot".to_string(),
+                agent: Some("s1".to_string()),
             },
-            None,
         );
-        engine
-            .attachments
-            .attach(
-                "e1",
-                Target {
-                    kind: TargetKind::Tab,
-                    id: "s1-slot".to_string(),
-                    agent: Some("s1".to_string()),
-                },
-                None,
-                None,
-            )
-            .unwrap();
         (engine, tmp, worktree, companion, standalone)
     }
 
@@ -577,10 +585,10 @@ mod tests {
         outcome
     }
 
-    /// A device with any part of an agent's row open is attached to the whole
-    /// row: closing the agent's terminal from elsewhere is refused naming the
-    /// device that has only the agent's tab open, exactly as stopping the agent
-    /// is; the asking device is exempt, and forcing goes ahead.
+    /// A device in the way of any part of an agent's row is in the way of the
+    /// whole row: closing the agent's terminal from elsewhere is refused naming
+    /// the device that was looking only at the agent's tab, exactly as stopping
+    /// the agent is; the asking device is exempt, and forcing goes ahead.
     #[test]
     fn closing_an_agents_terminal_is_judged_against_the_whole_row() {
         let (mut engine, _tmp, _worktree, companion, _) =
@@ -613,8 +621,8 @@ mod tests {
     }
 
     /// Closing or stopping one of an agent's tabs is judged against the whole
-    /// row: a browser with only another tab of the agent open, or only one of
-    /// its terminals, is in the way and named; the asker is exempt and forcing
+    /// row: a browser that was looking only at another tab of the agent, or
+    /// only at one of its terminals, is in the way and named; the asker is exempt and forcing
     /// goes ahead. Only the tab itself is reserved, so the agent's other tab
     /// still takes new attaches meanwhile.
     #[test]
@@ -625,25 +633,12 @@ mod tests {
             TabId::new("s1-tab2"),
             crate::engine::test_support::sample_tab("s1-tab2", "s1", "claude", 1),
         );
-        let browser = |engine: &crate::engine::Engine, id: &str, target: Target| {
-            engine.attachments.register(
-                id,
-                ConnectionFacts {
-                    surface: Surface::Browser,
-                    device: None,
-                    address: Some("192.168.1.9".parse().unwrap()),
-                    verified: false,
-                    events: true,
-                    browser: None,
-                },
-                None,
-            );
-            engine.attachments.attach(id, target, None, None).unwrap()
-        };
         // Nobody but e2, on the agent's terminal, and e1, on the first tab.
-        browser(
+        lost_while_looked_at(
             &engine,
             "e2",
+            None,
+            "192.168.1.9",
             Target {
                 kind: TargetKind::Terminal,
                 id: companion.clone(),
@@ -687,11 +682,11 @@ mod tests {
                 id: "s1-tab2".to_string(),
                 agent: Some("s1".to_string()),
             };
-            assert!(engine.attachments.attach("e1", tab, None, None).is_ok());
+            assert!(engine.attachments.attach("e9", tab, None, None).is_ok());
             assert!(
                 engine
                     .attachments
-                    .attach("e1", closing, None, None)
+                    .attach("e9", closing, None, None)
                     .is_err()
             );
             drop(held);
@@ -721,8 +716,8 @@ mod tests {
         );
     }
 
-    /// A standalone terminal is a row of its own, so somebody watching an
-    /// agent does not stand in the way of closing it.
+    /// A standalone terminal is a row of its own, so somebody in the way of
+    /// a change to an agent does not stand in the way of closing it.
     #[test]
     fn closing_a_standalone_terminal_is_judged_by_itself() {
         let (mut engine, _tmp, _worktree, _, standalone) =

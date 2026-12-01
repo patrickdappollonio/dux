@@ -10015,15 +10015,16 @@ mod tests {
                 "s1-slot",
             )));
 
-        // Refused, naming who, while a browser watches the agent.
-        let watching = crate::app::test_support::watch_from_a_browser(&app, "s1-slot", "s1");
+        // Refused, naming who, while a browser that was looking at the agent
+        // has just lost its connection.
+        crate::app::test_support::lost_while_looking_from_a_browser(&app, "s1-slot", "s1");
         app.force_reconnect_agent().expect("force reconnect");
         assert!(
             app.status.message().contains("10.0.0.7"),
             "{}",
             app.status.message()
         );
-        crate::app::test_support::stop_watching(&app, watching);
+        crate::app::test_support::sign_out_the_browser(&app);
 
         app.force_reconnect_agent().expect("force reconnect");
 
@@ -10527,9 +10528,10 @@ mod tests {
         assert!(matches!(app.prompt, PromptState::None));
         assert!(!app.engine.providers.is_empty(), "nothing was stopped");
 
-        // Refused while a browser watches the tab: the dialog stays open
+        // Refused while a browser that was looking at the tab has just lost
+        // its connection: the dialog stays open
         // naming who, with focus back on Cancel, and the tab keeps running.
-        crate::app::test_support::watch_from_a_browser(&app, "s1-slot", "s1");
+        crate::app::test_support::lost_while_looking_from_a_browser(&app, "s1-slot", "s1");
         app.stop_focused_tab_prompt();
         app.resolve_confirm_stop_tab(ConfirmAnswer::Confirm);
         match &app.prompt {
@@ -10702,9 +10704,10 @@ mod tests {
         assert!(!app.engine.providers.is_empty(), "nothing was stopped");
         release_agent_elsewhere(&mut app);
 
-        // Refused while a browser watches it: the dialog stays open naming
+        // Refused while a browser that was looking at it has just lost its
+        // connection: the dialog stays open naming
         // who, with focus back on Cancel, and nothing is stopped.
-        crate::app::test_support::watch_from_a_browser(&app, "s1-slot", "s1");
+        crate::app::test_support::lost_while_looking_from_a_browser(&app, "s1-slot", "s1");
         app.confirm_detach_selected_session();
         app.resolve_confirm_detach_agent(ConfirmAnswer::Confirm);
         match &app.prompt {
@@ -11026,10 +11029,11 @@ mod tests {
             .expect("open the confirmation");
         let agent = app.engine.sessions[0].id.clone();
         let tab = app.engine.sessions[0].slot_tab_id().to_string();
-        crate::app::test_support::watch_from_a_browser(&app, &tab, &agent);
+        crate::app::test_support::lost_while_looking_from_a_browser(&app, &tab, &agent);
 
         // Move focus from Cancel to Delete, then press it: refused while a
-        // browser watches the agent, naming who, with focus back on Cancel.
+        // browser that was looking at the agent has just lost its connection,
+        // naming who, with focus back on Cancel.
         app.handle_key(key(KeyCode::Tab, KeyModifiers::NONE))
             .unwrap();
         app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE))
@@ -11339,7 +11343,8 @@ mod tests {
             agent: None,
         };
 
-        // Refused, naming who, while a browser watches the project's terminal.
+        // Refused, naming who, while a browser that was looking at the
+        // project's terminal has just lost its connection.
         app.engine.attachments.register(
             "browser-tab",
             dux_core::attachments::ConnectionFacts {
@@ -11352,10 +11357,12 @@ mod tests {
             },
             None,
         );
-        app.engine
+        let looked_at = app
+            .engine
             .attachments
             .attach("browser-tab", watched(), None, None)
             .unwrap();
+        crate::app::test_support::lose_while_looked_at(&app, looked_at);
         run_via_project_list(&mut app, "remove-project").expect("open the confirmation");
         app.handle_key(key(KeyCode::Tab, KeyModifiers::NONE))
             .unwrap();

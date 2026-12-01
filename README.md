@@ -328,7 +328,7 @@ dux remote add box https://box.tailnet-name.ts.net
 dux --remote box agents ls                       # the same commands, another machine
 ```
 
-Projects, agents, tabs, worktrees and terminals go through the dux that is running (the terminal UI, the flip, background serving or `dux server`, whichever it is); with none running the command says so and stops, and never reads dux's database behind its back. Macros, providers, keys, themes and the global environment live in `config.toml`, so those work with dux stopped too. A change waits until it has really finished, says how it went, and exits with a code a script can trust; one that would cut off somebody connected to an agent or a terminal is refused unless you add `--dangerously-ignore-connected`. A dux on another machine is a saved remote, signed in with its web password. The [command-line docs](https://getdux.app/docs/command-line) cover every command, flag and exit code.
+Projects, agents, tabs, worktrees and terminals go through the dux that is running (the terminal UI, the flip, background serving or `dux server`, whichever it is); with none running the command says so and stops, and never reads dux's database behind its back. Macros, providers, keys, themes and the global environment live in `config.toml`, so those work with dux stopped too. A change waits until it has really finished, says how it went, and exits with a code a script can trust; one that would cut off somebody using an agent or a terminal is refused unless you add `--dangerously-ignore-connected`. A dux on another machine is a saved remote, signed in with its web password. The [command-line docs](https://getdux.app/docs/command-line) cover every command, flag and exit code.
 
 ### Configuration
 
@@ -364,7 +364,7 @@ Projects, agents, their tabs and worktrees, and terminals live in the running du
 their commands talk to it (over its control socket on this machine, or `--remote <name>`)
 and say so when no dux is running. A change asks first (`--yes` answers for you, and is
 needed without a terminal), waits until it has really finished and prints how it went,
-ending with the id of anything it created. One that would cut off somebody attached to a
+ending with the id of anything it created. One that would cut off somebody using a
 terminal is refused, naming them, unless you add `--dangerously-ignore-connected`.
 
 ```bash

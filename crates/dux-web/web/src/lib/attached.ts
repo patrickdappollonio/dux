@@ -14,7 +14,8 @@ export interface AttachedBlocker {
   device: string | null
   address: string | null
   verified: boolean
-  /** Typing in it rather than watching it. */
+  /** Typing in it now, rather than having lost its connection while looking
+   * at it. */
   driving: boolean
   target: { kind: "tab" | "terminal"; id: string; agent?: string }
   /** Who this is, sent back to go ahead over exactly the blockers shown. */
@@ -135,8 +136,8 @@ export function attachedDrivingLeadProse(): Prose {
   ]
 }
 
-/** Whether a blocker is one the dialog may offer to go ahead over: it merely
- * has the row open. One that is driving is not. */
+/** Whether a blocker is one the dialog may offer to go ahead over: it lost its
+ * connection while looking at the row. One that is driving is not. */
 export function mayGoAheadOver(blockers: readonly AttachedBlocker[]): boolean {
   return blockers.every((blocker) => !blocker.driving)
 }
@@ -144,7 +145,8 @@ export function mayGoAheadOver(blockers: readonly AttachedBlocker[]): boolean {
 // The terminal UI's fixed device label, for a terminal UI blocker that sent none.
 const TUI_DEVICE_LABEL = "the dux TUI"
 
-/** One line of the list: who, from where, typing or watching, and in what. */
+/** One line of the list: who, from where, typing in it or cut off from it, and
+ * in what. */
 export function attachedEntryProse(entry: AttachedEntry): Prose {
   const out: ProseSegment[] = []
   if (entry.device !== null) out.push(chip(entry.device))
@@ -155,7 +157,7 @@ export function attachedEntryProse(entry: AttachedEntry): Prose {
     words += ` at ${entry.address}`
     if (!entry.verified) words += " (unverified)"
   }
-  words += entry.driving ? ", typing in " : ", watching "
+  words += entry.driving ? ", typing in " : ", lost its connection while in "
   words += entry.targetKind === "tab" ? "tab " : "terminal "
   out.push(words, chip(entry.targetLabel))
   if (entry.agentLabel !== null) out.push(" of agent ", chip(entry.agentLabel))

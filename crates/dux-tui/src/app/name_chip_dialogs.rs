@@ -498,7 +498,8 @@ fn a_refused_agent_delete_names_who_is_attached_and_offers_to_delete_anyway() {
         },
         None,
     );
-    app.engine
+    let looked_at = app
+        .engine
         .attachments
         .attach(
             "browser-tab",
@@ -511,6 +512,7 @@ fn a_refused_agent_delete_names_who_is_attached_and_offers_to_delete_anyway() {
             None,
         )
         .unwrap();
+    crate::app::test_support::lose_while_looked_at(&app, looked_at);
     app.confirm_delete_selected_session();
 
     app.resolve_confirm_delete_agent(ConfirmAnswer::Confirm);
@@ -523,14 +525,14 @@ fn a_refused_agent_delete_names_who_is_attached_and_offers_to_delete_anyway() {
     assert_chipped(&app, &buf, "Firefox on Linux");
     let text = dialog_text(&buf, "Delete Agent");
     assert!(
-        text.contains("at 10.0.0.7 (unverified), watching tab"),
+        text.contains("at 10.0.0.7 (unverified), lost its connection while in tab"),
         "{text}"
     );
     assert!(text.contains("Delete anyway"), "{text}");
     assert!(app.engine.sessions.iter().any(|s| s.id == agent));
 
-    // Somebody the dialog did not show attaches: the override is refused
-    // again, naming both, with focus back on Cancel.
+    // Somebody the dialog did not show is in the way since: the override is
+    // refused again, naming both, with focus back on Cancel.
     app.engine.attachments.register(
         "second-browser",
         dux_core::attachments::ConnectionFacts {
@@ -543,7 +545,8 @@ fn a_refused_agent_delete_names_who_is_attached_and_offers_to_delete_anyway() {
         },
         None,
     );
-    app.engine
+    let second = app
+        .engine
         .attachments
         .attach(
             "second-browser",
@@ -556,6 +559,7 @@ fn a_refused_agent_delete_names_who_is_attached_and_offers_to_delete_anyway() {
             None,
         )
         .unwrap();
+    crate::app::test_support::lose_while_looked_at(&app, second);
     if let PromptState::ConfirmDeleteAgent { focus, .. } = &mut app.prompt {
         *focus = DeleteAgentFocus::Delete;
     }
@@ -589,7 +593,7 @@ fn a_double_click_on_a_refused_delete_never_presses_the_override() {
     let mut app = test_app(default_bindings());
     let agent = app.engine.sessions[0].id.clone();
     let tab = app.engine.sessions[0].slot_tab_id().to_string();
-    crate::app::test_support::watch_from_a_browser(&app, &tab, &agent);
+    crate::app::test_support::lost_while_looking_from_a_browser(&app, &tab, &agent);
     app.confirm_delete_selected_session();
     let click = |app: &mut App, rect: ratatui::layout::Rect| {
         let (column, row) = (rect.x + rect.width / 2, rect.y + rect.height / 2);
@@ -638,7 +642,7 @@ fn the_quit_dialog_names_who_is_attached_and_offers_to_quit_anyway() {
     let mut app = test_app(default_bindings());
     let agent = app.engine.sessions[0].id.clone();
     let tab = app.engine.sessions[0].slot_tab_id().to_string();
-    crate::app::test_support::watch_from_a_browser(&app, &tab, &agent);
+    crate::app::test_support::lost_while_looking_from_a_browser(&app, &tab, &agent);
     assert!(!app.begin_quit(), "asks first");
 
     let buf = render(&mut app);

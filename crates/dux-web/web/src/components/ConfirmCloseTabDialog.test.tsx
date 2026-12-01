@@ -301,7 +301,7 @@ describe("ConfirmCloseTabDialog", () => {
       screen.getByRole("button", { name: "Cancel" }),
     )
     expect(screen.getByText("Safari on macOS").tagName).toBe("CODE")
-    expect(screen.getByText(/at 100\.64\.0\.2, watching tab/)).toBeTruthy()
+    expect(screen.getByText(/at 100\.64\.0\.2, lost its connection while in tab/)).toBeTruthy()
     expect(closeCloseTab).not.toHaveBeenCalled()
 
     fireEvent.click(override)

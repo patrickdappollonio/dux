@@ -1018,7 +1018,7 @@ describe("DeleteSessionDialog", () => {
     )
     const who = screen.getByText((_, el) => el?.tagName === "LI")
     expect(chipsIn(who)).toEqual(["Firefox on Linux", "Claude", "quacky-mallard"])
-    expect(who.textContent).toContain("at 10.0.0.7 (unverified), watching tab")
+    expect(who.textContent).toContain("at 10.0.0.7 (unverified), lost its connection while in tab")
 
     // The second click of the double click that was refused lands on the
     // override and must not go ahead.

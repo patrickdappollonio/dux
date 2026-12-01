@@ -64,7 +64,8 @@ fn get(port: u16, path: &str) -> serde_json::Value {
 }
 
 /// Open a browser's terminal socket on `tab` of `agent`, the way the web UI
-/// attaches to it, and keep it open for as long as the stream lives.
+/// attaches to it, and keep it open for as long as the stream lives. It sends
+/// nothing, so it never claims the row and shows the take-over card.
 fn watch_tab(port: u16, agent: &str, tab: &str) -> std::net::TcpStream {
     use std::io::{BufRead, BufReader, Write};
     let mut stream =
@@ -291,40 +292,16 @@ fn the_agents_tabs(root: &Path, port: u16, agent: &str) {
         "{}",
         run.stdout()
     );
-    // A browser watching the tab stops a plain stop, which names it and
-    // changes nothing; saying to go ahead over it stops the tab.
-    let watcher = watch_tab(port, agent, &tab);
-    let run = dux(
+    // A browser with the tab open that has not claimed it shows only the
+    // take-over card, so it does not stand in the way of a plain stop.
+    let covered = watch_tab(port, agent, &tab);
+    let run = ok(dux(
         root,
         &["agents", "tabs", "stop", "feat-a", &tab, "--yes"],
         "",
-    );
-    assert_eq!(run.code(), 3, "{}", run.stderr());
-    assert!(
-        run.stderr().contains(&format!("tab {tab}")),
-        "{}",
-        run.stderr()
-    );
-    assert!(
-        run.stderr().contains("--dangerously-ignore-connected"),
-        "{}",
-        run.stderr()
-    );
-    let run = ok(dux(
-        root,
-        &[
-            "agents",
-            "tabs",
-            "stop",
-            "feat-a",
-            &tab,
-            "--yes",
-            "--dangerously-ignore-connected",
-        ],
-        "",
     ));
     assert!(run.stdout().starts_with("Stopped the "), "{}", run.stdout());
-    drop(watcher);
+    drop(covered);
     ok(dux(
         root,
         &["agents", "tabs", "rm", "feat-a", &tab, "--yes"],

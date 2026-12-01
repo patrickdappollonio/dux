@@ -552,7 +552,7 @@
       ]
     },
     {
-      "what": "an unrecognised browser watching a project terminal from an unverified address",
+      "what": "an unrecognised browser that lost its connection while in a project terminal, from an unverified address",
       "sentence": "attached_entry",
       "args": {
         "device": null,
@@ -565,7 +565,7 @@
         "agent_label": null
       },
       "segments": [
-        "a browser at 192.0.2.7 (unverified), watching terminal ",
+        "a browser at 192.0.2.7 (unverified), lost its connection while in terminal ",
         {
           "name": "Terminal 2",
           "quoted": false
@@ -610,7 +610,7 @@
         "surface": "terminal_ui",
         "address": null,
         "verified": true,
-        "driving": false,
+        "driving": true,
         "target_kind": "tab",
         "target_label": "Codex",
         "agent_label": "feat/login"
@@ -620,7 +620,7 @@
           "name": "the dux TUI",
           "quoted": false
         },
-        ", watching tab ",
+        ", typing in tab ",
         {
           "name": "Codex",
           "quoted": false

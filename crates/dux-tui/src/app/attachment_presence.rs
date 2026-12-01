@@ -321,7 +321,7 @@ mod tests {
         terminal.draw(|frame| app.render(frame)).expect("render");
     }
 
-    /// A dialog naming who is attached keeps its list live: somebody new
+    /// A dialog naming who is in the way keeps its list live: somebody new
     /// joins it (with focus back on Cancel, since the override would now cut
     /// off someone the person has not seen yet), and once everybody has gone
     /// the confirm is the plain one again.
@@ -330,7 +330,7 @@ mod tests {
         let mut app = test_app(default_bindings());
         let session_id = app.engine.sessions[0].id.clone();
         let slot_tab = app.engine.sessions[0].slot_tab_id().to_string();
-        let first = crate::app::test_support::watch_from_a_browser(&app, &slot_tab, &session_id);
+        crate::app::test_support::lost_while_looking_from_a_browser(&app, &slot_tab, &session_id);
         app.confirm_delete_selected_session();
         app.resolve_confirm_delete_agent(ConfirmAnswer::Confirm);
         assert_eq!(app.prompt.attached().len(), 1);
@@ -365,6 +365,7 @@ mod tests {
                 None,
             )
             .unwrap();
+        crate::app::test_support::lose_while_looked_at(&app, second);
         assert!(app.refresh_attached_dialog());
         let PromptState::ConfirmDeleteAgent {
             attached, focus, ..
@@ -375,8 +376,10 @@ mod tests {
         assert_eq!(attached.len(), 2);
         assert_eq!(*focus, DeleteAgentFocus::Cancel);
 
-        crate::app::test_support::stop_watching(&app, first);
-        crate::app::test_support::stop_watching(&app, second);
+        crate::app::test_support::sign_out_the_browser(&app);
+        app.engine
+            .attachments
+            .deregister("second-browser", dux_core::attachments::Ending::Deliberate);
         assert!(app.refresh_attached_dialog());
         assert!(app.prompt.attached().is_empty(), "{:?}", app.prompt);
     }
@@ -438,11 +441,12 @@ mod tests {
     }
 
     /// A ticked restart stops tabs, so it is guarded like a stop: refused while
-    /// a browser watches the tab it would restart, the dialog reopening with
+    /// a browser that was looking at the tab it would restart has just lost its
+    /// connection, the dialog reopening with
     /// that browser named and focus back on Cancel, nothing checked out; the
     /// override then goes ahead over exactly the browser it named.
     #[test]
-    fn a_recreate_that_restarts_a_watched_tab_names_the_watcher() {
+    fn a_recreate_that_restarts_a_tab_a_lost_browser_was_looking_at_names_it() {
         let mut app = test_app(default_bindings());
         let session_id = app.engine.sessions[0].id.clone();
         let slot_tab = app.engine.sessions[0].slot_tab_id().to_string();
@@ -453,7 +457,7 @@ mod tests {
         app.engine
             .folder_repo_statuses
             .insert(session_id.clone(), dux_core::git::FolderRepoStatus::Missing);
-        let _watch = crate::app::test_support::watch_from_a_browser(&app, &slot_tab, &session_id);
+        crate::app::test_support::lost_while_looking_from_a_browser(&app, &slot_tab, &session_id);
         let recreating = dux_core::engine::InFlightKey::RecreateWorkingCopy(session_id.clone());
 
         app.confirm_recreate_selected_working_copy();
@@ -614,9 +618,12 @@ mod tests {
         ];
         for launch in launches {
             let mut app = test_app(default_bindings());
-            let (companion, _recorded) =
-                crate::app::background_server::tests::FakeCompanion::serving();
+            let (companion, _recorded, seat) =
+                crate::app::background_server::tests::FakeCompanion::serving_with_ownership();
             app.companion = Some(companion);
+            app.engine
+                .attachments
+                .use_owners(std::sync::Arc::clone(&seat.owners));
             let shown = app.engine.sessions[0].id.clone();
             app.engine
                 .mark_session_status(&shown, crate::model::SessionStatus::Active);
@@ -665,6 +672,8 @@ mod tests {
                 "a browser's launch must not move this surface's selection"
             );
             assert_eq!(attached_here(&app), vec!["session-1-slot".to_string()]);
+            // This surface drives the agent it draws.
+            seat.owners.claim("session-1-slot", seat.conn_id);
             app.engine.dispatch_policy = Some(Policy::default());
             assert!(
                 app.engine

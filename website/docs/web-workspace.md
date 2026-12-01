@@ -325,9 +325,10 @@ dev server. A terminal you open on an agent somebody else is driving is theirs t
 watch it until you press **Take over**. A project or standalone terminal is driven on its
 own.
 
-When a confirmation tells you who else has something open, it offers to go ahead only over
-devices that are watching. For a device that is driving, it names the device and asks you
-to take over first.
+When a confirmation tells you who else is in the way, it offers to go ahead only over
+devices that lost their connection while looking at it. For a device that is driving, it
+names the device and asks you to take over first. A device that only shows the take-over
+card is never in the way.
 
 > [!IMPORTANT]
 > **Only the driving device changes what it drives.** While another device is driving an

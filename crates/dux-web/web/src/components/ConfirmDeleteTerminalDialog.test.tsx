@@ -148,7 +148,7 @@ describe("ConfirmDeleteTerminalDialog", () => {
       name: "Close terminal anyway",
     })
     expect(
-      screen.getByText(/a browser at 192\.0\.2\.7 \(unverified\), watching terminal/),
+      screen.getByText(/a browser at 192\.0\.2\.7 \(unverified\), lost its connection while in terminal/),
     ).toBeTruthy()
 
     deleteTerminal.mockResolvedValueOnce(null)

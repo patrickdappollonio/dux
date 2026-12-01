@@ -18743,11 +18743,12 @@ not_a_real_action = ["x"]
             app.open_confirm_kill_running_action(KillRunningAction::Selected);
         };
 
-        // Refused while a browser watches one of the targets: the
+        // Refused while a browser that was looking at one of the targets has
+        // just lost its connection: the
         // confirmation stays open naming who, with focus back on Cancel, and
         // nothing is stopped.
         let session_id = app.engine.sessions[0].id.clone();
-        crate::app::test_support::watch_from_a_browser(&app, "term-1", &session_id);
+        crate::app::test_support::lost_while_looking_from_a_browser(&app, "term-1", &session_id);
         open(&mut app);
         app.resolve_confirm_kill_running(ConfirmAnswer::Confirm);
         match &app.prompt {
@@ -28101,7 +28102,7 @@ cyan = "#00ffff"
             },
         );
 
-        crate::app::test_support::watch_from_a_browser(&app, &slot_tab, "s-any");
+        crate::app::test_support::lost_while_looking_from_a_browser(&app, &slot_tab, "s-any");
 
         let should_quit = app
             .handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE))
@@ -28117,14 +28118,14 @@ cyan = "#00ffff"
             } => {
                 assert_eq!(*agent_count, 1);
                 assert_eq!(*terminal_count, 1);
-                assert_eq!(attached.len(), 1, "the browser watching is named");
+                assert_eq!(attached.len(), 1, "the browser in the way is named");
                 assert_eq!(attached[0].address.as_deref(), Some("10.0.0.7"));
             }
             _ => panic!("expected quit confirmation"),
         }
 
-        // Another device attaches behind the open dialog: confirming asks
-        // again, naming both, and quits only once nobody new is in the way.
+        // Another device comes into the way behind the open dialog: confirming
+        // asks again, naming both, and quits only once nobody new is in the way.
         app.engine.attachments.register(
             "second-browser",
             dux_core::attachments::ConnectionFacts {
@@ -28137,7 +28138,8 @@ cyan = "#00ffff"
             },
             None,
         );
-        app.engine
+        let second = app
+            .engine
             .attachments
             .attach(
                 "second-browser",
@@ -28150,6 +28152,7 @@ cyan = "#00ffff"
                 None,
             )
             .unwrap();
+        crate::app::test_support::lose_while_looked_at(&app, second);
         if let PromptState::ConfirmQuit { focus, .. } = &mut app.prompt {
             *focus = ConfirmFocus::Confirm;
         }
@@ -37255,10 +37258,15 @@ cyan = "#00ffff"
             focus: ConfirmFocus::Confirm,
         };
 
-        // Refused while a browser watches it: the dialog stays open naming
-        // who, with focus back on Cancel, and the terminal keeps running.
+        // Refused while a browser that was looking at it has just lost its
+        // connection: the dialog stays open naming who, with focus back on
+        // Cancel, and the terminal keeps running.
         let session_id = app.engine.sessions[0].id.clone();
-        crate::app::test_support::watch_from_a_browser(&app, &terminal_id, &session_id);
+        crate::app::test_support::lost_while_looking_from_a_browser(
+            &app,
+            &terminal_id,
+            &session_id,
+        );
         app.resolve_confirm_delete_terminal(ConfirmAnswer::Confirm);
         match &app.prompt {
             PromptState::ConfirmDeleteTerminal {
@@ -39955,9 +39963,10 @@ cyan = "#00ffff"
             std::time::Instant::now(),
         );
 
-        // While a browser watches the tab, the close is refused: the dialog
-        // stays open naming who, with focus back on Cancel.
-        crate::app::test_support::watch_from_a_browser(&app, &tab_id, &session_id);
+        // While a browser that was looking at the tab has just lost its
+        // connection, the close is refused: the dialog stays open naming who,
+        // with focus back on Cancel.
+        crate::app::test_support::lost_while_looking_from_a_browser(&app, &tab_id, &session_id);
         app.prompt = prompt();
         app.handle_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE))
             .expect("handle close");
@@ -40078,11 +40087,12 @@ cyan = "#00ffff"
         );
     }
 
-    /// A browser with only the agent's terminal open is attached to the whole
-    /// row, so closing one of the agent's tabs from here is refused naming it:
-    /// the dialog stays open on Cancel and the tab stays.
+    /// A browser that was looking only at the agent's terminal when its
+    /// connection was lost is in the way of the whole row, so closing one of
+    /// the agent's tabs from here is refused naming it: the dialog stays open
+    /// on Cancel and the tab stays.
     #[test]
-    fn closing_a_tab_is_refused_over_a_browser_with_only_the_agents_terminal_open() {
+    fn closing_a_tab_is_refused_over_a_browser_that_was_looking_only_at_the_agents_terminal() {
         let mut app = test_app(default_bindings());
         let session_id = app.engine.sessions[0].id.clone();
         insert_extra_tab(&mut app, &session_id, "tab-1");
@@ -40092,7 +40102,7 @@ cyan = "#00ffff"
             .position(|item| matches!(item, LeftItem::Session(_)))
             .expect("a session row");
         app.set_focused_tab(&session_id, "tab-1");
-        crate::app::test_support::watch_from_a_browser(&app, "term-7", &session_id);
+        crate::app::test_support::lost_while_looking_from_a_browser(&app, "term-7", &session_id);
 
         app.close_focused_tab_prompt();
         app.resolve_confirm_close_tab(ConfirmAnswer::Confirm);
@@ -40111,14 +40121,15 @@ cyan = "#00ffff"
     }
 
     /// Killing one of an agent's tabs from the kill list is judged against the
-    /// agent's whole row: a browser with only the agent's terminal open is in
-    /// the way and named, and nothing is killed.
+    /// agent's whole row: a browser that was looking only at the agent's
+    /// terminal when its connection was lost is in the way and named, and
+    /// nothing is killed.
     #[test]
-    fn the_kill_list_refuses_a_tab_over_a_browser_with_only_the_agents_terminal_open() {
+    fn the_kill_list_refuses_a_tab_over_a_browser_that_was_looking_only_at_the_agents_terminal() {
         let mut app = test_app(default_bindings());
         let session_id = app.engine.sessions[0].id.clone();
         insert_extra_tab(&mut app, &session_id, "tab-1");
-        crate::app::test_support::watch_from_a_browser(&app, "term-7", &session_id);
+        crate::app::test_support::lost_while_looking_from_a_browser(&app, "term-7", &session_id);
         let mut confirm = confirm_kill_running_prompt();
         confirm.target_ids = vec![RuntimeTargetId::Tab("tab-1".to_string())];
         app.prompt = PromptState::ConfirmKillRunning(confirm);

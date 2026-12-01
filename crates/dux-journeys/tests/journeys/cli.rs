@@ -121,7 +121,10 @@ async fn cli_projects_agents_tabs_and_terminals_over_the_socket() {
         a_second_tab_runs_stops_and_closes(&dux, &agent, &first_tab).await;
         every_kind_of_terminal_listed_and_closed(&dux).await;
         the_worktree_names_its_agent(&dux, &agent, &worktree).await;
-        a_watched_delete_is_refused_until_forced(&dux, &agent, &first_tab, &worktree).await;
+        a_delete_goes_ahead_over_a_browser_under_the_take_over_card(
+            &dux, &agent, &first_tab, &worktree,
+        )
+        .await;
         a_no_wait_delete_is_an_operation_to_look_up(&dux).await;
         cli_ok(&dux, "projects rm demo-api --yes").await;
         assert_eq!(cli_ok(&dux, "projects ls -q").await.stdout, "");
@@ -243,18 +246,20 @@ async fn the_worktree_names_its_agent(dux: &Dux, agent: &str, worktree: &str) {
     assert_eq!(held["agent_id"], agent, "{held}");
 }
 
-/// With a browser watching the agent's terminal, its delete exits 3 naming the
-/// browser and the flag and changes nothing; with the flag it removes the
-/// worktree before it returns, keeps the branch, and ends the browser's terminal.
-async fn a_watched_delete_is_refused_until_forced(
+/// A browser with the agent's terminal open that never claimed it shows only
+/// the take-over card, so it does not hold up a delete: the delete goes ahead
+/// with no flag, removes the worktree before it returns, keeps the branch, and
+/// ends the browser's terminal.
+async fn a_delete_goes_ahead_over_a_browser_under_the_take_over_card(
     dux: &Dux,
     agent: &str,
     first_tab: &str,
     worktree: &str,
 ) {
-    // A browser on another machine watches the agent's terminal.
+    // A browser on another machine opens the agent's terminal and sends
+    // nothing, so it never drives it.
     let browser = dux.client().await;
-    let mut watcher = connect_ok(
+    let mut covered = connect_ok(
         &browser,
         &format!("/ws/sessions/{agent}/tabs/{first_tab}/pty"),
     )
@@ -269,32 +274,7 @@ async fn a_watched_delete_is_refused_until_forced(
     )
     .await;
 
-    let refused = cli(dux, "agents rm cli-a --delete-worktree --keep-branch --yes").await;
-    assert_eq!(refused.code, 3, "{}", refused.output());
-    assert!(
-        refused
-            .stderr
-            .contains("Someone else is using this right now")
-            && refused
-                .stderr
-                .contains(&format!("watching tab {first_tab}"))
-            && refused.stderr.contains("--dangerously-ignore-connected"),
-        "the refusal names the watcher and the way past it: {}",
-        refused.stderr
-    );
-    assert!(
-        listed_agent(dux, agent).await.is_some(),
-        "a refused delete changes nothing"
-    );
-    dux.exec_ok(&format!("test -d {}", shell_quote(worktree)))
-        .await;
-
-    let deleted = cli_ok(
-        dux,
-        "agents rm cli-a --delete-worktree --keep-branch --yes \
-         --dangerously-ignore-connected",
-    )
-    .await;
+    let deleted = cli_ok(dux, "agents rm cli-a --delete-worktree --keep-branch --yes").await;
     // Checked at once, with no polling: the command answers only once the
     // removal has really happened.
     let gone = dux
@@ -316,7 +296,7 @@ async fn a_watched_delete_is_refused_until_forced(
         "cli-a"
     );
     assert!(
-        watcher.wait_ended(Duration::from_secs(10)).await.is_some(),
+        covered.wait_ended(Duration::from_secs(10)).await.is_some(),
         "the browser's terminal ends with the agent"
     );
 }

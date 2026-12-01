@@ -21,7 +21,8 @@ pub struct AttachedEntry {
     pub address: Option<String>,
     /// Whether `address` is one the auth layer verified.
     pub verified: bool,
-    /// Whether it is driving the tab or terminal rather than watching it.
+    /// Whether it is driving the tab or terminal now, rather than having lost
+    /// its connection while looking at it.
     pub driving: bool,
     pub(crate) target_kind: TargetKind,
     pub(crate) target_label: String,
@@ -34,7 +35,8 @@ pub fn attached_lead_prose() -> Prose {
     Prose::new().text("Someone else is using this right now. Going ahead cuts them off:")
 }
 
-/// One line of the list: who, from where, typing or watching, and in what.
+/// One line of the list: who, from where, typing in it or cut off from it,
+/// and in what.
 pub fn attached_entry_prose(entry: &AttachedEntry) -> Prose {
     let mut prose = match (&entry.device, entry.surface) {
         (Some(device), _) => Prose::new().name(device.clone()),
@@ -50,7 +52,7 @@ pub fn attached_entry_prose(entry: &AttachedEntry) -> Prose {
     prose.push_text(if entry.driving {
         ", typing in "
     } else {
-        ", watching "
+        ", lost its connection while in "
     });
     prose.push_text(match entry.target_kind {
         TargetKind::Tab => "tab ",

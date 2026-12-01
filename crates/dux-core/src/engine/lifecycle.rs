@@ -4199,10 +4199,18 @@ mod recreate_tests {
             id: "s1-slot".to_string(),
             agent: Some("s1".to_string()),
         };
+        // e1 was looking at the tab when its connection was lost.
         let attached = engine
             .attachments
             .attach("e1", slot(), None, None)
             .expect("attach");
+        engine.attachments.note_viewed(attached, Instant::now());
+        engine.attachments.detach(
+            attached,
+            crate::attachments::Ending::Lost,
+            Instant::now(),
+            Duration::from_secs(300),
+        );
         let recreate = |restart_tabs| crate::wire::WireCommand::RecreateWorkingCopy {
             session_id: "s1".to_string(),
             restart_tabs,
@@ -4220,12 +4228,9 @@ mod recreate_tests {
             "nothing was checked out"
         );
 
-        engine.attachments.detach(
-            attached,
-            crate::attachments::Ending::Deliberate,
-            Instant::now(),
-            Duration::ZERO,
-        );
+        engine
+            .attachments
+            .deregister("e1", crate::attachments::Ending::Deliberate);
         engine
             .apply_wire(recreate(true))
             .expect("nobody is attached any more");
@@ -4251,7 +4256,8 @@ mod recreate_tests {
             },
             None,
         );
-        engine
+        // e1 was looking at the tab when its connection was lost.
+        let attached = engine
             .attachments
             .attach(
                 "e1",
@@ -4264,6 +4270,13 @@ mod recreate_tests {
                 None,
             )
             .expect("attach");
+        engine.attachments.note_viewed(attached, Instant::now());
+        engine.attachments.detach(
+            attached,
+            crate::attachments::Ending::Lost,
+            Instant::now(),
+            Duration::from_secs(300),
+        );
         engine
             .apply_wire(crate::wire::WireCommand::RecreateWorkingCopy {
                 session_id: "s1".to_string(),

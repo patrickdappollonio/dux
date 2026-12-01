@@ -1898,9 +1898,24 @@ mod tests {
         let _ = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
     }
 
+    /// Attachment `token`'s page was being looked at when its socket was lost:
+    /// in the way of a change to its row for the presence grace. A socket that
+    /// is open but does not drive the row is under the take-over card and in
+    /// nobody's way.
+    fn lose_while_looked_at(engine: &dux_core::engine::Engine, token: u64) {
+        let now = std::time::Instant::now();
+        engine.attachments.note_viewed(token, now);
+        engine.attachments.detach(
+            token,
+            dux_core::attachments::Ending::Lost,
+            now,
+            std::time::Duration::from_secs(300),
+        );
+    }
+
     /// The router over an engine where a followed stop holds `s1`, a followed
-    /// delete holds `ghost` (already off the list), and a phone is attached to
-    /// `s2`'s tab.
+    /// delete holds `ghost` (already off the list), and a phone lost its
+    /// connection while looking at `s2`'s tab.
     fn held_and_attached_agents_app(tmp: &std::path::Path) -> axum::Router {
         use dux_core::attachments::{ConnectionFacts, Surface, Target, TargetKind};
         use dux_core::engine::InFlightKey;
@@ -1939,7 +1954,7 @@ mod tests {
             },
             None,
         );
-        engine
+        let looked_at = engine
             .attachments
             .attach(
                 "e-phone",
@@ -1952,6 +1967,7 @@ mod tests {
                 None,
             )
             .unwrap();
+        lose_while_looked_at(&engine, looked_at);
         let (handle, _join) = crate::engine_actor::spawn_engine_thread(engine);
         crate::server::router(handle)
     }
@@ -2056,7 +2072,7 @@ mod tests {
         .await;
     }
 
-    /// A change that would end a terminal somebody else is attached to is a
+    /// A change that would end a terminal somebody else is in the way of is a
     /// 409 listing who (a request with no connection of its own exempts
     /// nobody), and goes ahead only with `force_connected=true`.
     #[tokio::test]
@@ -2123,8 +2139,8 @@ mod tests {
     }
 
     /// The recreate route reads `restart_tabs` from an optional body. Ticked, it
-    /// stops the running Codex tab, so it is a 409 naming whoever is attached
-    /// to that tab, like any stop. With no body it is false, so a client that
+    /// stops the running Codex tab, so it is a 409 naming whoever is in the
+    /// way of that tab, like any stop. With no body it is false, so a client that
     /// predates the field keeps today's behaviour: nothing is stopped, nothing
     /// is guarded, and the recreate goes ahead.
     #[tokio::test]
@@ -2178,7 +2194,7 @@ mod tests {
             },
             None,
         );
-        engine
+        let looked_at = engine
             .attachments
             .attach(
                 "e-phone",
@@ -2191,6 +2207,7 @@ mod tests {
                 None,
             )
             .unwrap();
+        lose_while_looked_at(&engine, looked_at);
         let (handle, _join) = crate::engine_actor::spawn_engine_thread(engine);
         let app = crate::server::router(handle);
 

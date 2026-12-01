@@ -1054,6 +1054,45 @@ async fn the_refusal_follows_who_drives_the_row() {
     }
 }
 
+/// The page driving an agent deletes it while a second page has the same
+/// agent open under the take-over card: the second page can neither see nor
+/// type into it, so the delete goes ahead without naming it, and the covered
+/// page's socket ends with the agent.
+#[tokio::test]
+async fn the_driver_deletes_its_agent_over_a_page_showing_the_take_over_card() {
+    let (addr, _tmp) = boot().await;
+    let mut driver = Page::open(addr, FIREFOX).await;
+    let mut covered = Page::open(addr, SAFARI).await;
+    let socket = driver.show(addr, "/ws/sessions/s1/pty").await;
+    driver.type_into(socket).await;
+    wait_until_driving(addr, &driver.events, 1).await;
+    let shown = covered.show(addr, "/ws/sessions/s1/pty").await;
+    wait_until_driving(addr, &covered.events, 0).await;
+
+    let response = reqwest::Client::new()
+        .delete(format!("http://{addr}/api/v1/sessions/s1"))
+        .header("x-dux-page", &driver.id)
+        .header("x-connection-id", &driver.events)
+        .send()
+        .await
+        .expect("send the delete");
+    let status = response.status().as_u16();
+    let body = response.text().await.unwrap_or_default();
+    assert_eq!(status, 204, "the driver's delete: {body}");
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+    loop {
+        match tokio::time::timeout(Duration::from_millis(200), covered.sockets[shown].next()).await
+        {
+            Ok(None | Some(Ok(Message::Close(_)) | Err(_))) => break,
+            _ => assert!(
+                tokio::time::Instant::now() < deadline,
+                "the covered page's socket outlived the agent"
+            ),
+        }
+    }
+}
+
 /// Whether a write under the agent's editor root would be let through.
 async fn writable(addr: SocketAddr, sender: As<'_>) -> u16 {
     let path = "/api/v1/sessions/s1/files/writable";

@@ -307,7 +307,7 @@ mod tests {
     /// A terminal UI gesture keeps no record, so it holds nothing, but it is
     /// still refused, with the sentence naming the operation, while a change
     /// another surface follows holds what the gesture would change. One that
-    /// would end a terminal somebody else is attached to is refused too,
+    /// would end a terminal somebody else is in the way of is refused too,
     /// naming who and from where; the terminal UI's own attachments are never
     /// in its way.
     #[test]
@@ -338,7 +338,8 @@ mod tests {
                 ],
             )
             .unwrap();
-        // A browser watches s2; the terminal UI draws s3.
+        // A browser lost its connection while looking at s2; the terminal UI
+        // draws s3.
         let tab = |agent: &str| Target {
             kind: TargetKind::Tab,
             id: format!("{agent}-slot"),
@@ -360,10 +361,18 @@ mod tests {
             },
             Some(Heard::now()),
         );
-        engine
+        let looked_at = engine
             .attachments
             .attach("e1", tab("s2"), None, None)
             .unwrap();
+        let now = std::time::Instant::now();
+        engine.attachments.note_viewed(looked_at, now);
+        engine.attachments.detach(
+            looked_at,
+            crate::attachments::Ending::Lost,
+            now,
+            std::time::Duration::from_secs(300),
+        );
         engine.attachments.register(
             crate::attachments::TERMINAL_UI_CONNECTION,
             ConnectionFacts {
@@ -420,7 +429,7 @@ mod tests {
                 Some(held),
             ),
             (
-                "a delete of an agent a browser watches",
+                "a delete of an agent a browser was looking at",
                 delete("s2"),
                 Some(&["Chrome on macOS", "192.168.1.5"]),
             ),
@@ -447,11 +456,11 @@ mod tests {
         let Err(refused) = engine.apply_wire(WireCommand::KillSessionPty {
             session_id: "s2".to_string(),
         }) else {
-            panic!("a kill of an agent a browser watches went ahead");
+            panic!("a kill of an agent a browser was looking at went ahead");
         };
         assert!(refused.to_string().contains("192.168.1.5"), "{refused}");
         // So is a stop of one tab: of an agent a change holds, naming that
-        // change, and of a tab a browser watches, naming who.
+        // change, and of a tab a browser was looking at, naming who.
         let stop_tab = |agent: &str| WireCommand::StopAgentTab {
             session_id: agent.to_string(),
             tab_id: format!("{agent}-slot"),

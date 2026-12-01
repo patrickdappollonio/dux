@@ -13,17 +13,25 @@
 //! the way, or installs a **reservation** that refuses every new attachment to
 //! what it covers until the change has finished. An attach and a reservation
 //! take the same lock, so of an attach and a reservation racing, exactly one
-//! wins. A change is judged against everybody with any part of the row open
-//! ([`Attachments::reserve_judging`]) and reserves only the tab or terminal it
-//! ends. A forced change (`force_connected` on the web's routes) skips the
+//! wins. A change is judged against everybody in the way of any part of the
+//! row ([`Attachments::reserve_judging`]) and reserves only the tab or terminal
+//! it ends. A forced change (`force_connected` on the web's routes) skips the
 //! refusal and still installs the reservation.
+//!
+//! A connection is in the way when it can see or type into what it is attached
+//! to, or could a moment ago: when it drives the row, or when it lost its
+//! connection while looking at it (below). Every surface covers a row it does
+//! not drive with the take-over card, so an attachment that does not drive has
+//! nothing of the row on screen and is in nobody's way; it still counts as a
+//! browser in [`Attachments::remote_viewers`] and
+//! [`Attachments::browsers_attached`].
 //!
 //! Only the asking connection's own attachments are exempt: the terminal UI
 //! deleting what it shows, or the browser tab that sent the request. Driving
-//! or watching is read from the PTY ownership record, never from a client.
+//! is read from the PTY ownership record, never from a client.
 //!
 //! One thing keeps a terminal counted after its socket is gone, and one thing
-//! stops counting a socket that is still there:
+//! stops counting a driving socket that is still there:
 //!
 //! - A terminal socket that was LOST (reaped, timed out, cut off by the
 //!   network) while its page was being looked at (its last beat said so) keeps
@@ -302,7 +310,8 @@ pub struct Blocker {
     pub address: Option<String>,
     /// Whether `address` is one the auth layer verified.
     pub verified: bool,
-    /// Whether it is driving the PTY rather than watching it.
+    /// Whether it is driving the PTY now, rather than having lost its
+    /// connection while looking at it.
     pub driving: bool,
     /// The tab or terminal it is attached to.
     pub target: Target,
@@ -343,7 +352,7 @@ impl Blocker {
         let doing = if self.driving {
             "typing in"
         } else {
-            "watching"
+            "lost its connection while in"
         };
         let what = match self.target.kind {
             TargetKind::Tab => "tab",
@@ -713,7 +722,8 @@ impl Attachments {
         self.with(|state| state.connections(now))
     }
 
-    /// Who would be cut off by a change to `scope`, leaving out `exempt`.
+    /// Who is in the way of a change to `scope`, leaving out `exempt`: those
+    /// that drive it, and those that lost their connection while looking at it.
     pub fn blockers(&self, scope: &Scope, exempt: Option<&str>, now: Instant) -> Vec<Blocker> {
         self.with(|state| state.blockers(scope, exempt, now))
     }
@@ -921,6 +931,9 @@ impl State {
     fn blockers(&self, scope: &Scope, exempt: Option<&str>, now: Instant) -> Vec<Blocker> {
         self.in_scope(scope, exempt, now)
             .into_iter()
+            // An attachment that does not drive is under the take-over card on
+            // every surface: it has nothing of the row on screen to lose.
+            .filter(|found| found.graced || found.blocker.driving)
             .map(|found| found.blocker)
             .collect()
     }
@@ -1108,12 +1121,86 @@ mod tests {
         Policy::default()
     }
 
-    /// A change to an agent a browser streams is refused with that browser,
+    /// A registry reading driving from its own ownership record.
+    fn with_owners() -> (Attachments, Arc<PtySizeOwners>) {
+        let attachments = Attachments::default();
+        let owners = Arc::new(PtySizeOwners::default());
+        attachments.use_owners(Arc::clone(&owners));
+        (attachments, owners)
+    }
+
+    /// The driver deletes its agent while a second browser and the terminal
+    /// UI have the same row open under the take-over card: neither can see or
+    /// type into it, so the delete goes ahead and names nobody.
+    #[test]
+    fn the_driver_deletes_over_devices_that_only_show_the_take_over_card() {
+        let (attachments, owners) = with_owners();
+        let now = Instant::now();
+        attachments.register("driver", browser("10.0.0.2", "Chrome"), None);
+        attachments.register("covered", browser("10.0.0.3", "Safari"), None);
+        attachments.register(
+            TERMINAL_UI_CONNECTION,
+            ConnectionFacts {
+                surface: Surface::TerminalUi,
+                device: Some("the dux TUI".to_string()),
+                address: None,
+                verified: true,
+                events: false,
+                browser: None,
+            },
+            None,
+        );
+        attachments
+            .attach(
+                "driver",
+                tab("s1-slot", "s1"),
+                Some(Heard::at(now)),
+                Some(41),
+            )
+            .unwrap();
+        attachments
+            .attach(
+                "covered",
+                tab("s1-slot", "s1"),
+                Some(Heard::at(now)),
+                Some(42),
+            )
+            .unwrap();
+        attachments.set_terminal_ui(vec![tab("s1-slot", "s1")], Some(43));
+        owners.claim("s1-slot", 41);
+
+        let driver = Policy {
+            requester: Some("driver".to_string()),
+            ..Policy::default()
+        };
+        assert_eq!(
+            attachments.blockers(&agent_scope("s1"), driver.requester.as_deref(), now),
+            Vec::<Blocker>::new()
+        );
+        let id = attachments
+            .reserve(agent_scope("s1"), &driver, Life::Released, now)
+            .expect("nobody else can see or type into the row");
+        attachments.release(id);
+
+        // Anybody else asking is in the way of the driver alone.
+        let in_the_way = attachments.blockers(&agent_scope("s1"), None, now);
+        assert_eq!(in_the_way.len(), 1, "{in_the_way:?}");
+        assert_eq!(in_the_way[0].device.as_deref(), Some("Chrome"));
+
+        // With nobody driving, every surface shows the card: nobody is in the way.
+        owners.release("s1-slot", 41);
+        assert_eq!(
+            attachments.blockers(&agent_scope("s1"), None, now),
+            Vec::<Blocker>::new()
+        );
+    }
+
+    /// A change to an agent a browser drives is refused with that browser,
     /// as it presented itself; forced, it goes ahead and reserves the agent,
     /// so the browser cannot attach again while the change runs.
     #[test]
     fn a_change_is_refused_with_who_is_attached_and_a_forced_one_reserves() {
-        let attachments = Attachments::default();
+        let (attachments, owners) = with_owners();
         let now = Instant::now();
         attachments.register(
             "e1",
@@ -1123,6 +1210,7 @@ mod tests {
         attachments
             .attach("e1", tab("s1-slot", "s1"), Some(Heard::at(now)), Some(7))
             .unwrap();
+        owners.claim("s1-slot", 7);
 
         let refused = attachments
             .reserve(agent_scope("s1"), &cli(), Life::Released, now)
@@ -1134,7 +1222,7 @@ mod tests {
                 device: Some("Firefox".to_string()),
                 address: Some("192.168.1.5".to_string()),
                 verified: false,
-                driving: false,
+                driving: true,
                 target: tab("s1-slot", "s1"),
             }]
         );
@@ -1146,13 +1234,16 @@ mod tests {
         );
 
         // Going ahead over only who was shown: refused, with everybody, once
-        // somebody nobody was shown has attached since, whatever the first
-        // one started doing meanwhile.
+        // somebody nobody was shown is in the way since, whatever the first
+        // one started doing meanwhile. The newcomer is a phone that was
+        // looking at the agent and lost its connection.
         let shown: BTreeSet<String> = refused.iter().map(Blocker::key).collect();
         attachments.register("e3", browser("10.0.0.9", "Safari"), Some(Heard::at(now)));
-        attachments
+        let phone = attachments
             .attach("e3", tab("s1-slot", "s1"), Some(Heard::at(now)), Some(8))
             .unwrap();
+        attachments.note_viewed(phone, now);
+        attachments.detach(phone, Ending::Lost, now, Duration::from_secs(300));
         let over_shown = Policy {
             requester: None,
             force: true,
@@ -1243,20 +1334,22 @@ mod tests {
     }
 
     /// Only the asking connection is exempt: a second browser tab on the same
-    /// machine, with the same address and the same `User-Agent`, still blocks.
+    /// machine, with the same address and the same `User-Agent`, still blocks
+    /// while it drives.
     #[test]
     fn only_the_requesting_connection_is_exempt() {
-        let attachments = Attachments::default();
+        let (attachments, owners) = with_owners();
         let now = Instant::now();
         let mut tokens = Vec::new();
-        for id in ["e1", "e2"] {
+        for (id, seat) in [("e1", 1), ("e2", 2)] {
             attachments.register(id, browser("127.0.0.1", "Safari"), None);
             tokens.push(
                 attachments
-                    .attach(id, tab("s1-slot", "s1"), None, None)
+                    .attach(id, tab("s1-slot", "s1"), None, Some(seat))
                     .unwrap(),
             );
         }
+        owners.claim("s1-slot", 2);
         let own = Policy {
             requester: Some("e1".to_string()),
             force: false,
@@ -1394,15 +1487,16 @@ mod tests {
         ];
         let beat = Instant::now();
         for (case, end, blocks) in cases {
-            let attachments = Attachments::default();
+            let (attachments, owners) = with_owners();
             attachments.register(
                 "phone",
                 browser("100.64.0.9", "Safari"),
                 Some(Heard::at(beat)),
             );
             let token = attachments
-                .attach("phone", tab("s1-slot", "s1"), None, None)
+                .attach("phone", tab("s1-slot", "s1"), None, Some(9))
                 .unwrap();
+            owners.claim("s1-slot", 9);
             attachments.note_viewed(token, beat);
             end(&attachments, token, beat + Duration::from_secs(10));
             let blockers =
@@ -1507,7 +1601,9 @@ mod tests {
     /// and on its own when the link names one that has gone.
     #[test]
     fn a_terminal_socket_counts_whether_or_not_its_link_is_still_there() {
-        let attachments = Attachments::default();
+        let (attachments, owners) = with_owners();
+        owners.claim("t1", 1);
+        owners.claim("t2", 2);
         let now = Instant::now();
         let socket = ConnectionFacts {
             events: false,
@@ -1620,7 +1716,8 @@ mod tests {
     fn decisions_ignore_the_browser_id() {
         let now = Instant::now();
         let decide = |with_ids: bool| {
-            let attachments = Attachments::default();
+            let (attachments, owners) = with_owners();
+            owners.claim("s1-slot", 2);
             let facts = |address: &str, device: &str| {
                 let plain = browser(address, device);
                 if with_ids {
@@ -1631,9 +1728,9 @@ mod tests {
             };
             attachments.register("e1", facts("10.0.0.2", "Chrome"), Some(Heard::at(now)));
             attachments.register("e2", facts("10.0.0.3", "Safari"), Some(Heard::at(now)));
-            for id in ["e1", "e2"] {
+            for (id, seat) in [("e1", 1), ("e2", 2)] {
                 attachments
-                    .attach(id, tab("s1-slot", "s1"), Some(Heard::at(now)), None)
+                    .attach(id, tab("s1-slot", "s1"), Some(Heard::at(now)), Some(seat))
                     .unwrap();
             }
             let blockers = attachments.blockers(&agent_scope("s1"), Some("e1"), now);
@@ -1716,11 +1813,12 @@ mod tests {
     /// the tab's own too, so it does not block a change the tab asks for.
     #[test]
     fn a_live_terminal_socket_follows_its_tab_to_the_new_events_connection() {
-        let attachments = Attachments::default();
+        let (attachments, owners) = with_owners();
+        owners.claim("s1-slot", 1);
         let now = Instant::now();
         attachments.register("phone", browser("100.64.0.9", "Safari"), None);
         attachments
-            .attach("phone", tab("s1-slot", "s1"), None, None)
+            .attach("phone", tab("s1-slot", "s1"), None, Some(1))
             .unwrap();
         attachments.deregister("phone", Ending::Lost);
         attachments.register("phone-again", browser("100.64.0.9", "Safari"), None);
@@ -1736,16 +1834,17 @@ mod tests {
         );
     }
 
-    /// An attachment whose peer went quiet stops blocking at the deadline on
-    /// its own, whatever its socket is stuck doing.
+    /// A driving attachment whose peer went quiet stops blocking at the
+    /// deadline on its own, whatever its socket is stuck doing.
     #[test]
     fn a_quiet_attachment_stops_blocking_at_the_deadline() {
-        let attachments = Attachments::default();
+        let (attachments, owners) = with_owners();
+        owners.claim("s1-slot", 1);
         let now = Instant::now();
         attachments.register("e1", browser("10.0.0.2", "Chrome"), None);
         let heard = Heard::at(now);
         attachments
-            .attach("e1", tab("s1-slot", "s1"), Some(heard), None)
+            .attach("e1", tab("s1-slot", "s1"), Some(heard), Some(1))
             .unwrap();
         assert_eq!(
             attachments
@@ -1765,7 +1864,8 @@ mod tests {
     #[test]
     fn of_an_attach_and_a_reserve_racing_exactly_one_wins() {
         for _ in 0..200 {
-            let attachments = Attachments::default();
+            let (attachments, owners) = with_owners();
+            owners.claim("s1-slot", 1);
             attachments.register("e1", browser("10.0.0.2", "Chrome"), None);
             let gate = Arc::new(std::sync::Barrier::new(2));
             let attach = {
@@ -1773,7 +1873,7 @@ mod tests {
                 let gate = Arc::clone(&gate);
                 std::thread::spawn(move || {
                     gate.wait();
-                    attachments.attach("e1", tab("s1-slot", "s1"), None, None)
+                    attachments.attach("e1", tab("s1-slot", "s1"), None, Some(1))
                 })
             };
             let reserve = {
