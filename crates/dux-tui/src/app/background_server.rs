@@ -1522,6 +1522,7 @@ pub(crate) mod tests {
             EventReaction::Nothing => "Nothing",
             EventReaction::Status(_) => "Status",
             EventReaction::GithubFactsChanged => "GithubFactsChanged",
+            EventReaction::SettingsChanged => "SettingsChanged",
             _ => "other",
         }
     }
@@ -1878,6 +1879,28 @@ pub(crate) mod tests {
                 .expect("not poisoned")
                 .reactions
                 .contains(&"GithubFactsChanged".to_string()),
+            "the browsers must be told to refetch their bootstrap document"
+        );
+    }
+
+    /// The setting that hides finished pull requests rides the browsers'
+    /// bootstrap document, so toggling it here has them refetch it.
+    #[test]
+    fn toggling_hide_finished_pull_requests_here_tells_the_browsers() {
+        let mut app = test_app(default_bindings());
+        let (companion, recorded) = FakeCompanion::serving();
+        app.companion = Some(companion);
+
+        app.execute_command("toggle-hide-finished-prs")
+            .expect("toggle");
+
+        assert!(app.engine.config.ui.hide_finished_pull_requests);
+        assert!(
+            recorded
+                .lock()
+                .expect("not poisoned")
+                .reactions
+                .contains(&"SettingsChanged".to_string()),
             "the browsers must be told to refetch their bootstrap document"
         );
     }

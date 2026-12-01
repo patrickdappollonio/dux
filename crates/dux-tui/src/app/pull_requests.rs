@@ -766,6 +766,8 @@ impl App {
                         ));
                         if pr.hidden {
                             left.push(Span::styled("hidden", muted));
+                        } else if self.ordered_prs(&prompt.session_id).hidden_as_finished(pr) {
+                            left.push(Span::styled("hidden because it is finished", muted));
                         }
                         if branch.prs.len() > 1 {
                             left.push(Span::styled(
@@ -1267,6 +1269,41 @@ mod tests {
             crate::app::modal::modal_spec(&prompt).map(|spec| spec.family),
             Some(crate::app::modal::ModalFamily::Picker)
         );
+    }
+
+    /// The branches view says why the setting hides a pull request, as the
+    /// list does.
+    #[test]
+    fn the_branches_view_says_a_finished_one_is_hidden_because_it_is_finished() {
+        let mut app = test_app(default_bindings());
+        three_prs(&mut app);
+        let branch = app
+            .engine
+            .sessions
+            .iter()
+            .find(|session| session.id == "session-1")
+            .and_then(|session| session.workspace.as_managed())
+            .map(|managed| managed.branch_name.clone())
+            .expect("a managed agent");
+        app.engine
+            .agent_prs
+            .get_mut("session-1")
+            .expect("rows")
+            .iter_mut()
+            .find(|row| row.number == 415)
+            .expect("row")
+            .head_branch = Some(branch);
+        app.execute_command("toggle-hide-finished-prs")
+            .expect("toggle");
+        open_modal(&mut app);
+        press(&mut app, KeyCode::Char('b'), KeyModifiers::NONE);
+
+        let shown = screen(&draw(&mut app, 160, 40));
+        let row = shown
+            .lines()
+            .find(|line| line.contains(" #415 "))
+            .expect(&shown);
+        assert!(row.contains("hidden because it is finished"), "{row}");
     }
 
     #[test]

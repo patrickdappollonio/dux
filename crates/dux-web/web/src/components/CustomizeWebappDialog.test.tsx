@@ -227,10 +227,10 @@ describe("CustomizeWebappDialog", () => {
     const nav = screen.getByRole("navigation", { name: "Preferences topics" })
     expect(within(nav).getAllByRole("button").map((b) => b.textContent)).toEqual([
       "Changed from default2, 2 settings",
-      "Appearance, some changed from default7, 7 settings",
+      "Appearance, some changed from default8, 8 settings",
       "Typing and touch6, 6 settings",
       "Attention and messages5, 5 settings",
-      "New agents and startup, some changed from default7, 7 settings",
+      "New agents and startup, some changed from default6, 6 settings",
       "Sign-in and network2, 2 settings",
       "Terminal app3, 3 settings",
     ])
@@ -460,6 +460,20 @@ describe("CustomizeWebappDialog", () => {
       "Saved Copy on select and Terminal font size. Every connected browser picks up the change now.",
     )
     expect(notifyInfo).not.toHaveBeenCalled()
+  })
+
+  // The terminal app reads this setting from the engine the save writes to.
+  it("says a running terminal app applies a setting it reads live at once", async () => {
+    seed()
+    render(<CustomizeWebappDialog />)
+
+    fireEvent.click(field("Hide finished pull requests"))
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+
+    await waitFor(() => expect(closeCustomizeWebapp).toHaveBeenCalled())
+    expect(notifySuccess).toHaveBeenCalledWith(
+      "Saved Hide finished pull requests. Every connected browser picks up the change now. A running terminal app applies it now too.",
+    )
   })
 
   // The config can change under an open dialog before this page hears of it.

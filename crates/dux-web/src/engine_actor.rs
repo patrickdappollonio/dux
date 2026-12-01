@@ -3221,11 +3221,10 @@ impl EngineService {
         // GitHub features work has to ride that same signal: without it a
         // browser keeps hiding (or offering) the pull-request entries, and a
         // momentary rate limit stands until the page is reloaded.
-        // The integration switch and the hosts the clone dialog's folder
-        // suggestion reads ride the same document, so a change to only those
-        // nudges the same way.
-        if peek_gh_availability_changed(reaction).is_some() || peeks_github_facts_changed(reaction)
-        {
+        // The integration switch, the hosts the clone dialog's folder
+        // suggestion reads and the settings ride the same document, so a
+        // change to only those nudges the same way.
+        if peek_gh_availability_changed(reaction).is_some() || peeks_bootstrap_moved(reaction) {
             let _ = self.config_reload_tx.send(());
         }
         // NOT origin-routed, deliberately, and for the same reason as the launch
@@ -4130,11 +4129,11 @@ fn peek_gh_availability_changed(reaction: &EventReaction) -> Option<bool> {
 }
 
 /// Whether this reaction (or one nested inside a `Multi`) says the GitHub
-/// facts the bootstrap document carries moved.
-fn peeks_github_facts_changed(reaction: &EventReaction) -> bool {
+/// facts or a setting the bootstrap document carries moved.
+fn peeks_bootstrap_moved(reaction: &EventReaction) -> bool {
     match reaction {
-        EventReaction::GithubFactsChanged => true,
-        EventReaction::Multi(reactions) => reactions.iter().any(peeks_github_facts_changed),
+        EventReaction::GithubFactsChanged | EventReaction::SettingsChanged => true,
+        EventReaction::Multi(reactions) => reactions.iter().any(peeks_bootstrap_moved),
         _ => false,
     }
 }
@@ -6958,6 +6957,24 @@ mod tests {
             svc.fanout_reaction(&mut engine, &reaction, FollowupRouting::ByOrigin);
             assert!(reloads.try_recv().is_ok(), "{reaction:?}");
         }
+    }
+
+    /// A setting the terminal UI changed has the browsers refetch the
+    /// bootstrap document that carries it.
+    #[test]
+    fn a_setting_changed_on_the_terminal_ui_has_browsers_refetch() {
+        let (_tmp, paths) = temp_paths();
+        let mut engine = crate::test_support::bootstrap_test_engine(&paths).expect("engine");
+        let (handle, ends) = build_actor_channels(&engine);
+        let mut reloads = handle.subscribe_config_reloads();
+        let mut svc = EngineService::new(&engine, ends, ShutdownEcho::Silent);
+
+        svc.fanout_reaction(
+            &mut engine,
+            &EventReaction::SettingsChanged,
+            FollowupRouting::ByOrigin,
+        );
+        assert!(reloads.try_recv().is_ok());
     }
 
     #[test]

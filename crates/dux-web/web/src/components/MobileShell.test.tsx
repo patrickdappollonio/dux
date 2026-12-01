@@ -1761,6 +1761,26 @@ describe("MobileShell agent header PR chip", () => {
     expect(screen.getByText("3 pull requests on this agent")).toBeTruthy()
   })
 
+  it("with finished pull requests hidden and one showing still opens the list, which turns the setting off", async () => {
+    mockState = prState(openPr)
+    ;(mockState.bootstrap as Record<string, unknown>).hide_finished_pull_requests = true
+    const sessions = (
+      mockState.spine as unknown as { sessions: Record<string, unknown>[] }
+    ).sessions
+    sessions[0].prs = [openPr]
+    sessions[0].prs_hidden = [
+      { ...openPr, number: 415, state: "merged", hidden_reason: "finished" },
+    ]
+    render(<MobileShell />)
+    const button = chip()
+    expect(button.textContent).toBe("#123")
+    expect(button.getAttribute("href")).toBeNull()
+    await act(async () => {
+      fireEvent.click(button)
+    })
+    expect(screen.getByText("Show finished pull requests")).toBeTruthy()
+  })
+
   // WIDTH BUDGET. jsdom has no layout engine, so this is arithmetic over the
   // geometry the classes above pin down rather than a rendered measurement:
   // the header is `px-3 gap-2` around Back (`min-w-11`), the identity (the

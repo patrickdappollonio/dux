@@ -185,8 +185,9 @@ The right end of the strip holds its controls, which are not part of the link:
 ![The banner's ⋯ list open over the terminal: three pull requests, the open one on fix-login-redirect, a draft attached from acme/infra and a merged one on an earlier branch, with Pull requests… underneath.](/screens/pr-banner-list.png)
 
 On a phone the terminal screen's top bar carries a chip, such as **#123 +2**: the pull
-request the banner shows, and how many more the agent has. With more than one, a tap on the
-chip opens the same list as a sheet; with one, it opens that pull request.
+request the banner shows, and how many more the agent has. With more than one, or while
+finished pull requests are hidden, a tap on the chip opens the same list as a sheet, its
+**Show finished pull requests** included; otherwise it opens that one pull request.
 
 In the sidebar, an agent with more than one pull request wears a count beside the
 pull-request icon, colored by the one its banner shows first. Clicking the badge opens that
@@ -274,10 +275,12 @@ pull request showing keeps its merged and closed ones out of the banner and the 
 - One you attached is never hidden this way, and one reopened on GitHub comes back by
   itself.
 
-It is off until you turn it on, and it covers every agent: from the banner's `⋯`, a row in
-**Preferences**, `toggle-hide-finished-prs` in the terminal UI's palette, or
-`hide_finished_pull_requests` under `[ui]` in `config.toml`. The terminal UI's picker marks
-such a row "hidden because it is finished", and `dux agents prs ls` lists it as
+It is off until you turn it on, and it covers every agent: from the banner's `⋯`, a row
+under **Appearance** in **Preferences**, `toggle-hide-finished-prs` in the terminal UI's
+palette, or `hide_finished_pull_requests` under `[ui]` in `config.toml`. A change from any of
+them reaches every browser and the terminal UI at once. Both surfaces' lists and branch views
+mark such a pull request "hidden because it is finished", `dux agents show` adds
+"(hidden because it is finished)" to it, and `dux agents prs ls` lists it as
 `hidden (finished)`.
 
 ### Ordering

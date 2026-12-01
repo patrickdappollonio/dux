@@ -113,8 +113,8 @@ pub(crate) fn position_out_of_range_refusal(agent: &str, visible: usize) -> Stri
 
 /// What turning `[ui] hide_finished_pull_requests` on says.
 pub(crate) const HIDE_FINISHED_ON: &str = "Merged and closed pull requests are now hidden while their \
-                                    agent has an open or draft one showing; Pull requests… \
-                                    still lists them under Hidden.";
+                                    agent has an open or draft one showing; the agent's list of \
+                                    pull requests still shows them under Hidden.";
 
 /// What turning it off says.
 pub(crate) const HIDE_FINISHED_OFF: &str =
@@ -122,7 +122,7 @@ pub(crate) const HIDE_FINISHED_OFF: &str =
 
 /// The tail that says the setting, not the user, hides a pull request.
 const HIDDEN_AS_FINISHED: &str = " is hidden because it is finished and an open or draft one is \
-                                  showing; turn off Hide finished pull requests to ";
+                                  showing; turn off the setting that hides finished pull requests to ";
 
 fn key_label(key: &PrKey) -> String {
     format!("{}#{}", key.owner_repo, key.number)
@@ -589,8 +589,9 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// Refuses as [`Self::detach_pull_request`] does, and refuses a hidden
-    /// pull request and a position outside the visible list.
+    /// Refuses as [`Self::detach_pull_request`] does, and refuses a pull
+    /// request hidden by hand and a position outside the visible list. One
+    /// the setting hides stays where it is, answered with why.
     pub fn move_pull_request(
         &mut self,
         session_id: &str,
@@ -648,9 +649,13 @@ impl Engine {
                 q(agent),
                 "."
             ])),
-            ArrangeOutcome::Stale if as_finished => {
-                anyhow::bail!("{label} on \"{agent}\"{HIDDEN_AS_FINISHED}move it.")
-            }
+            ArrangeOutcome::Stale if as_finished => Ok(StatusUpdate::info(crate::status_text![
+                n(label),
+                " on ",
+                q(agent),
+                HIDDEN_AS_FINISHED,
+                "move it."
+            ])),
             ArrangeOutcome::Stale => anyhow::bail!(hidden_move_refusal(&label, &agent)),
             ArrangeOutcome::OutOfRange { .. } => {
                 anyhow::bail!(position_out_of_range_refusal(&agent, visible))

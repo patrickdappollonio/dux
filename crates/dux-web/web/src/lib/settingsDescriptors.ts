@@ -74,6 +74,9 @@ export interface SettingDescriptor {
    * `buildWrites` flips it back once, immediately before the wire, so the
    * unchanged-row skip compares shown value to shown value. Bool rows only. */
   inverted?: boolean
+  /** True when a running terminal app reads the saved value at once, from the
+   * engine the save writes to, rather than at its next config reload. */
+  liveInTerminalApp?: boolean
   /** Why this run of the server cannot honour the value until it restarts, or
    * `null` when it can. A locked row stays editable and shows this sentence
    * instead of `description`, so the user knows a change only applies on the
@@ -410,10 +413,11 @@ export const SETTINGS: SettingDescriptor[] = [
     description:
       "Hides an agent's merged and closed pull requests while it has an open or draft one showing. They stay under Hidden in the Pull requests dialog. An agent whose pull requests are all finished shows them all, and one you attached is never hidden this way.",
     surface: "both",
-    topic: "agents",
+    topic: "look",
     control: { kind: "bool" },
     default: false,
     writeTarget: "settings",
+    liveInTerminalApp: true,
     read: (b) => b.hide_finished_pull_requests ?? false,
   },
   {

@@ -13777,8 +13777,6 @@ mod tests {
         assert!(stored_row(&engine, 50).is_some_and(|row| row.found && row.attached));
     }
 
-    /// A hide and a show each outlive a restart: the rows are rebuilt from
-    /// the database exactly as a fresh start does.
     /// Hiding finished pull requests is a live rule over every reader: the
     /// merged one leaves the list beside an open one without its flag being
     /// written, cannot be shown or moved by hand while hidden, and comes back
@@ -13813,15 +13811,21 @@ mod tests {
         );
         let moved = engine
             .move_pull_request("s1", &eleven, crate::pr_list::MoveTo::Top)
-            .unwrap_err()
-            .to_string();
-        assert!(moved.contains("because it is finished"), "{moved}");
+            .unwrap();
+        assert!(
+            moved.message.contains("because it is finished"),
+            "{}",
+            moved.message
+        );
+        assert_eq!(shown_numbers(&engine), vec![12]);
 
         let off = engine.toggle_hide_finished_pull_requests();
         assert_eq!(off.message, pull_requests::HIDE_FINISHED_OFF);
         assert_eq!(shown_numbers(&engine), vec![12, 11]);
     }
 
+    /// A hide and a show each outlive a restart: the rows are rebuilt from
+    /// the database exactly as a fresh start does.
     #[test]
     fn a_hide_survives_a_restart_and_a_show_survives_one_too() {
         fn reboot(engine: &mut Engine) {

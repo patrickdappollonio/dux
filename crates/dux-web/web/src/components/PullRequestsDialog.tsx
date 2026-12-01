@@ -707,7 +707,12 @@ function BranchesView({
       return own !== null && samePrKey(own, key)
     })
   const find = (key: PrKeyView) => lookup(prs, key)
-  const isHidden = (key: PrKeyView) => lookup(hidden, key) !== undefined
+  // Why a hidden one is hidden, in the words the list uses; null when shown.
+  const hiddenWords = (key: PrKeyView) => {
+    const pr = lookup(hidden, key)
+    if (!pr) return null
+    return pr.hidden_reason === "finished" ? "hidden because it is finished" : "hidden"
+  }
   if (!branches.data) {
     return branches.error ? (
       <ListLine>
@@ -779,8 +784,8 @@ function BranchesView({
                           <GitPullRequest className="size-3.5" />
                           {pr ? prName(pr) : `#${key.number}`}
                         </a>
-                        {isHidden(key) ? (
-                          <span className="text-muted-foreground">hidden</span>
+                        {hiddenWords(key) ? (
+                          <span className="text-muted-foreground">{hiddenWords(key)}</span>
                         ) : null}
                       </span>
                     )
@@ -792,7 +797,7 @@ function BranchesView({
         })}
       </ScrollListRows>
       {loose.map((key) => {
-        const shut = isHidden(key)
+        const shut = hiddenWords(key)
         const pr = find(key) ?? lookup(hidden, key)
         return (
           <p key={keyId(key)} className="mt-1 text-sm text-muted-foreground">
@@ -815,7 +820,7 @@ function BranchesView({
             ) : (
               "was found on a branch dux has not learned yet."
             )}
-            {shut ? " Hidden." : null}
+            {shut === null ? null : shut === "hidden" ? " Hidden." : " Hidden because it is finished."}
           </p>
         )
       })}

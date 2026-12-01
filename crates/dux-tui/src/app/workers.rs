@@ -717,7 +717,8 @@ impl App {
             return;
         }
         match reaction {
-            EventReaction::Nothing => {}
+            // A changed setting is news for the browsers; this surface reads it live.
+            EventReaction::Nothing | EventReaction::SettingsChanged => {}
             // The terminal UI reads `Engine::gh_status` live every time it gates
             // a pull-request command, so the flip is already visible here and
             // the accompanying keyed status carries the explanation. The one

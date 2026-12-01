@@ -266,7 +266,8 @@ pub fn owner_of_reaction(ops: &impl WebFollowupOpsView, reaction: &EventReaction
             // bootstrap document carrying `gh_available`; the terminal UI reads
             // the engine's status live, so neither arm can double anything.
             | EventReaction::GhAvailabilityChanged { .. }
-            | EventReaction::GithubFactsChanged => FollowupOwner::Drainer,
+            | EventReaction::GithubFactsChanged
+            | EventReaction::SettingsChanged => FollowupOwner::Drainer,
     }
 }
 

@@ -295,7 +295,16 @@ function saveConfirmation(
   if (quiet.some((d) => d.surface !== "tui")) {
     parts.push("Every connected browser picks up the change now.")
   }
-  if (quiet.some((d) => d.surface === "tui" || d.surface === "both")) {
+  const inTerminalApp = quiet.filter((d) => d.surface === "tui" || d.surface === "both")
+  const live = inTerminalApp.filter((d) => d.liveInTerminalApp)
+  const later = inTerminalApp.filter((d) => !d.liveInTerminalApp)
+  if (later.length === 0 && live.length > 0) {
+    parts.push("A running terminal app applies it now too.")
+  } else if (later.length > 0 && live.length > 0) {
+    parts.push(
+      `A running terminal app applies ${listNames(live.map((d) => d.label))} now, and the rest after its next config reload or restart.`,
+    )
+  } else if (later.length > 0) {
     parts.push("A running terminal app applies it after its next config reload or restart.")
   }
   return parts.length > 0 ? parts.join(" ") : null

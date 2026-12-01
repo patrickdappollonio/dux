@@ -487,6 +487,32 @@ describe("PullRequestsDialog branches view", () => {
     }
   })
 
+  it("says a pull request the setting hides is hidden because it is finished, on a branch and apart", async () => {
+    const answer = await pullRequestBranches("s1")
+    pullRequestBranches.mockResolvedValue({
+      ...answer,
+      on_no_listed_branch: [{ host: "github.com", owner_repo: "acme/api", number: 370 }],
+    })
+    const finished = { state: "merged", hidden_reason: "finished" } as const
+    seed(
+      session({
+        prs_hidden: [
+          { ...hidden, ...finished },
+          pr({ number: 370, title: "Cut the release", head_branch: "release", ...finished }),
+        ],
+      }),
+    )
+    render(<PullRequestsDialog />)
+    await act(async () => {
+      fireEvent.click(screen.getByRole("tab", { name: /Branches/ }))
+    })
+    expect(await screen.findByText("hidden because it is finished")).toBeTruthy()
+    const apart = [...document.querySelectorAll("p")].map((el) => el.textContent)
+    expect(apart).toContain(
+      "#370 was found on release, a branch not listed here. Hidden because it is finished.",
+    )
+  })
+
   it("asks again whenever the agent's pull requests change while it is open", async () => {
     seed(session())
     const { rerender } = render(<PullRequestsDialog />)

@@ -537,6 +537,9 @@ pub enum EventReaction {
     /// browser, which refetches the document; the terminal UI reads it all
     /// live.
     GithubFactsChanged,
+    /// A setting a browser holds in its bootstrap document changed on the
+    /// terminal UI, outside a reload; the browser refetches the document.
+    SettingsChanged,
 }
 
 /// Result of `Engine::detach_conflicting_worktree_session`. The App caller
@@ -7172,6 +7175,7 @@ mod tests {
             EventReaction::TailscaleModeApplied { .. } => "TailscaleModeApplied",
             EventReaction::GhAvailabilityChanged { .. } => "GhAvailabilityChanged",
             EventReaction::GithubFactsChanged => "GithubFactsChanged",
+            EventReaction::SettingsChanged => "SettingsChanged",
             EventReaction::Multi(_) => "Multi",
             EventReaction::RebuildLeftItems => "RebuildLeftItems",
             EventReaction::ReloadChangedFiles => "ReloadChangedFiles",

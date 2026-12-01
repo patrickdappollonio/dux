@@ -143,6 +143,16 @@ impl Pr {
         }
     }
 
+    /// [`Self::list_line`] for a hidden one, saying so when the setting
+    /// hides it rather than the user.
+    fn hidden_line(&self) -> String {
+        if self.hidden_reason.as_deref() == Some("finished") {
+            format!("{} (hidden because it is finished)", self.list_line())
+        } else {
+            self.list_line()
+        }
+    }
+
     /// Whether it is the pull request `key` names; host and repository
     /// compare without regard to case, as GitHub's do.
     fn is(&self, key: &PrKeyAnswer) -> bool {
@@ -627,7 +637,7 @@ pub fn agents_show(client: &Client, query: &str) -> Result<String, CliError> {
         "remote_viewers": agent.remote_viewers,
         "pull_request": agent.pr.as_ref().map(Pr::shown_line),
         "pull_requests": agent.prs.iter().map(Pr::list_line).collect::<Vec<_>>(),
-        "pull_requests_hidden": agent.prs_hidden.iter().map(Pr::list_line).collect::<Vec<_>>(),
+        "pull_requests_hidden": agent.prs_hidden.iter().map(Pr::hidden_line).collect::<Vec<_>>(),
     });
     let fields = shown.as_object_mut().expect("an object");
     match &agent.workspace {
@@ -4286,7 +4296,7 @@ mod pull_request_tests {
             field("pull_requests_hidden"),
             json!([
                 "#402 closed spike https://github.com/octo/hello/pull/402",
-                "#390 merged spike https://github.com/octo/hello/pull/390",
+                "#390 merged spike https://github.com/octo/hello/pull/390 (hidden because it is finished)",
             ])
         );
     }

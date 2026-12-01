@@ -391,8 +391,8 @@ function TerminalHeader({
 }
 
 // The header's pull-request chip. With one pull request it is a link to it;
-// with several it reads "#418 +2" in the shown one's color and opens the list
-// of them as a bottom sheet (the shared dropdown primitive at phone width).
+// with several, or while finished ones are hidden, it opens the list as a
+// bottom sheet (the shared dropdown primitive at phone width), "#418 +2".
 function HeaderPrChip({ session }: { session: SessionView }) {
   const finishedHidden = useDuxSelector(
     (s) => s.bootstrap?.hide_finished_pull_requests ?? false,
@@ -417,14 +417,19 @@ function HeaderPrChip({ session }: { session: SessionView }) {
       </span>
     </>
   )
-  if (prs.length > 1) {
+  // The sheet holds the way to turn the hiding off, so it stays reachable.
+  if (prs.length > 1 || finishedHidden) {
     return (
       <DropdownMenu>
         <DropdownMenuTrigger
           render={
             <button
               type="button"
-              aria-label={`${prAriaLabel(shown.number, shown.state)}, and ${prs.length - 1} more`}
+              aria-label={
+                prs.length > 1
+                  ? `${prAriaLabel(shown.number, shown.state)}, and ${prs.length - 1} more`
+                  : prAriaLabel(shown.number, shown.state)
+              }
               className={chipClass}
             />
           }

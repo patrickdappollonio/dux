@@ -7822,6 +7822,7 @@ impl App {
             }
             "toggle-hide-finished-prs" => {
                 let update = self.engine.toggle_hide_finished_pull_requests();
+                self.notify_companion(&dux_core::engine::EventReaction::SettingsChanged);
                 self.apply_reaction(dux_core::engine::EventReaction::Status(update));
                 Ok(())
             }
