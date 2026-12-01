@@ -947,9 +947,11 @@ The same command line create is `dux agents add --new-folder --name <name>`.
 A standalone agent has no project to take a provider from, so in the browser the dialog
 asks: a **Provider** field sits under the name, in both the name box and the folder step,
 and it starts on your global default. Pick another and the agent runs that provider. Going
-back and forth between the two steps keeps your choice. The terminal UI does not ask yet,
-and a standalone agent made there runs the global default; the command line takes a
-`--provider` option on `dux agents add`.
+back and forth between the two steps keeps your choice. The terminal UI asks right after
+the name, in a short list of your configured providers with the global default selected,
+so pressing on keeps today's behavior; closing the list creates nothing. With only one
+provider configured it does not ask. The command line takes a `--provider` option on
+`dux agents add`.
 
 ### Using a folder you already have
 

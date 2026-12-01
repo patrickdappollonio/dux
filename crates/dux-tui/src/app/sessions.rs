@@ -151,19 +151,108 @@ impl App {
     pub(crate) fn planned_standalone_agent_create(
         &self,
     ) -> Option<Result<(CreateAgentRequest, dux_core::status_text::StatusText)>> {
-        let PromptState::NameStandaloneAgent { folder, input, .. } = &self.prompt else {
-            return None;
-        };
-        // In a picked folder an empty name means the folder's own; a new folder
-        // is named after the agent, so its name is required.
-        Some(match folder {
+        match &self.prompt {
+            PromptState::NameStandaloneAgent { folder, input, .. } => {
+                Some(self.plan_standalone_agent(folder, &input.text, None))
+            }
+            PromptState::ChangeAgentProvider(ChangeAgentProviderPrompt {
+                mode: ChangeAgentProviderMode::NewStandaloneAgent { folder, name },
+                options,
+                selected,
+                ..
+            }) => {
+                let provider = options.get(*selected).map(|o| o.provider.as_str());
+                Some(self.plan_standalone_agent(folder, name, provider))
+            }
+            _ => None,
+        }
+    }
+
+    /// The engine's plan for a standalone agent in `folder`; `None` for the
+    /// provider is the global default. In a picked folder an empty name means
+    /// the folder's own; a new folder is named after the agent, so its name is
+    /// required.
+    fn plan_standalone_agent(
+        &self,
+        folder: &crate::app::StandaloneFolder,
+        name: &str,
+        provider: Option<&str>,
+    ) -> Result<(CreateAgentRequest, dux_core::status_text::StatusText)> {
+        match folder {
             crate::app::StandaloneFolder::New => self
                 .engine
-                .plan_standalone_agent_in_new_folder(&input.text, None),
+                .plan_standalone_agent_in_new_folder(name, provider),
             crate::app::StandaloneFolder::Picked(folder) => {
-                self.engine.plan_standalone_agent(folder, &input.text, None)
+                self.engine.plan_standalone_agent(folder, name, provider)
             }
-        })
+        }
+    }
+
+    /// The options of the standalone agent's provider question: every
+    /// configured provider, the global default marked.
+    fn standalone_provider_options(&self) -> Vec<ChangeAgentProviderOption> {
+        let default = self.engine.config.default_provider();
+        self.engine
+            .config
+            .providers
+            .commands
+            .keys()
+            .map(|name| {
+                let provider = ProviderKind::new(name.clone());
+                let supports_resume =
+                    provider_config(&self.engine.config, &provider).supports_session_resume();
+                ChangeAgentProviderOption {
+                    is_current: provider == default,
+                    provider,
+                    supports_resume,
+                    resume_available: false,
+                }
+            })
+            .collect()
+    }
+
+    /// Ask which provider the standalone agent `request` plans runs, starting
+    /// on the global default, so a user who presses on gets what they always
+    /// got. With one provider configured there is nothing to ask, and `false`
+    /// says the caller creates it at once.
+    fn ask_standalone_agent_provider(
+        &mut self,
+        folder: crate::app::StandaloneFolder,
+        name: String,
+        request: &CreateAgentRequest,
+    ) -> bool {
+        let options = self.standalone_provider_options();
+        if options.len() <= 1 {
+            return false;
+        }
+        let (label, path) = match request {
+            CreateAgentRequest::Standalone { folder, title, .. } => {
+                (title.clone(), folder.to_string_lossy().to_string())
+            }
+            CreateAgentRequest::StandaloneInNewFolder { root, title, .. } => (
+                title.clone(),
+                root.join(title).to_string_lossy().to_string(),
+            ),
+            CreateAgentRequest::NewProject { .. }
+            | CreateAgentRequest::PullRequest { .. }
+            | CreateAgentRequest::ForkSession { .. }
+            | CreateAgentRequest::ExistingManagedWorktree { .. }
+            | CreateAgentRequest::ForkExternalWorktree { .. } => return false,
+        };
+        let selected = options.iter().position(|o| o.is_current).unwrap_or(0);
+        self.prompt = PromptState::ChangeAgentProvider(ChangeAgentProviderPrompt {
+            session_id: String::new(),
+            tab_id: String::new(),
+            session_label: label,
+            worktree_path: path,
+            options,
+            selected,
+            mode: ChangeAgentProviderMode::NewStandaloneAgent { folder, name },
+        });
+        self.set_prompt_hint(
+            "Choose the provider the new standalone agent runs. The global default is selected.",
+        );
+        true
     }
 
     /// Confirm on the standalone name field: create the agent and close.
@@ -194,8 +283,14 @@ impl App {
         let Some(planned) = self.planned_standalone_agent_create() else {
             return;
         };
-        self.prompt = PromptState::None;
+        let PromptState::NameStandaloneAgent { input, folder, .. } =
+            std::mem::replace(&mut self.prompt, PromptState::None)
+        else {
+            return;
+        };
         match planned {
+            Ok((request, _))
+                if self.ask_standalone_agent_provider(folder, input.text, &request) => {}
             Ok((request, busy_message)) => {
                 if let Err(err) = self.dispatch_create_agent_request(request, busy_message.into()) {
                     self.set_error(format!("Could not create the standalone agent: {err:#}"));
@@ -3152,6 +3247,25 @@ impl App {
             self.set_error("Select a provider first.");
             return Ok(());
         };
+        if matches!(
+            prompt.mode,
+            ChangeAgentProviderMode::NewStandaloneAgent { .. }
+        ) {
+            let planned = self.planned_standalone_agent_create();
+            self.prompt = PromptState::None;
+            match planned {
+                Some(Ok((request, busy_message))) => {
+                    if let Err(err) =
+                        self.dispatch_create_agent_request(request, busy_message.into())
+                    {
+                        self.set_error(format!("Could not create the standalone agent: {err:#}"));
+                    }
+                }
+                Some(Err(err)) => self.set_error(err.to_string()),
+                None => {}
+            }
+            return Ok(());
+        }
         let Some(session_index) = self
             .engine
             .sessions

@@ -1072,3 +1072,58 @@ fn new_standalone_agent_leads_on_to_the_folder_browser() {
         app.prompt
     );
 }
+
+/// The provider the request carries.
+fn planned_provider(app: &App) -> String {
+    let (request, _) = app
+        .planned_standalone_agent_create()
+        .expect("a create is being planned")
+        .expect("the plan is accepted");
+    match request {
+        dux_core::worker::CreateAgentRequest::Standalone { provider, .. }
+        | dux_core::worker::CreateAgentRequest::StandaloneInNewFolder { provider, .. } => {
+            provider.as_str().to_string()
+        }
+        other => panic!("expected a standalone create, got {other:?}"),
+    }
+}
+
+/// After the name, both paths ask which provider the agent runs, starting on
+/// the global default so pressing on changes nothing from before, and the
+/// provider moved to is the one the create carries. Closing the question
+/// creates nothing.
+#[test]
+fn a_standalone_agent_runs_the_provider_chosen_after_its_name() {
+    let picked = tempfile::tempdir().expect("a folder");
+    for folder in [
+        super::StandaloneFolder::New,
+        super::StandaloneFolder::Picked(picked.path().to_string_lossy().to_string()),
+    ] {
+        let mut app = test_app(default_bindings());
+        let default = app.engine.config.default_provider().as_str().to_string();
+        app.prompt = PromptState::NameStandaloneAgent {
+            folder: folder.clone(),
+            input: crate::app::text_input::TextInput::new(),
+            focus: super::NameStandaloneAgentFocus::Input,
+        };
+        if let PromptState::NameStandaloneAgent { input, .. } = &mut app.prompt {
+            input.set_text("talk-to-me".to_string());
+        }
+        press(&mut app, KeyCode::Enter);
+
+        let text = screen(&mut app);
+        assert!(text.contains("talk-to-me"), "{folder:?}: {text}");
+        assert_eq!(planned_provider(&app), default, "{folder:?}");
+        press(&mut app, KeyCode::Down);
+        let chosen = planned_provider(&app);
+        assert_ne!(chosen, default, "{folder:?}");
+
+        press(&mut app, KeyCode::Esc);
+        assert!(matches!(app.prompt, PromptState::None), "{folder:?}");
+        assert!(
+            !app.engine
+                .is_in_flight(&dux_core::engine::InFlightKey::CreateAgent),
+            "{folder:?}: closing the question creates nothing"
+        );
+    }
+}

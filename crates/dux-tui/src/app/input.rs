@@ -30133,6 +30133,10 @@ cyan = "#00ffff"
         pick_standalone_folder(&mut app, &folder);
         assert_eq!(planned_standalone_title(&app), "My-Notes");
 
+        // The name, then the provider question, left on the default.
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .expect("the confirm key must be handled");
+        assert_eq!(planned_standalone_title(&app), "My-Notes");
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .expect("the confirm key must be handled");
 
@@ -30177,7 +30181,10 @@ cyan = "#00ffff"
         assert_eq!(planned_standalone_title(&app), "notes-for-q3");
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .expect("the confirm key must be handled");
-        assert!(matches!(app.prompt, PromptState::None));
+        assert!(
+            matches!(app.prompt, PromptState::ChangeAgentProvider(_)),
+            "a valid name moves on to the provider question"
+        );
     }
 
     /// The one-agent-per-folder refusal still runs on submit, and it is the

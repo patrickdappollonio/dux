@@ -7511,6 +7511,7 @@ impl App {
         let overlay_title = match prompt.mode {
             ChangeAgentProviderMode::Retarget => "Change Agent Provider",
             ChangeAgentProviderMode::NewTab => "New Tab Provider",
+            ChangeAgentProviderMode::NewStandaloneAgent { .. } => "New Standalone Agent Provider",
         };
         Paragraph::new(detail_lines)
             .block(
@@ -7536,6 +7537,8 @@ impl App {
                 // here. Resume is for a tab coming back up.
                 let status = if prompt.mode == ChangeAgentProviderMode::NewTab {
                     "a new tab always starts fresh"
+                } else if let ChangeAgentProviderMode::NewStandaloneAgent { .. } = prompt.mode {
+                    if option.is_current { "the default" } else { "" }
                 } else if option.is_current {
                     "current"
                 } else if option.resume_available {

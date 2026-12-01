@@ -1995,7 +1995,7 @@ pub(crate) enum KillRunningFocus {
     Footer(KillRunningFooterAction),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ChangeAgentProviderMode {
     /// The ctrl+p retarget of an existing focused tab (`change_tab_provider`).
     Retarget,
@@ -2003,6 +2003,13 @@ pub(crate) enum ChangeAgentProviderMode {
     /// (`create_tab`). There is no existing tab to retarget yet, so `tab_id` on
     /// the prompt is unused in this mode.
     NewTab,
+    /// The standalone agent's last step: create it in `folder`, named `name`
+    /// as typed, running the chosen provider. There is no agent yet, so
+    /// `session_id` and `tab_id` on the prompt are unused in this mode.
+    NewStandaloneAgent {
+        folder: StandaloneFolder,
+        name: String,
+    },
 }
 
 #[derive(Clone, Debug)]

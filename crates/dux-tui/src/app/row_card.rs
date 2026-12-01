@@ -8,8 +8,8 @@ use std::collections::{HashMap, HashSet};
 
 use super::pty_ownership::{PtyTakeoverCard, UNNAMED_DEVICE};
 use super::{
-    App, CompanionTerminal, DraggedDivider, FullscreenOverlay, InputTarget, PromptState,
-    TerminalOwnerRef,
+    App, ChangeAgentProviderMode, CompanionTerminal, DraggedDivider, FullscreenOverlay,
+    InputTarget, PromptState, TerminalOwnerRef,
 };
 use crate::keybindings::Action;
 use crate::model::SessionSurface;
@@ -456,7 +456,13 @@ impl App {
     /// would. Exhaustive, so a new dialog does not compile until it is decided.
     pub(crate) fn prompt_row_target(&self) -> Option<String> {
         match &self.prompt {
-            PromptState::ChangeAgentProvider(prompt) => Some(prompt.session_id.clone()),
+            PromptState::ChangeAgentProvider(prompt) => match prompt.mode {
+                ChangeAgentProviderMode::Retarget | ChangeAgentProviderMode::NewTab => {
+                    Some(prompt.session_id.clone())
+                }
+                // A new row, which nobody drives yet.
+                ChangeAgentProviderMode::NewStandaloneAgent { .. } => None,
+            },
             PromptState::ConfirmDeleteAgent { session_id, .. }
             | PromptState::ConfirmCloseTab { session_id, .. }
             | PromptState::ConfirmStopTab { session_id, .. }
