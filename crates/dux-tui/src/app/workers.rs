@@ -569,10 +569,11 @@ impl App {
         match event {
             WorkerEvent::AgentLaunchFailed(data) => {
                 self.tui_launched_ptys.remove(data.request.tab_id.as_str());
-                if matches!(data.request.kind, AgentLaunchKind::Create { .. }) {
+                // A create's failed launch is taken back, so it is a refusal.
+                if let AgentLaunchKind::Create { status_op_id, .. } = &data.request.kind {
                     self.notes.create_agent_started_here = false;
                     self.pull_request_create = None;
-                    self.standalone_create = None;
+                    self.standalone_create_refused(status_op_id);
                 }
             }
             WorkerEvent::CreateAgentFailed {
@@ -585,15 +586,7 @@ impl App {
                 if message.ask().is_none() {
                     self.pull_request_create = None;
                 }
-                // A standalone create this surface sent goes back to its name
-                // step, unless another prompt has opened since.
-                if let Some(draft) = self
-                    .standalone_create
-                    .take_if(|draft| draft.op_id == *status_op_id)
-                    && matches!(self.prompt, PromptState::None)
-                {
-                    self.reopen_standalone_name(draft.folder, draft.name);
-                }
+                self.standalone_create_refused(status_op_id);
             }
             _ => {}
         }

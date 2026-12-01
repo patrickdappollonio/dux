@@ -3386,11 +3386,15 @@ function selectionHash(target: SelectedTarget | null): string {
 // `/tab/` segment and a terminal in the dock its `/terminal/` one, tab first.
 function agentAddressHash(sessionId: string, stack: AgentAddress): string {
   const base = `#/agent/${encodeURIComponent(sessionId)}`
-  // Spine-aware: the slot tab's real id is a generated one, and emitting it as
-  // a `/tab/` segment would change every bookmark an agent already has.
-  const tab = isSlotTabOf(sessionId, stack.tabId)
-    ? ""
-    : `/tab/${encodeURIComponent(stack.tabId)}`
+  // The bare address opens the remembered tab, so the slot tab is named by
+  // its id while another tab is remembered.
+  const session = state.spine?.sessions.find((s) => s.id === sessionId)
+  const bareOpensSlot = !session || isFirstTab(session, resolveFocusedTab(session))
+  const tabId = session && isSlotTabOf(sessionId, stack.tabId) ? session.slot_tab_id : stack.tabId
+  const tab =
+    isSlotTabOf(sessionId, stack.tabId) && bareOpensSlot
+      ? ""
+      : `/tab/${encodeURIComponent(tabId)}`
   const terminal =
     stack.terminalId === null ? "" : `/terminal/${encodeURIComponent(stack.terminalId)}`
   return base + tab + terminal

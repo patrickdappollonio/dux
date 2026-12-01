@@ -3490,7 +3490,9 @@ describe("entries that went away, and identical neighbours", () => {
     history.back()
     await settle()
     expect(mod.getSnapshot().selectedTarget).toEqual({ kind: "agent", sessionId: "s1", tabId: "s1-slot" })
-    expect(entries).toEqual([OUTSIDE_ENTRY, "#/agent/s1", "#/agent/s1/tab/b2"])
+    // The entry is rewritten in place to name the first tab, because the bare
+    // address reopens the remembered b2 on a reload.
+    expect(entries).toEqual([OUTSIDE_ENTRY, "#/agent/s1/tab/s1-slot", "#/agent/s1/tab/b2"])
   })
 })
 

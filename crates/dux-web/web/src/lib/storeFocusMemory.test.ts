@@ -267,6 +267,21 @@ describe("an agent whose first tab is not its original one", () => {
       sessionId: "s1",
       tabId: "tb",
     })
+    // The bare agent address would reopen the remembered tc on a reload.
+    for (const call of replaceStateMock.mock.calls) {
+      expect(call[2]).toBe("#/agent/s1/tab/tb")
+    }
+  })
+
+  it("names the first tab in the address while another tab is remembered", async () => {
+    const mod = await loadStore("", [promoted])
+    replaceStateMock.mockClear()
+    mod.selectTab("s1", "tb", { persist: false })
+    expect(replaceStateMock).toHaveBeenCalledWith(
+      expect.objectContaining({ duxRoute: "#/agent/s1/tab/tb" }),
+      "",
+      "#/agent/s1/tab/tb",
+    )
   })
 
   it("lands on that first tab without persisting a focus choice when nothing else is remembered", async () => {

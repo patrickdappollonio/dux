@@ -788,6 +788,9 @@ pub(crate) struct App {
     /// The standalone create this surface dispatched, until its final: a
     /// refusal reopens the name step with what was typed.
     pub(crate) standalone_create: Option<StandaloneCreate>,
+    /// A refused standalone create whose name step waits for the dialog
+    /// that was open when the refusal came to close.
+    pub(crate) standalone_refused: Option<StandaloneCreate>,
     /// What the clone form held when it last started a clone, until that
     /// clone succeeds or another submit replaces it.
     pub(crate) clone_draft: Option<CloneDraft>,
@@ -5936,6 +5939,7 @@ impl App {
             tui_launched_ptys: HashSet::default(),
             pull_request_create: None,
             standalone_create: None,
+            standalone_refused: None,
             clone_draft: None,
             macro_editor_version: None,
             pending_pty_takeover: None,
@@ -6392,6 +6396,7 @@ impl App {
         if matches!(self.prompt, PromptState::None) {
             self.clear_prompt_hint();
         }
+        self.reopen_refused_standalone_name();
         self.status.tick(Instant::now(), BUSY_TIMEOUT);
         // The sidebar reflects these per-row flags, and nothing else reports them.
         if self.refresh_row_activity() {

@@ -1266,7 +1266,25 @@ fn a_create_the_worker_refuses_reopens_the_name_step() {
     press(&mut app, KeyCode::Enter);
     assert!(matches!(app.prompt, PromptState::None));
 
-    // Everything the create posts, up to its refusal, handed back for one drain.
+    hand_back_until(&mut app, |event| {
+        matches!(
+            event,
+            dux_core::worker::WorkerEvent::CreateAgentFailed { .. }
+        )
+    });
+    app.drain_events();
+
+    assert_name_step(&app, "talk-to-me");
+    assert!(
+        app.status.text().contains("already there"),
+        "{}",
+        app.status.text()
+    );
+}
+
+/// Waits for the create's worker events up to and including the first that
+/// `last` matches, and queues them again so one drain takes them all.
+fn hand_back_until(app: &mut App, last: impl Fn(&dux_core::worker::WorkerEvent) -> bool) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let mut held = Vec::new();
     loop {
@@ -1276,12 +1294,9 @@ fn a_create_the_worker_refuses_reopens_the_name_step() {
         );
         match app.engine.worker_rx.try_recv() {
             Ok(event) => {
-                let refused = matches!(
-                    event,
-                    dux_core::worker::WorkerEvent::CreateAgentFailed { .. }
-                );
+                let done = last(&event);
                 held.push(event);
-                if refused {
+                if done {
                     break;
                 }
             }
@@ -1291,19 +1306,108 @@ fn a_create_the_worker_refuses_reopens_the_name_step() {
     for event in held {
         app.engine.worker_tx.send(event).unwrap();
     }
-    app.drain_events();
+}
 
+fn assert_name_step(app: &App, typed: &str) {
     match &app.prompt {
         PromptState::NameStandaloneAgent { input, folder, .. } => {
-            assert_eq!(input.text, "talk-to-me");
+            assert_eq!(input.text, typed);
             assert_eq!(*folder, super::StandaloneFolder::New);
         }
         other => panic!("expected the name prompt back, got {other:?}"),
     }
+}
+
+/// The engine refuses a create while another one runs with a status, not an
+/// error, and the name step comes back on that refusal too.
+#[test]
+fn a_create_refused_while_another_runs_keeps_the_typed_name() {
+    let mut app = test_app(default_bindings());
+    ask_provider_for_new_folder(&mut app, "talk-to-me");
+    app.engine
+        .mark_in_flight(dux_core::engine::InFlightKey::CreateAgent);
+
+    press(&mut app, KeyCode::Enter);
+
+    assert_name_step(&app, "talk-to-me");
+    assert_eq!(
+        app.status.text(),
+        dux_core::operations::CREATE_IN_FLIGHT_REFUSAL
+    );
+}
+
+/// A refusal that arrives while the user has another dialog open leaves that
+/// dialog alone, and the name step comes back once it closes.
+#[test]
+fn a_worker_refusal_behind_another_dialog_waits_for_it_to_close() {
+    let mut app = test_app(default_bindings());
+    let folder = dux_core::agent_folders::folder_path_for(
+        &app.engine.standalone_agents_root(),
+        "talk-to-me",
+    );
+    std::fs::create_dir_all(&folder).expect("the folder is already there");
+    ask_provider_for_new_folder(&mut app, "talk-to-me");
+    press(&mut app, KeyCode::Enter);
+    app.prompt = PromptState::Command {
+        input: crate::app::text_input::TextInput::new(),
+        selected: 0,
+    };
+
+    hand_back_until(&mut app, |event| {
+        matches!(
+            event,
+            dux_core::worker::WorkerEvent::CreateAgentFailed { .. }
+        )
+    });
+    app.drain_events();
     assert!(
-        app.status.text().contains("already there"),
-        "{}",
-        app.status.text()
+        matches!(app.prompt, PromptState::Command { .. }),
+        "{:?}",
+        app.prompt
+    );
+
+    app.prompt = PromptState::None;
+    app.reopen_refused_standalone_name();
+    assert_name_step(&app, "talk-to-me");
+}
+
+/// A create whose provider cannot start is taken back, so it is a refusal
+/// like the others and the name step comes back.
+#[test]
+fn a_create_whose_provider_cannot_start_reopens_the_name_step() {
+    let mut app = test_app(default_bindings());
+    // Passes the check that the command is installed, then fails to start:
+    // its interpreter does not exist.
+    let bin = tempfile::tempdir().expect("a folder");
+    let broken = bin.path().join("broken-provider");
+    std::fs::write(&broken, "#!/nonexistent/interpreter\n").expect("written");
+    std::fs::set_permissions(&broken, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        .expect("made executable");
+    ask_provider_for_new_folder(&mut app, "talk-to-me");
+    let chosen = planned_provider(&app);
+    app.engine
+        .config
+        .providers
+        .commands
+        .get_mut(&chosen)
+        .expect("the chosen provider is configured")
+        .command = broken.to_string_lossy().to_string();
+    press(&mut app, KeyCode::Enter);
+    assert!(matches!(app.prompt, PromptState::None));
+
+    hand_back_until(&mut app, |event| {
+        matches!(event, dux_core::worker::WorkerEvent::AgentLaunchFailed(_))
+    });
+    app.drain_events();
+
+    assert_name_step(&app, "talk-to-me");
+    assert!(
+        !dux_core::agent_folders::folder_path_for(
+            &app.engine.standalone_agents_root(),
+            "talk-to-me"
+        )
+        .exists(),
+        "the folder the create made is taken back"
     );
 }
 

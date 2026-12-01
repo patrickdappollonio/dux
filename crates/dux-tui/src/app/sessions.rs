@@ -319,6 +319,25 @@ impl App {
         };
     }
 
+    /// A standalone create this surface sent was refused after it was
+    /// dispatched: back to its name step, or as soon as the open dialog closes.
+    pub(crate) fn standalone_create_refused(&mut self, op_id: &str) {
+        let Some(draft) = self.standalone_create.take_if(|draft| draft.op_id == op_id) else {
+            return;
+        };
+        self.standalone_refused = Some(draft);
+        self.reopen_refused_standalone_name();
+    }
+
+    pub(crate) fn reopen_refused_standalone_name(&mut self) {
+        if matches!(self.prompt, PromptState::None)
+            && let Some(draft) = self.standalone_refused.take()
+        {
+            self.reopen_standalone_name(draft.folder, draft.name);
+            self.mark_frame_dirty();
+        }
+    }
+
     /// Send a planned standalone create, remembering what was typed so a
     /// refusal that comes back from the worker can reopen the name step.
     fn dispatch_standalone_create(
@@ -336,17 +355,21 @@ impl App {
             self.set_error(format!("Could not create the standalone agent: {err:#}"));
             return;
         }
-        if !was_in_flight
+        let accepted = !was_in_flight
             && self
                 .engine
-                .is_in_flight(&dux_core::engine::InFlightKey::CreateAgent)
-            && let Some(op_id) = self.engine.last_created_op_id.clone()
-        {
-            self.standalone_create = Some(crate::app::StandaloneCreate {
-                op_id,
-                folder,
-                name,
-            });
+                .is_in_flight(&dux_core::engine::InFlightKey::CreateAgent);
+        match self.engine.last_created_op_id.clone() {
+            Some(op_id) if accepted => {
+                self.standalone_create = Some(crate::app::StandaloneCreate {
+                    op_id,
+                    folder,
+                    name,
+                });
+            }
+            // The engine refuses some creates with a status rather than an
+            // error; that status is already on the line.
+            _ => self.reopen_standalone_name(folder, name),
         }
     }
 
@@ -6347,6 +6370,7 @@ mod tests {
             tui_launched_ptys: HashSet::default(),
             pull_request_create: None,
             standalone_create: None,
+            standalone_refused: None,
             clone_draft: None,
             macro_editor_version: None,
             pending_pty_takeover: None,

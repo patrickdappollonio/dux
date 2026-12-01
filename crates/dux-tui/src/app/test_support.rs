@@ -360,6 +360,7 @@ pub(crate) fn test_app(bindings: RuntimeBindings) -> App {
         tui_launched_ptys: HashSet::default(),
         pull_request_create: None,
         standalone_create: None,
+        standalone_refused: None,
         clone_draft: None,
         macro_editor_version: None,
         pending_pty_takeover: None,
