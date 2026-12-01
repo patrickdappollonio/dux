@@ -36,7 +36,7 @@ commands fit together, and examples, see [The command line](/docs/command-line).
 | `0` | success |
 | `1` | the change failed, or what was named does not exist |
 | `2` | the command line is wrong |
-| `3` | refused: someone is attached, another device is driving it, another change is in the way, or the change was not confirmed |
+| `3` | refused: another device is driving it or lost its connection while driving it, another change is in the way, or the change was not confirmed |
 | `4` | dux isn't running, or does not answer |
 | `5` | the remote asks for its password; sign in with `dux remote login` |
 | `6` | the outcome is unknown: the wait ran out, and the change keeps running |
@@ -315,7 +315,7 @@ dux projects rm [OPTIONS] <PROJECT>
 | `--yes` |  | Do not ask for confirmation (required without a terminal). |
 | `--no-wait` |  | Print the operation id and return without waiting for the change. |
 | `--wait-timeout` | `<SECONDS>` | Wait at most this many seconds for the change to finish (at most a day). Not with `--no-wait`. |
-| `--dangerously-ignore-connected` |  | Go ahead even though someone is attached, or another device is driving the agent or terminal. |
+| `--dangerously-ignore-connected` |  | Go ahead even though another device is driving the agent or terminal, or lost its connection while driving it. |
 
 ### `dux projects worktrees`
 
@@ -444,7 +444,7 @@ dux agents rm [OPTIONS] <AGENT>
 | `--yes` |  | Do not ask for confirmation (required without a terminal). |
 | `--no-wait` |  | Print the operation id and return without waiting for the change. |
 | `--wait-timeout` | `<SECONDS>` | Wait at most this many seconds for the change to finish (at most a day). Not with `--no-wait`. |
-| `--dangerously-ignore-connected` |  | Go ahead even though someone is attached, or another device is driving the agent or terminal. |
+| `--dangerously-ignore-connected` |  | Go ahead even though another device is driving the agent or terminal, or lost its connection while driving it. |
 
 ### `dux agents stop`
 
@@ -463,7 +463,7 @@ dux agents stop [OPTIONS] <AGENT>
 | `--yes` |  | Do not ask for confirmation (required without a terminal). |
 | `--no-wait` |  | Print the operation id and return without waiting for the change. |
 | `--wait-timeout` | `<SECONDS>` | Wait at most this many seconds for the change to finish (at most a day). Not with `--no-wait`. |
-| `--dangerously-ignore-connected` |  | Go ahead even though someone is attached, or another device is driving the agent or terminal. |
+| `--dangerously-ignore-connected` |  | Go ahead even though another device is driving the agent or terminal, or lost its connection while driving it. |
 
 ### `dux agents start`
 
@@ -482,7 +482,7 @@ dux agents start [OPTIONS] <AGENT>
 | `--yes` |  | Do not ask for confirmation (required without a terminal). |
 | `--no-wait` |  | Print the operation id and return without waiting for the change. |
 | `--wait-timeout` | `<SECONDS>` | Wait at most this many seconds for the change to finish (at most a day). Not with `--no-wait`. |
-| `--dangerously-ignore-connected` |  | Go ahead even though someone is attached, or another device is driving the agent or terminal. |
+| `--dangerously-ignore-connected` |  | Go ahead even though another device is driving the agent or terminal, or lost its connection while driving it. |
 
 ### `dux agents tabs`
 
@@ -497,6 +497,7 @@ dux agents tabs [OPTIONS] <COMMAND>
 - [`dux agents tabs rm`](#dux-agents-tabs-rm): Close a tab.
 - [`dux agents tabs start`](#dux-agents-tabs-start): Start a tab.
 - [`dux agents tabs stop`](#dux-agents-tabs-stop): Stop a tab.
+- [`dux agents tabs make-first`](#dux-agents-tabs-make-first): Make a tab the agent's first tab: the one that starts and resumes the agent, whose provider becomes the agent's. Nothing restarts.
 
 ### `dux agents tabs ls`
 
@@ -535,7 +536,7 @@ dux agents tabs add [OPTIONS] <AGENT>
 | `--yes` |  | Do not ask for confirmation (required without a terminal). |
 | `--no-wait` |  | Print the operation id and return without waiting for the change. |
 | `--wait-timeout` | `<SECONDS>` | Wait at most this many seconds for the change to finish (at most a day). Not with `--no-wait`. |
-| `--dangerously-ignore-connected` |  | Go ahead even though someone is attached, or another device is driving the agent or terminal. |
+| `--dangerously-ignore-connected` |  | Go ahead even though another device is driving the agent or terminal, or lost its connection while driving it. |
 
 ### `dux agents tabs rm`
 
@@ -557,7 +558,7 @@ dux agents tabs rm [OPTIONS] <AGENT> <TAB>
 | `--yes` |  | Do not ask for confirmation (required without a terminal). |
 | `--no-wait` |  | Print the operation id and return without waiting for the change. |
 | `--wait-timeout` | `<SECONDS>` | Wait at most this many seconds for the change to finish (at most a day). Not with `--no-wait`. |
-| `--dangerously-ignore-connected` |  | Go ahead even though someone is attached, or another device is driving the agent or terminal. |
+| `--dangerously-ignore-connected` |  | Go ahead even though another device is driving the agent or terminal, or lost its connection while driving it. |
 
 ### `dux agents tabs start`
 
@@ -577,7 +578,7 @@ dux agents tabs start [OPTIONS] <AGENT> <TAB>
 | `--yes` |  | Do not ask for confirmation (required without a terminal). |
 | `--no-wait` |  | Print the operation id and return without waiting for the change. |
 | `--wait-timeout` | `<SECONDS>` | Wait at most this many seconds for the change to finish (at most a day). Not with `--no-wait`. |
-| `--dangerously-ignore-connected` |  | Go ahead even though someone is attached, or another device is driving the agent or terminal. |
+| `--dangerously-ignore-connected` |  | Go ahead even though another device is driving the agent or terminal, or lost its connection while driving it. |
 
 ### `dux agents tabs stop`
 
@@ -597,7 +598,27 @@ dux agents tabs stop [OPTIONS] <AGENT> <TAB>
 | `--yes` |  | Do not ask for confirmation (required without a terminal). |
 | `--no-wait` |  | Print the operation id and return without waiting for the change. |
 | `--wait-timeout` | `<SECONDS>` | Wait at most this many seconds for the change to finish (at most a day). Not with `--no-wait`. |
-| `--dangerously-ignore-connected` |  | Go ahead even though someone is attached, or another device is driving the agent or terminal. |
+| `--dangerously-ignore-connected` |  | Go ahead even though another device is driving the agent or terminal, or lost its connection while driving it. |
+
+### `dux agents tabs make-first`
+
+Make a tab the agent's first tab: the one that starts and resumes the agent, whose provider becomes the agent's. Nothing restarts.
+
+```text
+dux agents tabs make-first [OPTIONS] <AGENT> <TAB>
+```
+
+| Argument | Description |
+|---|---|
+| `<AGENT>` | Required. An agent's id or name; a name two agents share is refused with both ids. |
+| `<TAB>` | Required. A tab's id or the label the tab strip shows it under. |
+
+| Flag | Value | Description |
+|---|---|---|
+| `--yes` |  | Do not ask for confirmation (required without a terminal). |
+| `--no-wait` |  | Print the operation id and return without waiting for the change. |
+| `--wait-timeout` | `<SECONDS>` | Wait at most this many seconds for the change to finish (at most a day). Not with `--no-wait`. |
+| `--dangerously-ignore-connected` |  | Go ahead even though another device is driving the agent or terminal, or lost its connection while driving it. |
 
 ### `dux agents prs`
 
@@ -809,7 +830,7 @@ dux terminals add [OPTIONS]
 | `--yes` |  | Do not ask for confirmation (required without a terminal). |
 | `--no-wait` |  | Print the operation id and return without waiting for the change. |
 | `--wait-timeout` | `<SECONDS>` | Wait at most this many seconds for the change to finish (at most a day). Not with `--no-wait`. |
-| `--dangerously-ignore-connected` |  | Go ahead even though someone is attached, or another device is driving the agent or terminal. |
+| `--dangerously-ignore-connected` |  | Go ahead even though another device is driving the agent or terminal, or lost its connection while driving it. |
 
 ### `dux terminals rm`
 
@@ -830,7 +851,7 @@ dux terminals rm [OPTIONS] <TERMINAL>
 | `--yes` |  | Do not ask for confirmation (required without a terminal). |
 | `--no-wait` |  | Print the operation id and return without waiting for the change. |
 | `--wait-timeout` | `<SECONDS>` | Wait at most this many seconds for the change to finish (at most a day). Not with `--no-wait`. |
-| `--dangerously-ignore-connected` |  | Go ahead even though someone is attached, or another device is driving the agent or terminal. |
+| `--dangerously-ignore-connected` |  | Go ahead even though another device is driving the agent or terminal, or lost its connection while driving it. |
 
 ## `dux macros`
 

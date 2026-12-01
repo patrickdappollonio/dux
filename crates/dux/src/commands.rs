@@ -387,14 +387,14 @@ impl ChangeFlags {
     }
 }
 
-/// A change that can cut off whoever is attached to what it touches, or that
-/// changes an agent or terminal another device may be driving.
+/// A change to an agent or terminal that another device may be driving, or
+/// may have lost its connection while driving.
 #[derive(Args, Debug)]
 pub(crate) struct GuardedChangeFlags {
     #[command(flatten)]
     pub change: ChangeFlags,
-    /// Go ahead even though someone is attached, or another device is driving
-    /// the agent or terminal.
+    /// Go ahead even though another device is driving the agent or terminal,
+    /// or lost its connection while driving it.
     #[arg(long)]
     pub dangerously_ignore_connected: bool,
 }
@@ -1230,8 +1230,9 @@ codes:
   0  success
   1  the change failed, or what was named does not exist
   2  the command line is wrong
-  3  refused: someone is attached, another device is driving it, another
-     change is in the way, or the change was not confirmed
+  3  refused: another device is driving it or lost its connection while
+     driving it, another change is in the way, or the change was not
+     confirmed
   4  dux isn't running, or does not answer
   5  the remote asks for its password; sign in with `dux remote login`
   6  the outcome is unknown: the wait ran out, and the change keeps running"
