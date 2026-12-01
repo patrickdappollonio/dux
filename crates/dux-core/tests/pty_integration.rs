@@ -75,8 +75,10 @@ fn pty_read_output_into_alacritty_terminal() {
     let mut cmd = CommandBuilder::new("echo");
     cmd.arg("hello-from-pty");
 
+    // The parent keeps its slave descriptor until the text has been read:
+    // macOS throws away unread output once the last slave descriptor closes,
+    // and a fast `echo` can exit before the first read.
     let mut child = pair.slave.spawn_command(cmd).expect("failed to spawn");
-    drop(pair.slave);
 
     let mut reader = pair
         .master
@@ -86,16 +88,33 @@ fn pty_read_output_into_alacritty_terminal() {
     let dimensions = TerminalDimensions { rows: 24, cols: 80 };
     let mut term = Term::new(Config::default(), &dimensions, VoidListener);
 
-    // Read output in a loop until EOF.
-    let mut buf = [0u8; 4096];
-    loop {
-        match reader.read(&mut buf) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => parser.advance(&mut term, &buf[..n]),
+    // The slave stays open, so the reader sees no end of file: it runs on its
+    // own thread and the test waits for the text against a deadline.
+    let (chunks, received) = std::sync::mpsc::channel::<Vec<u8>>();
+    thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = reader.read(&mut buf) {
+            if n == 0 || chunks.send(buf[..n].to_vec()).is_err() {
+                break;
+            }
         }
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut raw = Vec::new();
+    while !String::from_utf8_lossy(&raw).contains("hello-from-pty") {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let chunk = received.recv_timeout(left).unwrap_or_else(|_| {
+            panic!(
+                "waited for 'hello-from-pty' from the child, read: {:?}",
+                String::from_utf8_lossy(&raw)
+            )
+        });
+        parser.advance(&mut term, &chunk);
+        raw.extend_from_slice(&chunk);
     }
 
     child.wait().expect("failed to wait");
+    drop(pair.slave);
 
     let renderable = term.renderable_content();
     let mut viewport = vec![String::new(); 24];

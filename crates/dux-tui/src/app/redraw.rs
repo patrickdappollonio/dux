@@ -675,13 +675,21 @@ mod tests {
             .client
             .write_bytes(b"hello\n")
             .expect("write to terminal");
+        // The tty echoes the typed line and `cat` then copies it: two pieces of
+        // output, and the second must be in the grid before the poll below.
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !app
-            .selected_terminal_surface_client()
-            .expect("terminal is live")
-            .has_output()
-        {
-            assert!(Instant::now() < deadline, "the child never echoed");
+        loop {
+            let text = app
+                .selected_terminal_surface_client()
+                .expect("terminal is live")
+                .visible_text_excerpt(24);
+            if text.lines().filter(|line| line.contains("hello")).count() >= 2 {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "waited for both the echo and cat's copy of the line, saw: {text:?}"
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
 
