@@ -1218,6 +1218,95 @@ fn a_refused_provider_choice_keeps_the_typed_name() {
     );
 }
 
+/// A name the engine refuses before anything is asked (here a picked folder
+/// given as a relative path) leaves the name step open with what was typed.
+#[test]
+fn a_name_the_engine_refuses_stays_in_the_name_step() {
+    let mut app = test_app(default_bindings());
+    app.prompt = PromptState::NameStandaloneAgent {
+        folder: super::StandaloneFolder::Picked("notes".to_string()),
+        input: crate::app::text_input::TextInput::new(),
+        focus: super::NameStandaloneAgentFocus::Input,
+    };
+    if let PromptState::NameStandaloneAgent { input, .. } = &mut app.prompt {
+        input.set_text("talk-to-me".to_string());
+    }
+    press(&mut app, KeyCode::Enter);
+
+    match &app.prompt {
+        PromptState::NameStandaloneAgent { input, folder, .. } => {
+            assert_eq!(input.text, "talk-to-me");
+            assert_eq!(
+                *folder,
+                super::StandaloneFolder::Picked("notes".to_string())
+            );
+        }
+        other => panic!("expected the name prompt kept, got {other:?}"),
+    }
+    assert!(
+        app.status
+            .text()
+            .starts_with("Could not create the standalone agent: "),
+        "{}",
+        app.status.text()
+    );
+}
+
+/// A create the worker refuses after the question closed (a folder of that
+/// name is already there) reopens the name step with what was typed.
+#[test]
+fn a_create_the_worker_refuses_reopens_the_name_step() {
+    let mut app = test_app(default_bindings());
+    let folder = dux_core::agent_folders::folder_path_for(
+        &app.engine.standalone_agents_root(),
+        "talk-to-me",
+    );
+    std::fs::create_dir_all(&folder).expect("the folder is already there");
+    ask_provider_for_new_folder(&mut app, "talk-to-me");
+    press(&mut app, KeyCode::Enter);
+    assert!(matches!(app.prompt, PromptState::None));
+
+    // Everything the create posts, up to its refusal, handed back for one drain.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut held = Vec::new();
+    loop {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the worker never answered"
+        );
+        match app.engine.worker_rx.try_recv() {
+            Ok(event) => {
+                let refused = matches!(
+                    event,
+                    dux_core::worker::WorkerEvent::CreateAgentFailed { .. }
+                );
+                held.push(event);
+                if refused {
+                    break;
+                }
+            }
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
+        }
+    }
+    for event in held {
+        app.engine.worker_tx.send(event).unwrap();
+    }
+    app.drain_events();
+
+    match &app.prompt {
+        PromptState::NameStandaloneAgent { input, folder, .. } => {
+            assert_eq!(input.text, "talk-to-me");
+            assert_eq!(*folder, super::StandaloneFolder::New);
+        }
+        other => panic!("expected the name prompt back, got {other:?}"),
+    }
+    assert!(
+        app.status.text().contains("already there"),
+        "{}",
+        app.status.text()
+    );
+}
+
 /// The option shown as the default is the provider the agent runs, even when
 /// the global default changes while the question is open.
 #[test]

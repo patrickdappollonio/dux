@@ -785,6 +785,9 @@ pub(crate) struct App {
     /// is what its refusal comes back under, so a question that belongs to
     /// another create (a browser's, the command line's) is not taken for it.
     pub(crate) pull_request_create: Option<(String, CreateAgentRequest)>,
+    /// The standalone create this surface dispatched, until its final: a
+    /// refusal reopens the name step with what was typed.
+    pub(crate) standalone_create: Option<StandaloneCreate>,
     /// What the clone form held when it last started a clone, until that
     /// clone succeeds or another submit replaces it.
     pub(crate) clone_draft: Option<CloneDraft>,
@@ -3552,6 +3555,14 @@ pub(crate) enum RenameSessionFocus {
     RenameBranchCheckbox,
 }
 
+/// A standalone create in flight, under the key of its busy status.
+#[derive(Clone, Debug)]
+pub(crate) struct StandaloneCreate {
+    pub(crate) op_id: String,
+    pub(crate) folder: StandaloneFolder,
+    pub(crate) name: String,
+}
+
 /// Where a standalone agent named in [`PromptState::NameStandaloneAgent`]
 /// runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -5924,6 +5935,7 @@ impl App {
             part_targets: PartTargets::default(),
             tui_launched_ptys: HashSet::default(),
             pull_request_create: None,
+            standalone_create: None,
             clone_draft: None,
             macro_editor_version: None,
             pending_pty_takeover: None,

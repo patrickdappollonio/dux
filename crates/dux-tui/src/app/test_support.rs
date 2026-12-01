@@ -359,6 +359,7 @@ pub(crate) fn test_app(bindings: RuntimeBindings) -> App {
         part_targets: crate::app::PartTargets::default(),
         tui_launched_ptys: HashSet::default(),
         pull_request_create: None,
+        standalone_create: None,
         clone_draft: None,
         macro_editor_version: None,
         pending_pty_takeover: None,

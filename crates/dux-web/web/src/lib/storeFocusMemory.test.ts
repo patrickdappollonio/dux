@@ -22,6 +22,7 @@ function makeSpine(
     project_id: string
     tabs?: string[]
     last_focused_tab?: string | null
+    slot_tab_id?: string
   }[],
 ): Spine {
   return {
@@ -40,8 +41,12 @@ function makeSpine(
       terminals: [],
       // These fixtures spell the slot tab with the placeholder id (the session
       // id), which is what the URL grammar produces; any extra ids are extra
-      // tabs.
-      tabs: [{ id: s.id }, ...(s.tabs ?? []).map((id) => ({ id }))],
+      // tabs. A fixture naming `slot_tab_id` lists every tab itself, that one
+      // included, as an agent whose first tab was replaced has.
+      tabs: s.slot_tab_id
+        ? (s.tabs ?? []).map((id) => ({ id }))
+        : [{ id: s.id }, ...(s.tabs ?? []).map((id) => ({ id }))],
+      slot_tab_id: s.slot_tab_id ?? s.id,
       last_focused_tab: s.last_focused_tab ?? null,
     })) as unknown as Spine["sessions"],
     sidebar: { groups: [], agentless_start: null },
@@ -149,6 +154,7 @@ async function loadStore(
     project_id: string
     tabs?: string[]
     last_focused_tab?: string | null
+    slot_tab_id?: string
   }[],
 ) {
   vi.stubGlobal("location", {
@@ -241,6 +247,37 @@ describe("selectSession restores the remembered tab", () => {
       sessionId: "s1",
       tabId: "t3",
     })
+  })
+})
+
+describe("an agent whose first tab is not its original one", () => {
+  // Tab tb was made first while tc kept the focus, so the agent remembers tc.
+  const promoted = {
+    id: "s1",
+    project_id: "p1",
+    tabs: ["tb", "tc"],
+    slot_tab_id: "tb",
+    last_focused_tab: "tc",
+  }
+
+  it("opens the first tab when a link names it, not the remembered tab", async () => {
+    const mod = await loadStore("#/agent/s1/tab/tb", [promoted])
+    expect(mod.getSnapshot().selectedTarget).toEqual({
+      kind: "agent",
+      sessionId: "s1",
+      tabId: "tb",
+    })
+  })
+
+  it("lands on that first tab without persisting a focus choice when nothing else is remembered", async () => {
+    const mod = await loadStore("", [{ ...promoted, last_focused_tab: null }])
+    mod.selectSession("s1")
+    expect(mod.getSnapshot().selectedTarget).toEqual({
+      kind: "agent",
+      sessionId: "s1",
+      tabId: "tb",
+    })
+    expect(putCalls).toHaveLength(0)
   })
 })
 

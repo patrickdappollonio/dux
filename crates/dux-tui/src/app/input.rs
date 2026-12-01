@@ -30184,9 +30184,8 @@ cyan = "#00ffff"
     }
 
     /// The one-agent-per-folder refusal still runs on submit, and it is the
-    /// engine's, shared with the web. The prompt closes on it the way the web
-    /// dialog does, reporting the refusal rather than holding the folder
-    /// behind an open form.
+    /// engine's, shared with the web. The name step stays open on it with what
+    /// was typed, so nothing the user entered is lost to the refusal.
     #[test]
     fn confirming_a_folder_that_already_hosts_an_agent_is_refused() {
         let mut app = test_app(default_bindings());
@@ -30201,8 +30200,9 @@ cyan = "#00ffff"
             .expect("the confirm key must be handled");
 
         assert!(
-            matches!(app.prompt, PromptState::None),
-            "the refusal must close the prompt, as the web dialog does"
+            matches!(app.prompt, PromptState::NameStandaloneAgent { .. }),
+            "the refusal must keep the name step open: {:?}",
+            app.prompt
         );
         assert_eq!(
             app.status.tone(),

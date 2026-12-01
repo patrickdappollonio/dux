@@ -5221,7 +5221,9 @@ function applyDeepLinkSelection(
     )
     return
   }
-  if (traversing) {
+  // A first tab named by its own id is the tab asked for; only the agent's own
+  // address leaves the choice to the remembered tab.
+  if (traversing || isFirstTab(session, target.tabId)) {
     selectTab(target.sessionId, session.slot_tab_id, { persist: false, urlMode, changes })
     return
   }
@@ -5593,8 +5595,8 @@ function selectSessionRoute(
     return
   }
   const session = state.spine?.sessions.find((s) => s.id === id)
-  const focusedTab = session ? resolveFocusedTab(session) : id
-  if (focusedTab !== id) {
+  const focusedTab = session ? resolveFocusedTab(session) : null
+  if (session && focusedTab !== null && !isFirstTab(session, focusedTab)) {
     // A remembered extra tab is still live: select it directly so the
     // hash/changes wiring and the persistence write match an explicit tab
     // click exactly.

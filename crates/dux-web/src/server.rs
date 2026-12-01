@@ -67,13 +67,11 @@ pub struct AppState {
     /// scratch-terminal stream. Sized and exhausted INDEPENDENTLY of the events and
     /// agent classes.
     pub(crate) ws_terminal_semaphore: Arc<tokio::sync::Semaphore>,
-    /// Caps concurrent PER-TAB-ADDRESSED PTY WebSocket connections across all
-    /// agents (`[server] max_websocket_tab_connections`). Every socket dialled at
-    /// `/ws/sessions/:id/tabs/:tab/pty` draws from THIS pool, the session-slot tab
-    /// included, and not from `ws_agent_semaphore`, so the per-tab address can
-    /// never starve the bare per-agent one.
+    /// Caps concurrent extra-tab PTY WebSocket connections across all agents
+    /// (`[server] max_websocket_tab_connections`), so they can never starve
+    /// `ws_agent_semaphore`, which admits the first tab at either address.
     pub(crate) ws_tab_semaphore: Arc<tokio::sync::Semaphore>,
-    /// Live per-tab-addressed sockets keyed by owning session id, the per-agent
+    /// Live extra-tab sockets keyed by owning session id, the per-agent
     /// fairness sub-quota on top of `ws_tab_semaphore`. `ws_tab_pty_upgrade` refuses
     /// a session already at `max_ws_tabs_per_agent` BEFORE taking a tab-pool permit,
     /// so one agent cannot monopolize the shared pool. A [`TabWsGuard`] increments on
@@ -429,8 +427,7 @@ pub struct RouterParams {
     /// (`[server] max_websocket_terminal_connections`). Defaults to
     /// [`dux_core::config::DEFAULT_MAX_WEBSOCKET_TERMINAL_CONNECTIONS`].
     pub max_websocket_terminal_connections: u32,
-    /// Cap on concurrent per-tab-addressed PTY WebSocket connections across all
-    /// agents, the session-slot tab included when it is dialled at that address
+    /// Cap on concurrent extra-tab PTY WebSocket connections across all agents
     /// (`[server] max_websocket_tab_connections`). Defaults to
     /// [`dux_core::config::DEFAULT_MAX_WEBSOCKET_TAB_CONNECTIONS`].
     pub max_websocket_tab_connections: u32,

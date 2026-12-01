@@ -572,13 +572,27 @@ impl App {
                 if matches!(data.request.kind, AgentLaunchKind::Create { .. }) {
                     self.notes.create_agent_started_here = false;
                     self.pull_request_create = None;
+                    self.standalone_create = None;
                 }
             }
-            WorkerEvent::CreateAgentFailed { message, .. } => {
+            WorkerEvent::CreateAgentFailed {
+                message,
+                status_op_id,
+                ..
+            } => {
                 self.notes.create_agent_started_here = false;
                 // A question keeps the request: the reply reopens the prompt on it.
                 if message.ask().is_none() {
                     self.pull_request_create = None;
+                }
+                // A standalone create this surface sent goes back to its name
+                // step, unless another prompt has opened since.
+                if let Some(draft) = self
+                    .standalone_create
+                    .take_if(|draft| draft.op_id == *status_op_id)
+                    && matches!(self.prompt, PromptState::None)
+                {
+                    self.reopen_standalone_name(draft.folder, draft.name);
                 }
             }
             _ => {}
@@ -1991,6 +2005,7 @@ impl App {
         ) && std::mem::take(&mut self.notes.create_agent_started_here);
         if created_here {
             self.pull_request_create = None;
+            self.standalone_create = None;
         }
         // A fallback is the engine relaunching a tab whose resume failed, so it
         // was started here only when the launch it falls back from was.

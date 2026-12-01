@@ -267,15 +267,9 @@ impl App {
         true
     }
 
-    /// Confirm on the standalone name field: create the agent and close.
-    ///
-    /// A name the agent-name rules refuse (the char map lets a trailing `/`
-    /// through, mid-typing) keeps the prompt open with the refusal, as the
-    /// New agent prompt does and as the web's disabled Create button does, so
-    /// it is checked here before the engine is asked anything. Every refusal
-    /// the engine gives closes it, mirroring the web dialog, which closes on
-    /// Create and reports the server's refusal as a toast rather than holding
-    /// the folder hostage behind an open form.
+    /// Confirm on the standalone name field: ask the provider, or create the
+    /// agent and close. Every refusal, a worker's included, comes back to the
+    /// name step with what was typed and says why.
     pub(crate) fn confirm_standalone_agent_name(&mut self) {
         let PromptState::NameStandaloneAgent { input, folder, .. } = &self.prompt else {
             return;
@@ -292,23 +286,67 @@ impl App {
             self.set_error(refusal);
             return;
         }
-        let Some(planned) = self.planned_standalone_agent_create() else {
-            return;
+        let (request, busy_message) = match self.planned_standalone_agent_create() {
+            Some(Ok(planned)) => planned,
+            Some(Err(err)) => {
+                self.set_error(format!("Could not create the standalone agent: {err:#}"));
+                return;
+            }
+            None => return,
         };
         let PromptState::NameStandaloneAgent { input, folder, .. } =
             std::mem::replace(&mut self.prompt, PromptState::None)
         else {
             return;
         };
-        match planned {
-            Ok((request, _))
-                if self.ask_standalone_agent_provider(folder, input.text, &request) => {}
-            Ok((request, busy_message)) => {
-                if let Err(err) = self.dispatch_create_agent_request(request, busy_message.into()) {
-                    self.set_error(format!("Could not create the standalone agent: {err:#}"));
-                }
-            }
-            Err(err) => self.set_error(err.to_string()),
+        if !self.ask_standalone_agent_provider(folder.clone(), input.text.clone(), &request) {
+            self.dispatch_standalone_create(folder, input.text, request, busy_message);
+        }
+    }
+
+    /// Back to the standalone name step for `folder`, with `name` typed.
+    pub(crate) fn reopen_standalone_name(
+        &mut self,
+        folder: crate::app::StandaloneFolder,
+        name: String,
+    ) {
+        let mut input = TextInput::new().with_char_map(crate::git::agent_name_char_map);
+        input.set_text(name);
+        self.prompt = PromptState::NameStandaloneAgent {
+            folder,
+            input,
+            focus: crate::app::NameStandaloneAgentFocus::Input,
+        };
+    }
+
+    /// Send a planned standalone create, remembering what was typed so a
+    /// refusal that comes back from the worker can reopen the name step.
+    fn dispatch_standalone_create(
+        &mut self,
+        folder: crate::app::StandaloneFolder,
+        name: String,
+        request: CreateAgentRequest,
+        busy_message: dux_core::status_text::StatusText,
+    ) {
+        let was_in_flight = self
+            .engine
+            .is_in_flight(&dux_core::engine::InFlightKey::CreateAgent);
+        if let Err(err) = self.dispatch_create_agent_request(request, busy_message.into()) {
+            self.reopen_standalone_name(folder, name);
+            self.set_error(format!("Could not create the standalone agent: {err:#}"));
+            return;
+        }
+        if !was_in_flight
+            && self
+                .engine
+                .is_in_flight(&dux_core::engine::InFlightKey::CreateAgent)
+            && let Some(op_id) = self.engine.last_created_op_id.clone()
+        {
+            self.standalone_create = Some(crate::app::StandaloneCreate {
+                op_id,
+                folder,
+                name,
+            });
         }
     }
 
@@ -3264,22 +3302,12 @@ impl App {
             self.prompt = PromptState::None;
             match planned {
                 Some(Ok((request, busy_message))) => {
-                    if let Err(err) =
-                        self.dispatch_create_agent_request(request, busy_message.into())
-                    {
-                        self.set_error(format!("Could not create the standalone agent: {err:#}"));
-                    }
+                    self.dispatch_standalone_create(folder, name, request, busy_message);
                 }
                 // Back to the name, so confirming it asks again with the
                 // providers as they are now.
                 Some(Err(err)) => {
-                    let mut input = TextInput::new().with_char_map(crate::git::agent_name_char_map);
-                    input.set_text(name);
-                    self.prompt = PromptState::NameStandaloneAgent {
-                        folder,
-                        input,
-                        focus: crate::app::NameStandaloneAgentFocus::Input,
-                    };
+                    self.reopen_standalone_name(folder, name);
                     self.set_error(format!("Could not create the standalone agent: {err:#}"));
                 }
                 None => {}
@@ -6318,6 +6346,7 @@ mod tests {
             part_targets: crate::app::PartTargets::default(),
             tui_launched_ptys: HashSet::default(),
             pull_request_create: None,
+            standalone_create: None,
             clone_draft: None,
             macro_editor_version: None,
             pending_pty_takeover: None,
