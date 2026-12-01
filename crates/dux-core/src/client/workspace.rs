@@ -993,8 +993,8 @@ pub fn terminals_ls(client: &Client, shape: Shape) -> Result<String, CliError> {
 // Changes
 // ---------------------------------------------------------------------------
 
-/// What a change does when somebody else is attached to what it would end,
-/// or another device drives what it would change.
+/// What a change does when another device drives what it would change or
+/// end, or lost its connection while driving it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IfAttached {
     /// Refuse, naming who.
@@ -1068,8 +1068,8 @@ impl Planned {
         }
     }
 
-    /// Go ahead even though somebody else is attached to what this ends, or
-    /// another device drives what it changes, when `if_attached` says so.
+    /// Go ahead even though another device drives what this changes or ends,
+    /// or lost its connection while driving it, when `if_attached` says so.
     fn forced(mut self, if_attached: IfAttached) -> Self {
         if if_attached == IfAttached::GoAhead {
             let separator = if self.path.contains('?') { '&' } else { '?' };

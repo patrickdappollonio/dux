@@ -1298,6 +1298,42 @@ async fn a_lost_driver_back_under_the_card_over_a_free_row_is_not_in_the_way() {
     );
 }
 
+/// A driving phone drops off the network while looked at, and a laptop takes
+/// the agent over. The phone comes back under the take-over card and drops
+/// again, this time not driving: the laptop deletes the agent without the
+/// phone in its way.
+#[tokio::test]
+async fn a_lost_driver_back_under_the_card_and_lost_again_is_not_in_the_way() {
+    let (addr, _tmp) = boot().await;
+    let mut phone = Page::open(addr, SAFARI).await;
+    let socket = phone.show(addr, "/ws/sessions/s1/pty").await;
+    phone.type_into(socket).await;
+    wait_until_driving(addr, &phone.events, 1).await;
+    lose_while_driving(addr, &mut phone, socket).await;
+
+    let mut laptop = Page::open(addr, FIREFOX).await;
+    let shown = laptop.show(addr, "/ws/sessions/s1/pty").await;
+    laptop.take_over(shown).await;
+    wait_until_driving(addr, &laptop.events, 1).await;
+
+    let back = phone.show(addr, "/ws/sessions/s1/pty").await;
+    look_at(&mut phone.sockets[back]).await;
+    drop(phone.sockets.remove(back));
+    let events = phone.events.clone();
+    wait_for("the phone's socket is gone", || async {
+        listed(addr, &events).await["attachments"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+    })
+    .await;
+
+    let (status, body) = delete_s1(addr, As::Page(&laptop.id)).await;
+    assert_eq!(
+        status, 204,
+        "the laptop's delete over the phone lost under the card: {body}"
+    );
+}
+
 /// Whether a write under the agent's editor root would be let through.
 async fn writable(addr: SocketAddr, sender: As<'_>) -> u16 {
     let path = "/api/v1/sessions/s1/files/writable";

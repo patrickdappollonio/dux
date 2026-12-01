@@ -531,18 +531,6 @@ impl PtySizeOwners {
         }
     }
 
-    /// Whether nobody drives `pty_id`'s row and `conn_id` was the last to let
-    /// go of it: a returning claim naming `conn_id` would still land.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the owners lock is poisoned by an earlier panic while it was held.
-    pub fn free_since_let_go_by(&self, pty_id: &str, conn_id: u64) -> bool {
-        let owners = self.lock();
-        let row = owners.row_for(pty_id);
-        !owners.map.contains_key(&row) && owners.last_holder.get(&row) == Some(&conn_id)
-    }
-
     /// The driver ids the sockets of `pages` share, at whatever row.
     ///
     /// # Panics

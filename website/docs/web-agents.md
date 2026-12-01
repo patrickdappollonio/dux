@@ -542,9 +542,10 @@ dialog:
 
 Some details:
 
-- If somebody new is in the way by then (a device took the agent over, or lost its
-  connection while driving it), or somebody listed as having lost their connection is back
-  and driving, nothing happens and the dialog lists everybody again, so you never cut off
+- If another device drives the agent by then (it took the agent over, or somebody listed
+  as having lost their connection is back and driving), nothing happens and you are told
+  who drives it. If somebody new lost their connection while driving it in the meantime,
+  nothing happens and the dialog lists everybody again. Either way you never cut off
   someone you were not shown.
 - A double click on the first button never presses the one that replaces it: the override
   takes its own click.
@@ -567,7 +568,7 @@ Some details:
 >
 > It stops counting at once when the tab closes the terminal on purpose (you close the tab,
 > navigate away, or open another agent or terminal in it), when it signs out, when it is
-> back and the agent has a driver again, or when somebody goes ahead anyway. A driving device that was not showing the terminal stops
+> back (from then on it counts only while it drives), or when somebody goes ahead anyway. A driving device that was not showing the terminal stops
 > counting once it has been silent for 75 seconds.
 
 ### What a delete with the worktree waits for

@@ -269,8 +269,8 @@ the terminal UI and in the browser alike.
   click it, or, with the pane focused, use the key that focuses an agent (Enter unless you
   have rebound it). Typing does not claim a terminal, so keys pressed under the card go
   nowhere.
-- **Taking over** also retargets the terminal's size to the device that took it, and
-  everyone watching adopts that geometry.
+- **Taking over** also retargets the terminal's size to the device that took it. Every
+  other device keeps the card over the terminal and shows none of it.
 - **An agent's tabs and terminals go together:** taking one over, or starting an agent from
   the terminal UI, takes all of that agent's tabs and terminals at once.
 - **An agent's terminals stay out of its pane until you drive it:** under the card you see
@@ -708,7 +708,8 @@ open tab picks them up on its own within a moment, so you do not have to refresh
   - While it counts, deleting, stopping or restarting that agent, or closing that
     terminal, is refused.
   - Closing the tab, navigating away, opening something else in it, signing out or going
-    ahead anyway ends it at once.
+    ahead anyway ends it at once. So does the tab coming back: from then on it counts only
+    while it drives.
   - `0` stops counting the moment the connection is lost.
   - A config reload applies it to the next connection that is lost.
 

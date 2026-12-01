@@ -29,9 +29,8 @@
 //! Only the asker's own attachments are exempt: the terminal UI deleting what
 //! it shows, or the browser tab that sent the request, together with every
 //! terminal socket of the page the request names, linked to its events
-//! connection or not, and what that page's lost sockets left behind. Driving
-//! is read from the PTY ownership record, never
-//! from a client.
+//! connection or not, and what that tab's or page's lost sockets left behind.
+//! Driving is read from the PTY ownership record, never from a client.
 //!
 //! One thing keeps a terminal counted after its socket is gone, and one thing
 //! stops counting a driving socket that is still there:
@@ -42,16 +41,18 @@
 //!   whether or not the tab's events connection is still up: a phone in a
 //!   pocket for minutes still protects the agent its owner is working in.
 //!   Whether it drove is the ownership record's answer, so a client that
-//!   claims to be looked at gains nothing by it. Only a deliberate end
-//!   releases it at once ([`Ending::Deliberate`]: a clean close, a sign-out),
-//!   or the tab attaching to another row, or the tab back on the row once its
-//!   claim on the row can no longer be pending (somebody drives the row, or
-//!   somebody else held it since), or a change forced over it. The tab is
-//!   known again by its connection or by the page its sockets name, so a
-//!   socket that comes back unlinked, under a connection of its own, is still
-//!   the tab. A tab whose events connection was lost names the old one when it
-//!   reconnects, and its new connection inherits what the old one still
-//!   counted ([`Attachments::inherit`]).
+//!   claims to be looked at gains nothing by it. It ends at once when the tab
+//!   attaches anything again, on any row: from then on the tab counts by what
+//!   its sockets do, so a tab back on the row is in the way only once its new
+//!   socket drives, and one lost again counts only if it was driving again.
+//!   It ends too on a deliberate end of the tab or of its part of the row
+//!   ([`Ending::Deliberate`]: a clean close, a sign-out), and on a change
+//!   forced over it. The tab is known by the events connection its sockets
+//!   named, linked or not, or by the page they name, so a socket that comes
+//!   back unlinked, under a connection of its own, is still the tab. A tab
+//!   whose events connection was lost names the old one when it reconnects,
+//!   and its new connection inherits what the old one still counted
+//!   ([`Attachments::inherit`]).
 //! - An attachment whose peer has sent nothing for [`QUIET_DEADLINE`], and
 //!   whose page was not being looked at, is not counted, whatever its socket
 //!   task is doing, so a socket stuck on a send to a dead peer stops blocking
@@ -504,6 +505,9 @@ struct Attachment {
     /// The page its terminal socket named, which outlives every socket and
     /// events connection the page opens.
     page: Option<PageId>,
+    /// The events connection its terminal socket named, whether or not the
+    /// socket could be linked to it.
+    link: Option<String>,
     /// When the last beat on it said its page was being looked at; `None`
     /// when the last beat said it was not, or there was none.
     viewed_at: Option<Instant>,
@@ -512,21 +516,29 @@ struct Attachment {
 /// A terminal whose socket was lost while it drove and its page was being
 /// looked at, still counted until `until`.
 struct Presence {
+    /// The browser tab the lost socket was part of ([`Attachment::tab`]).
     connection: String,
     /// The page the lost socket named, so the page is known again when it
     /// comes back under another connection.
     page: Option<PageId>,
-    /// The driver id the lost socket drove as.
-    seat: u64,
     facts: ConnectionFacts,
     target: Target,
     until: Instant,
 }
 
+impl Attachment {
+    /// The browser tab this is part of: the events connection its socket
+    /// named, or its own connection when it named none.
+    fn tab(&self) -> &str {
+        self.link.as_deref().unwrap_or(&self.connection)
+    }
+}
+
 impl Presence {
-    /// Whether this was left by `connection`, or by `page` when it names one.
-    fn left_by(&self, connection: &str, page: Option<&PageId>) -> bool {
-        self.connection == connection || page.is_some_and(|page| self.page.as_ref() == Some(page))
+    /// Whether this was left by the browser tab `tab`, or by `page` when it
+    /// names one.
+    fn left_by(&self, tab: &str, page: Option<&PageId>) -> bool {
+        self.connection == tab || page.is_some_and(|page| self.page.as_ref() == Some(page))
     }
 }
 
@@ -625,7 +637,7 @@ impl Attachments {
         heard: Option<Heard>,
         pty_conn: Option<u64>,
     ) -> Result<u64, Reserved> {
-        self.with(|state| state.attach(connection, target, heard, pty_conn, None))
+        self.with(|state| state.attach(connection, target, heard, pty_conn, None, None))
     }
 
     /// Attach a terminal socket to `target`: as part of the events connection
@@ -674,7 +686,14 @@ impl Attachments {
                 );
                 (own_id.to_string(), Some(own_id.to_string()))
             };
-            let token = state.attach(&connection, target, Some(heard), Some(pty_conn), page)?;
+            let token = state.attach(
+                &connection,
+                target,
+                Some(heard),
+                Some(pty_conn),
+                page,
+                link.map(str::to_string),
+            )?;
             Ok((token, own))
         })
     }
@@ -701,7 +720,7 @@ impl Attachments {
 
     /// The attachment ended. Lost while it drove and its page was looked at, it
     /// counts until `grace` after its last viewed beat; ended deliberately,
-    /// nothing of its row is left for its connection or its page.
+    /// nothing of its row is left for its tab or its page.
     pub fn detach(&self, token: u64, ending: Ending, now: Instant, grace: Duration) {
         self.with(|state| {
             let Some(attachment) = state.attachments.remove(&token) else {
@@ -710,20 +729,17 @@ impl Attachments {
             if ending == Ending::Deliberate {
                 let row = row_of(&attachment.target);
                 state.presences.retain(|presence| {
-                    !presence.left_by(&attachment.connection, attachment.page.as_ref())
+                    !presence.left_by(attachment.tab(), attachment.page.as_ref())
                         || row_of(&presence.target) != row
                 });
-            } else if let (Some(viewed_at), Some(facts), Some(seat)) = (
-                attachment.viewed_at,
-                attachment.facts.clone(),
-                attachment.pty_conn,
-            ) && viewed_at + grace > now
+            } else if let (Some(viewed_at), Some(facts)) =
+                (attachment.viewed_at, attachment.facts.clone())
+                && viewed_at + grace > now
                 && state.drove(&attachment)
             {
                 state.presences.push(Presence {
-                    connection: attachment.connection,
+                    connection: attachment.tab().to_string(),
                     page: attachment.page,
-                    seat,
                     facts,
                     target: attachment.target,
                     until: viewed_at + grace,
@@ -745,6 +761,9 @@ impl Attachments {
             for attachment in state.attachments.values_mut() {
                 if attachment.connection == old {
                     attachment.connection = new.to_string();
+                }
+                if attachment.link.as_deref() == Some(old) {
+                    attachment.link = Some(new.to_string());
                 }
             }
             for presence in &mut state.presences {
@@ -782,6 +801,7 @@ impl Attachments {
                         heard: None,
                         pty_conn,
                         page: None,
+                        link: None,
                         viewed_at: None,
                     },
                 );
@@ -1010,19 +1030,18 @@ impl State {
         heard: Option<Heard>,
         pty_conn: Option<u64>,
         page: Option<PageId>,
+        link: Option<String>,
     ) -> Result<u64, Reserved> {
         self.prune_reservations();
         if self.reserved(&target) {
             return Err(Reserved);
         }
-        // The tab is attached elsewhere: whatever it was still counted as
-        // attached to after losing a socket is over. Back on the same row, the
-        // presence stands in until the new socket's claim on the row lands
-        // (`State::came_back`).
-        let row = row_of(&target);
-        self.presences.retain(|presence| {
-            !presence.left_by(connection, page.as_ref()) || row_of(&presence.target) == row
-        });
+        // The tab is back: from here on it counts by what its sockets do, so
+        // whatever it was still counted as attached to after losing a socket
+        // is over, on any row.
+        let tab = link.as_deref().unwrap_or(connection);
+        self.presences
+            .retain(|presence| !presence.left_by(tab, page.as_ref()));
         self.next += 1;
         let token = self.next;
         let facts = self
@@ -1038,6 +1057,7 @@ impl State {
                 heard,
                 pty_conn,
                 page,
+                link,
                 viewed_at: None,
             },
         );
@@ -1141,7 +1161,6 @@ impl State {
                     .page
                     .as_ref()
                     .is_some_and(|page| pages.contains(page))
-                || self.came_back(presence)
             {
                 continue;
             }
@@ -1199,24 +1218,6 @@ impl State {
             .collect();
         listed.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.id.cmp(&b.1.id)));
         listed.into_iter().map(|(_, view)| view).collect()
-    }
-
-    /// Whether the connection or page of `presence` is attached to its row
-    /// again and its claim on the row can no longer be pending: somebody
-    /// drives the row (the new socket itself, listed in its own right, or
-    /// somebody who took the row while it was away), or somebody else held the
-    /// row since, so the returning claim is refused and the page shows the
-    /// take-over card. Until then the presence stands in for it.
-    fn came_back(&self, presence: &Presence) -> bool {
-        let row = row_of(&presence.target);
-        let back = self.attachments.values().any(|attachment| {
-            presence.left_by(&attachment.connection, attachment.page.as_ref())
-                && row_of(&attachment.target) == row
-        });
-        back && self
-            .owners
-            .as_ref()
-            .is_none_or(|owners| !owners.free_since_let_go_by(&presence.target.id, presence.seat))
     }
 
     /// Whether `attachment` drove its row when it ended: it drives it still,
@@ -1611,12 +1612,11 @@ mod tests {
         );
     }
 
-    /// A driving page whose terminal socket is lost and comes straight back
-    /// stays protected while the new socket's claim on the row has not landed
-    /// yet, is listed once when it has, and stops counting when somebody else
-    /// takes the row instead.
+    /// A driving page whose terminal socket is lost and comes straight back is
+    /// judged by whether its new socket drives: in nobody's way until its
+    /// claim on the row lands, and listed once, as driving, when it has.
     #[test]
-    fn a_driver_coming_back_is_protected_until_its_claim_lands() {
+    fn a_driver_back_on_its_row_counts_only_once_it_drives() {
         let (attachments, owners) = with_owners();
         let now = Instant::now();
         attachments.register("phone", browser("100.64.0.9", "Safari"), None);
@@ -1633,16 +1633,155 @@ mod tests {
             .unwrap();
         let in_the_way =
             |attachments: &Attachments| attachments.blockers(&agent_scope("s1"), None, now);
-        assert_eq!(in_the_way(&attachments).len(), 1, "before the claim lands");
+        assert_eq!(
+            in_the_way(&attachments),
+            Vec::<Blocker>::new(),
+            "before the claim lands"
+        );
 
         owners.claim("s1-slot", 10);
         let claimed = in_the_way(&attachments);
         assert_eq!(claimed.len(), 1, "{claimed:?}");
         assert!(claimed[0].driving);
+    }
 
-        owners.release("s1-slot", 10);
-        owners.claim("s1-slot", 11);
-        assert_eq!(in_the_way(&attachments), Vec::<Blocker>::new());
+    /// A phone drives, drops while looked at, and a laptop takes the row over.
+    /// The phone comes back under the take-over card and is lost again: it was
+    /// not driving that time, so it is not in the laptop's way.
+    #[test]
+    fn a_device_back_under_the_card_and_lost_again_is_not_in_the_way() {
+        let (attachments, owners) = with_owners();
+        let now = Instant::now();
+        attachments.register("phone", browser("100.64.0.9", "Safari"), None);
+        attachments.register("laptop", browser("10.0.0.2", "Firefox"), None);
+        let token = attachments
+            .attach("phone", tab("s1-slot", "s1"), None, Some(9))
+            .unwrap();
+        owners.claim("s1-slot", 9);
+        attachments.note_viewed(token, now);
+        owners.release("s1-slot", 9);
+        lose(&attachments, token, now);
+        attachments
+            .attach("laptop", tab("s1-slot", "s1"), None, Some(20))
+            .unwrap();
+        owners.claim("s1-slot", 20);
+
+        let back = attachments
+            .attach("phone", tab("s1-slot", "s1"), None, Some(10))
+            .unwrap();
+        attachments.note_viewed(back, now);
+        lose(&attachments, back, now);
+
+        assert_eq!(
+            attachments.blockers(&agent_scope("s1"), Some("laptop"), now),
+            Vec::<Blocker>::new()
+        );
+    }
+
+    /// A driver drops while looked at, comes back and drives, and drops again
+    /// while driving: it is listed once.
+    #[test]
+    fn a_driver_lost_twice_is_listed_once() {
+        let (attachments, owners) = with_owners();
+        let now = Instant::now();
+        attachments.register("phone", browser("100.64.0.9", "Safari"), None);
+        for seat in [9, 10] {
+            let token = attachments
+                .attach("phone", tab("s1-slot", "s1"), None, Some(seat))
+                .unwrap();
+            owners.claim("s1-slot", seat);
+            attachments.note_viewed(token, now);
+            owners.release("s1-slot", seat);
+            lose(&attachments, token, now);
+        }
+
+        let listed = attachments.blockers(&agent_scope("s1"), None, now);
+        assert_eq!(listed.len(), 1, "{listed:?}");
+    }
+
+    /// A driver whose terminal socket could not be linked to its tab's events
+    /// connection drops while looked at: what it left behind is the tab's, so
+    /// the tab's own change is not refused by it, and the tab's sign-out ends
+    /// it.
+    #[test]
+    fn a_lost_unlinked_socket_belongs_to_the_tab_it_named() {
+        let (attachments, owners) = with_owners();
+        let now = Instant::now();
+        let page = PageId::parse(&"p".repeat(32)).unwrap();
+        owners.join_row("s1-slot", RowKey::Agent("s1".to_string()));
+        attachments.register("e1", browser("10.0.0.2", "Safari"), Some(Heard::at(now)));
+        let seat = owners.take_seat(Some(&page), "s1-slot");
+        let (token, own) = attachments
+            .attach_terminal(
+                Some("e1"),
+                "p1",
+                browser("10.0.0.9", "Safari"),
+                tab("s1-slot", "s1"),
+                socket_of(now, seat.id(), Some(&page)),
+            )
+            .unwrap();
+        assert_eq!(own.as_deref(), Some("p1"), "linked from another address");
+        owners.claim("s1-slot", seat.id());
+        attachments.note_viewed(token, now);
+        owners.leave_seat(&seat);
+        lose(&attachments, token, now);
+        attachments.deregister("p1", Ending::Lost);
+
+        assert_eq!(
+            attachments.blockers(&agent_scope("s1"), Some("e1"), now),
+            Vec::<Blocker>::new(),
+            "the tab is not in its own way"
+        );
+        assert_eq!(attachments.blockers(&agent_scope("s1"), None, now).len(), 1);
+
+        attachments.deregister("e1", Ending::Deliberate);
+        assert_eq!(
+            attachments.blockers(&agent_scope("s1"), None, now),
+            Vec::<Blocker>::new()
+        );
+    }
+
+    /// A page whose terminal socket named no events connection drops while
+    /// driving and looked at: a request naming that page is not refused by
+    /// what it left behind, whichever connection sends it, and one naming
+    /// another page is.
+    #[test]
+    fn a_page_is_not_in_its_own_way_through_a_socket_it_lost() {
+        let (attachments, owners) = with_owners();
+        let now = Instant::now();
+        let page = PageId::parse(&"p".repeat(32)).unwrap();
+        let other = PageId::parse(&"q".repeat(32)).unwrap();
+        owners.join_row("s1-slot", RowKey::Agent("s1".to_string()));
+        attachments.register("e1", browser("10.0.0.2", "Safari"), Some(Heard::at(now)));
+        let seat = owners.take_seat(Some(&page), "s1-slot");
+        let (token, _) = attachments
+            .attach_terminal(
+                None,
+                "p1",
+                browser("10.0.0.2", "Safari"),
+                tab("s1-slot", "s1"),
+                socket_of(now, seat.id(), Some(&page)),
+            )
+            .unwrap();
+        owners.claim("s1-slot", seat.id());
+        attachments.note_viewed(token, now);
+        owners.leave_seat(&seat);
+        lose(&attachments, token, now);
+        attachments.deregister("p1", Ending::Lost);
+
+        let asking = |pages: Vec<PageId>| Policy {
+            requester: Some("e1".to_string()),
+            asker: Asker::Pages(pages),
+            ..Policy::default()
+        };
+        assert!(
+            attachments
+                .reserve(agent_scope("s1"), &asking(vec![other]), Life::Released, now)
+                .is_err()
+        );
+        attachments
+            .reserve(agent_scope("s1"), &asking(vec![page]), Life::Released, now)
+            .expect("the page is not in its own way");
     }
 
     /// A change to an agent a browser drives is refused with that browser,
@@ -1865,7 +2004,7 @@ mod tests {
     /// drove and its page was being looked at keeps counting for the grace,
     /// even once the tab's own events connection is lost too. Only a
     /// deliberate end releases it at once: a clean close, a sign-out, the tab
-    /// attaching to another row (also under the id its next events connection
+    /// attaching anything again (also under the id its next events connection
     /// inherits), or a change forced over it.
     #[test]
     fn a_terminal_that_was_being_looked_at_counts_for_the_grace_until_ended_deliberately() {
