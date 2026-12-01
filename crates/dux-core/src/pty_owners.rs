@@ -514,6 +514,40 @@ impl PtySizeOwners {
         Some((owner, seated))
     }
 
+    /// Whether `conn_id` drives `pty_id`'s row, or was the last to let go of it
+    /// and nobody has driven it since. A socket's seat can let go of the row
+    /// before the socket's other guards run, so this is how they ask whether
+    /// the socket was driving when it ended.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the owners lock is poisoned by an earlier panic while it was held.
+    pub fn drives_or_last_drove(&self, pty_id: &str, conn_id: u64) -> bool {
+        let owners = self.lock();
+        let row = owners.row_for(pty_id);
+        match owners.map.get(&row) {
+            Some(record) => record.conn_id == conn_id,
+            None => owners.last_holder.get(&row) == Some(&conn_id),
+        }
+    }
+
+    /// The driver ids the sockets of `pages` share, at whatever row.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the owners lock is poisoned by an earlier panic while it was held.
+    pub fn seats_of(&self, pages: &[PageId]) -> std::collections::BTreeSet<u64> {
+        if pages.is_empty() {
+            return std::collections::BTreeSet::new();
+        }
+        self.lock()
+            .seats
+            .iter()
+            .filter(|((page, _), _)| pages.contains(page))
+            .map(|(_, seat)| seat.id)
+            .collect()
+    }
+
     /// Every pty known to share `pty_id`'s row, `pty_id` included, sorted: the
     /// ptys an ownership change through `pty_id` must be announced for.
     ///

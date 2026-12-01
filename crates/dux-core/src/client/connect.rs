@@ -506,16 +506,17 @@ fn attached_blockers(reply: &Response) -> Option<Vec<crate::attachments::Blocker
     (refusal.error == "attached").then_some(refusal.blockers)
 }
 
-/// A change refused because somebody else is attached to what it would end:
+/// A change refused because somebody else is in the way of what it would end:
 /// one line per person, then the way past them.
 fn attached(blockers: &[crate::attachments::Blocker]) -> CliError {
-    let mut message = String::from("Someone else is using this right now:\n");
+    let mut message = format!("{}:\n", crate::attachments::in_the_way_lead(blockers));
     for blocker in blockers {
         let _ = writeln!(message, "  {}", blocker.describe());
     }
-    message.push_str(
-        "Nothing was changed. Ask them to close it first, or add \
-         --dangerously-ignore-connected to go ahead and cut them off.",
+    let _ = write!(
+        message,
+        "Nothing was changed. {}, or add --dangerously-ignore-connected to go ahead anyway.",
+        crate::attachments::in_the_way_advice(blockers)
     );
     CliError::new(Exit::Refused, message)
 }

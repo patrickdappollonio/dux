@@ -22,14 +22,19 @@ export interface AttachedBlocker {
   key: string
 }
 
-/** A change the server refused because somebody else is attached to what it
- * would end. Nothing was changed. */
+/** A change the server refused because somebody else is in the way of what
+ * it would end: typing in it, or lost their connection while using it a
+ * moment ago. Nothing was changed. */
 export class AttachedError extends Error {
   readonly status = 409
   readonly blockers: AttachedBlocker[]
   constructor(blockers: AttachedBlocker[]) {
     super(
-      "Someone else is using this right now, so dux did not go ahead and nothing was changed.",
+      blockers.every((blocker) => blocker.driving)
+        ? "Someone else is using this right now, so dux did not go ahead and nothing was changed."
+        : blockers.some((blocker) => blocker.driving)
+          ? "Someone else is using this right now, or was until their connection dropped a moment ago, so dux did not go ahead and nothing was changed."
+          : "Someone was using this until their connection dropped a moment ago, so dux did not go ahead and nothing was changed.",
     )
     this.name = "AttachedError"
     this.blockers = blockers
@@ -123,9 +128,12 @@ export function attachedEntries(
   })
 }
 
-/** The line above the list. */
+/** The line above the devices that lost their connection while using what a
+ * change would end. */
 export function attachedLeadProse(): Prose {
-  return ["Someone else is using this right now. Going ahead cuts them off:"]
+  return [
+    "Someone was using this until their connection dropped a moment ago, and can still come back to it. Going ahead takes that away:",
+  ]
 }
 
 /** The line above the blockers that are driving: the dialog offers no way

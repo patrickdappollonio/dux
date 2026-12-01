@@ -351,21 +351,15 @@ mod tests {
             },
             None,
         );
-        let second = app
-            .engine
-            .attachments
-            .attach(
-                "second-browser",
-                Target {
-                    kind: TargetKind::Tab,
-                    id: slot_tab.clone(),
-                    agent: Some(session_id.clone()),
-                },
-                None,
-                None,
-            )
-            .unwrap();
-        crate::app::test_support::lose_while_looked_at(&app, second);
+        crate::app::test_support::lose_a_driver(
+            &app,
+            "second-browser",
+            Target {
+                kind: TargetKind::Tab,
+                id: slot_tab.clone(),
+                agent: Some(session_id.clone()),
+            },
+        );
         assert!(app.refresh_attached_dialog());
         let PromptState::ConfirmDeleteAgent {
             attached, focus, ..

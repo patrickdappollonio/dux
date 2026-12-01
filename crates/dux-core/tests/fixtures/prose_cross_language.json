@@ -514,11 +514,11 @@
       ]
     },
     {
-      "what": "the line that opens the list of who a change would cut off",
+      "what": "the line that opens the list of devices that lost their connection while using what a change would end",
       "sentence": "attached_lead",
       "args": {},
       "segments": [
-        "Someone else is using this right now. Going ahead cuts them off:"
+        "Someone was using this until their connection dropped a moment ago, and can still come back to it. Going ahead takes that away:"
       ]
     },
     {

@@ -532,23 +532,43 @@ pub(crate) fn watch_from_a_browser(app: &App, pty_id: &str, agent: &str) -> u64 
         .unwrap()
 }
 
-/// The browser tab [`watch_from_a_browser`] would open, whose connection was
-/// lost while it was looking at `pty_id`: in the way of a change to the row
-/// for the presence grace, with no socket open. A browser that only has a row
-/// open sits under the take-over card and is in nobody's way.
+/// The browser tab [`watch_from_a_browser`] would open, having driven the
+/// row and lost its connection while it was looking at `pty_id`: in the way of
+/// a change to the row for the presence grace, with no socket open and nobody
+/// driving the row. A browser that only has a row open sits under the
+/// take-over card and is in nobody's way.
 pub(crate) fn lost_while_looking_from_a_browser(app: &App, pty_id: &str, agent: &str) {
-    lose_while_looked_at(app, watch_from_a_browser(app, pty_id, agent));
+    use dux_core::attachments::{ConnectionFacts, Surface, Target, TargetKind};
+    app.engine.attachments.register(
+        "browser-tab",
+        ConnectionFacts {
+            surface: Surface::Browser,
+            device: Some("Firefox".to_string()),
+            address: Some("10.0.0.7".parse().unwrap()),
+            verified: false,
+            events: true,
+            browser: None,
+        },
+        None,
+    );
+    lose_a_driver(
+        app,
+        "browser-tab",
+        Target {
+            kind: TargetKind::Tab,
+            id: pty_id.to_string(),
+            agent: Some(agent.to_string()),
+        },
+    );
 }
 
-/// Attachment `token`'s page was being looked at when its socket was lost,
-/// so it stays in the way for the presence grace.
-pub(crate) fn lose_while_looked_at(app: &App, token: u64) {
-    let now = std::time::Instant::now();
-    app.engine.attachments.note_viewed(token, now);
-    app.engine.attachments.detach(
-        token,
-        dux_core::attachments::Ending::Lost,
-        now,
+/// `connection` drove `target`'s row and lost its connection while it was
+/// looking at `target`, so it stays in the way for the presence grace.
+pub(crate) fn lose_a_driver(app: &App, connection: &str, target: dux_core::attachments::Target) {
+    app.engine.attachments.lose_a_driver(
+        connection,
+        target,
+        std::time::Instant::now(),
         std::time::Duration::from_secs(300),
     );
 }

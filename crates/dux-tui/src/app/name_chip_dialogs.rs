@@ -498,21 +498,15 @@ fn a_refused_agent_delete_names_who_is_attached_and_offers_to_delete_anyway() {
         },
         None,
     );
-    let looked_at = app
-        .engine
-        .attachments
-        .attach(
-            "browser-tab",
-            dux_core::attachments::Target {
-                kind: dux_core::attachments::TargetKind::Tab,
-                id: tab,
-                agent: Some(agent.clone()),
-            },
-            None,
-            None,
-        )
-        .unwrap();
-    crate::app::test_support::lose_while_looked_at(&app, looked_at);
+    crate::app::test_support::lose_a_driver(
+        &app,
+        "browser-tab",
+        dux_core::attachments::Target {
+            kind: dux_core::attachments::TargetKind::Tab,
+            id: tab,
+            agent: Some(agent.clone()),
+        },
+    );
     app.confirm_delete_selected_session();
 
     app.resolve_confirm_delete_agent(ConfirmAnswer::Confirm);
@@ -545,21 +539,15 @@ fn a_refused_agent_delete_names_who_is_attached_and_offers_to_delete_anyway() {
         },
         None,
     );
-    let second = app
-        .engine
-        .attachments
-        .attach(
-            "second-browser",
-            dux_core::attachments::Target {
-                kind: dux_core::attachments::TargetKind::Tab,
-                id: app.engine.sessions[0].slot_tab_id().to_string(),
-                agent: Some(agent.clone()),
-            },
-            None,
-            None,
-        )
-        .unwrap();
-    crate::app::test_support::lose_while_looked_at(&app, second);
+    crate::app::test_support::lose_a_driver(
+        &app,
+        "second-browser",
+        dux_core::attachments::Target {
+            kind: dux_core::attachments::TargetKind::Tab,
+            id: app.engine.sessions[0].slot_tab_id().to_string(),
+            agent: Some(agent.clone()),
+        },
+    );
     if let PromptState::ConfirmDeleteAgent { focus, .. } = &mut app.prompt {
         *focus = DeleteAgentFocus::Delete;
     }
@@ -635,10 +623,13 @@ fn a_double_click_on_a_refused_delete_never_presses_the_override() {
     );
 }
 
-/// Quitting with a browser attached names it as a chip, and the confirm says
-/// it quits anyway.
+/// Quitting with a browser in the way names it as a chip under a lead that is
+/// true of it, and the confirm says it quits anyway. A device typing in it and
+/// one that lost its connection are listed apart, each under its own lead.
 #[test]
 fn the_quit_dialog_names_who_is_attached_and_offers_to_quit_anyway() {
+    const USING: &str = "Someone else is using this right now. Going ahead cuts them off:";
+    const LOST: &str = "Someone was using this until their connection dropped a moment ago";
     let mut app = test_app(default_bindings());
     let agent = app.engine.sessions[0].id.clone();
     let tab = app.engine.sessions[0].slot_tab_id().to_string();
@@ -648,11 +639,25 @@ fn the_quit_dialog_names_who_is_attached_and_offers_to_quit_anyway() {
     let buf = render(&mut app);
     assert_chipped(&app, &buf, "Firefox");
     let text = dialog_text(&buf, "Quit dux");
-    assert!(
-        text.contains("Someone else is using this right now. Going ahead cuts them off:"),
-        "{text}"
-    );
+    assert!(text.contains(LOST), "{text}");
+    assert!(!text.contains(USING), "nobody listed is typing: {text}");
     assert!(text.contains("Quit anyway"), "{text}");
+
+    let mut typing = app.prompt.attached()[0].clone();
+    typing.driving = true;
+    typing.device = Some("Safari".to_string());
+    let mut both = app.prompt.attached().to_vec();
+    both.push(typing);
+    app.prompt.name_attached(both);
+    let buf = render(&mut app);
+    let text = dialog_text(&buf, "Quit dux");
+    let (using, lost) = (text.find(USING), text.find(LOST));
+    assert!(using.is_some() && lost.is_some(), "{text}");
+    let typing_line = text.find("typing in").expect("the typing device");
+    assert!(
+        using < Some(typing_line) && Some(typing_line) < lost,
+        "the typing device sits under its own lead: {text}"
+    );
 }
 
 #[test]

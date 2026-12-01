@@ -11357,12 +11357,7 @@ mod tests {
             },
             None,
         );
-        let looked_at = app
-            .engine
-            .attachments
-            .attach("browser-tab", watched(), None, None)
-            .unwrap();
-        crate::app::test_support::lose_while_looked_at(&app, looked_at);
+        crate::app::test_support::lose_a_driver(&app, "browser-tab", watched());
         run_via_project_list(&mut app, "remove-project").expect("open the confirmation");
         app.handle_key(key(KeyCode::Tab, KeyModifiers::NONE))
             .unwrap();

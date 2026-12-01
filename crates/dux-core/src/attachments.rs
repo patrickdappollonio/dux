@@ -26,22 +26,27 @@
 //! browser in [`Attachments::remote_viewers`] and
 //! [`Attachments::browsers_attached`].
 //!
-//! Only the asking connection's own attachments are exempt: the terminal UI
-//! deleting what it shows, or the browser tab that sent the request. Driving
-//! is read from the PTY ownership record, never from a client.
+//! Only the asker's own attachments are exempt: the terminal UI deleting what
+//! it shows, or the browser tab that sent the request, together with every
+//! terminal socket of the page the request names, linked to its events
+//! connection or not. Driving is read from the PTY ownership record, never
+//! from a client.
 //!
 //! One thing keeps a terminal counted after its socket is gone, and one thing
 //! stops counting a driving socket that is still there:
 //!
 //! - A terminal socket that was LOST (reaped, timed out, cut off by the
-//!   network) while its page was being looked at (its last beat said so) keeps
-//!   counting for the presence grace from that beat, whether or not the tab's
-//!   events connection is still up: a phone in a pocket for minutes still
-//!   protects the agent its owner is working in. Only a deliberate end
+//!   network) while it drove its row and its page was being looked at (its
+//!   last beat said so) keeps counting for the presence grace from that beat,
+//!   whether or not the tab's events connection is still up: a phone in a
+//!   pocket for minutes still protects the agent its owner is working in.
+//!   Whether it drove is the ownership record's answer, so a client that
+//!   claims to be looked at gains nothing by it. Only a deliberate end
 //!   releases it at once ([`Ending::Deliberate`]: a clean close, a sign-out),
-//!   or the tab attaching anything again, or a change forced over it. A tab
-//!   whose events connection was lost names the old one when it reconnects,
-//!   and its new connection inherits what the old one still counted
+//!   or the tab attaching to another row, or the tab back on the row while the
+//!   row has a driver again, or a change forced over it. A tab whose events
+//!   connection was lost names the old one when it reconnects, and its new
+//!   connection inherits what the old one still counted
 //!   ([`Attachments::inherit`]).
 //! - An attachment whose peer has sent nothing for [`QUIET_DEADLINE`], and
 //!   whose page was not being looked at, is not counted, whatever its socket
@@ -318,8 +323,9 @@ pub struct Blocker {
 }
 
 impl Blocker {
-    /// Who this is, stable across typing on and off: a digest of what the blocker
-    /// already shows, so a client learns nothing new from it.
+    /// Who this is and whether it drives: a digest of what the blocker already
+    /// shows, so a client learns nothing new from it. A device accepted while
+    /// it had lost its connection is another key once it drives again.
     pub fn key(&self) -> String {
         use sha2::{Digest, Sha256};
         let identity = serde_json::json!([
@@ -327,6 +333,7 @@ impl Blocker {
             self.device,
             self.address,
             self.verified,
+            self.driving,
             self.target,
         ]);
         let digest = Sha256::digest(identity.to_string().as_bytes());
@@ -360,6 +367,41 @@ impl Blocker {
         };
         format!("{who}{place}, {doing} {what} {}", self.target.id)
     }
+}
+
+/// The opening words of a refusal over `blockers`, true of every one listed:
+/// typing in it now, lost their connection while using it a moment ago, or
+/// some of each.
+pub fn in_the_way_lead(blockers: &[Blocker]) -> &'static str {
+    match in_the_way_kinds(blockers) {
+        (true, false) => "Someone else is using this right now",
+        (false, true) => "Someone was using this until their connection dropped a moment ago",
+        _ => {
+            "Someone else is using this right now, or was until their connection dropped a moment ago"
+        }
+    }
+}
+
+/// What the asker can do short of going ahead over `blockers`, true of every
+/// one listed: a device typing in it can close it, one that lost its
+/// connection can only come back or stop counting.
+pub fn in_the_way_advice(blockers: &[Blocker]) -> &'static str {
+    match in_the_way_kinds(blockers) {
+        (true, false) => "Ask them to close it first",
+        (false, true) => "Wait for them to reconnect, or for the presence grace to run out",
+        _ => {
+            "Ask whoever is typing to close it first and wait for the others to reconnect or \
+             for the presence grace to run out"
+        }
+    }
+}
+
+/// Whether any of `blockers` is typing, and whether any lost its connection.
+fn in_the_way_kinds(blockers: &[Blocker]) -> (bool, bool) {
+    (
+        blockers.iter().any(|blocker| blocker.driving),
+        blockers.iter().any(|blocker| !blocker.driving),
+    )
 }
 
 /// One connection as the listing shows it.
@@ -609,16 +651,23 @@ impl Attachments {
         });
     }
 
-    /// The attachment ended. Lost while its page was looked at, it counts until
-    /// `grace` after its last viewed beat; ended deliberately, nothing is left.
+    /// The attachment ended. Lost while it drove and its page was looked at, it
+    /// counts until `grace` after its last viewed beat; ended deliberately,
+    /// nothing of its row is left for its connection.
     pub fn detach(&self, token: u64, ending: Ending, now: Instant, grace: Duration) {
         self.with(|state| {
             let Some(attachment) = state.attachments.remove(&token) else {
                 return;
             };
-            if ending == Ending::Lost
-                && let (Some(viewed_at), Some(facts)) = (attachment.viewed_at, attachment.facts)
+            if ending == Ending::Deliberate {
+                let row = row_of(&attachment.target);
+                state.presences.retain(|presence| {
+                    presence.connection != attachment.connection || row_of(&presence.target) != row
+                });
+            } else if let (Some(viewed_at), Some(facts)) =
+                (attachment.viewed_at, attachment.facts.clone())
                 && viewed_at + grace > now
+                && state.drove(&attachment)
             {
                 state.presences.push(Presence {
                     connection: attachment.connection,
@@ -725,7 +774,7 @@ impl Attachments {
     /// Who is in the way of a change to `scope`, leaving out `exempt`: those
     /// that drive it, and those that lost their connection while looking at it.
     pub fn blockers(&self, scope: &Scope, exempt: Option<&str>, now: Instant) -> Vec<Blocker> {
-        self.with(|state| state.blockers(scope, exempt, now))
+        self.with(|state| state.blockers(scope, exempt, &BTreeSet::new(), now))
     }
 
     /// How many browsers a change to `scope` would cut off at `now`, graced
@@ -776,7 +825,8 @@ impl Attachments {
         now: Instant,
     ) -> Result<u64, Vec<Blocker>> {
         self.with(|state| {
-            let blockers = state.blockers(judged, policy.requester.as_deref(), now);
+            let seats = state.seats_of(&policy.asker);
+            let blockers = state.blockers(judged, policy.requester.as_deref(), &seats, now);
             let refused = match (&policy.accepted, policy.force) {
                 _ if blockers.is_empty() => false,
                 (_, false) => true,
@@ -805,21 +855,9 @@ impl Attachments {
         life: Life,
         now: Instant,
     ) -> Result<u64, Vec<Blocker>> {
-        let same = |a: &Blocker, b: &Blocker| {
-            Blocker {
-                driving: false,
-                ..a.clone()
-            } == Blocker {
-                driving: false,
-                ..b.clone()
-            }
-        };
         self.with(|state| {
-            let blockers = state.blockers(&scope, requester, now);
-            if blockers
-                .iter()
-                .any(|blocker| !accepted.iter().any(|seen| same(seen, blocker)))
-            {
+            let blockers = state.blockers(&scope, requester, &BTreeSet::new(), now);
+            if blockers.iter().any(|blocker| !accepted.contains(blocker)) {
                 return Err(blockers);
             }
             Ok(state.install(scope, life))
@@ -855,6 +893,37 @@ impl Attachments {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl Attachments {
+    /// `connection` drives `target`'s row, its page looked at, until its
+    /// socket is lost at `now` with its seat already let go of, as a page
+    /// whose network dropped: in the way of a change to the row for `grace`.
+    /// Uses the ownership record in use, or a fresh one when there is none.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a change has reserved `target`.
+    pub fn lose_a_driver(&self, connection: &str, target: Target, now: Instant, grace: Duration) {
+        let owners = self.with(|state| {
+            Arc::clone(
+                state
+                    .owners
+                    .get_or_insert_with(|| Arc::new(PtySizeOwners::default())),
+            )
+        });
+        let seat = owners.next_conn_id();
+        let pty = target.id.clone();
+        owners.join_row(&pty, row_of(&target));
+        let token = self
+            .attach(connection, target, None, Some(seat))
+            .expect("nothing reserves what a test loses");
+        owners.claim(&pty, seat);
+        self.note_viewed(token, now);
+        owners.release(&pty, seat);
+        self.detach(token, Ending::Lost, now, grace);
+    }
+}
+
 fn connection_live(connection: &Connection, now: Instant) -> bool {
     connection
         .heard
@@ -884,10 +953,14 @@ impl State {
         if self.reserved(&target) {
             return Err(Reserved);
         }
-        // The tab is attached somewhere again: whatever it was still
-        // counted as attached to after losing a socket is over.
-        self.presences
-            .retain(|presence| presence.connection != connection);
+        // The tab is attached elsewhere: whatever it was still counted as
+        // attached to after losing a socket is over. Back on the same row, the
+        // presence stands in until the new socket's claim on the row lands
+        // (`State::came_back`).
+        let row = row_of(&target);
+        self.presences.retain(|presence| {
+            presence.connection != connection || row_of(&presence.target) == row
+        });
         self.next += 1;
         let token = self.next;
         let facts = self
@@ -928,8 +1001,14 @@ impl State {
             .any(|reservation| reservation.scope.covers(target))
     }
 
-    fn blockers(&self, scope: &Scope, exempt: Option<&str>, now: Instant) -> Vec<Blocker> {
-        self.in_scope(scope, exempt, now)
+    fn blockers(
+        &self,
+        scope: &Scope,
+        exempt: Option<&str>,
+        seats: &BTreeSet<u64>,
+        now: Instant,
+    ) -> Vec<Blocker> {
+        self.in_scope(scope, exempt, seats, now)
             .into_iter()
             // An attachment that does not drive is under the take-over card on
             // every surface: it has nothing of the row on screen to lose.
@@ -940,7 +1019,7 @@ impl State {
 
     fn browsers(&self, scope: &Scope, now: Instant, counting: Counting) -> usize {
         let browsers: BTreeSet<String> = self
-            .in_scope(scope, None, now)
+            .in_scope(scope, None, &BTreeSet::new(), now)
             .into_iter()
             .filter(|found| found.blocker.surface == Surface::Browser)
             .filter(|found| counting == Counting::WithGraced || !found.graced)
@@ -950,8 +1029,14 @@ impl State {
     }
 
     /// Every attachment and kept presence in `scope` that counts at `now`,
-    /// leaving out `exempt`.
-    fn in_scope(&self, scope: &Scope, exempt: Option<&str>, now: Instant) -> Vec<InScope> {
+    /// leaving out `exempt` and the sockets that act as one of `seats`.
+    fn in_scope(
+        &self,
+        scope: &Scope,
+        exempt: Option<&str>,
+        seats: &BTreeSet<u64>,
+        now: Instant,
+    ) -> Vec<InScope> {
         let exempted = |id: &str| Some(id) == exempt;
         let mut attached: Vec<(&u64, &Attachment)> = self.attachments.iter().collect();
         attached.sort_by_key(|(token, _)| **token);
@@ -962,6 +1047,7 @@ impl State {
             };
             if !scope.covers(&attachment.target)
                 || exempted(&attachment.connection)
+                || attachment.pty_conn.is_some_and(|seat| seats.contains(&seat))
                 // Quiet and not looked at is a dead peer; a looked-at one keeps
                 // counting until its socket's watchdog ends it as lost.
                 || (attachment.viewed_at.is_none()
@@ -985,6 +1071,7 @@ impl State {
             if presence.until <= now
                 || !scope.covers(&presence.target)
                 || exempted(&presence.connection)
+                || self.came_back(presence)
             {
                 continue;
             }
@@ -1044,6 +1131,38 @@ impl State {
         listed.into_iter().map(|(_, view)| view).collect()
     }
 
+    /// Whether the connection of `presence` is attached to its row again and
+    /// the row has a driver: the new socket itself, listed in its own right, or
+    /// somebody who took the row while it was away. Until then the presence
+    /// stands in for it.
+    fn came_back(&self, presence: &Presence) -> bool {
+        let row = row_of(&presence.target);
+        let back = self.attachments.values().any(|attachment| {
+            attachment.connection == presence.connection && row_of(&attachment.target) == row
+        });
+        back && self
+            .owners
+            .as_ref()
+            .is_none_or(|owners| owners.current_owner(&presence.target.id).0.is_some())
+    }
+
+    /// Whether `attachment` drove its row when it ended: it drives it still,
+    /// or its seat was the last to let go of it.
+    fn drove(&self, attachment: &Attachment) -> bool {
+        match (attachment.pty_conn, &self.owners) {
+            (Some(id), Some(owners)) => owners.drives_or_last_drove(&attachment.target.id, id),
+            _ => false,
+        }
+    }
+
+    /// The driver ids the pages `asker` names act as.
+    fn seats_of(&self, asker: &Asker) -> BTreeSet<u64> {
+        match (asker, &self.owners) {
+            (Asker::Pages(pages), Some(owners)) => owners.seats_of(pages),
+            _ => BTreeSet::new(),
+        }
+    }
+
     fn drives(&self, facts: &ConnectionFacts, attachment: &Attachment) -> bool {
         match (attachment.pty_conn, &self.owners) {
             (Some(id), Some(owners)) => owners.current_owner(&attachment.target.id).0 == Some(id),
@@ -1072,6 +1191,11 @@ struct InScope {
     /// A presence kept for the grace after its socket was lost.
     graced: bool,
     blocker: Blocker,
+}
+
+/// The row `target` is part of.
+fn row_of(target: &Target) -> RowKey {
+    RowKey::of(&target.id, target.agent.as_deref())
 }
 
 /// The blocker `facts` make of `target`, as one that is not driving it.
@@ -1195,6 +1319,195 @@ mod tests {
         );
     }
 
+    /// Only a driver lost while looked at stays in the way: a device that
+    /// never drove leaves nothing behind when its socket is lost, whatever its
+    /// client said about being looked at, and neither does a driver that was
+    /// taken over before it was lost. A driver's seat may let go of the row
+    /// before its attachment ends, and it still counts.
+    #[test]
+    fn only_a_driver_lost_while_looked_at_stays_in_the_way() {
+        // The phone attaches as `seat` while seat 41 drives, says it is looked
+        // at, and is lost after `before_loss`.
+        let lost_at = |seat: u64, before_loss: fn(&PtySizeOwners)| {
+            let (attachments, owners) = with_owners();
+            let now = Instant::now();
+            attachments.register("phone", browser("100.64.0.9", "Safari"), None);
+            let token = attachments
+                .attach("phone", tab("s1-slot", "s1"), None, Some(seat))
+                .unwrap();
+            owners.claim("s1-slot", 41);
+            attachments.note_viewed(token, now);
+            before_loss(&owners);
+            lose(&attachments, token, now);
+            attachments.deregister("phone", Ending::Lost);
+            attachments.blockers(&agent_scope("s1"), None, now)
+        };
+
+        let covered = lost_at(42, |_| {});
+        assert_eq!(covered, Vec::<Blocker>::new(), "a device that never drove");
+
+        let driver = lost_at(41, |_| {});
+        assert_eq!(
+            driver.len(),
+            1,
+            "the driver, lost while driving: {driver:?}"
+        );
+        assert!(!driver[0].driving);
+
+        let released_first = lost_at(41, |owners| {
+            owners.release("s1-slot", 41);
+        });
+        assert_eq!(
+            released_first.len(),
+            1,
+            "the driver whose seat let go before its attachment ended: {released_first:?}"
+        );
+
+        let taken_over = lost_at(41, |owners| {
+            owners.release("s1-slot", 41);
+            owners.claim("s1-slot", 43);
+        });
+        assert_eq!(
+            taken_over,
+            Vec::<Blocker>::new(),
+            "a driver taken over before it was lost"
+        );
+
+        // With no seat on the ownership record, a browser cannot have driven.
+        let attachments = Attachments::default();
+        attachments.use_owners(Arc::new(PtySizeOwners::default()));
+        let now = Instant::now();
+        attachments.register("phone", browser("100.64.0.9", "Safari"), None);
+        let token = attachments
+            .attach("phone", tab("s1-slot", "s1"), None, None)
+            .unwrap();
+        attachments.note_viewed(token, now);
+        lose(&attachments, token, now);
+        assert_eq!(
+            attachments.blockers(&agent_scope("s1"), None, now),
+            Vec::<Blocker>::new()
+        );
+    }
+
+    /// Going ahead over a device shown as having lost its connection does not
+    /// go ahead over it once it is back and driving: neither the terminal UI's
+    /// quit nor a change that names the blockers it accepts.
+    #[test]
+    fn an_accepted_lost_driver_that_comes_back_driving_is_in_the_way_again() {
+        let (attachments, owners) = with_owners();
+        let now = Instant::now();
+        attachments.register("phone", browser("100.64.0.9", "Safari"), None);
+        let token = attachments
+            .attach("phone", tab("s1-slot", "s1"), None, Some(9))
+            .unwrap();
+        owners.claim("s1-slot", 9);
+        attachments.note_viewed(token, now);
+        owners.release("s1-slot", 9);
+        lose(&attachments, token, now);
+        let shown = attachments.blockers(&agent_scope("s1"), None, now);
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert!(!shown[0].driving);
+
+        attachments
+            .attach("phone", tab("s1-slot", "s1"), None, Some(10))
+            .unwrap();
+        owners.claim("s1-slot", 10);
+
+        assert!(
+            attachments
+                .reserve_accepting(agent_scope("s1"), None, &shown, Life::Released, now)
+                .is_err(),
+            "the quit"
+        );
+        let over_shown = Policy {
+            requester: None,
+            force: true,
+            accepted: Some(shown.iter().map(Blocker::key).collect()),
+            asker: Asker::Nobody,
+        };
+        assert!(
+            attachments
+                .reserve(agent_scope("s1"), &over_shown, Life::Released, now)
+                .is_err(),
+            "a change over the keys shown"
+        );
+    }
+
+    /// A page's terminal socket that could not be linked to the page's events
+    /// connection is still that page's: the page's own change is not refused
+    /// by it, and another page's is.
+    #[test]
+    fn a_page_is_not_in_its_own_way_through_a_socket_it_could_not_link() {
+        let (attachments, owners) = with_owners();
+        let now = Instant::now();
+        let page = PageId::parse(&"p".repeat(32)).unwrap();
+        let other = PageId::parse(&"q".repeat(32)).unwrap();
+        owners.join_row("s1-slot", RowKey::Agent("s1".to_string()));
+        let seat = owners.take_seat(Some(&page), "s1-slot");
+        owners.claim("s1-slot", seat.id());
+        attachments
+            .attach_terminal(
+                None,
+                "socket",
+                ConnectionFacts {
+                    events: false,
+                    ..browser("10.0.0.2", "Chrome")
+                },
+                tab("s1-slot", "s1"),
+                Heard::at(now),
+                seat.id(),
+            )
+            .unwrap();
+
+        let asking = |pages: Vec<PageId>| Policy {
+            asker: Asker::Pages(pages),
+            ..Policy::default()
+        };
+        let id = attachments
+            .reserve(agent_scope("s1"), &asking(vec![page]), Life::Released, now)
+            .expect("the page drives the row itself");
+        attachments.release(id);
+        assert!(
+            attachments
+                .reserve(agent_scope("s1"), &asking(vec![other]), Life::Released, now)
+                .is_err()
+        );
+    }
+
+    /// A driving page whose terminal socket is lost and comes straight back
+    /// stays protected while the new socket's claim on the row has not landed
+    /// yet, is listed once when it has, and stops counting when somebody else
+    /// takes the row instead.
+    #[test]
+    fn a_driver_coming_back_is_protected_until_its_claim_lands() {
+        let (attachments, owners) = with_owners();
+        let now = Instant::now();
+        attachments.register("phone", browser("100.64.0.9", "Safari"), None);
+        let token = attachments
+            .attach("phone", tab("s1-slot", "s1"), None, Some(9))
+            .unwrap();
+        owners.claim("s1-slot", 9);
+        attachments.note_viewed(token, now);
+        owners.release("s1-slot", 9);
+        lose(&attachments, token, now);
+
+        attachments
+            .attach("phone", tab("s1-slot", "s1"), None, Some(10))
+            .unwrap();
+        let in_the_way =
+            |attachments: &Attachments| attachments.blockers(&agent_scope("s1"), None, now);
+        assert_eq!(in_the_way(&attachments).len(), 1, "before the claim lands");
+
+        owners.claim("s1-slot", 10);
+        let claimed = in_the_way(&attachments);
+        assert_eq!(claimed.len(), 1, "{claimed:?}");
+        assert!(claimed[0].driving);
+
+        owners.release("s1-slot", 10);
+        owners.claim("s1-slot", 11);
+        assert_eq!(in_the_way(&attachments), Vec::<Blocker>::new());
+    }
+
     /// A change to an agent a browser drives is refused with that browser,
     /// as it presented itself; forced, it goes ahead and reserves the agent,
     /// so the browser cannot attach again while the change runs.
@@ -1234,16 +1547,22 @@ mod tests {
         );
 
         // Going ahead over only who was shown: refused, with everybody, once
-        // somebody nobody was shown is in the way since, whatever the first
-        // one started doing meanwhile. The newcomer is a phone that was
-        // looking at the agent and lost its connection.
+        // somebody nobody was shown is in the way since. The newcomer is the
+        // terminal UI, which drives what it draws when it holds no seat.
         let shown: BTreeSet<String> = refused.iter().map(Blocker::key).collect();
-        attachments.register("e3", browser("10.0.0.9", "Safari"), Some(Heard::at(now)));
-        let phone = attachments
-            .attach("e3", tab("s1-slot", "s1"), Some(Heard::at(now)), Some(8))
-            .unwrap();
-        attachments.note_viewed(phone, now);
-        attachments.detach(phone, Ending::Lost, now, Duration::from_secs(300));
+        attachments.register(
+            TERMINAL_UI_CONNECTION,
+            ConnectionFacts {
+                surface: Surface::TerminalUi,
+                device: Some("the dux TUI".to_string()),
+                address: None,
+                verified: true,
+                events: false,
+                browser: None,
+            },
+            None,
+        );
+        attachments.set_terminal_ui(vec![tab("s1-slot", "s1")], None);
         let over_shown = Policy {
             requester: None,
             force: true,
@@ -1400,12 +1719,12 @@ mod tests {
         attachments.detach(token, Ending::Lost, at, GRACE);
     }
 
-    /// A terminal whose socket was lost (reaped, timed out, cut off) while its
-    /// page was being looked at keeps counting for the grace, even once the
-    /// tab's own events connection is lost too. Only a deliberate end releases
-    /// it at once: a clean close, a sign-out, the tab attaching anything again
-    /// (also under the id its next events connection inherits), or a change
-    /// forced over it.
+    /// A terminal whose socket was lost (reaped, timed out, cut off) while it
+    /// drove and its page was being looked at keeps counting for the grace,
+    /// even once the tab's own events connection is lost too. Only a
+    /// deliberate end releases it at once: a clean close, a sign-out, the tab
+    /// attaching to another row (also under the id its next events connection
+    /// inherits), or a change forced over it.
     #[test]
     fn a_terminal_that_was_being_looked_at_counts_for_the_grace_until_ended_deliberately() {
         type Ends = fn(&Attachments, u64, Instant);
@@ -1519,14 +1838,18 @@ mod tests {
     #[test]
     fn a_row_stays_protected_through_its_looked_at_part_when_both_sockets_are_lost() {
         let beat = Instant::now();
-        let attachments = Attachments::default();
+        let (attachments, owners) = with_owners();
+        for pty in ["s1-slot", "term-1"] {
+            owners.join_row(pty, RowKey::Agent("s1".to_string()));
+        }
+        owners.claim("term-1", 5);
         attachments.register(
             "phone",
             browser("100.64.0.9", "Safari"),
             Some(Heard::at(beat)),
         );
         let shown = attachments
-            .attach("phone", tab("s1-slot", "s1"), None, None)
+            .attach("phone", tab("s1-slot", "s1"), None, Some(5))
             .unwrap();
         let hidden = attachments
             .attach(
@@ -1537,7 +1860,7 @@ mod tests {
                     agent: Some("s1".to_string()),
                 },
                 None,
-                None,
+                Some(5),
             )
             .unwrap();
         attachments.note_viewed(shown, beat);
@@ -1650,7 +1973,8 @@ mod tests {
     /// presence of a lost socket counts for `remote_viewers` only.
     #[test]
     fn browser_counts_count_each_browser_profile_once() {
-        let attachments = Attachments::default();
+        let (attachments, owners) = with_owners();
+        owners.claim("t2", 5);
         let now = Instant::now();
         let mut tokens = Vec::new();
         for (id, facts) in [
@@ -1673,7 +1997,7 @@ mod tests {
             Some(Heard::at(now)),
         );
         let phone = attachments
-            .attach("e3", tab("t2", "s1"), Some(Heard::at(now)), None)
+            .attach("e3", tab("t2", "s1"), Some(Heard::at(now)), Some(5))
             .unwrap();
         attachments.register("e4", browser("10.0.0.4", "Firefox"), Some(Heard::at(now)));
         attachments
@@ -1694,7 +2018,7 @@ mod tests {
         attachments.detach(tokens[1], Ending::Deliberate, now, Duration::ZERO);
         assert_eq!(attachments.browsers_attached(&agent_scope("s1"), now), 2);
 
-        // The phone's socket is lost while its page was looked at.
+        // The phone's socket is lost while it drove and its page was looked at.
         attachments.note_viewed(phone, now);
         attachments.detach(phone, Ending::Lost, now, Duration::from_secs(60));
         assert_eq!(
@@ -1781,11 +2105,12 @@ mod tests {
     /// not in its own way.
     #[test]
     fn the_grace_runs_from_the_last_viewed_beat() {
-        let attachments = Attachments::default();
+        let (attachments, owners) = with_owners();
+        owners.claim("s1-slot", 9);
         let beat = Instant::now();
         attachments.register("phone", browser("100.64.0.9", "Safari"), None);
         let token = attachments
-            .attach("phone", tab("s1-slot", "s1"), None, None)
+            .attach("phone", tab("s1-slot", "s1"), None, Some(9))
             .unwrap();
         attachments.note_viewed(token, beat);
         lose(&attachments, token, beat + Duration::from_secs(100));

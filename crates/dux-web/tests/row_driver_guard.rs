@@ -1239,7 +1239,8 @@ async fn a_socket_starts_nothing_in_a_row_another_device_drives() {
 
 /// Removing a project ends every agent in it, so it is refused while another
 /// device drives one of them, a list of accepted blockers included; the driver
-/// may, over whoever merely has the agent open, and so may a blanket go-ahead.
+/// may, over whoever merely has the agent open under the take-over card, and
+/// so may a blanket go-ahead.
 #[tokio::test]
 async fn removing_a_project_is_judged_for_every_agent_it_ends() {
     let (addr, _tmp) = boot().await;
@@ -1265,20 +1266,10 @@ async fn removing_a_project_is_judged_for_every_agent_it_ends() {
     let (status, _) = send(addr, &Method::GET, AGENT, None, As::Nobody).await;
     assert_eq!(status, 200, "the driven agent is still there");
 
-    // The driver is still told who else has the agent open, and goes ahead
-    // over exactly them.
-    let as_driver = As::Page(&driver.id);
-    let (status, body) = send(addr, &Method::DELETE, project, None, as_driver).await;
-    assert_eq!(status, 409, "{body}");
-    let attached: serde_json::Value = serde_json::from_str(&body).expect("the blockers");
-    let keys: Vec<&str> = attached["blockers"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|blocker| blocker["key"].as_str())
-        .collect();
-    let over_them = format!("{project}?force_connected={}", keys.join(","));
-    let (status, body) = send(addr, &Method::DELETE, &over_them, None, as_driver).await;
+    // The driver goes ahead: the watcher shows only the take-over card, and
+    // the driver's own terminal socket is not in its way even though the
+    // request names the page alone and no events connection.
+    let (status, body) = send(addr, &Method::DELETE, project, None, As::Page(&driver.id)).await;
     assert_eq!(status, 204, "the driver over whoever has it open: {body}");
 }
 

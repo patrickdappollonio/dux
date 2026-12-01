@@ -338,8 +338,8 @@ mod tests {
                 ],
             )
             .unwrap();
-        // A browser lost its connection while looking at s2; the terminal UI
-        // draws s3.
+        // A browser that drove s2 lost its connection while looking at it;
+        // the terminal UI draws s3.
         let tab = |agent: &str| Target {
             kind: TargetKind::Tab,
             id: format!("{agent}-slot"),
@@ -361,16 +361,10 @@ mod tests {
             },
             Some(Heard::now()),
         );
-        let looked_at = engine
-            .attachments
-            .attach("e1", tab("s2"), None, None)
-            .unwrap();
-        let now = std::time::Instant::now();
-        engine.attachments.note_viewed(looked_at, now);
-        engine.attachments.detach(
-            looked_at,
-            crate::attachments::Ending::Lost,
-            now,
+        engine.attachments.lose_a_driver(
+            "e1",
+            tab("s2"),
+            std::time::Instant::now(),
             std::time::Duration::from_secs(300),
         );
         engine.attachments.register(

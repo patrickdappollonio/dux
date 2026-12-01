@@ -248,8 +248,8 @@ as another.
 
 The row and the caption count only what is open right now: a browser whose connection
 dropped leaves the count at once. The `BROWSERS` column also counts a browser whose
-connection dropped, for `presence_grace_seconds`, because it still holds off stopping or
-deleting the agent, or closing the terminal, for that long.
+connection dropped while it was driving, for `presence_grace_seconds`, because it still
+holds off stopping or deleting the agent, or closing the terminal, for that long.
 
 ![The terminal UI top bar carrying a serving crumb with the port, above the usual workspace with one agent working.](/screens/tui-serving-crumb.png)
 
@@ -335,12 +335,15 @@ the terminal UI and in the browser alike.
 
 **Nobody's terminal is ended under them.** Deleting, stopping or restarting an agent,
 closing a tab or a terminal, and removing a project are refused while another device is
-connected to what they would end, on every surface, and the refusal says who (see
-[When somebody else is connected](/docs/web-agents#when-somebody-else-is-connected)).
+driving what they would end, or lost its connection while driving it a moment ago, on
+every surface, and the refusal says who (see
+[When somebody else is connected](/docs/web-agents#when-somebody-else-is-connected)). A
+device that only shows the take-over card is in nobody's way.
 
 - **Quitting the terminal app** ends every terminal it started, so its quit confirmation
-  opens whenever another device is connected to one of them, and names each one. If another
-  device connects while it is open, confirming asks again with the new list.
+  opens whenever another device is driving one of them, or lost its connection while
+  driving one a moment ago, and names each one. If somebody new is in the way by the time
+  you confirm, it asks again with the new list.
 - **A change you make from the command line** shows its outcome on the terminal app's
   status line too.
 
@@ -683,7 +686,7 @@ open tab picks them up on its own within a moment, so you do not have to refresh
 | `pty_send_timeout_seconds` | `60` | How long dux waits for a browser terminal's first two sends to arrive. |
 | `operation_unknown_after_seconds` | `1800` | How long a change may run before its outcome is reported as unknown. |
 | `operation_retention_seconds` | `1800` | How long dux remembers a finished change's outcome. |
-| `presence_grace_seconds` | `300` | How long a lost browser connection still counts as attached. |
+| `presence_grace_seconds` | `300` | How long a browser that lost its connection while driving still holds off a change. |
 
 - **`pty_send_timeout_seconds`**: the first two things dux sends a browser terminal are the
   handshake and the screen redraw. If they do not arrive in time, dux gives up on that
@@ -699,7 +702,7 @@ open tab picks them up on its own within a moment, so you do not have to refresh
   Outcomes are kept in memory only, so restarting dux forgets them. A config reload applies
   it to the changes started after it.
 - **`presence_grace_seconds`**: applies to a browser tab whose connection to a terminal was
-  lost (not closed) while the tab was showing it, such as a phone in a pocket. It is counted
+  lost (not closed) while the tab was driving and showing it, such as a phone in a pocket. It is counted
   from the last moment the terminal was on screen, whether or not the phone is still
   connected at all.
   - While it counts, deleting, stopping or restarting that agent, or closing that

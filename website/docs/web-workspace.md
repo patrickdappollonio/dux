@@ -386,7 +386,7 @@ card is never in the way.
 
 **A watcher sees the take-over card**, a full-pane card naming who has the keyboard ("Active on Chrome on macOS") with a **Take over** button. Hit it and dux resizes the PTY to your screen, repaints it fresh, and hands you the keyboard. Nothing is lost; the other device becomes the watcher.
 
-Taking over reattaches, so it takes a moment and you will see "Reconnecting…" until the screen is really there. Behind the card, a watcher's terminal renders at the driver's true size with the text shrunk to fit, so the screen you take over is clean from the first frame.
+Taking over reattaches, so it takes a moment and you will see "Reconnecting…" until the screen is really there. Until then the card covers the whole terminal: a watcher sees none of it and cannot type into it, and the screen you take over is painted fresh at your size.
 
 > [!IMPORTANT]
 > **A take-over interrupted by a network drop is not retried; press Take over again.** The reconnect that follows a dropped signal is a plain attach, on purpose, so a request you made minutes ago on a train cannot surface later and yank the terminal out from under whoever is using it now.

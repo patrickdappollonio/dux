@@ -1700,15 +1700,16 @@ fn config_schema() -> Vec<ConfigEntry> {
             key: "presence_grace_seconds",
             comment: Some(CommentSource::Static(
                 "# Deleting, stopping or restarting an agent, closing a tab or a terminal,\n\
-                 # and removing a project are refused while somebody else is connected to\n\
-                 # what they would end, unless whoever asks says to go ahead anyway. A\n\
-                 # browser tab keeps counting as connected to a terminal for this many\n\
-                 # seconds after the last moment it showed it, when the terminal's\n\
-                 # connection was lost rather than closed, even once the tab's own\n\
-                 # connection is lost too: a phone in a pocket still protects the agent its\n\
-                 # owner is working in. Closing the tab, navigating away, opening something\n\
-                 # else in it, signing out or going ahead anyway ends it at once. 0 stops\n\
-                 # counting the moment the connection is lost. Default 300.\n\
+                 # and removing a project are refused while another device drives what\n\
+                 # they would end, unless whoever asks says to go ahead anyway. A browser\n\
+                 # tab that was driving a terminal keeps counting for this many seconds\n\
+                 # after the last moment it showed it, when the terminal's connection was\n\
+                 # lost rather than closed, even once the tab's own connection is lost\n\
+                 # too: a phone in a pocket still protects the agent its owner is working\n\
+                 # in. Closing the tab, navigating away, opening something else in it,\n\
+                 # signing out or going ahead anyway ends it at once. A device that only\n\
+                 # shows the take-over card never counts. 0 stops counting the moment the\n\
+                 # connection is lost. Default 300.\n\
                  # A config reload applies this to the next connection that is lost.",
             )),
             value_fn: |c| FieldValue::Usize(u64_to_usize(c.server.presence_grace_seconds)),

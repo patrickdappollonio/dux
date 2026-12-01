@@ -101,6 +101,61 @@ fn watch_tab(port: u16, agent: &str, tab: &str) -> std::net::TcpStream {
     }
 }
 
+/// Send `text` as one masked WebSocket text frame, the way a browser sends it.
+fn send_text_frame(stream: &mut std::net::TcpStream, text: &str) {
+    use std::io::Write;
+    let length = u8::try_from(text.len())
+        .ok()
+        .filter(|length| *length < 126)
+        .expect("a frame short enough for the one-byte length");
+    // A zero mask leaves the payload as it is.
+    let mut frame = vec![0x81, 0x80 | length, 0, 0, 0, 0];
+    frame.extend_from_slice(text.as_bytes());
+    stream.write_all(&frame).expect("send the frame");
+}
+
+/// Take the row over through `stream`, a browser's terminal socket from
+/// [`watch_tab`], wait until the server lists it driving, say its page is
+/// looked at and wait for the answer, then lose the socket without closing it
+/// and wait until the server has seen it go: the browser is in the way of a
+/// change to the row for the presence grace.
+fn lose_while_driving(port: u16, mut stream: std::net::TcpStream) {
+    use std::io::Read;
+    let attachments = |driving: bool| -> usize {
+        get(port, "/api/v1/server/connections")
+            .as_array()
+            .expect("the connections are a list")
+            .iter()
+            .filter(|connection| !driving || connection["driving"] == true)
+            .map(|connection| connection["attachments"].as_array().map_or(0, Vec::len))
+            .sum()
+    };
+    let wait = |what: &str, done: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < deadline, "{what}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    send_text_frame(&mut stream, r#"{"rows":24,"cols":80,"takeover":true}"#);
+    wait("the browser never drove", &|| attachments(true) > 0);
+    send_text_frame(&mut stream, r#"{"beat":1,"viewed":true}"#);
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("bound the read");
+    let mut heard = Vec::new();
+    let mut chunk = [0_u8; 4096];
+    while !String::from_utf8_lossy(&heard).contains(r#"{"event":"beat","n":1}"#) {
+        let read = stream.read(&mut chunk).expect("the beat is answered");
+        assert!(read > 0, "the socket ended before the beat was answered");
+        heard.extend_from_slice(&chunk[..read]);
+    }
+    drop(stream);
+    wait("the browser's socket is still attached", &|| {
+        attachments(false) == 0
+    });
+}
+
 /// The last line `run` printed: the id a create prints after its sentence.
 fn last_line(run: &Run) -> String {
     run.stdout().lines().last().unwrap_or_default().to_string()
@@ -329,8 +384,10 @@ fn a_project_terminal(root: &Path) {
     ok(dux(root, &["terminals", "rm", &terminal, "--yes"], ""));
 }
 
-/// The worktrees are the worktree manager's own entries, and deleting the
-/// agent with its worktree and keeping its branch says what became of each.
+/// The worktrees are the worktree manager's own entries, a browser that lost
+/// its connection while driving the agent stops a plain delete, and deleting
+/// the agent over it with its worktree and keeping its branch says what became
+/// of each.
 fn the_worktrees_then_the_delete(root: &Path, port: u16, repo: &Path, project: &str, agent: &str) {
     let run = ok(dux(
         root,
@@ -347,18 +404,41 @@ fn the_worktrees_then_the_delete(root: &Path, port: u16, repo: &Path, project: &
         .as_str()
         .expect("a worktree path")
         .to_string();
-    let run = ok(dux(
-        root,
-        &[
-            "agents",
-            "rm",
-            "feat-a",
-            "--delete-worktree",
-            "--keep-branch",
-            "--yes",
-        ],
-        "",
-    ));
+    // A browser that drove the agent lost its connection while looking at
+    // it: the delete exits 3, names it and the way past it, and changes
+    // nothing; told to go ahead over it, the delete runs.
+    let run = ok(dux(root, &["agents", "tabs", "ls", "feat-a", "-q"], ""));
+    let first_tab = run.stdout().lines().next().unwrap_or_default().to_string();
+    lose_while_driving(port, watch_tab(port, agent, &first_tab));
+    let delete = [
+        "agents",
+        "rm",
+        "feat-a",
+        "--delete-worktree",
+        "--keep-branch",
+        "--yes",
+    ];
+    let refused = dux(root, &delete, "");
+    assert_eq!(refused.code(), 3, "{}", refused.stderr());
+    for says in [
+        "Someone was using this until their connection dropped a moment ago:",
+        &format!("lost its connection while in tab {first_tab}"),
+        "Wait for them to reconnect, or for the presence grace to run out",
+        "--dangerously-ignore-connected",
+    ] {
+        assert!(
+            refused.stderr().contains(says),
+            "{says}: {}",
+            refused.stderr()
+        );
+    }
+    assert!(
+        Path::new(&worktree).exists(),
+        "a refused delete changes nothing"
+    );
+    let mut forced = delete.to_vec();
+    forced.push("--dangerously-ignore-connected");
+    let run = ok(dux(root, &forced, ""));
     assert!(
         run.stdout()
             .contains(&format!("worktree: {worktree} removed")),

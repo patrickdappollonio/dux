@@ -19,25 +19,24 @@ use crate::attachments::{Attachments, Blocker, Life, Policy, Scope, TargetKind};
 use crate::model::TerminalOwner;
 use crate::wire::WireCommand;
 
-/// A destructive change refused because somebody else is attached to what it
-/// would end. Nothing was changed.
+/// A destructive change refused because somebody else is in the way of what
+/// it would end. Nothing was changed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Attached {
-    /// Who is attached to each thing the change would end.
+    /// Who is in the way of each thing the change would end.
     pub blockers: Vec<Blocker>,
 }
-
-/// How every [`Attached`] sentence starts.
-const ATTACHED_LEAD: &str = "Someone else is using this right now";
 
 impl std::fmt::Display for Attached {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let who: Vec<String> = self.blockers.iter().map(Blocker::describe).collect();
         write!(
             f,
-            "{ATTACHED_LEAD}: {}. dux did not go ahead, so nothing was changed. Ask them to \
-             close it first, or ask again and say to go ahead over everybody attached.",
-            who.join("; ")
+            "{}: {}. dux did not go ahead, so nothing was changed. {}, or ask again and say \
+             to go ahead over everybody listed.",
+            crate::attachments::in_the_way_lead(&self.blockers),
+            who.join("; "),
+            crate::attachments::in_the_way_advice(&self.blockers),
         )
     }
 }
@@ -404,11 +403,11 @@ mod tests {
     use crate::ids::TabId;
     use crate::wire::WireCommand;
 
-    /// `id`, a browser at `address` whose connection was lost while it was
-    /// looking at `target`: in the way of a change to `target`'s row for the
-    /// presence grace, with no socket open and nobody driving the row. A device
-    /// that drives a row is in the way too, but only of a change from a device
-    /// the row guard refuses first.
+    /// `id`, a browser at `address` that drove `target`'s row and lost its
+    /// connection while it was looking at `target`: in the way of a change to
+    /// the row for the presence grace, with no socket open and nobody driving
+    /// the row. A device that drives a row is in the way too, but only of a
+    /// change from a device the row guard refuses first.
     fn lost_while_looked_at(
         engine: &crate::engine::Engine,
         id: &str,
@@ -428,13 +427,10 @@ mod tests {
             },
             None,
         );
-        let token = engine.attachments.attach(id, target, None, None).unwrap();
-        let now = std::time::Instant::now();
-        engine.attachments.note_viewed(token, now);
-        engine.attachments.detach(
-            token,
-            crate::attachments::Ending::Lost,
-            now,
+        engine.attachments.lose_a_driver(
+            id,
+            target,
+            std::time::Instant::now(),
             std::time::Duration::from_secs(300),
         );
     }

@@ -13,18 +13,19 @@
 //!   receives and deliberately not these, so they re-nest each owner's terminals
 //!   through [`SessionWithTerminals`] and [`ProjectWithTerminals`].
 //! - `GET /api/v1/terminals` lists every terminal flat and owner-tagged, standalone
-//!   ones included, each with `remote_viewers`: how many browsers closing it would
-//!   be refused over, counted like an agent's. A device with any part of a row open
-//!   is attached to the whole row, so an agent's terminal counts its agent's
-//!   browsers too.
+//!   ones included, each with `remote_viewers`: how many browsers have it open,
+//!   counted like an agent's. Only those driving it, or that lost their connection
+//!   while driving it, hold up closing it. A device with any part of a row open is
+//!   attached to the whole row, so an agent's terminal counts its agent's browsers
+//!   too.
 //! - The thin reads answer from the engine at the request; the workspace document is
 //!   the last one pushed, so a client reading right after its own change reads a thin one.
 //! - `GET /api/v1/sessions` also lists, after the live agents, each agent a followed
 //!   delete is still removing, with `"removing": true` and no terminals, until the
 //!   delete's record finishes; the workspace document drops it when the delete starts.
-//! - Its live rows carry `remote_viewers`, how many browsers a change to the agent
-//!   would cut off: those with it open now and those whose socket was lost within the
-//!   presence grace (every tab of one browser profile counted once). The pushed workspace document
+//! - Its live rows carry `remote_viewers`, how many browsers have the agent open:
+//!   those with a socket on it now and those whose socket was lost while driving it,
+//!   within the presence grace (every tab of one browser profile counted once). The pushed workspace document
 //!   leaves the count out, or every attach would re-push it, and so does
 //!   `GET /api/v1/sessions/{id}`, which keeps the create replay's shape.
 //!

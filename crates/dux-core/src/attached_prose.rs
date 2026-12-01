@@ -1,8 +1,9 @@
 //! Who a destructive change would cut off, in the words both surfaces print.
 //!
 //! A delete, stop, tab or terminal close, project removal or quit that somebody
-//! else is attached to lists them in its dialog, one line each, under one
-//! opening line, before offering to go ahead anyway. The terminal UI renders
+//! else is in the way of lists them in its dialog, one line each, under an
+//! opening line for those typing in it and one for those that lost their
+//! connection while using it, before offering to go ahead anyway. The terminal UI renders
 //! these, and the browser's `lib/attached.ts` builds the same segments;
 //! `tests/fixtures/prose_cross_language.json` pins the two together.
 
@@ -30,8 +31,18 @@ pub struct AttachedEntry {
     pub agent_label: Option<String>,
 }
 
-/// The line above the list.
+/// The line above the devices that lost their connection while using what a
+/// change would end.
 pub fn attached_lead_prose() -> Prose {
+    Prose::new().text(
+        "Someone was using this until their connection dropped a moment ago, and can still \
+         come back to it. Going ahead takes that away:",
+    )
+}
+
+/// The line above the devices typing in what a change would end. The browser
+/// has its own, because only the device driving a row may change it there.
+pub fn attached_using_lead_prose() -> Prose {
     Prose::new().text("Someone else is using this right now. Going ahead cuts them off:")
 }
 

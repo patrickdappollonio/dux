@@ -10377,8 +10377,9 @@ impl App {
                 self.prompt.name_attached(now.blockers);
                 self.forget_buttons_until_redrawn();
                 self.set_warning(
-                    "Another device connected while this was open. Check who is connected now, \
-                     then confirm again to quit.",
+                    "Since this opened, another device started using something here or lost \
+                     its connection while using it. Check who is listed now, then confirm again \
+                     to quit.",
                 );
                 return false;
             }
@@ -28138,21 +28139,15 @@ cyan = "#00ffff"
             },
             None,
         );
-        let second = app
-            .engine
-            .attachments
-            .attach(
-                "second-browser",
-                dux_core::attachments::Target {
-                    kind: dux_core::attachments::TargetKind::Tab,
-                    id: slot_tab.clone(),
-                    agent: None,
-                },
-                None,
-                None,
-            )
-            .unwrap();
-        crate::app::test_support::lose_while_looked_at(&app, second);
+        crate::app::test_support::lose_a_driver(
+            &app,
+            "second-browser",
+            dux_core::attachments::Target {
+                kind: dux_core::attachments::TargetKind::Tab,
+                id: slot_tab.clone(),
+                agent: None,
+            },
+        );
         if let PromptState::ConfirmQuit { focus, .. } = &mut app.prompt {
             *focus = ConfirmFocus::Confirm;
         }

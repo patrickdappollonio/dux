@@ -2179,20 +2179,35 @@ impl App {
         if blockers.is_empty() {
             return Vec::new();
         }
-        let mut lines = vec![Line::from("")];
-        lines.extend(self.hanging_prose_lines(
-            &dux_core::attached_prose::attached_lead_prose(),
-            Style::default().fg(self.theme.warning_fg),
-            " ",
-            inner_width,
-        ));
-        for entry in self.engine.attached_entries(blockers) {
+        let entries = self.engine.attached_entries(blockers);
+        let groups = [
+            (dux_core::attached_prose::attached_using_lead_prose(), true),
+            (dux_core::attached_prose::attached_lead_prose(), false),
+        ];
+        let mut lines = Vec::new();
+        for (lead, driving) in groups {
+            let mut listed = entries
+                .iter()
+                .filter(|entry| entry.driving == driving)
+                .peekable();
+            if listed.peek().is_none() {
+                continue;
+            }
+            lines.push(Line::from(""));
             lines.extend(self.hanging_prose_lines(
-                &dux_core::attached_prose::attached_entry_prose(&entry),
-                Style::default(),
-                "   ",
+                &lead,
+                Style::default().fg(self.theme.warning_fg),
+                " ",
                 inner_width,
             ));
+            for entry in listed {
+                lines.extend(self.hanging_prose_lines(
+                    &dux_core::attached_prose::attached_entry_prose(entry),
+                    Style::default(),
+                    "   ",
+                    inner_width,
+                ));
+            }
         }
         lines
     }

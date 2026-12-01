@@ -168,15 +168,16 @@ pick agents without a `show` for each.
 
 > [!NOTE]
 > `BROWSERS` counts the browsers with the agent open now, under the take-over card or not,
-> plus every one whose connection to it was lost within the last
+> plus every one whose connection to it was lost while it drove the agent, within the last
 > `[server] presence_grace_seconds` (see below). Each browser counts once however many tabs
 > or terminals it has open. So it can be higher than the count on the agent's row in the
 > terminal UI, which shows only the browsers that have it open right now.
 
 `dux terminals ls` has the columns `ID`, `LABEL`, `OWNER`, `RUNNING` and `BROWSERS`.
-Its `BROWSERS` counts the same way, for the browsers that would stop closing the terminal.
-A browser with any of an agent's tabs or terminals open counts on every terminal of that
-agent, because closing one of them is refused over it exactly as stopping the agent is.
+Its `BROWSERS` counts the same way, for the browsers with the terminal open. A browser
+with any of an agent's tabs or terminals open counts on every terminal of that agent,
+because the whole agent is one row. Only the ones driving it, or that lost their
+connection while driving it, hold up closing it (see below).
 
 ## Changes ask first, and wait until they are done
 
@@ -221,19 +222,19 @@ change is still working on, from anywhere, is refused with what is in the way.
 
 Deleting or stopping an agent, closing or stopping a tab, closing a terminal
 and removing a project are refused while somebody else is using what they would end: the
-terminal UI showing it, or a browser that was looking at it when its connection dropped. A
-device driving it is refused as below instead, and a browser or terminal UI that only shows
-the take-over card is in nobody's way. The refusal lists them:
+terminal UI showing it, or a browser that was driving it and looking at it when its
+connection dropped. A device driving it is refused as below instead, and a browser or
+terminal UI that only shows the take-over card is in nobody's way. The refusal lists them:
 
 ```text
-Someone else is using this right now:
+Someone was using this until their connection dropped a moment ago:
   a browser at 100.101.102.103, lost its connection while in tab <tab id>
-Nothing was changed. Ask them to close it first, or add --dangerously-ignore-connected to go ahead and cut them off.
+Nothing was changed. Wait for them to reconnect, or for the presence grace to run out, or add --dangerously-ignore-connected to go ahead anyway.
 ```
 
 `--dangerously-ignore-connected` goes ahead anyway. `--yes` never does: it answers the
 question, it does not decide that cutting someone off is fine. A phone that went to sleep
-on the agent keeps counting as connected for `[server] presence_grace_seconds` (5 minutes
+while driving the agent keeps counting as connected for `[server] presence_grace_seconds` (5 minutes
 by default), so the agent you are working on from the couch stays protected.
 
 > [!IMPORTANT]

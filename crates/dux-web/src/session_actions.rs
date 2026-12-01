@@ -1898,24 +1898,9 @@ mod tests {
         let _ = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
     }
 
-    /// Attachment `token`'s page was being looked at when its socket was lost:
-    /// in the way of a change to its row for the presence grace. A socket that
-    /// is open but does not drive the row is under the take-over card and in
-    /// nobody's way.
-    fn lose_while_looked_at(engine: &dux_core::engine::Engine, token: u64) {
-        let now = std::time::Instant::now();
-        engine.attachments.note_viewed(token, now);
-        engine.attachments.detach(
-            token,
-            dux_core::attachments::Ending::Lost,
-            now,
-            std::time::Duration::from_secs(300),
-        );
-    }
-
     /// The router over an engine where a followed stop holds `s1`, a followed
-    /// delete holds `ghost` (already off the list), and a phone lost its
-    /// connection while looking at `s2`'s tab.
+    /// delete holds `ghost` (already off the list), and a phone that drove
+    /// `s2` lost its connection while looking at its tab.
     fn held_and_attached_agents_app(tmp: &std::path::Path) -> axum::Router {
         use dux_core::attachments::{ConnectionFacts, Surface, Target, TargetKind};
         use dux_core::engine::InFlightKey;
@@ -1954,20 +1939,16 @@ mod tests {
             },
             None,
         );
-        let looked_at = engine
-            .attachments
-            .attach(
-                "e-phone",
-                Target {
-                    kind: TargetKind::Tab,
-                    id: "s2-slot".to_string(),
-                    agent: Some("s2".to_string()),
-                },
-                None,
-                None,
-            )
-            .unwrap();
-        lose_while_looked_at(&engine, looked_at);
+        engine.attachments.lose_a_driver(
+            "e-phone",
+            Target {
+                kind: TargetKind::Tab,
+                id: "s2-slot".to_string(),
+                agent: Some("s2".to_string()),
+            },
+            std::time::Instant::now(),
+            std::time::Duration::from_secs(300),
+        );
         let (handle, _join) = crate::engine_actor::spawn_engine_thread(engine);
         crate::server::router(handle)
     }
@@ -2194,20 +2175,16 @@ mod tests {
             },
             None,
         );
-        let looked_at = engine
-            .attachments
-            .attach(
-                "e-phone",
-                Target {
-                    kind: TargetKind::Tab,
-                    id: "s1-slot".to_string(),
-                    agent: Some("s1".to_string()),
-                },
-                None,
-                None,
-            )
-            .unwrap();
-        lose_while_looked_at(&engine, looked_at);
+        engine.attachments.lose_a_driver(
+            "e-phone",
+            Target {
+                kind: TargetKind::Tab,
+                id: "s1-slot".to_string(),
+                agent: Some("s1".to_string()),
+            },
+            std::time::Instant::now(),
+            std::time::Duration::from_secs(300),
+        );
         let (handle, _join) = crate::engine_actor::spawn_engine_thread(engine);
         let app = crate::server::router(handle);
 

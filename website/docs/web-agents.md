@@ -532,7 +532,7 @@ working copy and project dialogs say it in place, on both the browser and the te
 and so do the browser's Force stop everything and the terminal app's Kill Running. In that
 dialog:
 
-1. The dialog stays open and lists everybody it would cut off.
+1. The dialog stays open and lists everybody in the way.
 2. Focus moves back to Cancel.
 3. The button becomes **Delete anyway** (or **Detach anyway**, **Close tab anyway**, and so
    on). Pressing it goes ahead over exactly the people listed.
@@ -540,14 +540,16 @@ dialog:
 
 Some details:
 
-- If somebody new has connected by then, nothing happens and the dialog lists everybody
-  again, so you never cut off someone you were not shown.
+- If somebody new is in the way by then (a device took the agent over, or lost its
+  connection while driving it), or somebody listed as having lost their connection is back
+  and driving, nothing happens and the dialog lists everybody again, so you never cut off
+  someone you were not shown.
 - A double click on the first button never presses the one that replaces it: the override
   takes its own click.
-- In the terminal app the list also follows people connecting and leaving while the dialog
-  is open.
-- Quitting the terminal app while somebody else is connected to one of its terminals asks
-  the same way, with **Quit anyway**.
+- In the terminal app the list also follows people coming into the way and leaving it while
+  the dialog is open.
+- Quitting the terminal app while somebody else is driving one of its terminals, or lost
+  their connection while driving one, asks the same way, with **Quit anyway**.
 - Only the connection asking is left out. The browser tab you are using is never in its own
   way, and neither is the terminal app deleting the agent it shows, but a second tab on the
   same computer that drives the agent counts like any other device.
@@ -556,14 +558,14 @@ Some details:
   protects nothing, and neither does one under its take-over card.
 
 > [!IMPORTANT]
-> **A phone in your pocket still counts.** When a browser tab was showing a terminal and that
-> terminal's connection is lost rather than closed (the screen locked, the network dropped),
-> the tab keeps counting as connected for `presence_grace_seconds` under `[server]` (300
+> **A phone in your pocket still counts.** When a browser tab was driving and showing a
+> terminal and that terminal's connection is lost rather than closed (the screen locked, the
+> network dropped), the tab keeps counting as connected for `presence_grace_seconds` under `[server]` (300
 > seconds by default), counted from the last moment it was on screen.
 >
 > It stops counting at once when the tab closes the terminal on purpose (you close the tab,
-> navigate away, or open another agent or terminal in it), when it signs out, or when
-> somebody goes ahead anyway. A driving device that was not showing the terminal stops
+> navigate away, or open another agent or terminal in it), when it signs out, when it is
+> back and the agent has a driver again, or when somebody goes ahead anyway. A driving device that was not showing the terminal stops
 > counting once it has been silent for 75 seconds.
 
 ### What a delete with the worktree waits for
