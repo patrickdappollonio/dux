@@ -222,14 +222,15 @@ change is still working on, from anywhere, is refused with what is in the way.
 
 Deleting or stopping an agent, closing or stopping a tab, closing a terminal
 and removing a project are refused while somebody else is using what they would end: the
-terminal UI showing it, or a browser that was driving it and looking at it when its
-connection dropped. A device driving it is refused as below instead, and a browser or
-terminal UI that only shows the take-over card is in nobody's way. The refusal lists them:
+terminal UI showing it with no take-over card over it, or a browser that was driving it and
+looking at it when its connection dropped. A device driving it is refused as below instead,
+and a browser or terminal UI that only shows the take-over card is in nobody's way. The
+refusal lists them:
 
 ```text
 Someone was using this until their connection dropped a moment ago:
   a browser at 100.101.102.103, lost its connection while in tab <tab id>
-Nothing was changed. Wait for them to reconnect, or for the presence grace to run out, or add --dangerously-ignore-connected to go ahead anyway.
+Nothing was changed. Wait for them to come back and close it, or for the presence grace to run out, or add --dangerously-ignore-connected to go ahead anyway.
 ```
 
 `--dangerously-ignore-connected` goes ahead anyway. `--yes` never does: it answers the
@@ -239,8 +240,8 @@ by default), so the agent you are working on from the couch stays protected.
 
 > [!IMPORTANT]
 > The command line has no screen of its own, so it is never the one connected. If the
-> terminal UI is showing the agent you are deleting from a shell, the terminal UI is in the
-> way, and the command is refused until you add the flag.
+> terminal UI shows the agent you are deleting from a shell with no take-over card over it,
+> the terminal UI is in the way, and the command is refused until you add the flag.
 
 ### An agent another device is driving
 

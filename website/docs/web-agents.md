@@ -503,7 +503,7 @@ What dux deletes, and what it never does:
 
 Some changes end terminals, and somebody else may be using one: another browser tab, a
 phone, or the terminal app. dux refuses these while another device is driving what they
-would end, or was looking at it when its connection dropped a moment ago:
+would end, or was driving it and being looked at when its connection dropped a moment ago:
 
 - deleting an agent, detaching it, force-stopping it, restarting it from scratch;
 - stopping or closing a tab, closing a terminal;

@@ -1095,6 +1095,209 @@ async fn the_driver_deletes_its_agent_over_a_page_showing_the_take_over_card() {
     }
 }
 
+/// Send a beat on `socket` saying its page is looked at, and wait for the
+/// answer, by which time the server has recorded it.
+async fn look_at(socket: &mut ClientWs) {
+    socket
+        .send(Message::Text(r#"{"beat":1,"viewed":true}"#.into()))
+        .await
+        .expect("send the beat");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Some(Ok(Message::Text(text)))) =
+            tokio::time::timeout(Duration::from_millis(200), socket.next()).await
+            && serde_json::from_str::<serde_json::Value>(&text)
+                .is_ok_and(|frame| frame["event"] == "beat")
+        {
+            return;
+        }
+    }
+    panic!("the beat was never answered");
+}
+
+/// Wait until `check` answers true, polling for up to eight seconds.
+async fn wait_for<F, Fut>(what: &str, mut check: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+    while !check().await {
+        assert!(tokio::time::Instant::now() < deadline, "never: {what}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// The connections listing's entry for `id`, or null.
+async fn listed(addr: SocketAddr, id: &str) -> serde_json::Value {
+    let listed: serde_json::Value =
+        reqwest::get(format!("http://{addr}/api/v1/server/connections"))
+            .await
+            .expect("GET connections")
+            .json()
+            .await
+            .expect("a JSON listing");
+    listed
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["id"] == id))
+        .cloned()
+        .unwrap_or(serde_json::Value::Null)
+}
+
+/// Whether anybody drives agent `s1`'s row: a write anybody may make there
+/// is refused only then.
+async fn s1_is_driven(addr: SocketAddr) -> bool {
+    writable(addr, As::Nobody).await == 423
+}
+
+async fn delete_s1(addr: SocketAddr, sender: As<'_>) -> (u16, String) {
+    send(addr, &Method::DELETE, AGENT, None, sender).await
+}
+
+/// Socket `index` of `page`, driving `s1` and looked at, is lost without a
+/// close, and the server has seen it go and let go of the row: the page is in
+/// the way of a change to the agent for the presence grace, listed as having
+/// lost its connection.
+async fn lose_while_driving(addr: SocketAddr, page: &mut Page, index: usize) {
+    look_at(&mut page.sockets[index]).await;
+    drop(page.sockets.remove(index));
+    wait_for("the lost driver let go of the row", || async {
+        !s1_is_driven(addr).await
+    })
+    .await;
+    let (status, body) = delete_s1(addr, As::Nobody).await;
+    assert_eq!(status, 409, "the lost driver is in the way: {body}");
+    let refused: serde_json::Value = serde_json::from_str(&body).expect("a refusal");
+    assert_eq!(
+        refused["blockers"].as_array().map(Vec::len),
+        Some(1),
+        "{body}"
+    );
+    assert_eq!(refused["blockers"][0]["driving"], false, "{body}");
+}
+
+/// A driving phone drops off the network while looked at: its events socket
+/// comes back succeeding the lost one, and its terminal socket comes back
+/// unlinked, under an id of its own, and drives again. A laptop then takes
+/// the agent over and deletes it: the phone is under the take-over card and
+/// connected, so it is neither in the way nor listed as having lost its
+/// connection.
+#[tokio::test]
+async fn a_lost_driver_back_under_an_unlinked_socket_is_not_in_the_way_once_taken_over() {
+    let (addr, _tmp) = boot().await;
+    let mut phone = Page::open(addr, SAFARI).await;
+    let socket = phone.show(addr, "/ws/sessions/s1/pty").await;
+    phone.type_into(socket).await;
+    wait_until_driving(addr, &phone.events, 1).await;
+    lose_while_driving(addr, &mut phone, socket).await;
+    drop(phone.events_socket.take());
+    let lost_events = phone.events.clone();
+    wait_for("the phone's events socket is gone", || async {
+        listed(addr, &lost_events).await.is_null()
+    })
+    .await;
+
+    let (events, hello) = connect(
+        addr,
+        &format!("/ws/events?after={lost_events}"),
+        phone.user_agent,
+    )
+    .await;
+    phone.events = hello["id"].as_str().expect("an events id").to_string();
+    phone.events_socket = Some(events);
+    let socket = phone
+        .show_before_its_events_id(addr, "/ws/sessions/s1/pty")
+        .await;
+    phone.type_into(socket).await;
+    wait_for("the phone drives again", || s1_is_driven(addr)).await;
+
+    let mut laptop = Page::open(addr, FIREFOX).await;
+    let shown = laptop.show(addr, "/ws/sessions/s1/pty").await;
+    laptop.take_over(shown).await;
+    wait_until_driving(addr, &laptop.events, 1).await;
+    let (status, body) = delete_s1(addr, As::Page(&laptop.id)).await;
+    assert_eq!(
+        status, 204,
+        "the laptop's delete over the covered phone: {body}"
+    );
+}
+
+/// A page whose terminal sockets never link to its events connection drives,
+/// drops off the network while looked at, comes back under a new socket id and
+/// drives again: its own delete is not held up by what it left behind.
+#[tokio::test]
+async fn a_lost_driver_back_driving_is_not_in_its_own_way() {
+    let (addr, _tmp) = boot().await;
+    let mut phone = Page::open(addr, SAFARI).await;
+    let socket = phone
+        .show_before_its_events_id(addr, "/ws/sessions/s1/pty")
+        .await;
+    phone.type_into(socket).await;
+    wait_for("the phone drives", || s1_is_driven(addr)).await;
+    lose_while_driving(addr, &mut phone, socket).await;
+
+    let socket = phone
+        .show_before_its_events_id(addr, "/ws/sessions/s1/pty")
+        .await;
+    phone.type_into(socket).await;
+    wait_for("the phone drives again", || s1_is_driven(addr)).await;
+    let (status, body) = delete_s1(addr, As::Page(&phone.id)).await;
+    assert_eq!(status, 204, "the phone's own delete: {body}");
+}
+
+/// A driving phone drops off the network while looked at, and meanwhile a
+/// laptop takes the agent over and lets go of it. The phone comes back and its
+/// claim on the row is refused, because another device held the row since: it
+/// shows the take-over card over a row nobody drives, and is in nobody's way.
+#[tokio::test]
+async fn a_lost_driver_back_under_the_card_over_a_free_row_is_not_in_the_way() {
+    let (addr, _tmp) = boot().await;
+    let mut phone = Page::open(addr, SAFARI).await;
+    let (socket, hello) = connect(
+        addr,
+        &format!(
+            "/ws/sessions/s1/pty?events={}&page={}",
+            phone.events, phone.id
+        ),
+        phone.user_agent,
+    )
+    .await;
+    let ghost = hello["id"].as_str().expect("a driver id").to_string();
+    phone.sockets.push(socket);
+    phone.type_into(0).await;
+    wait_until_driving(addr, &phone.events, 1).await;
+    lose_while_driving(addr, &mut phone, 0).await;
+
+    let mut laptop = Page::open(addr, FIREFOX).await;
+    let shown = laptop.show(addr, "/ws/sessions/s1/pty").await;
+    laptop.take_over(shown).await;
+    wait_until_driving(addr, &laptop.events, 1).await;
+    drop(laptop);
+    wait_for("the laptop let go of the row", || async {
+        !s1_is_driven(addr).await
+    })
+    .await;
+
+    let back = phone.show(addr, "/ws/sessions/s1/pty").await;
+    phone.sockets[back]
+        .send(Message::Text(
+            format!(r#"{{"rows":30,"cols":100,"takeover":true,"expected_owner":"{ghost}"}}"#)
+                .into(),
+        ))
+        .await
+        .expect("send the returning claim");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !s1_is_driven(addr).await,
+        "the returning claim is refused and the row stays free"
+    );
+    let (status, body) = delete_s1(addr, As::Nobody).await;
+    assert_eq!(
+        status, 204,
+        "the phone under the card is in nobody's way: {body}"
+    );
+}
+
 /// Whether a write under the agent's editor root would be let through.
 async fn writable(addr: SocketAddr, sender: As<'_>) -> u16 {
     let path = "/api/v1/sessions/s1/files/writable";

@@ -1168,18 +1168,19 @@ async fn delete_agent_once_free(addr: SocketAddr, id: &str, connection: Option<&
 
 /// The server's connections list names each browser tab with its address and
 /// what it streams. A browser tab's terminal sockets name its events
-/// connection, so the tab deleting the agent it is viewing is not in its own
-/// way; a second tab on the same machine, with the same address and the same
-/// `User-Agent`, that drove the agent and lost its socket while looking at it
-/// is.
+/// connection, so the tab deleting the agent it drives is not in its own way;
+/// a second tab on the same machine, with the same address and the same
+/// `User-Agent`, that drove the agent before it and lost its socket while
+/// looking at it is.
 #[tokio::test]
 async fn a_browser_tab_is_listed_and_not_in_its_own_way_but_a_second_tab_on_the_same_machine_is() {
     let (addr, _tmp) = boot().await;
     let (_events_a, tab_a) = connect_events_as(addr, "dux-same-browser").await;
     let (mut events_b, tab_b) = connect_events_as(addr, "dux-same-browser").await;
-    let _pty_a = connect_pty_as(
+    let page_a = "0123456789abcdef0123456789abcdef";
+    let mut pty_a = connect_pty_as(
         addr,
-        &format!("/ws/sessions/s1/pty?events={tab_a}"),
+        &format!("/ws/sessions/s1/pty?events={tab_a}&page={page_a}"),
         "dux-same-browser",
     )
     .await;
@@ -1214,17 +1215,44 @@ async fn a_browser_tab_is_listed_and_not_in_its_own_way_but_a_second_tab_on_the_
     }
 
     lose_while_driving(addr, pty_b, &tab_b).await;
-    let (status, refused) = delete_agent_as(addr, "s1", Some(&tab_a)).await;
+    take_over(addr, &mut pty_a, &tab_a).await;
+    let delete_as_tab_a = || async {
+        let resp = reqwest::Client::new()
+            .delete(format!("http://{addr}/api/v1/sessions/s1"))
+            .header("x-connection-id", &tab_a)
+            .header("x-dux-page", page_a)
+            .send()
+            .await
+            .expect("DELETE session");
+        let status = resp.status().as_u16();
+        (status, resp.json().await.unwrap_or(serde_json::Value::Null))
+    };
+    let (status, refused) = delete_as_tab_a().await;
     assert_eq!(status, 409, "{refused}");
     assert_eq!(
         refused["blockers"].as_array().map(Vec::len),
         Some(1),
         "only the other tab is in the way: {refused}"
     );
+    assert_eq!(
+        refused["blockers"][0]["driving"], false,
+        "the driving tab is not in its own way: {refused}"
+    );
 
     // The other tab closes, which ends what it still counted.
     events_b.close(None).await.unwrap();
-    assert_eq!(delete_agent_once_free(addr, "s1", Some(&tab_a)).await, 204);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let (status, body) = delete_as_tab_a().await;
+        if status == 204 {
+            break;
+        }
+        assert!(
+            status == 409 && tokio::time::Instant::now() < deadline,
+            "{status} {body}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 /// Two tabs naming the same browser id (`?browser=`) are one browser in the

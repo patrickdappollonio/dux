@@ -4523,8 +4523,11 @@ impl AttachmentGuard {
                 registry_id,
                 client.pty_facts(device),
                 target,
-                heard.clone(),
-                conn_id,
+                dux_core::attachments::TerminalSocket {
+                    heard: heard.clone(),
+                    pty_conn: conn_id,
+                    page: client.page.clone(),
+                },
             )
             .ok()?;
         Some(Self {
@@ -6059,6 +6062,10 @@ mod tests {
             (vec![Some(true), Some(false)], false),
         ] {
             let attachments = Attachments::default();
+            // The socket drives the row, so only what its beats said decides.
+            let owners = Arc::new(PtySizeOwners::default());
+            owners.claim("s1-slot", 9);
+            attachments.use_owners(owners);
             attachments.register(
                 "e1",
                 ConnectionFacts {

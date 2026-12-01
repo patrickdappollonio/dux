@@ -10380,9 +10380,8 @@ impl App {
                 self.prompt.name_attached(now.blockers);
                 self.forget_buttons_until_redrawn();
                 self.set_warning(
-                    "Since this opened, another device started using something here or lost \
-                     its connection while using it. Check who is listed now, then confirm again \
-                     to quit.",
+                    "Since this opened, the devices in the way of quitting have changed. Check \
+                     who is listed now, then confirm again to quit.",
                 );
                 return false;
             }

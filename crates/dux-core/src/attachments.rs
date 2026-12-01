@@ -29,7 +29,8 @@
 //! Only the asker's own attachments are exempt: the terminal UI deleting what
 //! it shows, or the browser tab that sent the request, together with every
 //! terminal socket of the page the request names, linked to its events
-//! connection or not. Driving is read from the PTY ownership record, never
+//! connection or not, and what that page's lost sockets left behind. Driving
+//! is read from the PTY ownership record, never
 //! from a client.
 //!
 //! One thing keeps a terminal counted after its socket is gone, and one thing
@@ -43,11 +44,14 @@
 //!   Whether it drove is the ownership record's answer, so a client that
 //!   claims to be looked at gains nothing by it. Only a deliberate end
 //!   releases it at once ([`Ending::Deliberate`]: a clean close, a sign-out),
-//!   or the tab attaching to another row, or the tab back on the row while the
-//!   row has a driver again, or a change forced over it. A tab whose events
-//!   connection was lost names the old one when it reconnects, and its new
-//!   connection inherits what the old one still counted
-//!   ([`Attachments::inherit`]).
+//!   or the tab attaching to another row, or the tab back on the row once its
+//!   claim on the row can no longer be pending (somebody drives the row, or
+//!   somebody else held it since), or a change forced over it. The tab is
+//!   known again by its connection or by the page its sockets name, so a
+//!   socket that comes back unlinked, under a connection of its own, is still
+//!   the tab. A tab whose events connection was lost names the old one when it
+//!   reconnects, and its new connection inherits what the old one still
+//!   counted ([`Attachments::inherit`]).
 //! - An attachment whose peer has sent nothing for [`QUIET_DEADLINE`], and
 //!   whose page was not being looked at, is not counted, whatever its socket
 //!   task is doing, so a socket stuck on a send to a dead peer stops blocking
@@ -271,6 +275,16 @@ pub enum Asker {
     Pages(Vec<PageId>),
 }
 
+impl Asker {
+    /// The pages a browser request names; none for anybody else.
+    fn pages(&self) -> &[PageId] {
+        match self {
+            Self::Pages(pages) => pages,
+            Self::Nobody | Self::TerminalUi => &[],
+        }
+    }
+}
+
 /// Who drives a row, as seen by one asker.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RowDriver {
@@ -383,15 +397,18 @@ pub fn in_the_way_lead(blockers: &[Blocker]) -> &'static str {
 }
 
 /// What the asker can do short of going ahead over `blockers`, true of every
-/// one listed: a device typing in it can close it, one that lost its
-/// connection can only come back or stop counting.
+/// one listed: a device typing in it can close it, and one that lost its
+/// connection can close it once it is back driving, or stops counting when
+/// the grace runs out.
 pub fn in_the_way_advice(blockers: &[Blocker]) -> &'static str {
     match in_the_way_kinds(blockers) {
         (true, false) => "Ask them to close it first",
-        (false, true) => "Wait for them to reconnect, or for the presence grace to run out",
+        (false, true) => {
+            "Wait for them to come back and close it, or for the presence grace to run out"
+        }
         _ => {
-            "Ask whoever is typing to close it first and wait for the others to reconnect or \
-             for the presence grace to run out"
+            "Ask whoever is typing to close it first, and wait for the others to come back and \
+             close it or for the presence grace to run out"
         }
     }
 }
@@ -451,6 +468,18 @@ pub enum Ending {
     Lost,
 }
 
+/// A terminal socket as [`Attachments::attach_terminal`] attaches it.
+#[derive(Clone, Debug)]
+pub struct TerminalSocket {
+    /// When its peer was last heard from.
+    pub heard: Heard,
+    /// Its driver id in the PTY ownership record.
+    pub pty_conn: u64,
+    /// The page it named, which outlives every socket and events connection
+    /// the page opens.
+    pub page: Option<PageId>,
+}
+
 /// A new attachment refused because a change is ending what it would attach
 /// to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -472,18 +501,33 @@ struct Attachment {
     heard: Option<Heard>,
     /// This attachment's id in the PTY ownership record, when it has one.
     pty_conn: Option<u64>,
+    /// The page its terminal socket named, which outlives every socket and
+    /// events connection the page opens.
+    page: Option<PageId>,
     /// When the last beat on it said its page was being looked at; `None`
     /// when the last beat said it was not, or there was none.
     viewed_at: Option<Instant>,
 }
 
-/// A terminal whose socket was lost while its page was being looked at,
-/// still counted until `until`.
+/// A terminal whose socket was lost while it drove and its page was being
+/// looked at, still counted until `until`.
 struct Presence {
     connection: String,
+    /// The page the lost socket named, so the page is known again when it
+    /// comes back under another connection.
+    page: Option<PageId>,
+    /// The driver id the lost socket drove as.
+    seat: u64,
     facts: ConnectionFacts,
     target: Target,
     until: Instant,
+}
+
+impl Presence {
+    /// Whether this was left by `connection`, or by `page` when it names one.
+    fn left_by(&self, connection: &str, page: Option<&PageId>) -> bool {
+        self.connection == connection || page.is_some_and(|page| self.page.as_ref() == Some(page))
+    }
 }
 
 struct Reservation {
@@ -581,7 +625,7 @@ impl Attachments {
         heard: Option<Heard>,
         pty_conn: Option<u64>,
     ) -> Result<u64, Reserved> {
-        self.with(|state| state.attach(connection, target, heard, pty_conn))
+        self.with(|state| state.attach(connection, target, heard, pty_conn, None))
     }
 
     /// Attach a terminal socket to `target`: as part of the events connection
@@ -603,9 +647,13 @@ impl Attachments {
         own_id: &str,
         own_facts: ConnectionFacts,
         target: Target,
-        heard: Heard,
-        pty_conn: u64,
+        socket: TerminalSocket,
     ) -> Result<(u64, Option<String>), Reserved> {
+        let TerminalSocket {
+            heard,
+            pty_conn,
+            page,
+        } = socket;
         self.with(|state| {
             state.prune_reservations();
             if state.reserved(&target) {
@@ -626,7 +674,7 @@ impl Attachments {
                 );
                 (own_id.to_string(), Some(own_id.to_string()))
             };
-            let token = state.attach(&connection, target, Some(heard), Some(pty_conn))?;
+            let token = state.attach(&connection, target, Some(heard), Some(pty_conn), page)?;
             Ok((token, own))
         })
     }
@@ -653,7 +701,7 @@ impl Attachments {
 
     /// The attachment ended. Lost while it drove and its page was looked at, it
     /// counts until `grace` after its last viewed beat; ended deliberately,
-    /// nothing of its row is left for its connection.
+    /// nothing of its row is left for its connection or its page.
     pub fn detach(&self, token: u64, ending: Ending, now: Instant, grace: Duration) {
         self.with(|state| {
             let Some(attachment) = state.attachments.remove(&token) else {
@@ -662,15 +710,20 @@ impl Attachments {
             if ending == Ending::Deliberate {
                 let row = row_of(&attachment.target);
                 state.presences.retain(|presence| {
-                    presence.connection != attachment.connection || row_of(&presence.target) != row
+                    !presence.left_by(&attachment.connection, attachment.page.as_ref())
+                        || row_of(&presence.target) != row
                 });
-            } else if let (Some(viewed_at), Some(facts)) =
-                (attachment.viewed_at, attachment.facts.clone())
-                && viewed_at + grace > now
+            } else if let (Some(viewed_at), Some(facts), Some(seat)) = (
+                attachment.viewed_at,
+                attachment.facts.clone(),
+                attachment.pty_conn,
+            ) && viewed_at + grace > now
                 && state.drove(&attachment)
             {
                 state.presences.push(Presence {
                     connection: attachment.connection,
+                    page: attachment.page,
+                    seat,
                     facts,
                     target: attachment.target,
                     until: viewed_at + grace,
@@ -728,6 +781,7 @@ impl Attachments {
                         target,
                         heard: None,
                         pty_conn,
+                        page: None,
                         viewed_at: None,
                     },
                 );
@@ -740,10 +794,7 @@ impl Attachments {
     /// when the driver is its seat on the record, whatever it has drawn.
     pub fn row_driver(&self, row: &RowKey, asker: &Asker) -> RowDriver {
         self.with(|state| {
-            let pages: &[PageId] = match asker {
-                Asker::Pages(pages) => pages,
-                Asker::Nobody | Asker::TerminalUi => &[],
-            };
+            let pages = asker.pages();
             let Some(owners) = state.owners.as_ref() else {
                 return RowDriver::Nobody;
             };
@@ -774,7 +825,7 @@ impl Attachments {
     /// Who is in the way of a change to `scope`, leaving out `exempt`: those
     /// that drive it, and those that lost their connection while looking at it.
     pub fn blockers(&self, scope: &Scope, exempt: Option<&str>, now: Instant) -> Vec<Blocker> {
-        self.with(|state| state.blockers(scope, exempt, &BTreeSet::new(), now))
+        self.with(|state| state.blockers(scope, exempt, &BTreeSet::new(), &[], now))
     }
 
     /// How many browsers a change to `scope` would cut off at `now`, graced
@@ -826,7 +877,13 @@ impl Attachments {
     ) -> Result<u64, Vec<Blocker>> {
         self.with(|state| {
             let seats = state.seats_of(&policy.asker);
-            let blockers = state.blockers(judged, policy.requester.as_deref(), &seats, now);
+            let blockers = state.blockers(
+                judged,
+                policy.requester.as_deref(),
+                &seats,
+                policy.asker.pages(),
+                now,
+            );
             let refused = match (&policy.accepted, policy.force) {
                 _ if blockers.is_empty() => false,
                 (_, false) => true,
@@ -856,7 +913,7 @@ impl Attachments {
         now: Instant,
     ) -> Result<u64, Vec<Blocker>> {
         self.with(|state| {
-            let blockers = state.blockers(&scope, requester, &BTreeSet::new(), now);
+            let blockers = state.blockers(&scope, requester, &BTreeSet::new(), &[], now);
             if blockers.iter().any(|blocker| !accepted.contains(blocker)) {
                 return Err(blockers);
             }
@@ -898,18 +955,19 @@ impl Attachments {
     /// `connection` drives `target`'s row, its page looked at, until its
     /// socket is lost at `now` with its seat already let go of, as a page
     /// whose network dropped: in the way of a change to the row for `grace`.
-    /// Uses the ownership record in use, or a fresh one when there is none.
+    /// Uses the ownership record in use; with none, a fresh one stands in for
+    /// the loss alone, so the registry is left without one as it was found.
     ///
     /// # Panics
     ///
     /// Panics when a change has reserved `target`.
     pub fn lose_a_driver(&self, connection: &str, target: Target, now: Instant, grace: Duration) {
-        let owners = self.with(|state| {
-            Arc::clone(
-                state
-                    .owners
-                    .get_or_insert_with(|| Arc::new(PtySizeOwners::default())),
-            )
+        let (owners, borrowed) = self.with(|state| {
+            let borrowed = state.owners.is_none();
+            let owners = state
+                .owners
+                .get_or_insert_with(|| Arc::new(PtySizeOwners::default()));
+            (Arc::clone(owners), borrowed)
         });
         let seat = owners.next_conn_id();
         let pty = target.id.clone();
@@ -921,6 +979,9 @@ impl Attachments {
         self.note_viewed(token, now);
         owners.release(&pty, seat);
         self.detach(token, Ending::Lost, now, grace);
+        if borrowed {
+            self.with(|state| state.owners = None);
+        }
     }
 }
 
@@ -948,6 +1009,7 @@ impl State {
         target: Target,
         heard: Option<Heard>,
         pty_conn: Option<u64>,
+        page: Option<PageId>,
     ) -> Result<u64, Reserved> {
         self.prune_reservations();
         if self.reserved(&target) {
@@ -959,7 +1021,7 @@ impl State {
         // (`State::came_back`).
         let row = row_of(&target);
         self.presences.retain(|presence| {
-            presence.connection != connection || row_of(&presence.target) == row
+            !presence.left_by(connection, page.as_ref()) || row_of(&presence.target) == row
         });
         self.next += 1;
         let token = self.next;
@@ -975,6 +1037,7 @@ impl State {
                 target,
                 heard,
                 pty_conn,
+                page,
                 viewed_at: None,
             },
         );
@@ -1006,9 +1069,10 @@ impl State {
         scope: &Scope,
         exempt: Option<&str>,
         seats: &BTreeSet<u64>,
+        pages: &[PageId],
         now: Instant,
     ) -> Vec<Blocker> {
-        self.in_scope(scope, exempt, seats, now)
+        self.in_scope(scope, exempt, seats, pages, now)
             .into_iter()
             // An attachment that does not drive is under the take-over card on
             // every surface: it has nothing of the row on screen to lose.
@@ -1019,7 +1083,7 @@ impl State {
 
     fn browsers(&self, scope: &Scope, now: Instant, counting: Counting) -> usize {
         let browsers: BTreeSet<String> = self
-            .in_scope(scope, None, &BTreeSet::new(), now)
+            .in_scope(scope, None, &BTreeSet::new(), &[], now)
             .into_iter()
             .filter(|found| found.blocker.surface == Surface::Browser)
             .filter(|found| counting == Counting::WithGraced || !found.graced)
@@ -1029,12 +1093,14 @@ impl State {
     }
 
     /// Every attachment and kept presence in `scope` that counts at `now`,
-    /// leaving out `exempt` and the sockets that act as one of `seats`.
+    /// leaving out `exempt`, the sockets that act as one of `seats`, and what
+    /// `pages` left behind.
     fn in_scope(
         &self,
         scope: &Scope,
         exempt: Option<&str>,
         seats: &BTreeSet<u64>,
+        pages: &[PageId],
         now: Instant,
     ) -> Vec<InScope> {
         let exempted = |id: &str| Some(id) == exempt;
@@ -1071,6 +1137,10 @@ impl State {
             if presence.until <= now
                 || !scope.covers(&presence.target)
                 || exempted(&presence.connection)
+                || presence
+                    .page
+                    .as_ref()
+                    .is_some_and(|page| pages.contains(page))
                 || self.came_back(presence)
             {
                 continue;
@@ -1131,19 +1201,22 @@ impl State {
         listed.into_iter().map(|(_, view)| view).collect()
     }
 
-    /// Whether the connection of `presence` is attached to its row again and
-    /// the row has a driver: the new socket itself, listed in its own right, or
-    /// somebody who took the row while it was away. Until then the presence
-    /// stands in for it.
+    /// Whether the connection or page of `presence` is attached to its row
+    /// again and its claim on the row can no longer be pending: somebody
+    /// drives the row (the new socket itself, listed in its own right, or
+    /// somebody who took the row while it was away), or somebody else held the
+    /// row since, so the returning claim is refused and the page shows the
+    /// take-over card. Until then the presence stands in for it.
     fn came_back(&self, presence: &Presence) -> bool {
         let row = row_of(&presence.target);
         let back = self.attachments.values().any(|attachment| {
-            attachment.connection == presence.connection && row_of(&attachment.target) == row
+            presence.left_by(&attachment.connection, attachment.page.as_ref())
+                && row_of(&attachment.target) == row
         });
         back && self
             .owners
             .as_ref()
-            .is_none_or(|owners| owners.current_owner(&presence.target.id).0.is_some())
+            .is_none_or(|owners| !owners.free_since_let_go_by(&presence.target.id, presence.seat))
     }
 
     /// Whether `attachment` drove its row when it ended: it drives it still,
@@ -1243,6 +1316,15 @@ mod tests {
 
     fn cli() -> Policy {
         Policy::default()
+    }
+
+    /// A terminal socket heard from at `now`, driving as `seat`, naming `page`.
+    fn socket_of(now: Instant, seat: u64, page: Option<&PageId>) -> TerminalSocket {
+        TerminalSocket {
+            heard: Heard::at(now),
+            pty_conn: seat,
+            page: page.cloned(),
+        }
     }
 
     /// A registry reading driving from its own ownership record.
@@ -1454,8 +1536,7 @@ mod tests {
                     ..browser("10.0.0.2", "Chrome")
                 },
                 tab("s1-slot", "s1"),
-                Heard::at(now),
-                seat.id(),
+                socket_of(now, seat.id(), Some(&page)),
             )
             .unwrap();
 
@@ -1471,6 +1552,62 @@ mod tests {
             attachments
                 .reserve(agent_scope("s1"), &asking(vec![other]), Life::Released, now)
                 .is_err()
+        );
+    }
+
+    /// A driving page drops off the network while looked at: its events
+    /// connection comes back succeeding the lost one, and its terminal socket
+    /// comes back unlinked, under a connection of its own, and drives. The page
+    /// is listed once, as driving; once another device takes the row over, it
+    /// is connected under the take-over card and listed nowhere.
+    #[test]
+    fn a_page_back_under_another_connection_is_listed_once() {
+        let (attachments, owners) = with_owners();
+        let now = Instant::now();
+        let page = PageId::parse(&"p".repeat(32)).unwrap();
+        let socket = ConnectionFacts {
+            events: false,
+            ..browser("10.0.0.2", "Safari")
+        };
+        owners.join_row("s1-slot", RowKey::Agent("s1".to_string()));
+        attachments.register("e1", browser("10.0.0.2", "Safari"), Some(Heard::at(now)));
+        let seat = owners.take_seat(Some(&page), "s1-slot");
+        let (token, _) = attachments
+            .attach_terminal(
+                Some("e1"),
+                "p1",
+                socket.clone(),
+                tab("s1-slot", "s1"),
+                socket_of(now, seat.id(), Some(&page)),
+            )
+            .unwrap();
+        owners.claim("s1-slot", seat.id());
+        attachments.note_viewed(token, now);
+        owners.leave_seat(&seat);
+        lose(&attachments, token, now);
+        attachments.deregister("e1", Ending::Lost);
+        attachments.register("e2", browser("10.0.0.2", "Safari"), Some(Heard::at(now)));
+        attachments.inherit("e1", "e2");
+
+        let back = owners.take_seat(Some(&page), "s1-slot");
+        attachments
+            .attach_terminal(
+                None,
+                "p2",
+                socket,
+                tab("s1-slot", "s1"),
+                socket_of(now, back.id(), Some(&page)),
+            )
+            .unwrap();
+        owners.claim("s1-slot", back.id());
+        let listed = attachments.blockers(&agent_scope("s1"), Some(TERMINAL_UI_CONNECTION), now);
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert!(listed[0].driving);
+
+        owners.claim("s1-slot", 99);
+        assert_eq!(
+            attachments.blockers(&agent_scope("s1"), None, now),
+            Vec::<Blocker>::new()
         );
     }
 
@@ -1652,9 +1789,10 @@ mod tests {
         assert_eq!(second.attachments, Vec::<AttachmentView>::new());
     }
 
-    /// Only the asking connection is exempt: a second browser tab on the same
-    /// machine, with the same address and the same `User-Agent`, still blocks
-    /// while it drives.
+    /// Only the asking connection is exempt: the asking tab drives the agent
+    /// and is not in its own way, while a second browser tab on the same
+    /// machine, with the same address and the same `User-Agent`, that drove the
+    /// agent before it and lost its connection while looking at it, is.
     #[test]
     fn only_the_requesting_connection_is_exempt() {
         let (attachments, owners) = with_owners();
@@ -1669,6 +1807,9 @@ mod tests {
             );
         }
         owners.claim("s1-slot", 2);
+        attachments.note_viewed(tokens[1], now);
+        lose(&attachments, tokens[1], now);
+        owners.claim("s1-slot", 1);
         let own = Policy {
             requester: Some("e1".to_string()),
             force: false,
@@ -1679,8 +1820,9 @@ mod tests {
             .reserve(agent_scope("s1"), &own, Life::Released, now)
             .unwrap_err();
         assert_eq!(refused.len(), 1, "{refused:?}");
+        assert!(!refused[0].driving, "only the other tab: {refused:?}");
 
-        attachments.detach(tokens[1], Ending::Deliberate, now, Duration::ZERO);
+        attachments.deregister("e2", Ending::Deliberate);
         assert!(
             attachments
                 .reserve(agent_scope("s1"), &own, Life::Released, now)
@@ -1939,8 +2081,7 @@ mod tests {
                 "p1",
                 socket.clone(),
                 tab("t1", "s1"),
-                Heard::at(now),
-                1,
+                socket_of(now, 1, None),
             )
             .unwrap();
         assert_eq!(own, None);
@@ -1951,7 +2092,13 @@ mod tests {
 
         attachments.deregister("e1", Ending::Deliberate);
         let (_, own) = attachments
-            .attach_terminal(Some("e1"), "p2", socket, tab("t2", "s2"), Heard::at(now), 2)
+            .attach_terminal(
+                Some("e1"),
+                "p2",
+                socket,
+                tab("t2", "s2"),
+                socket_of(now, 2, None),
+            )
             .unwrap();
         assert_eq!(own.as_deref(), Some("p2"));
         assert_eq!(attachments.blockers(&agent_scope("s2"), None, now).len(), 1);
@@ -2041,7 +2188,6 @@ mod tests {
         let now = Instant::now();
         let decide = |with_ids: bool| {
             let (attachments, owners) = with_owners();
-            owners.claim("s1-slot", 2);
             let facts = |address: &str, device: &str| {
                 let plain = browser(address, device);
                 if with_ids {
@@ -2052,11 +2198,19 @@ mod tests {
             };
             attachments.register("e1", facts("10.0.0.2", "Chrome"), Some(Heard::at(now)));
             attachments.register("e2", facts("10.0.0.3", "Safari"), Some(Heard::at(now)));
-            for (id, seat) in [("e1", 1), ("e2", 2)] {
-                attachments
-                    .attach(id, tab("s1-slot", "s1"), Some(Heard::at(now)), Some(seat))
-                    .unwrap();
-            }
+            let tokens: Vec<u64> = [("e1", 1), ("e2", 2)]
+                .into_iter()
+                .map(|(id, seat)| {
+                    attachments
+                        .attach(id, tab("s1-slot", "s1"), Some(Heard::at(now)), Some(seat))
+                        .unwrap()
+                })
+                .collect();
+            // e2 drove and was lost while looked at; e1 drives now.
+            owners.claim("s1-slot", 2);
+            attachments.note_viewed(tokens[1], now);
+            lose(&attachments, tokens[1], now);
+            owners.claim("s1-slot", 1);
             let blockers = attachments.blockers(&agent_scope("s1"), Some("e1"), now);
             let requested = Policy {
                 requester: Some("e1".to_string()),
@@ -2077,8 +2231,9 @@ mod tests {
         assert_eq!(
             blockers.len(),
             1,
-            "e2 shares e1's browser id and is still in e1's way"
+            "e2 shares e1's browser id and is still in e1's way, and e1 is not: {blockers:?}"
         );
+        assert!(!blockers[0].driving, "{blockers:?}");
         assert!(refused.is_err(), "and still refuses e1's change");
     }
 

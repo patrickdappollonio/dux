@@ -3,9 +3,11 @@
 //! The terminal UI is one connection, attached to exactly the terminals it
 //! drew in its last frame: a selected agent whose pane is off screen protects
 //! nothing. A change asked for elsewhere is refused while it would end a pane
-//! on screen here; one asked for here is exempt from this surface's own panes
-//! only. Quitting ends every terminal this surface started, so the quit
-//! confirmation names anyone else attached to one
+//! this surface drives; a pane under the take-over card here is in nobody's
+//! way. One asked for here is exempt from this surface's own panes only.
+//! Quitting ends every terminal this surface started, so the quit
+//! confirmation names every other device in the way of one: a device driving
+//! it, or one that lost its connection while driving it
 //! ([`Engine::attached_elsewhere`](dux_core::engine::Engine::attached_elsewhere)).
 
 use super::{

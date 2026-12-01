@@ -450,7 +450,7 @@ fn the_worktrees_then_the_delete(root: &Path, port: u16, repo: &Path, project: &
     for says in [
         "Someone was using this until their connection dropped a moment ago:",
         &format!("lost its connection while in tab {first_tab}"),
-        "Wait for them to reconnect, or for the presence grace to run out",
+        "Wait for them to come back and close it, or for the presence grace to run out",
         "--dangerously-ignore-connected",
     ] {
         assert!(
