@@ -531,6 +531,24 @@ impl PtySizeOwners {
         }
     }
 
+    /// Whether a connection other than `conn_id` drives `pty_id`'s row, or was
+    /// the last to let go of it: somebody else has driven it since `conn_id` did.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the owners lock is poisoned by an earlier panic while it was held.
+    pub fn driven_by_another(&self, pty_id: &str, conn_id: u64) -> bool {
+        let owners = self.lock();
+        let row = owners.row_for(pty_id);
+        match owners.map.get(&row) {
+            Some(record) => record.conn_id != conn_id,
+            None => owners
+                .last_holder
+                .get(&row)
+                .is_some_and(|holder| *holder != conn_id),
+        }
+    }
+
     /// The driver ids the sockets of `pages` share, at whatever row.
     ///
     /// # Panics

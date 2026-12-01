@@ -1381,10 +1381,10 @@ fn config_schema() -> Vec<ConfigEntry> {
                  # open.\n\
                  # ONE DRIVER AT A TIME: the TUI and every browser take part in the same\n\
                  # input-ownership model, so a terminal is driven by whichever device\n\
-                 # claimed it and the others watch. A watcher still sees the live output\n\
-                 # and can scroll and copy it; on both the terminal and the browser a\n\
-                 # card covers the terminal, names the device that has it, and offers a\n\
-                 # Take over button that moves it to this device.\n\
+                 # claimed it. On every other device, in the terminal and the browser\n\
+                 # alike, a card covers the whole terminal, so it shows none of the\n\
+                 # output and takes no typing; the card names the device that has it\n\
+                 # and offers a Take over button that moves it to this device.\n\
                  # With this on, the terminal UI's status line calls out the listener\n\
                  # that came up at startup in the warning color, and holds it longer\n\
                  # than an ordinary note, so you are told rather than left to notice.\n\
@@ -1706,10 +1706,12 @@ fn config_schema() -> Vec<ConfigEntry> {
                  # after the last moment it showed it, when the terminal's connection was\n\
                  # lost rather than closed, even once the tab's own connection is lost\n\
                  # too: a phone in a pocket still protects the agent its owner is working\n\
-                 # in. Closing the tab, navigating away, opening something else in it,\n\
-                 # signing out or going ahead anyway ends it at once. A device that only\n\
-                 # shows the take-over card never counts. 0 stops counting the moment the\n\
-                 # connection is lost. Default 300.\n\
+                 # in. It counts only while nobody drives that agent: once any device\n\
+                 # drives it, the tab itself back again or another device that pressed\n\
+                 # Take over, it stops counting for good. Closing the tab, navigating\n\
+                 # away, opening something else in it, signing out or going ahead anyway\n\
+                 # ends it at once. A device that only shows the take-over card never\n\
+                 # counts. 0 stops counting the moment the connection is lost. Default 300.\n\
                  # A config reload applies this to the next connection that is lost.",
             )),
             value_fn: |c| FieldValue::Usize(u64_to_usize(c.server.presence_grace_seconds)),

@@ -506,7 +506,8 @@ What dux deletes, and what it never does:
 
 Some changes end terminals, and somebody else may be using one: another browser tab, a
 phone, or the terminal app. dux refuses these while another device is driving what they
-would end, or was driving it and being looked at when its connection dropped a moment ago:
+would end, or was driving it and being looked at when its connection dropped a moment ago
+and nobody has driven it since:
 
 - deleting an agent, detaching it, force-stopping it, restarting it from scratch;
 - stopping or closing a tab, closing a terminal;
@@ -569,7 +570,10 @@ Some details:
 >
 > It stops counting at once when the tab closes the terminal on purpose (you close the tab,
 > navigate away, or open another agent or terminal in it), when it signs out, when it is
-> back (from then on it counts only while it drives), or when somebody goes ahead anyway. A driving device that was not showing the terminal stops
+> back (from then on it counts only while it drives), or when somebody goes ahead anyway.
+> It also stops counting for good once any device drives the agent, so a phone you lost
+> under the couch never holds up the computer that pressed **Take over**: back again, it
+> finds the take-over card. A driving device that was not showing the terminal stops
 > counting once it has been silent for 75 seconds.
 
 ### What a delete with the worktree waits for

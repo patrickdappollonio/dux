@@ -1334,6 +1334,56 @@ async fn a_lost_driver_back_under_the_card_and_lost_again_is_not_in_the_way() {
     );
 }
 
+/// A driving phone drops off the network while looked at, and a laptop takes
+/// the agent over. Were the phone to come back it would land under the
+/// take-over card, so it is no longer in the way, and the laptop's delete goes
+/// ahead.
+#[tokio::test]
+async fn a_lost_driver_is_not_in_the_way_of_the_device_that_took_the_row_over() {
+    let (addr, _tmp) = boot().await;
+    let mut phone = Page::open(addr, SAFARI).await;
+    let socket = phone.show(addr, "/ws/sessions/s1/pty").await;
+    phone.type_into(socket).await;
+    wait_until_driving(addr, &phone.events, 1).await;
+    lose_while_driving(addr, &mut phone, socket).await;
+
+    let mut laptop = Page::open(addr, FIREFOX).await;
+    let shown = laptop.show(addr, "/ws/sessions/s1/pty").await;
+    laptop.take_over(shown).await;
+    wait_until_driving(addr, &laptop.events, 1).await;
+    let (status, body) = delete_s1(addr, As::Page(&laptop.id)).await;
+    assert_eq!(status, 204, "the laptop's delete: {body}");
+}
+
+/// A driving phone changes network: its new socket drives through the seat
+/// the old one still holds, and the old one is lost only after that, so the
+/// phone is connected and was never without a socket. A laptop then takes the
+/// agent over: the phone is under the take-over card, not lost, and the
+/// laptop's delete goes ahead.
+#[tokio::test]
+async fn a_page_back_before_its_old_socket_is_lost_is_not_in_the_way_once_taken_over() {
+    let (addr, _tmp) = boot().await;
+    let mut phone = Page::open(addr, SAFARI).await;
+    let old = phone.show(addr, "/ws/sessions/s1/pty").await;
+    phone.type_into(old).await;
+    wait_until_driving(addr, &phone.events, 1).await;
+    look_at(&mut phone.sockets[old]).await;
+    phone.show(addr, "/ws/sessions/s1/pty").await;
+    wait_until_driving(addr, &phone.events, 2).await;
+    drop(phone.sockets.remove(old));
+    wait_until_driving(addr, &phone.events, 1).await;
+
+    let mut laptop = Page::open(addr, FIREFOX).await;
+    let shown = laptop.show(addr, "/ws/sessions/s1/pty").await;
+    laptop.take_over(shown).await;
+    wait_until_driving(addr, &laptop.events, 1).await;
+    let (status, body) = delete_s1(addr, As::Page(&laptop.id)).await;
+    assert_eq!(
+        status, 204,
+        "the laptop's delete over the phone under the card: {body}"
+    );
+}
+
 /// Whether a write under the agent's editor root would be let through.
 async fn writable(addr: SocketAddr, sender: As<'_>) -> u16 {
     let path = "/api/v1/sessions/s1/files/writable";
@@ -1479,9 +1529,10 @@ async fn a_socket_starts_nothing_in_a_row_another_device_drives() {
 }
 
 /// Removing a project ends every agent in it, so it is refused while another
-/// device drives one of them, a list of accepted blockers included; the driver
-/// may, over whoever merely has the agent open under the take-over card, and
-/// so may a blanket go-ahead.
+/// device drives one of them, a list of accepted blockers included. Once the
+/// driver drops off the network while looked at, the removal is refused
+/// naming it alone, not the page under the take-over card, and a dialog that
+/// sends back the keys of who it showed goes ahead over exactly them.
 #[tokio::test]
 async fn removing_a_project_is_judged_for_every_agent_it_ends() {
     let (addr, _tmp) = boot().await;
@@ -1507,9 +1558,36 @@ async fn removing_a_project_is_judged_for_every_agent_it_ends() {
     let (status, _) = send(addr, &Method::GET, AGENT, None, As::Nobody).await;
     assert_eq!(status, 200, "the driven agent is still there");
 
-    // The driver goes ahead: the watcher shows only the take-over card, and
-    // the driver's own terminal socket is not in its way even though the
-    // request names the page alone and no events connection.
+    lose_while_driving(addr, &mut driver, socket).await;
+    let (status, body) = send(addr, &Method::DELETE, project, None, As::Nobody).await;
+    assert_eq!(status, 409, "{body}");
+    let attached: serde_json::Value = serde_json::from_str(&body).expect("the blockers");
+    let keys: Vec<&str> = attached["blockers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|blocker| blocker["key"].as_str())
+        .collect();
+    assert_eq!(keys.len(), 1, "the lost driver alone: {body}");
+    let over_them = format!("{project}?force_connected={}", keys.join(","));
+    let (status, body) = send(addr, &Method::DELETE, &over_them, None, As::Nobody).await;
+    assert_eq!(status, 204, "over exactly who was shown: {body}");
+}
+
+/// The driver removes the project over a page that has its agent open under
+/// the take-over card, and its own terminal socket is not in its way even
+/// though the request names the page alone and no events connection.
+#[tokio::test]
+async fn the_driver_removes_its_project_over_a_page_under_the_card() {
+    let (addr, _tmp) = boot().await;
+    let mut driver = Page::open(addr, FIREFOX).await;
+    let socket = driver.show(addr, "/ws/sessions/s1/pty").await;
+    driver.type_into(socket).await;
+    wait_until_driving(addr, &driver.events, 1).await;
+    let mut watcher = Page::open(addr, SAFARI).await;
+    watcher.show(addr, "/ws/sessions/s1/pty").await;
+
+    let project = "/api/v1/projects/p1";
     let (status, body) = send(addr, &Method::DELETE, project, None, As::Page(&driver.id)).await;
     assert_eq!(status, 204, "the driver over whoever has it open: {body}");
 }

@@ -128,11 +128,11 @@ export function attachedEntries(
   })
 }
 
-/** The line above the devices that lost their connection while using what a
- * change would end. */
+/** The line above the devices that lost their connection while driving what
+ * a change would end, listed only while nobody else has driven it since. */
 export function attachedLeadProse(): Prose {
   return [
-    "Someone was using this until their connection dropped a moment ago, and can still come back to it. Going ahead takes that away:",
+    "Someone was using this until their connection dropped a moment ago, and nobody has taken it over since, so they can still come back to it. Going ahead takes that away:",
   ]
 }
 

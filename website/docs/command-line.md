@@ -169,7 +169,7 @@ pick agents without a `show` for each.
 > [!NOTE]
 > `BROWSERS` counts the browsers with the agent open now, under the take-over card or not,
 > plus every one whose connection to it was lost while it drove the agent, within the last
-> `[server] presence_grace_seconds` (see below). Each browser counts once however many tabs
+> `[server] presence_grace_seconds` and while nobody else drives it (see below). Each browser counts once however many tabs
 > or terminals it has open. So it can be higher than the count on the agent's row in the
 > terminal UI, which shows only the browsers that have it open right now.
 
@@ -223,7 +223,7 @@ change is still working on, from anywhere, is refused with what is in the way.
 Deleting or stopping an agent, closing or stopping a tab, closing a terminal
 and removing a project are refused while somebody else is using what they would end: the
 terminal UI showing it with no take-over card over it, or a browser that was driving it and
-looking at it when its connection dropped. A device driving it is refused as below instead,
+looking at it when its connection dropped, while nobody has driven it since. A device driving it is refused as below instead,
 and a browser or terminal UI that only shows the take-over card is in nobody's way. The
 refusal lists them:
 
@@ -236,7 +236,8 @@ Nothing was changed. Wait for them to come back and close it, or for the presenc
 `--dangerously-ignore-connected` goes ahead anyway. `--yes` never does: it answers the
 question, it does not decide that cutting someone off is fine. A phone that went to sleep
 while driving the agent keeps counting as connected for `[server] presence_grace_seconds` (5 minutes
-by default), so the agent you are working on from the couch stays protected.
+by default), so the agent you are working on from the couch stays protected, until another
+device takes it over.
 
 > [!IMPORTANT]
 > The command line has no screen of its own, so it is never the one connected. If the

@@ -248,8 +248,9 @@ as another.
 
 The row and the caption count only what is open right now: a browser whose connection
 dropped leaves the count at once. The `BROWSERS` column also counts a browser whose
-connection dropped while it was driving, for `presence_grace_seconds`, because it still
-holds off stopping or deleting the agent, or closing the terminal, for that long.
+connection dropped while it was driving, for `presence_grace_seconds` or until another
+device drives it, because it still holds off stopping or deleting the agent, or closing
+the terminal, until then.
 
 ![The terminal UI top bar carrying a serving crumb with the port, above the usual workspace with one agent working.](/screens/tui-serving-crumb.png)
 
@@ -335,14 +336,14 @@ the terminal UI and in the browser alike.
 
 **Nobody's terminal is ended under them.** Deleting, stopping or restarting an agent,
 closing a tab or a terminal, and removing a project are refused while another device is
-driving what they would end, or lost its connection while driving it a moment ago, on
-every surface, and the refusal says who (see
+driving what they would end, or lost its connection while driving it a moment ago and
+nobody has driven it since, on every surface, and the refusal says who (see
 [When somebody else is connected](/docs/web-agents#when-somebody-else-is-connected)). A
 device that only shows the take-over card is in nobody's way.
 
 - **Quitting the terminal app** ends every terminal it started, so its quit confirmation
   opens whenever another device is driving one of them, or lost its connection while
-  driving one a moment ago, and names each one. If somebody new is in the way by the time
+  driving one a moment ago with nobody driving it since, and names each one. If somebody new is in the way by the time
   you confirm, it asks again with the new list.
 - **A change you make from the command line** shows its outcome on the terminal app's
   status line too.
@@ -710,6 +711,8 @@ open tab picks them up on its own within a moment, so you do not have to refresh
   - Closing the tab, navigating away, opening something else in it, signing out or going
     ahead anyway ends it at once. So does the tab coming back: from then on it counts only
     while it drives.
+  - It counts only while nobody drives the agent. Once any device does, the tab itself or
+    another device that pressed Take over, it stops counting for good.
   - `0` stops counting the moment the connection is lost.
   - A config reload applies it to the next connection that is lost.
 
