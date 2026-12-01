@@ -277,8 +277,10 @@ pull request showing keeps its merged and closed ones out of the banner and the 
 
 It is off until you turn it on, and it covers every agent: from the banner's `⋯`, a row
 under **Appearance** in **Preferences**, `toggle-hide-finished-prs` in the terminal UI's
-palette, or `hide_finished_pull_requests` under `[ui]` in `config.toml`. A change from any of
-them reaches every browser and the terminal UI at once. Both surfaces' lists and branch views
+palette, or `hide_finished_pull_requests` under `[ui]` in `config.toml`. A change from the
+banner, Preferences or the palette reaches every browser and the terminal UI at once; a change
+to the file reaches them when dux reloads its config (see
+[Configuration](/docs/configuration#managing-the-config)). Both surfaces' lists and branch views
 mark such a pull request "hidden because it is finished", `dux agents show` adds
 "(hidden because it is finished)" to it, and `dux agents prs ls` lists it as
 `hidden (finished)`. `dux agents prs unhide` and `dux agents prs move` on one say it is hidden
