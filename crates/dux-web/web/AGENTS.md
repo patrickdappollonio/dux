@@ -26,7 +26,7 @@ React, Vite and Tailwind, dark-only. Paths in `lib/`, `components/` and `hooks/`
 - `lib/appMenu.ts` is pure data that both the desktop flyout and the phone's bottom sheet render.
 - Creating lives in the launcher corner, the New dialog and the cog's create submenus, all built from `lib/creationMenus.ts`; list sections carry no creation buttons.
 - The two second doors to creation are "Add standalone agent…" in the New agent picker, and the `+` on an agent's tab strips with the New tab… button.
-- A preference is a row in the settings descriptors shown in the Preferences dialog, never a menu item; one needing a side effect gets its own write target routed to its dedicated endpoint.
+- A preference is a row in the settings descriptors shown in the Preferences dialog, never a menu item; one needing a side effect gets its own write target routed to its dedicated endpoint. The exceptions are the Changes pane's menu, which toggles that pane, and the pull request bar's menu, which toggles hiding finished pull requests; each also has its row.
 
 ## Phone and pointer
 
