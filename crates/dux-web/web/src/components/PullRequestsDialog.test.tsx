@@ -285,7 +285,11 @@ describe("PullRequestsDialog rows", () => {
     render(<PullRequestsDialog />)
     fireEvent.click(screen.getByRole("button", { name: /Hidden/ }))
     const row = screen.getByText("Retire the old tab table").closest("li") as HTMLElement
-    expect(within(row).getByText(/Hidden because it is finished/)).toBeTruthy()
+    const note = within(row).getByText(/Hidden because it is finished/)
+    expect(note.textContent).toContain("Hide finished pull requests is on")
+    // On a line of its own under the title, so its length never narrows the title.
+    expect(note.className).toMatch(/(^| )basis-full( |$)/)
+    expect(note.className).not.toMatch(/(^| )shrink-0( |$)/)
     expect(within(row).queryByRole("button", { name: "Show again" })).toBeNull()
     expect(screen.getAllByRole("button", { name: "Show again" })).toHaveLength(1)
   })
