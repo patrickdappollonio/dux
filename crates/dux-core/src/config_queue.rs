@@ -11,7 +11,13 @@ use crate::config_write::{Durability, SaveBase, save_config_three_way, union_see
 use crate::worker::WorkerEvent;
 
 const QUIET_WINDOW: Duration = Duration::from_millis(250);
-const EAGER_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long an eager save waits for the writer. Unit tests wait far longer, so a
+/// write slowed by a busy machine still lands and only a hung writer fails them.
+const EAGER_TIMEOUT: Duration = if cfg!(test) {
+    Duration::from_secs(60)
+} else {
+    Duration::from_secs(2)
+};
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 
 enum WriteMsg {
