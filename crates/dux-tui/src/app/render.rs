@@ -9959,12 +9959,12 @@ impl App {
 
     fn render_confirm_delete_terminal_prompt(&mut self, frame: &mut Frame<'_>) {
         let PromptState::ConfirmDeleteTerminal {
+            terminal_id,
             terminal_label,
             foreground_cmd,
             focus,
             attached,
             whole_row,
-            ..
         } = &self.prompt
         else {
             return;
@@ -10005,13 +10005,21 @@ impl App {
         }
         // Only warn about killing a process when an app is actually
         // running in the foreground. Closing an idle terminal merely
-        // ends the bare shell, which is not worth a warning. A row's tabs
+        // ends the bare shell, which is not worth a warning. The terminals
         // are asked as they are now, like the count above.
-        let runs_something = row_tabs.as_ref().map_or(foreground_cmd.is_some(), |tabs| {
-            tabs.iter()
+        let runs_something = match row_tabs.as_ref() {
+            Some(tabs) => tabs
+                .iter()
                 .filter_map(|tab| self.engine.companion_terminals.get(tab))
-                .any(|tab| tab.foreground_cmd.is_some())
-        });
+                .any(|tab| tab.foreground_cmd.is_some()),
+            None => self
+                .engine
+                .companion_terminals
+                .get(terminal_id)
+                .map_or(foreground_cmd.is_some(), |terminal| {
+                    terminal.foreground_cmd.is_some()
+                }),
+        };
         if runs_something {
             let warning = if several {
                 " What is running in them will be killed."

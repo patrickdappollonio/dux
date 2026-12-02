@@ -833,6 +833,38 @@ mod tests {
     }
 
     #[test]
+    fn the_close_terminal_dialog_warns_about_what_runs_in_it_now() {
+        let (mut app, row) = app_with_a_terminal_row(1);
+        let id = tabs(&app, &row)[0].clone();
+        let warning = "The running process will be killed.";
+        app.execute_command("close-tab").unwrap();
+        assert!(matches!(
+            app.prompt,
+            PromptState::ConfirmDeleteTerminal {
+                whole_row: None,
+                ..
+            }
+        ));
+        assert!(!draw(&mut app).contains(warning));
+
+        app.engine
+            .companion_terminals
+            .get_mut(&id)
+            .unwrap()
+            .foreground_cmd = Some("vim".to_string());
+        let screen = draw(&mut app);
+        assert!(screen.contains(warning), "{screen}");
+
+        app.engine
+            .companion_terminals
+            .get_mut(&id)
+            .unwrap()
+            .foreground_cmd = None;
+        let screen = draw(&mut app);
+        assert!(!screen.contains(warning), "{screen}");
+    }
+
+    #[test]
     fn a_running_terminal_row_shown_without_focus_says_it_is_running() {
         let (mut app, _) = app_with_a_terminal_row(1);
         app.focus = FocusPane::Left;
