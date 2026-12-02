@@ -9994,8 +9994,14 @@ impl App {
         }
         // Only warn about killing a process when an app is actually
         // running in the foreground. Closing an idle terminal merely
-        // ends the bare shell, which is not worth a warning.
-        if foreground_cmd.is_some() {
+        // ends the bare shell, which is not worth a warning. A row's tabs
+        // are asked as they are now, like the count above.
+        let runs_something = row_tabs.as_ref().map_or(foreground_cmd.is_some(), |tabs| {
+            tabs.iter()
+                .filter_map(|tab| self.engine.companion_terminals.get(tab))
+                .any(|tab| tab.foreground_cmd.is_some())
+        });
+        if runs_something {
             let warning = if several {
                 " What is running in them will be killed."
             } else {

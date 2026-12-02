@@ -1349,6 +1349,45 @@ describe("store terminal rows", () => {
     expect(mod.terminalRowLanding("st1")).toBe("st9")
   })
 
+  it("a tab just added stays on screen when a document made before it arrives after the add's answer", async () => {
+    withRow([tab("st1", 0, 1)])
+    liveTerminals = [{ id: "st1" }, { id: "st9" }]
+    const mod = await loadStore()
+    mod.selectTerminal("st1", { kind: "standalone" })
+    mod.addTerminalRowTab("trow-1", { kind: "standalone" })
+    await vi.waitFor(() =>
+      expect(mod.getSnapshot().selectedTarget).toMatchObject({ terminalId: "st9" }),
+    )
+    mod.eventsSocket.onEvent({
+      event: "workspace",
+      rev: 4,
+      workspace: { ...(spineBody as object), rev: 4 },
+    } as never)
+    for (let i = 0; i < 10; i++) await tick()
+    expect(mod.getSnapshot().selectedTarget).toEqual({
+      kind: "terminal",
+      terminalId: "st9",
+      owner: { kind: "standalone" },
+    })
+  })
+
+  it("a tab just added whose shell ended before any document listed it is left like any ended tab", async () => {
+    withRow([tab("st1", 0, 1)])
+    liveTerminals = [{ id: "st1" }]
+    const mod = await loadStore()
+    mod.selectTerminal("st1", { kind: "standalone" })
+    mod.addTerminalRowTab("trow-1", { kind: "standalone" })
+    await vi.waitFor(() =>
+      expect(mod.getSnapshot().selectedTarget).toMatchObject({ terminalId: "st9" }),
+    )
+    mod.eventsSocket.onEvent({
+      event: "workspace",
+      rev: 4,
+      workspace: { ...(spineBody as object), rev: 4 },
+    } as never)
+    await vi.waitFor(() => expect(mod.getSnapshot().selectedTarget).toBeNull())
+  })
+
   it("leaves a row another device drives running as one row, said once", async () => {
     spineBody = {
       projects: [{ id: "p1", name: "Repo" }],

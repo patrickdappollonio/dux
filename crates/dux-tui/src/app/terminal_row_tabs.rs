@@ -805,6 +805,34 @@ mod tests {
     }
 
     #[test]
+    fn the_close_row_dialog_warns_about_what_runs_in_the_rows_tabs_now() {
+        let (mut app, row) = app_with_a_terminal_row(3);
+        let ids = tabs(&app, &row);
+        let warning = "What is running in them will be killed.";
+        app.engine
+            .companion_terminals
+            .get_mut(&ids[1])
+            .expect("the second tab")
+            .foreground_cmd = Some("vim".to_string());
+        app.focus = FocusPane::Left;
+        app.execute_command("close-terminal-row").unwrap();
+        assert!(draw(&mut app).contains(warning));
+
+        exit_shell(&mut app, &ids[1]);
+        let screen = draw(&mut app);
+        assert!(screen.contains("All 2 of its tabs will close"), "{screen}");
+        assert!(!screen.contains(warning), "{screen}");
+
+        app.engine
+            .companion_terminals
+            .get_mut(&ids[2])
+            .expect("the third tab")
+            .foreground_cmd = Some("top".to_string());
+        let screen = draw(&mut app);
+        assert!(screen.contains(warning), "{screen}");
+    }
+
+    #[test]
     fn the_close_terminal_dialog_closes_when_its_terminal_exits() {
         let (mut app, row) = app_with_a_terminal_row(2);
         let ids = tabs(&app, &row);

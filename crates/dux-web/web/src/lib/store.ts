@@ -2400,6 +2400,7 @@ function applyWorkspace(rawSpine: Spine, seq: number, pushed = false): void {
   )
   const prunedDormant = state.startedDormantTabs.filter((id) => !answeredTabIds.has(id))
   noteTerminalRows(spine.terminals)
+  for (const terminal of spine.terminals) addedTabsNotYetListed.delete(terminal.id)
   const pinMove = keepScreenThroughPinMove(spine)
   const bareOpenedSlot = selectedBareAddressOpensSlot()
   setState({
@@ -2797,6 +2798,10 @@ function pruneSelectionIfGone(
   // in hand, so nothing here knows how each owner kind nests.
   const owner = target.owner
   const stillExists = ownerHasTerminal(spine.terminals, owner, target.terminalId)
+  if (!stillExists && addedTabsNotYetListed.has(target.terminalId)) {
+    checkAddedTabStillRuns(target.terminalId)
+    return
+  }
   const dockSession = owner.kind === "session" ? owner.sessionId : null
   if (stillExists && dockSession !== null) {
     followStackTabAfterClose(spine, previous, dockSession)
@@ -6243,6 +6248,29 @@ function noteCreatedRow(created: { terminal_id: string; row_id?: string }): void
   if (created.row_id !== undefined) noteTerminalRow(created.terminal_id, created.row_id)
 }
 
+// Tabs this page added to a terminal row that no applied workspace document has
+// listed yet. A document made before such a tab existed can arrive after the
+// add's answer, so a document that leaves one out does not prove it ended.
+const addedTabsNotYetListed = new Set<string>()
+
+// A document left out a tab this page just added. The server's live list says
+// whether it is still running; once it says the tab is gone, the selection is
+// pruned the way it is for any ended tab. When the list cannot answer, the tab
+// stays on screen and the next document asks again.
+function checkAddedTabStillRuns(terminalId: string): void {
+  terminalsApi.list().then(
+    (live) => {
+      if (!Array.isArray(live) || live.some((t) => t.id === terminalId)) return
+      if (!addedTabsNotYetListed.delete(terminalId)) return
+      const spine = state.spine
+      const target = state.selectedTarget
+      if (spine === null || target?.kind !== "terminal" || target.terminalId !== terminalId) return
+      pruneSelectionIfGone(spine, spine.sessions, spine.terminals, state.pendingTerminalOrder)
+    },
+    () => {},
+  )
+}
+
 // Add a tab at the end of a terminal row and open it. A refusal (the row at its
 // tab limit) is said in the server's words.
 export function addTerminalRowTab(rowId: string, owner: TerminalOwnerRef): void {
@@ -6255,6 +6283,7 @@ export function addTerminalRowTab(rowId: string, owner: TerminalOwnerRef): void 
     .then((created) => {
       settled()
       noteTerminalRow(created.terminal_id, created.row_id ?? rowId)
+      addedTabsNotYetListed.add(created.terminal_id)
       selectTerminal(created.terminal_id, owner)
     })
     .catch((e) => {
