@@ -136,7 +136,6 @@ import {
   agentRowKey,
   rowBlockFor,
   rowDriverDevice,
-  rowKeyOfPart,
   rowWatchedFor,
   subscribePaneCovers,
   terminalRowKeyOf,
@@ -10665,7 +10664,7 @@ export function partChangeBlock(
     const session = s.spine?.sessions.find((x) => x.id === part.sessionId)
     return session !== undefined && sessionActiveElsewhere(s, session) ? "other" : null
   }
-  const row = rowKeyOfPart({ kind: "terminal", id: part.terminalId, owner: { kind: "project" } })
+  const row = terminalRowKeyOf(part.terminalId)
   const answer = rowBlockFor(row)
   if (answer !== undefined) return answer
   return terminalActiveElsewhere(s, part.terminalId) ? "other" : null
@@ -10700,7 +10699,7 @@ export function rowDriverLabel(
     )
   }
   // A project or standalone terminal's row, every tab of it, as `partChangeBlock`.
-  const row = rowKeyOfPart({ kind: "terminal", id: part.terminalId, owner: { kind: "project" } })
+  const row = terminalRowKeyOf(part.terminalId)
   return rowDriverDevice(row) ?? named(rowTabsOf(s, part.terminalId))
 }
 

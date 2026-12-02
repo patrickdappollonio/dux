@@ -6,8 +6,8 @@ import { foldTerminalRows } from "@/lib/flatTerminals"
 import {
   agentRowKey,
   rowBlockFor,
-  rowKeyOfPart,
   rowKeyOfTarget,
+  terminalRowKeyOf,
   useAgentRowWatch,
   useRowWatch,
   type RowBlock,
@@ -166,7 +166,7 @@ export function useProjectDrivenElsewhere(projectId: string | null): DrivenElsew
   // drives the whole row, never one tab of it.
   const terminals = foldTerminalRows(state.spine?.terminals ?? [])
     .filter((t) => t.owner.kind === "project" && t.owner.project_id === projectId)
-    .map((t) => ({ t, row: rowKeyOfPart({ kind: "terminal", id: t.id, owner: { kind: "project" } }) }))
+    .map((t) => ({ t, row: terminalRowKeyOf(t.id) }))
     .filter(
       ({ t, row }) =>
         agentChangeBlock(rowBlockFor(row), () => terminalActiveElsewhere(state, t.id)) ===
