@@ -13,6 +13,7 @@ import {
   topChromeHidden,
   writeTheaterMemory,
 } from "./theater"
+import { noteTerminalRow } from "./terminals"
 
 function installStorage(): Map<string, string> {
   const mem = new Map<string, string>()
@@ -56,6 +57,15 @@ describe("theaterMemoryKey", () => {
         owner: { kind: "standalone" },
       }),
     ).toBe(`${THEATER_STORAGE_PREFIX}terminal:tm3`)
+  })
+
+  it("keys every tab of a terminal row by the row", () => {
+    noteTerminalRow("tm4", "trow-1")
+    noteTerminalRow("tm5", "trow-1")
+    const tab = (terminalId: string) =>
+      theaterMemoryKey({ kind: "terminal", terminalId, owner: { kind: "standalone" } })
+    expect(tab("tm5")).toBe(tab("tm4"))
+    expect(tab("tm4")).not.toBe(theaterMemoryKey(terminal))
   })
 
   it("has no key for no target", () => {

@@ -483,6 +483,37 @@ describe("MobileShell standalone terminals", () => {
     expect(screen.getByLabelText("Back")).toBeTruthy()
   })
 
+  it("shows a terminal row's tabs under the header, and leaves them to theater", () => {
+    const tab = (id: string, index: number) => ({
+      id,
+      owner: { kind: "standalone", cwd_label: "~/code" },
+      label: `Terminal ${index + 1}`,
+      has_output: true,
+      foreground_cmd: null,
+      row: { id: "trow-1", tab_index: index, tab_count: 2 },
+    })
+    const withRow = (theater: boolean) => {
+      const state = standaloneState()
+      return {
+        ...state,
+        theater,
+        pendingRowTabOrder: {},
+        addRowTabInFlight: [],
+        spine: { ...state.spine!, terminals: [tab("solo-1", 0), tab("solo-2", 1)] },
+      } as unknown as DuxState
+    }
+    mockState = withRow(false)
+    const { unmount } = render(<MobileShell />)
+    const strip = within(screen.getByTestId("terminal-row-strip"))
+    expect(strip.getAllByRole("tab").map((p) => p.textContent)).toEqual(["Terminal 1", "Terminal 2"])
+    expect(strip.getByLabelText("New terminal tab")).toBeTruthy()
+    unmount()
+
+    mockState = withRow(true)
+    render(<MobileShell />)
+    expect(screen.queryByTestId("terminal-row-strip")).toBeNull()
+  })
+
   it("opens the terminal's own menu from the flap, not an agent's", async () => {
     mockState = standaloneState()
     render(<MobileShell />)

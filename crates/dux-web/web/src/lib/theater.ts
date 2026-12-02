@@ -10,38 +10,49 @@
 
 import type { SelectedTarget } from "./store"
 import { matchOwner } from "./terminalOwner"
+import { terminalRowOf } from "./terminals"
 
 /** The `localStorage` key prefix every row's theater memory is filed under. */
 export const THEATER_STORAGE_PREFIX = "dux:theater:"
 
 /**
- * A row of the agents list, which is what theater is remembered for: an agent
- * with all its tabs and terminals, or a project or standalone terminal.
+ * A row of the agents list, which is what theater is remembered for: an agent,
+ * a terminal row, or a project or standalone terminal no row is known for.
  */
 export type TheaterRow =
   | { kind: "agent"; sessionId: string }
+  | { kind: "terminal-row"; rowId: string }
   | { kind: "terminal"; terminalId: string }
 
 /** The key a row's theater memory lives at. */
 export function theaterRowKey(row: TheaterRow): string {
-  return row.kind === "agent"
-    ? `${THEATER_STORAGE_PREFIX}agent:${row.sessionId}`
-    : `${THEATER_STORAGE_PREFIX}terminal:${row.terminalId}`
+  switch (row.kind) {
+    case "agent":
+      return `${THEATER_STORAGE_PREFIX}agent:${row.sessionId}`
+    case "terminal-row":
+      return `${THEATER_STORAGE_PREFIX}terminal-row:${row.rowId}`
+    case "terminal":
+      return `${THEATER_STORAGE_PREFIX}terminal:${row.terminalId}`
+  }
 }
 
 /**
  * The row a focused part belongs to, or `null` when nothing is focused. Every
- * tab of an agent and every terminal of its dock answer with the agent, so
- * switching between them never enters or leaves theater.
+ * tab of an agent and of a terminal row answers with its row, so switching
+ * between them never enters or leaves theater.
  */
 export function theaterRow(target: SelectedTarget | null): TheaterRow | null {
   if (!target) return null
   if (target.kind === "agent") return { kind: "agent", sessionId: target.sessionId }
   const terminalId = target.terminalId
+  const ownRow = (): TheaterRow => {
+    const rowId = terminalRowOf(terminalId)
+    return rowId === null ? { kind: "terminal", terminalId } : { kind: "terminal-row", rowId }
+  }
   return matchOwner<TheaterRow>(target.owner, {
     session: ({ sessionId }) => ({ kind: "agent", sessionId }),
-    project: () => ({ kind: "terminal", terminalId }),
-    standalone: () => ({ kind: "terminal", terminalId }),
+    project: ownRow,
+    standalone: ownRow,
   })
 }
 

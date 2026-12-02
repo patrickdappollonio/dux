@@ -59,6 +59,9 @@ const openNewAgentPickerMock = vi.fn()
 const openAddProjectMock = vi.fn()
 const createStandaloneTerminalMock = vi.fn()
 const openEditorMock = vi.fn()
+const terminalRowLandingMock = vi.fn((id: string) => id)
+const openDeleteTerminalMock = vi.fn()
+const openDeleteTerminalRowMock = vi.fn()
 let mockState: DuxState
 vi.mock("@/lib/store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/store")>()
@@ -74,6 +77,9 @@ vi.mock("@/lib/store", async (importOriginal) => {
     createStandaloneTerminal: (...args: unknown[]) =>
       createStandaloneTerminalMock(...args),
     openEditor: (...args: unknown[]) => openEditorMock(...args),
+    terminalRowLanding: (id: string) => terminalRowLandingMock(id),
+    openDeleteTerminal: (...args: unknown[]) => openDeleteTerminalMock(...args),
+    openDeleteTerminalRow: (...args: unknown[]) => openDeleteTerminalRowMock(...args),
   }
 })
 
@@ -244,6 +250,66 @@ function listDragEnd(): (event: DragEndEvent) => void {
 function drop(handler: (event: DragEndEvent) => void, active: string, over: string) {
   handler({ active: { id: active }, over: { id: over } } as DragEndEvent)
 }
+
+describe("FlatAgentList terminal rows", () => {
+  function withRow(): DuxState {
+    const state = makeState("manual")
+    const owner = { kind: "standalone", cwd_label: "~/play" } as const
+    state.spine!.terminals = [
+      makeTerminal({ id: "a", label: "Terminal 1", owner, row: { id: "trow-1", tab_index: 0, tab_count: 3 } }),
+      makeTerminal({ id: "b", label: "Terminal 2", owner, row: { id: "trow-1", tab_index: 1, tab_count: 3 }, working: true }),
+      makeTerminal({ id: "c", label: "Terminal 3", owner, row: { id: "trow-1", tab_index: 2, tab_count: 3 } }),
+    ]
+    return state
+  }
+
+  it("shows a row of several tabs once, with its tab count, running while any tab runs", () => {
+    mockState = withRow()
+    const { container } = render(<FlatAgentList handlers={handlers} />)
+    const rows = [...container.querySelectorAll('[data-sidebar-row^="terminal"]')]
+    expect(rows.map((row) => row.getAttribute("data-sidebar-row"))).toEqual(["terminal-row:trow-1"])
+    expect(rows[0].textContent).toContain("Terminal")
+    expect(rows[0].textContent).toContain("Running")
+    expect(rows[0].textContent).toContain("3 tabs")
+  })
+
+  it("opens the row on the tab it lands on, and is selected while any of its tabs is", () => {
+    terminalRowLandingMock.mockImplementationOnce(() => "c")
+    mockState = { ...withRow(), selectedTarget: { kind: "terminal", terminalId: "b", owner: { kind: "standalone" } } } as DuxState
+    const { container } = render(<FlatAgentList handlers={handlers} />)
+    const row = container.querySelector('[data-sidebar-row="terminal-row:trow-1"]')!
+    expect(row.classList.contains("bg-sidebar-accent")).toBe(true)
+    fireEvent.click(row.querySelector("button")!)
+    expect(handlers.onSelectTerminal).toHaveBeenCalledWith("c", { kind: "standalone" })
+  })
+
+  it("closes every tab of the row from the row's Close…, and a lone terminal as before", async () => {
+    mockState = withRow()
+    const { unmount } = render(<FlatAgentList handlers={handlers} />)
+    fireEvent.click(screen.getByLabelText("Terminal actions"))
+    fireEvent.click(await screen.findByText("Close…"))
+    expect(openDeleteTerminalRowMock).toHaveBeenCalledWith("trow-1")
+    expect(openDeleteTerminalMock).not.toHaveBeenCalled()
+    unmount()
+
+    const lone = withRow()
+    lone.spine!.terminals = [
+      { ...lone.spine!.terminals[0], row: { id: "trow-1", tab_index: 0, tab_count: 1 } },
+    ]
+    mockState = lone
+    render(<FlatAgentList handlers={handlers} />)
+    fireEvent.click(screen.getByLabelText("Terminal actions"))
+    fireEvent.click(await screen.findByText("Close…"))
+    expect(openDeleteTerminalMock).toHaveBeenCalledWith("a")
+  })
+
+  it("moves the whole row when it is dropped elsewhere in the list", () => {
+    mockState = withRow()
+    render(<FlatAgentList handlers={handlers} />)
+    drop(listDragEnd(), "terminal-row:trow-1", "agent:mike")
+    expect(placeTerminalsInListMock).toHaveBeenCalledWith({ a: "mike" })
+  })
+})
 
 describe("FlatAgentList one list", () => {
   it("sorts the project and standalone terminals among the agents, above the Inactive tail, with no Terminals divider", () => {

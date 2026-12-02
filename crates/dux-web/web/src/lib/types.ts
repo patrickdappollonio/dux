@@ -214,6 +214,18 @@ export interface TerminalView {
    * (and for an agent's own terminal, which is not a list row). Runtime only.
    * Missing normalizes to null. */
   list_after: string | null
+  /** The row of the agents list a project or standalone terminal is a tab of,
+   * and its place among the row's tabs. Absent for an agent's own terminal. */
+  row?: TerminalRowPlace
+}
+
+/** Where a project or standalone terminal sits in its row. */
+export interface TerminalRowPlace {
+  /** The row's id, the same for the row's whole life whichever tabs close. */
+  id: string
+  /** This tab's place in the row, from 0; the row is named after tab 0. */
+  tab_index: number
+  tab_count: number
 }
 
 export interface SessionView {

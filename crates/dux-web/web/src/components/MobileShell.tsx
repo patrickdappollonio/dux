@@ -10,6 +10,8 @@ import { LazyTerminalPane } from "@/components/LazyTerminalPane"
 import { ConnDot } from "@/components/ConnDot"
 import { AgentTabsStrip } from "@/components/AgentTabsStrip"
 import { DockStrip } from "@/components/DockStrip"
+import { TerminalRowStrip } from "@/components/TerminalRowStrip"
+import { useTerminalRow } from "@/hooks/use-terminal-row"
 import { FlatAgentList } from "@/components/FlatAgentList"
 import { CHIP_GLYPHS } from "@/components/headerChipGlyphs"
 import { FlapToggle, MobileActionFlap } from "@/components/MobileActionFlap"
@@ -169,6 +171,7 @@ function AgentlessTerminalScreen({
   const flight = useTheaterFlight(coverOwnsPane)
   const target: SelectedTarget = { kind: "terminal", terminalId, owner }
   const subject: PaneMenuSubject = { kind: "terminal", terminalId, owner }
+  const row = useTerminalRow(terminalId)
   return (
     <div data-debug-box="pane-screen" className="flex h-full min-h-0 flex-col overflow-hidden">
       <TheaterChrome hidden={chromeHidden}>
@@ -192,18 +195,27 @@ function AgentlessTerminalScreen({
           </div>
           <FlapToggle still={!chromeHidden && flightAtRest(flight)} />
         </header>
+        {row === null ? null : (
+          <TerminalRowStrip
+            rowId={row.rowId}
+            owner={owner}
+            tabs={row.tabs}
+            activeTerminal={terminalId}
+            maxTabs={duxState.bootstrap?.agent_tabs_max}
+          />
+        )}
       </TheaterChrome>
       <div className="relative min-h-0 flex-1">
         {/* The flap is a sibling of the pane, not part of its overlay, which is
           * withheld while a full-pane cover owns the terminal; under such a
           * cover it rides the returned chrome, docked rather than half flown.
-          * The band is always plain here, since only an agent can have a strip
-          * to hang from. */}
+          * It hangs from the terminal row's strip, or from the plain band of a
+          * terminal no row is known for. */}
         {flapMounted(flight) ? (
           <MobileActionFlap
             target={target}
             subject={subject}
-            band="plain"
+            band={row === null ? "plain" : "strip"}
             hidden={!flapVisible(flight)}
             moving={!flightAtRest(flight)}
           />

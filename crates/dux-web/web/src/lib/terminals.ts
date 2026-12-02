@@ -15,6 +15,42 @@ export function terminalsForOwner(
   return terminals.filter((t) => sameOwner(t.owner, owner))
 }
 
+// The tabs of terminal row `rowId` in the row's order, or in `pending`'s while a
+// drag the server has not confirmed is on screen.
+export function terminalRowTabs(
+  terminals: readonly TerminalView[],
+  rowId: string,
+  pending: Readonly<Record<string, readonly string[]>> = {},
+): TerminalView[] {
+  const tabs = terminals
+    .filter((t) => t.row?.id === rowId)
+    .sort((a, b) => (a.row?.tab_index ?? 0) - (b.row?.tab_index ?? 0))
+  const order = pending[rowId]
+  if (order === undefined) return tabs
+  const at = new Map(order.map((id, i) => [id, i]))
+  return tabs
+    .slice()
+    .sort((a, b) => (at.get(a.id) ?? order.length) - (at.get(b.id) ?? order.length))
+}
+
+// The terminal row of each terminal id, from every workspace document and from
+// each create's answer, which names it before any document lists the terminal.
+const rowOfTerminal = new Map<string, string>()
+
+export function noteTerminalRows(terminals: readonly TerminalView[]): void {
+  for (const t of terminals) {
+    if (t.row !== undefined) rowOfTerminal.set(t.id, t.row.id)
+  }
+}
+
+export function noteTerminalRow(terminalId: string, rowId: string): void {
+  rowOfTerminal.set(terminalId, rowId)
+}
+
+export function terminalRowOf(terminalId: string): string | null {
+  return rowOfTerminal.get(terminalId) ?? null
+}
+
 // Whether `owner` owns a terminal with `terminalId`. This is the membership test
 // the router and the deep-link restores run: a terminal must still exist UNDER
 // the owner its address names, so merely existing is not enough.

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest"
 import { matchesTerminalQuery } from "@/lib/agentSearch"
 import {
   assembleFlatTerminals,
+  foldTerminalRows,
   terminalStateWord,
 } from "@/lib/flatTerminals"
 import type { ProjectView, SessionView, TerminalView } from "@/lib/types"
@@ -91,6 +92,41 @@ describe("terminalStateWord", () => {
     const word = terminalStateWord(term({ id: "t" }))
     expect(word.label).toBe("Idle")
     expect(word.className).toBe("text-muted-foreground")
+  })
+})
+
+describe("foldTerminalRows", () => {
+  const tab = (id: string, row: string, index: number, count: number, over: Partial<TerminalView> = {}) =>
+    term({
+      id,
+      label: `Terminal ${id}`,
+      owner: { kind: "standalone", cwd_label: "~" },
+      row: { id: row, tab_index: index, tab_count: count },
+      ...over,
+    })
+
+  it("gives a row of several tabs one entry, named after its first tab, where the row first appears", () => {
+    const folded = foldTerminalRows([
+      term({ id: "own", owner: { kind: "session", session_id: "s1" } }),
+      tab("b", "trow-1", 1, 2),
+      tab("a", "trow-1", 0, 2),
+      tab("c", "trow-2", 0, 1),
+    ])
+    expect(folded.map((t) => t.id)).toEqual(["own", "a", "c"])
+    expect(folded[1].label).toBe("Terminal a")
+    expect(folded[1].row?.tab_count).toBe(2)
+  })
+
+  it("says a row is running, typed into, or updated when any of its tabs is", () => {
+    const [row] = foldTerminalRows([
+      tab("a", "trow-1", 0, 3, { updated_at: "2026-07-17T12:00:00Z" }),
+      tab("b", "trow-1", 1, 3, { working: true, updated_at: "2026-07-18T12:00:00Z" }),
+      tab("c", "trow-1", 2, 3, { typing: true }),
+    ])
+    expect(row.working).toBe(true)
+    expect(row.typing).toBe(true)
+    expect(row.updated_at).toBe("2026-07-18T12:00:00Z")
+    expect(terminalStateWord({ ...row, typing: false }).label).toBe("Running")
   })
 })
 

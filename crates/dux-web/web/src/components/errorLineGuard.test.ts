@@ -57,6 +57,7 @@ const ALLOWED: Allowed[] = [
   { file: "components/AttachedSection.tsx", line: "attachedDrivingLeadProse()", reason: "the standing list of devices already known to drive, shown before anything is sent: not announced" },
   { file: "components/ConfirmCloseEditorTabDialog.tsx", line: 'className="text-sm text-destructive"', reason: STANDING },
   { file: "components/ConfirmDeleteTerminalDialog.tsx", line: 'className="text-sm text-destructive"', reason: STANDING },
+  { file: "components/ConfirmDeleteTerminalDialog.tsx", line: 'className="text-sm text-destructive"', reason: `${STANDING} (each running app of a terminal row's tabs)` },
   { file: "components/ConfirmDiscardFileDialog.tsx", line: 'className="text-sm text-destructive"', reason: STANDING },
   { file: "components/ConfirmDiscardFilesDialog.tsx", line: 'className="text-sm text-destructive"', reason: STANDING },
   { file: "components/ConfirmReloadFileDialog.tsx", line: 'className="text-sm text-destructive"', reason: STANDING },

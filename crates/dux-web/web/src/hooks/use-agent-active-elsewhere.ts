@@ -231,6 +231,21 @@ export function changeBlockReason(
   }
 }
 
+/// Why the + on a terminal row's strip is off while this device may not change
+/// the row, short enough for a hint.
+export function addToTerminalRowBlockHint(block: RowBlock, device: string | null): string {
+  switch (block) {
+    case "reconnecting":
+      return "Reconnecting to this terminal"
+    case "pending":
+      return "Still connecting to this terminal"
+    case "other":
+      return `This terminal is active on ${device ?? "another device"}. Take over to add a tab`
+    case "nobody":
+      return "Take over to add a tab"
+  }
+}
+
 /// Why this page may not change one row right now, in words, or null when it
 /// may. Selective, so it re-renders when the answer moves and not on every
 /// store change.
