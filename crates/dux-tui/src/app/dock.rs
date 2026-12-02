@@ -184,22 +184,29 @@ impl App {
         self.set_dock_layout(&session_id, next);
     }
 
-    /// Show `terminal_id` in the selected agent's dock and remember it.
+    /// Show `terminal_id` in the selected agent's dock, or as the tab of the
+    /// selected terminal row, and remember it.
     pub(crate) fn show_dock_terminal(&mut self, terminal_id: &str) {
-        let Some(session_id) = self.selected_session().map(|s| s.id.clone()) else {
+        let terminal_row = self.selected_row_first_tab().is_some();
+        let session_id = self.selected_session().map(|s| s.id.clone());
+        if !terminal_row && session_id.is_none() {
             return;
-        };
+        }
         if self.active_terminal_id.as_deref() != Some(terminal_id) {
             self.active_terminal_id = Some(terminal_id.to_string());
             self.part_snapshots.dock.last_id = None;
         }
-        self.dock_active.insert(session_id, terminal_id.to_string());
+        if terminal_row {
+            self.remember_shown_row_tab(terminal_id);
+        } else if let Some(session_id) = session_id {
+            self.dock_active.insert(session_id, terminal_id.to_string());
+        }
         self.mark_frame_dirty();
     }
 
     /// The tab keys on the dock: the next or previous pill, wrapping.
     pub(crate) fn focus_dock_relative(&mut self, step: FocusStep) {
-        let ids = self.selected_dock_terminal_ids();
+        let ids = self.strip_terminal_ids();
         if ids.len() < 2 {
             return;
         }
@@ -215,7 +222,7 @@ impl App {
 
     /// Select-tab N on the dock: the Nth pill, when there is one.
     pub(crate) fn focus_dock_index(&mut self, n: usize) {
-        if let Some(id) = self.selected_dock_terminal_ids().get(n).cloned() {
+        if let Some(id) = self.strip_terminal_ids().get(n).cloned() {
             self.show_dock_terminal(&id);
         }
     }
@@ -223,6 +230,10 @@ impl App {
     /// Move the dock's active terminal one place toward the start
     /// (`MoveDir::Up`) or the end (`MoveDir::Down`) of its strip.
     pub(crate) fn move_dock_terminal(&mut self, dir: MoveDir) {
+        if self.selected_row_first_tab().is_some() {
+            self.move_terminal_row_tab(dir);
+            return;
+        }
         let Some(session_id) = self.selected_session().map(|s| s.id.clone()) else {
             return;
         };
@@ -548,19 +559,7 @@ impl App {
                 .direction(Direction::Vertical)
                 .constraints([Constraint::Length(3), Constraint::Min(1)])
                 .areas(area);
-            super::render::fill_blank(
-                frame.buffer_mut(),
-                strip,
-                Style::default().bg(self.theme.app_bg),
-            );
-            let items = self.dock_strip_items(dock);
-            let focused = self.active_terminal_id.clone().unwrap_or_default();
-            let pills = Rect {
-                width: strip.width.saturating_sub(layout_control_width()),
-                ..strip
-            };
-            self.mouse_layout.dock_pills =
-                self.paint_pill_strip(frame, pills, &items, &focused, PillStrip::Dock);
+            self.paint_dock_strip(frame, strip, dock, layout_control_width());
             self.paint_layout_control(
                 frame,
                 Rect {
@@ -577,6 +576,62 @@ impl App {
         if !shown {
             self.paint_layout_control(frame, term_area);
         }
+    }
+
+    /// Paint a strip of one pill per terminal of `ids` over `strip`, keeping
+    /// `reserve` cells free at its right end, and publish the pills for the
+    /// mouse.
+    fn paint_dock_strip(
+        &mut self,
+        frame: &mut Frame<'_>,
+        strip: Rect,
+        ids: &[String],
+        reserve: u16,
+    ) {
+        super::render::fill_blank(
+            frame.buffer_mut(),
+            strip,
+            Style::default().bg(self.theme.app_bg),
+        );
+        let items = self.dock_strip_items(ids);
+        let focused = self.active_terminal_id.clone().unwrap_or_default();
+        let pills = Rect {
+            width: strip.width.saturating_sub(reserve),
+            ..strip
+        };
+        self.mouse_layout.dock_pills =
+            self.paint_pill_strip(frame, pills, &items, &focused, PillStrip::Dock);
+    }
+
+    /// A project or standalone terminal row's center pane: its strip of tabs
+    /// when it shows, as an agent's dock shows its terminals, then the shown
+    /// tab. There is no agent to share the pane with, so no layout control.
+    pub(super) fn render_terminal_row(
+        &mut self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        focus: FocusState,
+    ) {
+        let tabs = self.selected_terminal_row_tabs();
+        self.last_dock_strip = Some(tabs.clone());
+        let shown = dux_core::agent_tabs::strips_shown(
+            1,
+            tabs.len(),
+            dux_core::agent_tabs::StripSetting::from(self.engine.config.ui.always_show_tab_strip),
+        ) && area.height >= 6
+            && area.width >= 12;
+        let term_area = if shown {
+            let [strip, below] = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Length(3), Constraint::Min(1)])
+                .areas(area);
+            self.paint_dock_strip(frame, strip, &tabs, 0);
+            below
+        } else {
+            area
+        };
+        let title = self.dock_caption();
+        self.render_agent_terminal(frame, (CenterPart::Dock, term_area), &title, focus);
     }
 
     /// Paint the `agent | split | term` control at the right end of the row

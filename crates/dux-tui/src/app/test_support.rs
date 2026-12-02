@@ -287,6 +287,8 @@ pub(crate) fn test_app(bindings: RuntimeBindings) -> App {
         bindings,
         selected_left: 0,
         left_terminals: Vec::new(),
+        left_terminal_rows: HashMap::new(),
+        terminal_row_shown: HashMap::new(),
         dock_layouts: std::collections::HashMap::new(),
         dock_active: std::collections::HashMap::new(),
         stopped_layout: None,

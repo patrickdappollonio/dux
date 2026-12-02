@@ -2507,6 +2507,7 @@ impl App {
                 }
             }
             TerminalOwner::Project(_) | TerminalOwner::Standalone => {
+                self.remember_shown_row_tab(terminal_id);
                 self.rebuild_left_items();
                 self.reselect_left_terminal(terminal_id);
                 self.close_diff_view();
@@ -2525,7 +2526,7 @@ impl App {
     /// freshly launched agent. Keep this ordering aligned with ownership
     /// presentation: claiming before opening the surface prevents the newly
     /// launched terminal from briefly appearing behind the takeover card.
-    fn activate_new_terminal(&mut self, terminal_id: &str) {
+    pub(crate) fn activate_new_terminal(&mut self, terminal_id: &str) {
         self.claim_launched_pty(terminal_id);
         self.show_terminal_in_center(terminal_id);
         self.input_target = InputTarget::None;
@@ -3276,6 +3277,7 @@ impl App {
             terminal_label: terminal.label.clone(),
             foreground_cmd: terminal.foreground_cmd.clone(),
             focus: ConfirmFocus::Cancel, // Cancel is default
+            whole_row: None,
         };
     }
 
@@ -3286,6 +3288,27 @@ impl App {
         terminal_id: &str,
     ) -> Option<dux_core::engine::Attached> {
         let reaction = match self.row_close_terminal(terminal_id)? {
+            Ok(r) => r,
+            Err(e) => {
+                match super::attachment_presence::attached_refusal(e) {
+                    Ok(refused) => return Some(refused),
+                    Err(e) => self.set_error(format!("{e:#}")),
+                }
+                return None;
+            }
+        };
+        self.apply_reaction(reaction);
+        None
+    }
+
+    /// Close every tab of terminal row `row_id`. A refusal naming who is
+    /// attached is returned for the dialog; any other failure goes on the
+    /// status line.
+    pub(crate) fn do_delete_terminal_row(
+        &mut self,
+        row_id: &str,
+    ) -> Option<dux_core::engine::Attached> {
+        let reaction = match self.row_close_terminal_row(row_id) {
             Ok(r) => r,
             Err(e) => {
                 match super::attachment_presence::attached_refusal(e) {
@@ -6106,7 +6129,7 @@ pub(super) fn combine_flip_warnings(detect: Option<String>, binds: Vec<String>) 
 /// The status a terminal that did not launch leaves: an environment refusal is
 /// already a whole sentence and is shown as it is; anything else is said behind
 /// `prefix`.
-fn terminal_launch_failure(prefix: &str, err: &anyhow::Error) -> String {
+pub(super) fn terminal_launch_failure(prefix: &str, err: &anyhow::Error) -> String {
     if err.downcast_ref::<dux_core::engine::EnvRefusal>().is_some() {
         err.to_string()
     } else {
@@ -6347,6 +6370,8 @@ mod tests {
             palette_opened_over: PaletteOpenedOver::NotRecorded,
             selected_left: 0,
             left_terminals: Vec::new(),
+            left_terminal_rows: HashMap::new(),
+            terminal_row_shown: HashMap::new(),
             dock_layouts: std::collections::HashMap::new(),
             dock_active: std::collections::HashMap::new(),
             stopped_layout: None,

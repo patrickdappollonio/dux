@@ -136,6 +136,8 @@ pub(crate) fn changes_agent_row(action: Action) -> bool {
         | Action::RenameWebInstance
         | Action::NewProjectTerminal
         | Action::NewStandaloneTerminal
+        | Action::NewTerminalRowTab
+        | Action::CloseTerminalRow
         | Action::NewStandaloneAgent
         | Action::DeleteProject
         | Action::RemoveProject
@@ -383,6 +385,39 @@ impl App {
             || "this agent".to_string(),
             dux_core::model::AgentSession::display_label,
         );
+        self.say_who_drives(&name, card);
+        true
+    }
+
+    /// Whether this surface may not change terminal row `row_id`, saying on
+    /// the status line who drives it and how to take it over when it may not.
+    /// The row's tabs share one driver, so its first tab answers for it.
+    pub(crate) fn refuse_terminal_row_change_of(&mut self, row_id: &str) -> bool {
+        let Some(first) = self
+            .engine
+            .terminal_rows
+            .get(row_id)
+            .and_then(|row| row.tabs.first().cloned())
+        else {
+            return false;
+        };
+        if self.pending_pty_takeover == Some(RowKey::Terminal(row_id.to_string())) {
+            self.spend_take_over_on(&first);
+        }
+        if self.pty_ownership_conn_id().is_none() {
+            return false;
+        }
+        let Some(card) = self.pty_takeover_card(&first) else {
+            return false;
+        };
+        let name = self.engine.terminal_row_name(row_id);
+        self.say_who_drives(&name, card);
+        true
+    }
+
+    /// Say on the status line that `card`'s driver, or nobody, drives the row
+    /// called `name`, so nothing changed, and how to take it over.
+    fn say_who_drives(&mut self, name: &str, card: PtyTakeoverCard) {
         let key = self.bindings.label_for(Action::FocusAgent);
         let who = match card {
             PtyTakeoverCard::Elsewhere { device } => format!(
@@ -397,7 +432,6 @@ impl App {
             "{who}, so nothing changed. Press {key} on its card in the center pane to take \
              it over first."
         ));
-        true
     }
 
     /// The agent rows this surface drives, read from the registry again only
@@ -533,9 +567,9 @@ impl App {
     fn drop_work_the_card_came_up_over(&mut self) -> bool {
         let mut dropped = false;
         if let Some(drag) = &self.tab_drag
-            && self.row_card_of(&drag.session_id).is_some()
+            && self.row_card_of(&drag.row_id).is_some()
         {
-            let (session_id, promoted) = (drag.session_id.clone(), drag.promoted);
+            let (session_id, promoted) = (drag.row_id.clone(), drag.promoted);
             self.tab_drag = None;
             if promoted {
                 self.refuse_row_change_of(&session_id);
@@ -903,6 +937,14 @@ mod tests {
         (Action::NewAgentFromWorktree, "starts another row"),
         (Action::NewStandaloneAgent, "starts another row"),
         (Action::NewStandaloneTerminal, "starts another row"),
+        (
+            Action::NewTerminalRowTab,
+            "a terminal row's own tabs, asked about for that row",
+        ),
+        (
+            Action::CloseTerminalRow,
+            "a terminal row's own tabs, asked about for that row",
+        ),
         (Action::NewProjectTerminal, "starts another row"),
         (
             Action::ForkAgent,

@@ -760,6 +760,7 @@ mod tests {
                 "ConfirmDeleteTerminal(foreground)",
                 PromptState::ConfirmDeleteTerminal {
                     attached: Vec::new(),
+                    whole_row: None,
                     terminal_id: "t1".to_string(),
                     terminal_label: "My Cool Terminal".to_string(),
                     foreground_cmd: Some("vim".to_string()),

@@ -250,7 +250,10 @@ struct AgentTerminalContext {
 }
 
 struct TerminalSidebarRow {
+    /// The row's first tab, which the row is named after.
     id: String,
+    /// Every tab of the row, the first included.
+    tabs: Vec<String>,
     display_title: Option<String>,
     owner_name: String,
     standalone: bool,
@@ -566,8 +569,15 @@ pub(crate) struct App {
     /// and the keys typed while dux asked the host terminal about Kitty keys.
     pub(crate) host_keys: crate::host_keys::HostKeysState,
     pub(crate) selected_left: usize,
-    /// The terminal ids `LeftItem::Terminal` indexes into, built with the list.
+    /// The terminal ids `LeftItem::Terminal` indexes into, built with the list:
+    /// the first tab of each project or standalone terminal row.
     pub(crate) left_terminals: Vec<String>,
+    /// The engine's row id behind each entry of `left_terminals` as the list
+    /// was last built, so the cursor finds its row again after the row's first
+    /// tab closed or moved.
+    pub(crate) left_terminal_rows: HashMap<String, String>,
+    /// The tab each project or standalone terminal row showed last, by row id.
+    pub(crate) terminal_row_shown: HashMap<String, String>,
     /// Each agent's center layout, by agent id: the agent alone, the split, or
     /// its terminal dock alone. RUNTIME ONLY, so a restart opens every agent in
     /// the split again.
@@ -3897,6 +3907,9 @@ pub(crate) enum PromptState {
         focus: ConfirmFocus, // Cancel (default) or Delete
         /// Who confirming would cut off, named once the guard refuses it.
         attached: Vec<dux_core::attachments::Blocker>,
+        /// Set when confirming closes every tab of a terminal row, not only
+        /// `terminal_id`, which is then the row's first tab.
+        whole_row: Option<WholeTerminalRow>,
     },
     /// Close one agent tab. Closing it ends that tab's session for good
     /// (destructive), so it defaults to Cancel. The tab in the session slot
@@ -5287,7 +5300,15 @@ pub(crate) struct DrawnTabStrip {
     pub(crate) focused: String,
 }
 
+/// Closing a whole terminal row: its id in the engine and how many tabs close.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WholeTerminalRow {
+    pub(crate) row_id: String,
+    pub(crate) tabs: usize,
+}
+
 /// Which of an agent's two strips: its provider tabs, or its terminal dock.
+/// A terminal row's strip is a dock strip too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PillStrip {
     Tabs,
@@ -5299,10 +5320,11 @@ pub(crate) enum PillStrip {
 /// is the same one that can pick it up.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TabDragState {
-    /// Which of the agent's strips the press landed in.
+    /// Which strip the press landed in.
     pub(crate) strip: PillStrip,
-    /// The agent whose strip the press landed in.
-    pub(crate) session_id: String,
+    /// The agent whose strip the press landed in, or the engine's id of the
+    /// terminal row whose strip it landed in.
+    pub(crate) row_id: String,
     /// The pill the press picked up.
     pub(crate) source_id: String,
     /// The pill the pointer is over now, when a drop there would mean something.
@@ -5578,6 +5600,7 @@ mod sessions;
 #[cfg(test)]
 mod standalone_chooser;
 mod tab_reorder;
+mod terminal_row_tabs;
 #[cfg(test)]
 mod test_support;
 pub(crate) mod text_input;
@@ -5888,6 +5911,8 @@ impl App {
             engine,
             selected_left: 0,
             left_terminals: Vec::new(),
+            left_terminal_rows: HashMap::new(),
+            terminal_row_shown: HashMap::new(),
             dock_layouts: HashMap::new(),
             dock_active: HashMap::new(),
             stopped_layout: None,
@@ -7589,13 +7614,18 @@ impl App {
                 Ok(())
             }
             // The tab commands act on the strip with focus: with the dock
-            // focused, its terminals are the tabs.
+            // focused, its terminals are the tabs, and on a terminal row, its
+            // shells are.
+            "new-agent-tab" if self.selected_row_first_tab().is_some() => {
+                self.add_terminal_row_tab();
+                Ok(())
+            }
             "new-agent-tab" if self.dock_has_focus() => {
                 self.show_companion_terminal();
                 Ok(())
             }
             "new-agent-tab" => self.open_new_tab_provider_prompt(),
-            "close-tab" if self.dock_has_focus() => {
+            "close-tab" if self.dock_has_focus() || self.selected_row_first_tab().is_some() => {
                 self.confirm_close_focused_terminal();
                 Ok(())
             }
@@ -7603,12 +7633,18 @@ impl App {
                 self.close_focused_tab_prompt();
                 Ok(())
             }
-            "stop-agent-tab" if self.dock_has_focus() => {
+            "stop-agent-tab"
+                if self.dock_has_focus() || self.selected_row_first_tab().is_some() =>
+            {
                 self.set_error(dock::TERMINAL_STOP_REFUSAL);
                 Ok(())
             }
             "stop-agent-tab" => {
                 self.stop_focused_tab_prompt();
+                Ok(())
+            }
+            "make-first-tab" if self.selected_row_first_tab().is_some() => {
+                self.refuse_make_row_tab_first();
                 Ok(())
             }
             "make-first-tab" if self.dock_has_focus() => {
@@ -7619,7 +7655,7 @@ impl App {
                 self.make_focused_tab_first();
                 Ok(())
             }
-            "move-tab-left" if self.dock_has_focus() => {
+            "move-tab-left" if self.dock_has_focus() || self.selected_row_first_tab().is_some() => {
                 self.move_dock_terminal(reorder::MoveDir::Up);
                 Ok(())
             }
@@ -7627,7 +7663,9 @@ impl App {
                 self.move_focused_tab(reorder::MoveDir::Up);
                 Ok(())
             }
-            "move-tab-right" if self.dock_has_focus() => {
+            "move-tab-right"
+                if self.dock_has_focus() || self.selected_row_first_tab().is_some() =>
+            {
                 self.move_dock_terminal(reorder::MoveDir::Down);
                 Ok(())
             }
@@ -7738,6 +7776,14 @@ impl App {
             }
             "close-terminal" => {
                 self.close_terminal_from_palette();
+                Ok(())
+            }
+            "close-terminal-row" => {
+                self.confirm_close_terminal_row();
+                Ok(())
+            }
+            "add-terminal-tab" => {
+                self.add_terminal_row_tab();
                 Ok(())
             }
             "cycle-terminal-layout" => {
@@ -8345,10 +8391,12 @@ impl App {
             .iter()
             .map(|id| {
                 query.as_deref().is_none_or(|query| {
-                    self.engine
-                        .companion_terminals
-                        .get(id)
-                        .is_some_and(|terminal| self.terminal_matches_filter(terminal, query))
+                    self.terminal_row_tabs(id).iter().any(|tab| {
+                        self.engine
+                            .companion_terminals
+                            .get(tab)
+                            .is_some_and(|terminal| self.terminal_matches_filter(terminal, query))
+                    })
                 })
             })
             .collect();
@@ -8383,11 +8431,22 @@ impl App {
             })
             .collect();
         self.put_left_cursor_back(was_on);
+        // After the cursor is back: it looks up the row ids of the last build.
+        self.left_terminal_rows = self
+            .left_terminals
+            .iter()
+            .filter_map(|first| {
+                let row = self.engine.terminal_row_id(first)?;
+                Some((first.clone(), row.to_string()))
+            })
+            .collect();
         self.left_list.built = true;
         self.ensure_selectable_left_item();
     }
 
-    /// What the list sorts each of `terminal_ids` by, in the same order.
+    /// What the list sorts each terminal row by, in the order of
+    /// `terminal_ids`, each the row's first tab: its name, when its oldest tab
+    /// opened, its latest output, and whether any of its tabs is busy.
     pub(crate) fn list_terminal_facts<'a>(
         &'a self,
         terminal_ids: &[String],
@@ -8395,23 +8454,35 @@ impl App {
         terminal_ids
             .iter()
             .filter_map(|id| {
-                let (id, terminal) = self.engine.companion_terminals.get_key_value(id)?;
+                let (id, first) = self.engine.companion_terminals.get_key_value(id)?;
+                let tabs: Vec<(&String, &CompanionTerminal)> = self
+                    .terminal_row_tabs(id)
+                    .iter()
+                    .filter_map(|tab| self.engine.companion_terminals.get_key_value(tab))
+                    .collect();
                 // Last output mapped onto wall clock, or when it was opened before
                 // any: the same instant the viewmodel reports as updated.
-                let updated_at =
+                let updated = |(tab, terminal): &(&String, &CompanionTerminal)| {
                     self.engine
                         .pty_activity
-                        .get(id)
+                        .get(*tab)
                         .map_or(terminal.created_at, |last| {
                             let ago =
                                 chrono::Duration::from_std(last.elapsed()).unwrap_or_default();
                             chrono::Utc::now() - ago
-                        });
+                        })
+                };
                 Some(dux_core::flat_list::TerminalRowFacts {
-                    name: &terminal.label,
-                    created_at: terminal.created_at,
-                    updated_at,
-                    busy: self.engine.terminal_is_working(id) || self.engine.is_typing(id),
+                    name: &first.label,
+                    created_at: tabs
+                        .iter()
+                        .map(|(_, terminal)| terminal.created_at)
+                        .min()
+                        .unwrap_or(first.created_at),
+                    updated_at: tabs.iter().map(updated).max().unwrap_or(first.created_at),
+                    busy: tabs.iter().any(|(tab, _)| {
+                        self.engine.terminal_is_working(tab) || self.engine.is_typing(tab)
+                    }),
                     after_agent: self.engine.terminal_list_after(id),
                 })
             })
@@ -8646,6 +8717,7 @@ impl App {
     fn put_left_cursor_back(&mut self, was_on: LeftCursorOn) {
         match was_on {
             LeftCursorOn::Row(row) => {
+                let row = self.terminal_row_moved_to(row);
                 if let Some(pos) = self
                     .left_rows
                     .iter()
@@ -8660,6 +8732,22 @@ impl App {
             LeftCursorOn::Nothing => self.park_left_cursor(),
             LeftCursorOn::Unknown => {}
         }
+    }
+
+    /// `row` as the list names it now. A terminal row is named by its first
+    /// tab, so when that tab closed or moved the row goes by its new first tab.
+    fn terminal_row_moved_to(&self, row: LeftRow) -> LeftRow {
+        let LeftRow::Terminal(first) = &row else {
+            return row;
+        };
+        if self.left_rows.contains(&row) {
+            return row;
+        }
+        self.left_terminal_rows
+            .get(first)
+            .and_then(|row_id| self.engine.terminal_rows.get(row_id))
+            .and_then(|moved| moved.tabs.first())
+            .map_or(row, |first| LeftRow::Terminal(first.clone()))
     }
 
     /// The agent cursor's row, or `None` when it rests on no row.
@@ -9367,27 +9455,46 @@ impl App {
         self.engine.companion_terminals.len()
     }
 
-    /// The project and standalone terminals, which are rows of the agents list
-    /// (an agent's own terminals live in its dock instead), in no particular
-    /// order: the list orders them with the agents.
+    /// The project and standalone terminal rows of the agents list, each by
+    /// its first tab, in the rows' own order (an agent's own terminals live in
+    /// its dock instead). The list orders them with the agents.
     pub(crate) fn list_terminal_ids(&self) -> Vec<String> {
-        let mut ids: Vec<(&String, &CompanionTerminal)> = self
+        let mut rows: Vec<(u64, String)> = self
             .engine
-            .companion_terminals
+            .terminal_rows
             .iter()
-            // Exhaustive rather than a `matches!`: whether a terminal is a row of
-            // its own is an owner-presentation decision.
-            .filter(|(_, terminal)| match terminal.owner.as_ref() {
-                TerminalOwnerRef::Session(_) => false,
-                TerminalOwnerRef::Project(_) | TerminalOwnerRef::Standalone => true,
-            })
+            .filter_map(|(_, row)| Some((row.sort_order, row.tabs.first()?.clone())))
+            .filter(|(_, first)| self.engine.companion_terminals.contains_key(first))
             .collect();
-        ids.sort_by_key(|(_, terminal)| terminal.sort_order);
-        ids.into_iter().map(|(id, _)| id.clone()).collect()
+        // A list terminal the engine put in no row stands as a row of its own.
+        rows.extend(
+            self.engine
+                .companion_terminals
+                .iter()
+                .filter(|(id, terminal)| {
+                    terminal.owner.is_list_row() && self.engine.terminal_row_id(id).is_none()
+                })
+                .map(|(id, terminal)| (terminal.sort_order, id.clone())),
+        );
+        rows.sort();
+        rows.into_iter().map(|(_, first)| first).collect()
     }
 
-    /// The terminal whose row the cursor is on, when it is on one.
+    /// The tab shown for the terminal row the cursor is on, when it is on one:
+    /// the tab it showed last, or its first.
     pub(crate) fn selected_terminal_row(&self) -> Option<String> {
+        let first = self.selected_row_first_tab()?;
+        let tabs = self.terminal_row_tabs(&first);
+        self.terminal_row_shown
+            .get(&self.terminal_row_key(&first))
+            .filter(|shown| tabs.contains(shown))
+            .cloned()
+            .or_else(|| tabs.first().cloned())
+    }
+
+    /// The first tab of the terminal row the cursor is on, the id its row of
+    /// the list is built with.
+    pub(crate) fn selected_row_first_tab(&self) -> Option<String> {
         match self.left_items().get(self.selected_left) {
             Some(LeftItem::Terminal(index)) => self
                 .left_terminals
@@ -9490,7 +9597,15 @@ impl App {
                 .or_else(|| strip.iter().find(|id| alive(id)).cloned())
         });
         self.active_terminal_id = neighbour;
-        if let Some(session_id) = self.selected_session().map(|s| s.id.clone()) {
+        if let Some(first) = self.selected_row_first_tab() {
+            if let Some(id) = self
+                .active_terminal_id
+                .clone()
+                .filter(|id| self.terminal_row_tabs(&first).contains(id))
+            {
+                self.remember_shown_row_tab(&id);
+            }
+        } else if let Some(session_id) = self.selected_session().map(|s| s.id.clone()) {
             if let Some(id) = self.active_terminal_id.clone() {
                 self.dock_active.insert(session_id, id);
             } else {
@@ -9518,6 +9633,9 @@ impl App {
 
     fn aim_center_at_selected_row(&mut self) {
         if let Some(terminal_id) = self.selected_terminal_row() {
+            // Held by the row too, so the row keeps showing this tab when its
+            // first tab, which the list names it by, changes.
+            self.remember_shown_row_tab(&terminal_id);
             if self.active_terminal_id.as_deref() != Some(terminal_id.as_str()) {
                 self.active_terminal_id = Some(terminal_id);
                 self.part_snapshots.dock.last_id = None;

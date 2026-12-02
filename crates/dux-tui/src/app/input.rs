@@ -1726,9 +1726,15 @@ impl App {
     /// `terminal_id` in the restored full list, if it is still there. The twin
     /// of [`Self::reselect_left_session`].
     pub(crate) fn reselect_left_terminal(&mut self, terminal_id: &str) {
+        // The list names a terminal row by its first tab.
+        let first = self
+            .terminal_row_tabs(terminal_id)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| terminal_id.to_string());
         if let Some(index) = self.left_items().iter().position(|item| {
             matches!(item, LeftItem::Terminal(i)
-                if self.left_terminals.get(*i).is_some_and(|id| id == terminal_id))
+                if self.left_terminals.get(*i).is_some_and(|id| *id == first))
         }) {
             self.selected_left = index;
             self.reconcile_center_target();
@@ -1765,7 +1771,9 @@ impl App {
                 Action::ShowTerminal => {
                     self.spawn_terminal_for_selected_terminal();
                 }
-                Action::DeleteSession => self.confirm_close_focused_terminal(),
+                // The row's delete closes the whole row, as an agent row's
+                // deletes the whole agent.
+                Action::DeleteSession => self.confirm_close_terminal_row(),
                 Action::FilterAgents => self.open_agent_filter(),
                 // A standalone agent belongs to no row, so it is creatable
                 // from anywhere in the Left pane, and the footer names the key
@@ -1811,32 +1819,9 @@ impl App {
     }
 
     fn handle_center_tab_action(&mut self, action: Action) -> Result<bool> {
-        if self.dock_has_focus() {
+        // A terminal row's tabs are a dock strip of their own.
+        if self.dock_has_focus() || self.selected_row_first_tab().is_some() {
             return Ok(self.handle_dock_tab_action(action));
-        }
-        if self.selected_terminal_row().is_some() {
-            // A terminal of its own row has no strip: the tab keys have nothing
-            // to act on.
-            return Ok(matches!(
-                action,
-                Action::NextTab
-                    | Action::PrevTab
-                    | Action::NewTab
-                    | Action::CloseTab
-                    | Action::StopTab
-                    | Action::MakeTabFirst
-                    | Action::MoveTabLeft
-                    | Action::MoveTabRight
-                    | Action::SelectTab1
-                    | Action::SelectTab2
-                    | Action::SelectTab3
-                    | Action::SelectTab4
-                    | Action::SelectTab5
-                    | Action::SelectTab6
-                    | Action::SelectTab7
-                    | Action::SelectTab8
-                    | Action::SelectTab9
-            ));
         }
         match action {
             Action::NextTab => self.focus_tab_relative(FocusStep::Forward),
@@ -1861,9 +1846,11 @@ impl App {
         Ok(true)
     }
 
-    /// The tab keys with the dock focused: they walk its pills.
+    /// The tab keys with the dock focused, or on a terminal row: they walk
+    /// its pills.
     fn handle_dock_tab_action(&mut self, action: Action) -> bool {
         use super::reorder::MoveDir;
+        let terminal_row = self.selected_row_first_tab().is_some();
         let index = match action {
             Action::SelectTab1 => Some(0),
             Action::SelectTab2 => Some(1),
@@ -1883,9 +1870,11 @@ impl App {
         match action {
             Action::NextTab => self.focus_dock_relative(FocusStep::Forward),
             Action::PrevTab => self.focus_dock_relative(FocusStep::Backward),
+            Action::NewTab if terminal_row => self.add_terminal_row_tab(),
             Action::NewTab => self.show_companion_terminal(),
             Action::CloseTab => self.confirm_close_focused_terminal(),
             Action::StopTab => self.set_error(super::dock::TERMINAL_STOP_REFUSAL),
+            Action::MakeTabFirst if terminal_row => self.refuse_make_row_tab_first(),
             Action::MakeTabFirst => self.refuse_make_terminal_first(),
             Action::MoveTabLeft => self.move_dock_terminal(MoveDir::Up),
             Action::MoveTabRight => self.move_dock_terminal(MoveDir::Down),
@@ -9826,14 +9815,20 @@ impl App {
     }
 
     pub(super) fn resolve_confirm_delete_terminal(&mut self, answer: ConfirmAnswer) -> bool {
-        let terminal_id = match &self.prompt {
-            PromptState::ConfirmDeleteTerminal { terminal_id, .. } => terminal_id.clone(),
+        let (terminal_id, whole_row) = match &self.prompt {
+            PromptState::ConfirmDeleteTerminal {
+                terminal_id,
+                whole_row,
+                ..
+            } => (terminal_id.clone(), whole_row.clone()),
             _ => return false,
         };
         let asked = std::mem::replace(&mut self.prompt, PromptState::None);
         if answer == ConfirmAnswer::Confirm
-            && let Some(refused) =
-                self.guarded_by(&asked, |app| app.do_delete_terminal(&terminal_id))
+            && let Some(refused) = self.guarded_by(&asked, |app| match &whole_row {
+                Some(row) => app.do_delete_terminal_row(&row.row_id),
+                None => app.do_delete_terminal(&terminal_id),
+            })
         {
             self.reopen_naming_attached(asked, refused);
         }
@@ -37244,6 +37239,7 @@ cyan = "#00ffff"
 
         app.prompt = PromptState::ConfirmDeleteTerminal {
             attached: Vec::new(),
+            whole_row: None,
             terminal_id: terminal_id.clone(),
             terminal_label: "test".to_string(),
             foreground_cmd: None,
@@ -37291,6 +37287,7 @@ cyan = "#00ffff"
 
         app.prompt = PromptState::ConfirmDeleteTerminal {
             attached: Vec::new(),
+            whole_row: None,
             terminal_id,
             terminal_label: "test".to_string(),
             foreground_cmd: None,

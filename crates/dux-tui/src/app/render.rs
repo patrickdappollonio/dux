@@ -3225,10 +3225,13 @@ impl App {
                 }
                 LeftItem::Terminal(index) => {
                     // The same glyph shape the terminal's full row leads with.
-                    let id = self.left_terminals.get(*index).map_or("", String::as_str);
-                    let glyph = if self.engine.is_typing(id) {
+                    let tabs = self
+                        .left_terminals
+                        .get(*index)
+                        .map_or_else(Vec::new, |id| self.terminal_row_tabs(id));
+                    let glyph = if tabs.iter().any(|tab| self.engine.is_typing(tab)) {
                         crate::theme::TYPING_GLYPH.to_string()
-                    } else if self.engine.terminal_is_working(id) {
+                    } else if tabs.iter().any(|tab| self.engine.terminal_is_working(tab)) {
                         crate::theme::SPINNER_FRAMES[self.spinner_frame_index()].to_string()
                     } else {
                         crate::theme::DOT_GLYPH.to_string()
@@ -3293,6 +3296,7 @@ impl App {
                 });
                 TerminalSidebarRow {
                     id: (*id).clone(),
+                    tabs: self.terminal_row_tabs(id),
                     display_title,
                     owner_name: self.terminal_owner_label(terminal),
                     standalone,
@@ -3593,10 +3597,9 @@ impl App {
                     .render(pane_area, frame.buffer_mut());
             }
             CenterMode::Agent if self.selected_terminal_row().is_some() => {
-                // A project or standalone terminal's row shows its terminal, the
-                // way an agent's row shows the agent.
-                let title = self.dock_caption();
-                self.render_agent_terminal(frame, (CenterPart::Dock, pane_area), &title, focused);
+                // A project or standalone terminal's row shows its tabs, the way
+                // an agent's row shows the agent.
+                self.render_terminal_row(frame, pane_area, focused);
             }
             CenterMode::Agent => self.render_agent_stack(frame, pane_area, focused),
         }
@@ -9946,26 +9949,46 @@ impl App {
             foreground_cmd,
             focus,
             attached,
+            whole_row,
             ..
         } = &self.prompt
         else {
             return;
         };
+        let (title, what) = if whole_row.is_some() {
+            (
+                "Delete Terminal Row",
+                " Are you sure you want to delete the terminal row ",
+            )
+        } else {
+            ("Delete Terminal", " Are you sure you want to delete ")
+        };
         let mut lines = vec![
             Line::from(""),
             Line::from(vec![
-                Span::raw(" Are you sure you want to delete "),
+                Span::raw(what),
                 name_chip(terminal_label, &self.theme),
                 Span::raw("?"),
             ]),
         ];
+        if let Some(row) = whole_row {
+            lines.push(Line::from(format!(
+                " All {} of its tabs will close.",
+                row.tabs
+            )));
+        }
         // Only warn about killing a process when an app is actually
         // running in the foreground. Closing an idle terminal merely
         // ends the bare shell, which is not worth a warning.
         if foreground_cmd.is_some() {
+            let warning = if whole_row.is_some() {
+                " What is running in them will be killed."
+            } else {
+                " The running process will be killed."
+            };
             lines.push(Line::from(""));
             lines.push(Line::from(Span::styled(
-                " The running process will be killed.",
+                warning,
                 Style::default().fg(self.theme.warning_fg),
             )));
         }
@@ -9983,7 +10006,7 @@ impl App {
         let layout = self.render_confirm_dialog(
             frame,
             &ConfirmDialog {
-                title: "Delete Terminal",
+                title,
                 body: lines,
                 controls_height: 0,
                 cancel,
@@ -14811,9 +14834,13 @@ impl App {
         highlight: Option<(&'a str, Style)>,
     ) -> TerminalRowContent<'a> {
         // Terminal state precedence is typing, working, then idle;
-        // working includes output streaming or a foreground app.
-        let typing = self.engine.is_typing(&row.id);
-        let working = self.engine.terminal_is_working(&row.id);
+        // working includes output streaming or a foreground app. A row of
+        // several tabs is in the state of the busiest one.
+        let typing = row.tabs.iter().any(|tab| self.engine.is_typing(tab));
+        let working = row
+            .tabs
+            .iter()
+            .any(|tab| self.engine.terminal_is_working(tab));
         // A project or standalone terminal is a row of its own and counts its
         // own browsers; an agent's terminal is part of the agent's row, whose
         // count is on the agent.
@@ -14834,6 +14861,7 @@ impl App {
             remote: own_row
                 .then(|| remote_viewers_segment(self.pty_browser_count(&row.id)))
                 .flatten(),
+            tabs: row.tabs.len(),
             elapsed_ms: self.start_time.elapsed().as_millis(),
             highlight,
         }
@@ -15649,6 +15677,9 @@ struct TerminalRowContent<'a> {
     /// while browsers have it open; `None` otherwise, and always for an agent's
     /// terminal, whose browsers are counted on the agent's row.
     remote: Option<String>,
+    /// How many tabs the row has; more than one is counted on line two, the
+    /// way an agent row counts its tabs.
+    tabs: usize,
     elapsed_ms: u128,
     /// The live sidebar query and the style to emphasize its hit with, or `None`
     /// when nothing is being filtered. The owner element is a searched field, so
@@ -15688,6 +15719,7 @@ fn terminal_row_lines(
         owner_name,
         owner,
         remote,
+        tabs,
         elapsed_ms,
         highlight,
     } = content;
@@ -15782,7 +15814,8 @@ fn terminal_row_lines(
         Span::styled(word_text, Style::default().fg(word_color)),
         None,
         MetaCounts {
-            tabs: None,
+            tabs: (tabs > 1)
+                .then(|| Span::styled(format!("{tabs} tabs"), Style::default().fg(muted))),
             // Muted for the agent row's reason: identity tones mean something
             // else, and a count reads quieter than the state word beside it.
             remote: remote.map(|label| Span::styled(label, Style::default().fg(muted))),
@@ -18507,6 +18540,7 @@ mod tests {
                         owner_name: "proj",
                         owner: TerminalOwnerKind::Owned,
                         remote: None,
+                        tabs: 1,
                         elapsed_ms: elapsed,
                         highlight: None,
                     },
@@ -18587,6 +18621,7 @@ mod tests {
                 owner_name: "my-branch",
                 owner: TerminalOwnerKind::Owned,
                 remote: None,
+                tabs: 1,
                 elapsed_ms: 0,
                 highlight: None,
             },
@@ -18625,6 +18660,7 @@ mod tests {
                 owner_name: "proj",
                 owner: TerminalOwnerKind::Owned,
                 remote: None,
+                tabs: 1,
                 elapsed_ms: 0,
                 highlight: None,
             },
@@ -18677,6 +18713,7 @@ mod tests {
                 owner_name: "proj",
                 owner: TerminalOwnerKind::Owned,
                 remote: None,
+                tabs: 1,
                 elapsed_ms: 0,
                 highlight: None,
             },
@@ -18713,6 +18750,7 @@ mod tests {
                 owner_name: "~/notes",
                 owner: TerminalOwnerKind::Standalone,
                 remote: None,
+                tabs: 1,
                 elapsed_ms: 0,
                 highlight: None,
             },
@@ -23959,6 +23997,7 @@ mod tests {
             let mut app = test_app(default_bindings());
             app.prompt = PromptState::ConfirmDeleteTerminal {
                 attached: Vec::new(),
+                whole_row: None,
                 terminal_id: "term-1".to_string(),
                 terminal_label: "Terminal 1".to_string(),
                 focus: ConfirmFocus::Cancel,
@@ -24791,6 +24830,7 @@ mod tests {
                         TerminalOwnerKind::Owned
                     },
                     remote: None,
+                    tabs: 1,
                     elapsed_ms: 0,
                     highlight: None,
                 },

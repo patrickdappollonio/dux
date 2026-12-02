@@ -386,6 +386,7 @@ fn a_multi_word_name_is_never_split_across_rows() {
         }
         app.prompt = PromptState::ConfirmDeleteTerminal {
             attached: Vec::new(),
+            whole_row: None,
             terminal_id: "t1".to_string(),
             terminal_label: "My Cool Terminal".to_string(),
             foreground_cmd: Some("vim".to_string()),
@@ -403,6 +404,7 @@ fn the_delete_terminal_dialog_chips_the_terminal() {
         &mut app,
         PromptState::ConfirmDeleteTerminal {
             attached: Vec::new(),
+            whole_row: None,
             terminal_id: "t1".to_string(),
             terminal_label: "term-dt".to_string(),
             foreground_cmd: Some("vim".to_string()),

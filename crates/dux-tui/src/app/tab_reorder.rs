@@ -23,15 +23,16 @@ impl App {
         self.arm_strip_drag(PillStrip::Tabs, tab_id);
     }
 
-    /// Arm a drag on a pill of either of the selected agent's strips.
+    /// Arm a drag on a pill of either of the selected agent's strips, or of
+    /// the selected terminal row's.
     pub(super) fn arm_strip_drag(&mut self, strip: PillStrip, pill_id: &str) {
-        let Some(session_id) = self.selected_session().map(|s| s.id.clone()) else {
+        let Some(row_id) = self.strip_row_id() else {
             return;
         };
         let tab_id = pill_id;
         self.tab_drag = Some(TabDragState {
             strip,
-            session_id,
+            row_id,
             source_id: tab_id.to_string(),
             hover_id: None,
             promoted: false,
@@ -83,24 +84,33 @@ impl App {
         let (true, Some(target)) = (drag.promoted, drag.hover_id) else {
             return;
         };
-        if self.selected_session().map(|s| s.id.as_str()) != Some(drag.session_id.as_str()) {
+        if self.strip_row_id().as_deref() != Some(drag.row_id.as_str()) {
             return;
         }
-        if drag.strip == PillStrip::Dock {
-            let order = self.dock_terminal_ids(&drag.session_id);
+        if let Some(shown) = self.selected_terminal_row() {
+            let order = self.terminal_row_tabs(&shown);
             if !order.contains(&drag.source_id) || !order.contains(&target) {
                 return;
             }
             let moved = move_to_target(&order, &drag.source_id, &target);
-            self.apply_dock_order(&drag.session_id, &drag.source_id, &order, &moved);
+            self.apply_terminal_row_order(&drag.source_id, &order, &moved);
             return;
         }
-        let order = self.session_tab_ids(&drag.session_id);
+        if drag.strip == PillStrip::Dock {
+            let order = self.dock_terminal_ids(&drag.row_id);
+            if !order.contains(&drag.source_id) || !order.contains(&target) {
+                return;
+            }
+            let moved = move_to_target(&order, &drag.source_id, &target);
+            self.apply_dock_order(&drag.row_id, &drag.source_id, &order, &moved);
+            return;
+        }
+        let order = self.session_tab_ids(&drag.row_id);
         if !order.contains(&drag.source_id) || !order.contains(&target) {
             return;
         }
         let moved = move_to_target(&order, &drag.source_id, &target);
-        self.apply_tab_order(&drag.session_id, &drag.source_id, &order, moved);
+        self.apply_tab_order(&drag.row_id, &drag.source_id, &order, moved);
     }
 
     /// Move the focused tab of the selected agent one place toward the start

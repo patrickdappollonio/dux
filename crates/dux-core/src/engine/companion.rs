@@ -135,15 +135,11 @@ impl Engine {
     ) -> Result<(String, String)> {
         let Some(row) = self.terminal_rows.get(row_id) else {
             bail!(
-                "Terminal row {row_id} is no longer open, so dux did not add a tab to it. Open a new terminal instead."
+                "That terminal row is no longer open, so dux did not add a tab to it. Open a new terminal instead."
             );
         };
-        let max = usize::from(self.agent_tabs_max());
-        if row.tabs.len() >= max {
-            let name = self.terminal_row_name(row_id);
-            bail!(
-                "Terminal row {name} already has the maximum of {max} tabs, so dux did not open another. Close one of its tabs first, or raise agent_tabs_max under [ui] in config.toml."
-            );
+        if let Some(full) = self.terminal_row_full_refusal(row_id) {
+            bail!("{full}");
         }
         let owner = row.owner.clone();
         let (dir, env) = match &owner {
@@ -151,11 +147,34 @@ impl Engine {
             TerminalOwner::Standalone => self.standalone_terminal_spawn()?,
             TerminalOwner::Session(_) => {
                 bail!(
-                    "Terminal row {row_id} belongs to an agent, which keeps its terminals itself."
+                    "That terminal belongs to an agent, which keeps its terminals itself, so dux did not add a tab to it."
                 )
             }
         };
         self.spawn_terminal(owner, &dir, &env, (rows, cols), Some(row_id))
+    }
+
+    /// Why terminal row `row_id` takes no more tabs, `None` while it has room
+    /// under `[ui] agent_tabs_max` or is not open.
+    pub fn terminal_row_full_refusal(
+        &self,
+        row_id: &str,
+    ) -> Option<crate::status_text::StatusText> {
+        let row = self.terminal_rows.get(row_id)?;
+        let max = usize::from(self.agent_tabs_max());
+        (row.tabs.len() >= max).then(|| {
+            crate::status_text![
+                "The terminal row ",
+                q(self.terminal_row_name(row_id)),
+                format!(" already has the maximum of {max} tabs, so dux did not open another. Close one of its tabs first, or raise "),
+                n("agent_tabs_max"),
+                " under ",
+                n("[ui]"),
+                " in ",
+                n("config.toml"),
+                "."
+            ]
+        })
     }
 
     /// The name a terminal row goes by: the label of its first tab, or its id

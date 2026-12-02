@@ -1,0 +1,639 @@
+//! A project or standalone terminal row with several shells: one row of the
+//! agents list, its tabs drawn in the same strip an agent's terminal dock
+//! uses, and the same keys, palette commands and drag acting on them.
+
+use super::reorder::{MoveDir, move_in_order};
+use super::{App, ConfirmFocus, PromptState, WholeTerminalRow};
+use dux_core::model::TerminalOwner;
+
+/// What making a tab of a terminal row the first tab says.
+const ROW_MAKE_FIRST_REFUSAL: &str = "A terminal row has no first tab that starts it: every tab \
+     is a shell of its own. To put a tab first, move it with move-tab-left.";
+
+impl App {
+    /// The tabs, in order, of the project or standalone terminal row
+    /// `terminal_id` is a tab of: the engine's row, or the terminal alone when
+    /// the engine put it in no row. Empty for an agent's terminal.
+    pub(crate) fn terminal_row_tabs(&self, terminal_id: &str) -> Vec<String> {
+        if let Some((_, row)) = self.engine.terminal_rows.row_of(terminal_id) {
+            return row
+                .tabs
+                .iter()
+                .filter(|tab| self.engine.companion_terminals.contains_key(tab.as_str()))
+                .cloned()
+                .collect();
+        }
+        match self.engine.companion_terminals.get(terminal_id) {
+            Some(terminal) if terminal.owner.is_list_row() => vec![terminal_id.to_string()],
+            _ => Vec::new(),
+        }
+    }
+
+    /// The id this window remembers a terminal row by: the engine's row id,
+    /// or the terminal's own for one the engine put in no row.
+    pub(crate) fn terminal_row_key(&self, terminal_id: &str) -> String {
+        self.engine
+            .terminal_row_id(terminal_id)
+            .unwrap_or(terminal_id)
+            .to_string()
+    }
+
+    /// The tabs of the terminal row the cursor is on, none off one.
+    pub(crate) fn selected_terminal_row_tabs(&self) -> Vec<String> {
+        self.selected_row_first_tab()
+            .map_or_else(Vec::new, |first| self.terminal_row_tabs(&first))
+    }
+
+    /// The terminals the selected row's strip walks: a terminal row's tabs,
+    /// or the selected agent's dock.
+    pub(crate) fn strip_terminal_ids(&self) -> Vec<String> {
+        if self.selected_row_first_tab().is_some() {
+            return self.selected_terminal_row_tabs();
+        }
+        self.selected_dock_terminal_ids()
+    }
+
+    /// The row a strip drag belongs to: the selected terminal row's engine
+    /// id, or the selected agent's id.
+    pub(crate) fn strip_row_id(&self) -> Option<String> {
+        if let Some(first) = self.selected_row_first_tab() {
+            return Some(self.terminal_row_key(&first));
+        }
+        self.selected_session().map(|session| session.id.clone())
+    }
+
+    /// Remember `terminal_id` as the tab its terminal row shows.
+    pub(crate) fn remember_shown_row_tab(&mut self, terminal_id: &str) {
+        let key = self.terminal_row_key(terminal_id);
+        self.terminal_row_shown.insert(key, terminal_id.to_string());
+    }
+
+    /// `add-terminal-tab`, and the new-tab key on a terminal row: open another
+    /// shell as the last tab of the selected terminal row and show it.
+    pub(crate) fn add_terminal_row_tab(&mut self) {
+        let Some(first) = self.selected_row_first_tab() else {
+            self.set_error(
+                "Select a project or standalone terminal row in the agents list, then run \
+                 add-terminal-tab again to open another shell in it. An agent opens another \
+                 terminal with new-terminal-for-agent.",
+            );
+            return;
+        };
+        let Some(row_id) = self.engine.terminal_row_id(&first).map(str::to_string) else {
+            self.set_error(
+                "This terminal takes no other tabs. Open a new terminal with \
+                 new-standalone-terminal or new-terminal-for-project instead.",
+            );
+            return;
+        };
+        if let Some(full) = self.engine.terminal_row_full_refusal(&row_id) {
+            self.set_error(full.to_string());
+            return;
+        }
+        let owner = self
+            .engine
+            .terminal_rows
+            .get(&row_id)
+            .map_or(TerminalOwner::Standalone, |row| row.owner.clone());
+        if let Err(in_the_way) = self
+            .engine
+            .check_admission(&self.engine.inside_admission(&owner))
+        {
+            self.set_error(in_the_way.to_string());
+            return;
+        }
+        let (rows, cols) = self.pty_size_for_launch();
+        let Some(created) = self.row_add_terminal_tab(&row_id, rows, cols) else {
+            return;
+        };
+        match created {
+            // No confirmation: the new pill and its shell's prompt fill the
+            // center pane, a big and unmistakable change.
+            Ok((terminal_id, _label)) => self.activate_new_terminal(&terminal_id),
+            Err(err) => self.set_error(super::sessions::terminal_launch_failure(
+                "Could not open another tab in the terminal row",
+                &err,
+            )),
+        }
+    }
+
+    /// `close-terminal-row`, and the delete key on a terminal row of the list:
+    /// ask once before closing every tab of the selected terminal row. A row
+    /// of one tab asks exactly as closing that terminal does.
+    pub(crate) fn confirm_close_terminal_row(&mut self) {
+        let Some(first) = self.selected_row_first_tab() else {
+            self.set_error(
+                "Select a project or standalone terminal row in the agents list, then run \
+                 close-terminal-row again to close it.",
+            );
+            return;
+        };
+        let tabs = self.terminal_row_tabs(&first);
+        let row_id = self.engine.terminal_row_id(&first).map(str::to_string);
+        let (Some(row_id), true) = (row_id, tabs.len() > 1) else {
+            self.confirm_close_focused_terminal();
+            return;
+        };
+        let Some(terminal) = self.engine.companion_terminals.get(&first) else {
+            return;
+        };
+        let foreground_cmd = tabs
+            .iter()
+            .filter_map(|tab| self.engine.companion_terminals.get(tab))
+            .find_map(|tab| tab.foreground_cmd.clone());
+        self.prompt = PromptState::ConfirmDeleteTerminal {
+            terminal_id: first.clone(),
+            terminal_label: terminal.label.clone(),
+            foreground_cmd,
+            focus: ConfirmFocus::Cancel,
+            attached: Vec::new(),
+            whole_row: Some(WholeTerminalRow {
+                row_id,
+                tabs: tabs.len(),
+            }),
+        };
+    }
+
+    /// Make the shown tab of a terminal row the first: refused, the row's
+    /// tabs are all alike.
+    pub(crate) fn refuse_make_row_tab_first(&mut self) {
+        self.set_error(ROW_MAKE_FIRST_REFUSAL);
+    }
+
+    /// Move the shown tab of the selected terminal row one place toward the
+    /// start (`MoveDir::Up`) or the end (`MoveDir::Down`) of its strip.
+    pub(crate) fn move_terminal_row_tab(&mut self, dir: MoveDir) {
+        let Some(shown) = self.selected_terminal_row() else {
+            return;
+        };
+        let order = self.terminal_row_tabs(&shown);
+        if order.len() < 2 {
+            self.set_info("This terminal row has one tab; there is nothing to reorder.");
+            return;
+        }
+        let Some(index) = order.iter().position(|id| *id == shown) else {
+            return;
+        };
+        let moved = move_in_order(&order, index, dir);
+        if moved == order {
+            let end = if dir == MoveDir::Up { "left" } else { "right" };
+            self.set_info(format!(
+                "That tab is already at the {end} end of the strip, so nothing moved."
+            ));
+            return;
+        }
+        self.apply_terminal_row_order(&shown, &order, &moved);
+    }
+
+    /// Hand a new order of a terminal row's tabs to the engine and confirm it.
+    pub(crate) fn apply_terminal_row_order(
+        &mut self,
+        moved_id: &str,
+        before: &[String],
+        after: &[String],
+    ) {
+        if after == before {
+            return;
+        }
+        let Some(row_id) = self.engine.terminal_row_id(moved_id).map(str::to_string) else {
+            return;
+        };
+        let Some(stored) = self.row_reorder_terminal_row_tabs(&row_id, after.to_vec()) else {
+            return;
+        };
+        if let Err(err) = stored {
+            self.set_error(format!("Could not reorder the terminal row's tabs. {err}"));
+            return;
+        }
+        // The row's first tab names it in the list, and it may have changed.
+        self.rebuild_left_items();
+        let label = self
+            .engine
+            .companion_terminals
+            .get(moved_id)
+            .map(|terminal| terminal.label.clone());
+        let place = after.iter().position(|id| id == moved_id).map(|i| i + 1);
+        match (label, place) {
+            (Some(label), Some(place)) => self.set_info(dux_core::status_text![
+                "Moved ",
+                q(label),
+                format!(" to place {place} of {} in its terminal row.", after.len())
+            ]),
+            _ => self.set_info("Reordered the terminal row's tabs."),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::test_support::{default_bindings, test_app};
+    use crate::app::{App, CenterMode, ConfirmAnswer, FocusPane, LeftItem, PromptState};
+    use crossterm::event::{
+        KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    };
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui::layout::Rect;
+
+    /// A standalone terminal row of `tabs` shells running `cat`, selected,
+    /// with focus on the center pane.
+    fn app_with_a_terminal_row(tabs: usize) -> (App, String) {
+        let mut app = test_app(default_bindings());
+        app.engine.config.terminal.command = "cat".to_string();
+        app.engine.config.terminal.args = Vec::new();
+        let (first, _) = app
+            .engine
+            .create_standalone_terminal(24, 80)
+            .expect("standalone");
+        let row = app
+            .engine
+            .terminal_row_id(&first)
+            .expect("the terminal's row")
+            .to_string();
+        for _ in 1..tabs {
+            app.engine
+                .create_terminal_row_tab(&row, 24, 80)
+                .expect("another tab");
+        }
+        app.rebuild_left_items();
+        let item = terminal_items(&app)[0];
+        app.select_left_agent_item(item);
+        app.center_mode = CenterMode::Agent;
+        app.focus = FocusPane::Center;
+        app.reconcile_center_target();
+        (app, row)
+    }
+
+    fn terminal_items(app: &App) -> Vec<usize> {
+        app.left_items()
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| matches!(item, LeftItem::Terminal(_)))
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    fn tabs(app: &App, row: &str) -> Vec<String> {
+        app.engine
+            .terminal_rows
+            .get(row)
+            .map_or_else(Vec::new, |row| row.tabs.clone())
+    }
+
+    fn draw(app: &mut App) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(140, 44)).expect("terminal");
+        terminal.draw(|frame| app.render(frame)).expect("render");
+        let buffer = terminal.backend().buffer();
+        (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn status(app: &App) -> String {
+        app.status
+            .most_recent_tui()
+            .map_or_else(String::new, |(_, message)| message.clone())
+    }
+
+    fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
+        KeyEvent::new(code, modifiers)
+    }
+
+    #[test]
+    fn a_row_of_three_tabs_is_one_list_row_with_a_strip_of_three_pills() {
+        let (mut app, row) = app_with_a_terminal_row(3);
+        assert_eq!(terminal_items(&app).len(), 1, "one row in the list");
+        let screen = draw(&mut app);
+        assert!(screen.contains("3 tabs"), "{screen}");
+        let pills: Vec<String> = app
+            .mouse_layout
+            .dock_pills
+            .iter()
+            .map(|(id, _)| id.clone())
+            .collect();
+        assert_eq!(pills, tabs(&app, &row), "{screen}");
+        assert_eq!(
+            app.selected_terminal_row().as_ref(),
+            tabs(&app, &row).first(),
+            "the row opens on its first tab"
+        );
+        if std::env::var_os("DUX_PRINT_SCREEN").is_some() {
+            println!("{screen}");
+        }
+    }
+
+    #[test]
+    fn a_row_says_running_when_any_of_its_tabs_runs_something() {
+        let (mut app, row) = app_with_a_terminal_row(2);
+        let second = tabs(&app, &row)[1].clone();
+        let screen = draw(&mut app);
+        assert!(!screen.contains("Running"), "{screen}");
+        app.engine
+            .companion_terminals
+            .get_mut(&second)
+            .expect("the second tab")
+            .foreground_cmd = Some("vim".to_string());
+        let screen = draw(&mut app);
+        assert!(screen.contains("Running"), "{screen}");
+    }
+
+    #[test]
+    fn the_tab_keys_walk_a_rows_tabs_and_the_row_remembers_the_one_shown() {
+        let (mut app, row) = app_with_a_terminal_row(3);
+        let ids = tabs(&app, &row);
+        draw(&mut app);
+        app.handle_key(key(KeyCode::Right, KeyModifiers::CONTROL))
+            .unwrap();
+        assert_eq!(app.selected_terminal_row(), Some(ids[1].clone()));
+        assert_eq!(app.active_terminal_id, Some(ids[1].clone()));
+        app.handle_key(key(KeyCode::Left, KeyModifiers::CONTROL))
+            .unwrap();
+        app.handle_key(key(KeyCode::Left, KeyModifiers::CONTROL))
+            .unwrap();
+        assert_eq!(app.selected_terminal_row(), Some(ids[2].clone()), "wraps");
+
+        // Away to the agent and back: the row shows the tab it showed.
+        let agent = app
+            .left_items()
+            .iter()
+            .position(|item| matches!(item, LeftItem::Session(_)))
+            .expect("the agent's row");
+        app.select_left_agent_item(agent);
+        app.select_left_agent_item(terminal_items(&app)[0]);
+        assert_eq!(app.selected_terminal_row(), Some(ids[2].clone()));
+    }
+
+    #[test]
+    fn a_click_on_a_pill_shows_that_tab() {
+        let (mut app, row) = app_with_a_terminal_row(2);
+        let ids = tabs(&app, &row);
+        draw(&mut app);
+        let rect = pill(&app, &ids[1]);
+        app.handle_mouse(at(MouseEventKind::Down(MouseButton::Left), rect));
+        app.handle_mouse(at(MouseEventKind::Up(MouseButton::Left), rect));
+        assert_eq!(app.selected_terminal_row(), Some(ids[1].clone()));
+    }
+
+    #[test]
+    fn new_terminal_tab_adds_a_shell_to_the_selected_row_and_nowhere_else() {
+        let (mut app, row) = app_with_a_terminal_row(1);
+        let (other, _) = app
+            .engine
+            .create_standalone_terminal(24, 80)
+            .expect("another row");
+        let other_row = app.engine.terminal_row_id(&other).unwrap().to_string();
+        app.rebuild_left_items();
+        app.execute_command("add-terminal-tab").unwrap();
+        let ids = tabs(&app, &row);
+        assert_eq!(ids.len(), 2, "{}", status(&app));
+        assert_eq!(tabs(&app, &other_row), vec![other], "the other row");
+        assert_eq!(terminal_items(&app).len(), 2, "still two rows");
+        assert_eq!(app.selected_terminal_row(), Some(ids[1].clone()));
+    }
+
+    #[test]
+    fn the_new_tab_key_on_a_row_adds_a_shell_to_it() {
+        let (mut app, row) = app_with_a_terminal_row(1);
+        app.execute_command("new-agent-tab").unwrap();
+        assert_eq!(tabs(&app, &row).len(), 2, "{}", status(&app));
+        assert_eq!(app.engine.sessions.len(), 1);
+    }
+
+    #[test]
+    fn a_full_row_refuses_another_tab_with_what_to_do() {
+        let (mut app, row) = app_with_a_terminal_row(2);
+        app.engine.config.ui.agent_tabs_max = 2;
+        app.execute_command("add-terminal-tab").unwrap();
+        assert_eq!(tabs(&app, &row).len(), 2);
+        let message = status(&app);
+        assert!(
+            message.contains("already has the maximum of 2 tabs")
+                && message.contains("Close one of its tabs first"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn new_terminal_tab_with_an_agent_selected_says_what_to_select() {
+        let (mut app, _) = app_with_a_terminal_row(1);
+        let agent = app
+            .left_items()
+            .iter()
+            .position(|item| matches!(item, LeftItem::Session(_)))
+            .expect("the agent's row");
+        app.select_left_agent_item(agent);
+        let before = app.engine.companion_terminals.len();
+        app.execute_command("add-terminal-tab").unwrap();
+        assert_eq!(app.engine.companion_terminals.len(), before);
+        assert!(status(&app).contains("terminal row"), "{}", status(&app));
+    }
+
+    #[test]
+    fn closing_the_shown_tab_asks_and_keeps_the_rows_other_tabs() {
+        let (mut app, row) = app_with_a_terminal_row(3);
+        let ids = tabs(&app, &row);
+        app.execute_command("close-tab").unwrap();
+        let screen = draw(&mut app);
+        assert!(screen.contains("Delete Terminal"), "{screen}");
+        app.resolve_confirm_delete_terminal(ConfirmAnswer::Confirm);
+        assert_eq!(tabs(&app, &row), vec![ids[1].clone(), ids[2].clone()]);
+        assert_eq!(terminal_items(&app).len(), 1);
+        assert_eq!(
+            app.selected_terminal_row(),
+            Some(ids[1].clone()),
+            "the row stays selected and shows the tab beside the closed one"
+        );
+    }
+
+    #[test]
+    fn closing_the_last_tab_closes_the_row() {
+        let (mut app, row) = app_with_a_terminal_row(1);
+        app.execute_command("close-tab").unwrap();
+        app.resolve_confirm_delete_terminal(ConfirmAnswer::Confirm);
+        assert!(app.engine.terminal_rows.get(&row).is_none());
+        assert_eq!(terminal_items(&app), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn closing_the_whole_row_asks_once_and_says_how_many_tabs_close() {
+        let (mut app, row) = app_with_a_terminal_row(3);
+        app.execute_command("close-terminal-row").unwrap();
+        let screen = draw(&mut app);
+        assert!(screen.contains("All 3 of its tabs will close"), "{screen}");
+        app.resolve_confirm_delete_terminal(ConfirmAnswer::Cancel);
+        assert_eq!(tabs(&app, &row).len(), 3, "Cancel closes nothing");
+
+        app.execute_command("close-terminal-row").unwrap();
+        app.resolve_confirm_delete_terminal(ConfirmAnswer::Confirm);
+        assert!(app.engine.terminal_rows.get(&row).is_none());
+        assert_eq!(terminal_items(&app), Vec::<usize>::new());
+        assert!(
+            status(&app).contains("the other 2 tabs"),
+            "{}",
+            status(&app)
+        );
+    }
+
+    #[test]
+    fn the_delete_key_on_the_list_row_closes_the_whole_row() {
+        let (mut app, _) = app_with_a_terminal_row(2);
+        app.focus = FocusPane::Left;
+        app.handle_key(key(KeyCode::Char('d'), KeyModifiers::CONTROL))
+            .unwrap();
+        let screen = draw(&mut app);
+        assert!(screen.contains("All 2 of its tabs will close"), "{screen}");
+    }
+
+    #[test]
+    fn a_row_of_one_tab_closes_with_the_plain_terminal_dialog() {
+        let (mut app, _) = app_with_a_terminal_row(1);
+        app.execute_command("close-terminal-row").unwrap();
+        assert!(matches!(
+            app.prompt,
+            PromptState::ConfirmDeleteTerminal { .. }
+        ));
+        let screen = draw(&mut app);
+        assert!(!screen.contains("of its tabs will close"), "{screen}");
+    }
+
+    #[test]
+    fn move_tab_right_and_left_reorder_a_rows_tabs() {
+        let (mut app, row) = app_with_a_terminal_row(3);
+        let ids = tabs(&app, &row);
+        app.execute_command("move-tab-right").unwrap();
+        assert_eq!(
+            tabs(&app, &row),
+            vec![ids[1].clone(), ids[0].clone(), ids[2].clone()]
+        );
+        assert!(status(&app).contains("place 2 of 3"), "{}", status(&app));
+        assert_eq!(app.selected_terminal_row(), Some(ids[0].clone()));
+        app.execute_command("move-tab-left").unwrap();
+        assert_eq!(tabs(&app, &row), ids);
+    }
+
+    #[test]
+    fn a_mouse_drag_reorders_a_rows_pills() {
+        let (mut app, row) = app_with_a_terminal_row(2);
+        let ids = tabs(&app, &row);
+        draw(&mut app);
+        let (from, to) = (pill(&app, &ids[0]), pill(&app, &ids[1]));
+        app.handle_mouse(at(MouseEventKind::Down(MouseButton::Left), from));
+        app.handle_mouse(at(MouseEventKind::Drag(MouseButton::Left), to));
+        app.handle_mouse(at(MouseEventKind::Up(MouseButton::Left), to));
+        assert_eq!(tabs(&app, &row), vec![ids[1].clone(), ids[0].clone()]);
+        assert_eq!(terminal_items(&app).len(), 1, "the row stays one row");
+    }
+
+    #[test]
+    fn the_list_orders_rows_by_the_rows_own_place() {
+        let (mut app, first_row) = app_with_a_terminal_row(1);
+        let (second, _) = app
+            .engine
+            .create_standalone_terminal(24, 80)
+            .expect("another row");
+        let second_row = app.engine.terminal_row_id(&second).unwrap().to_string();
+        app.engine.set_agent_sort("manual");
+        // The rows swap places while their terminals keep theirs.
+        app.engine
+            .terminal_rows
+            .get_mut(&first_row)
+            .unwrap()
+            .sort_order = 9;
+        app.engine
+            .terminal_rows
+            .get_mut(&second_row)
+            .unwrap()
+            .sort_order = 0;
+        app.rebuild_left_items();
+        let first_item = terminal_items(&app)[0];
+        app.select_left_agent_item(first_item);
+        assert_eq!(app.selected_terminal_row(), Some(second));
+    }
+
+    #[test]
+    fn the_cursor_stays_on_the_row_when_its_first_tab_closes() {
+        let (mut app, row) = app_with_a_terminal_row(2);
+        let ids = tabs(&app, &row);
+        app.execute_command("close-tab").unwrap();
+        app.resolve_confirm_delete_terminal(ConfirmAnswer::Confirm);
+        assert_eq!(app.selected_terminal_row(), Some(ids[1].clone()));
+        app.rebuild_left_items();
+        assert_eq!(app.selected_terminal_row(), Some(ids[1].clone()));
+    }
+
+    #[test]
+    fn a_tab_a_browser_adds_shows_in_the_rows_strip() {
+        let (mut app, row) = app_with_a_terminal_row(1);
+        draw(&mut app);
+        assert_eq!(app.mouse_layout.dock_pills, Vec::new(), "one tab, no strip");
+        app.engine
+            .create_terminal_row_tab(&row, 24, 80)
+            .expect("a tab from elsewhere");
+        draw(&mut app);
+        assert_eq!(app.mouse_layout.dock_pills.len(), 2);
+        assert_eq!(terminal_items(&app).len(), 1);
+    }
+
+    /// A browser drives a two-tab row through its first tab. Adding or moving
+    /// a tab from here is refused with who drives it, whichever tab shows,
+    /// and the card covers whichever tab shows.
+    #[test]
+    fn a_row_another_device_drives_refuses_new_and_moved_tabs_whichever_tab_shows() {
+        let (mut app, _recorded, seat) =
+            crate::app::pty_ownership::tests::app_with_a_live_pty_running("sleep 5");
+        app.engine.config.terminal.command = "cat".to_string();
+        app.engine.config.terminal.args = Vec::new();
+        let (first, _) = app
+            .engine
+            .create_standalone_terminal(24, 80)
+            .expect("standalone");
+        let row = app.engine.terminal_row_id(&first).unwrap().to_string();
+        app.engine
+            .create_terminal_row_tab(&row, 24, 80)
+            .expect("a second tab");
+        app.rebuild_left_items();
+        app.reselect_left_terminal(&first);
+        let browser = seat.owners.next_conn_id();
+        seat.owners.join_row(&first, app.engine.pty_row(&first));
+        seat.owners
+            .claim(&first, browser)
+            .expect("the browser drives the row");
+        let ids = tabs(&app, &row);
+        for shown in &ids {
+            app.show_dock_terminal(shown);
+            let _ = crate::app::pty_ownership::tests::render_rows(&mut app, 160, 40);
+            assert!(app.card_covers_center(), "the card covers {shown}");
+
+            app.execute_command("add-terminal-tab").unwrap();
+            assert_eq!(tabs(&app, &row), ids, "no tab was added");
+            let message = status(&app);
+            assert!(message.contains("so nothing changed"), "{message}");
+
+            app.execute_command("move-tab-right").unwrap();
+            assert_eq!(tabs(&app, &row), ids, "no tab moved");
+        }
+    }
+
+    fn pill(app: &App, id: &str) -> Rect {
+        app.mouse_layout
+            .dock_pills
+            .iter()
+            .find(|(pill, _)| pill == id)
+            .map(|(_, rect)| *rect)
+            .expect("the pill is drawn")
+    }
+
+    fn at(kind: MouseEventKind, rect: Rect) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column: rect.x + 2,
+            row: rect.y + 1,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+}

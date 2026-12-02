@@ -1323,6 +1323,21 @@ pub(crate) const BINDING_DEFS: &[BindingDef] = &[
         hint_contexts: &[],
     },
     BindingDef {
+        // Palette-only, like the terminal commands around it.
+        action: Action::NewTerminalRowTab,
+        default_keys: &[],
+        scopes: &[],
+        help: None,
+        hint_contexts: &[],
+    },
+    BindingDef {
+        action: Action::CloseTerminalRow,
+        default_keys: &[],
+        scopes: &[],
+        help: None,
+        hint_contexts: &[],
+    },
+    BindingDef {
         action: Action::RenameSession,
         default_keys: &[key!(e)],
         scopes: &[BindingScope::Left, BindingScope::Center],
@@ -4193,8 +4208,9 @@ mod tests {
     }
 
     /// The TUI palette's command set, sorted, kept by hand.
-    const EXPECTED_PALETTE_COMMANDS: [&str; 89] = [
+    const EXPECTED_PALETTE_COMMANDS: [&str; 91] = [
         "add-project",
+        "add-terminal-tab",
         "agent-info",
         "change-agent-provider",
         "change-default-provider",
@@ -4206,6 +4222,7 @@ mod tests {
         "clone-project",
         "close-tab",
         "close-terminal",
+        "close-terminal-row",
         "configure-global-env",
         "configure-project-env",
         "configure-startup-command",

@@ -994,7 +994,7 @@ impl Engine {
     fn apply_delete_terminal_row(&mut self, row_id: &str) -> anyhow::Result<EventReaction> {
         let Some(row) = self.terminal_rows.get(row_id) else {
             anyhow::bail!(
-                "Terminal row {row_id} is no longer open, so there is nothing of it to close."
+                "That terminal row is no longer open, so there is nothing of it to close."
             );
         };
         let tabs = row.tabs.clone();
@@ -2149,9 +2149,7 @@ impl Engine {
         terminal_ids: &[String],
     ) -> anyhow::Result<()> {
         let Some(row) = self.terminal_rows.get_mut(row_id) else {
-            anyhow::bail!(
-                "Terminal row {row_id} is no longer open, so its tabs cannot be reordered."
-            );
+            anyhow::bail!("That terminal row is no longer open, so its tabs cannot be reordered.");
         };
         validate_reorder(&row.tabs, terminal_ids, "tab")?;
         row.tabs = terminal_ids.to_vec();

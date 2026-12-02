@@ -152,6 +152,9 @@ in-app help overlay shows your current bindings.
 - **The dock:** while an agent's [terminal dock](/docs/ordering-the-sidebar#terminals-beside-their-agent)
   has focus, the next and previous tab keys, the switch-by-number keys and the move-tab
   commands act on its terminals instead, whose pills are numbered the same way.
+- **Terminal rows:** a project or standalone terminal row with several shells shows them in
+  the same strip, and the same keys and commands act on them (see
+  [terminal rows with several tabs](/docs/ordering-the-sidebar#terminal-rows-with-several-tabs)).
 
 This is the terminal UI strip: the third pill is highlighted because it is the tab on
 screen.

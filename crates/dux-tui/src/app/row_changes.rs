@@ -252,6 +252,45 @@ impl App {
         }))
     }
 
+    /// Open another shell as the last tab of terminal row `row_id`.
+    pub(crate) fn row_add_terminal_tab(
+        &mut self,
+        row_id: &str,
+        rows: u16,
+        cols: u16,
+    ) -> Option<Result<(String, String)>> {
+        self.permitted_terminal_row(row_id)?;
+        Some(self.engine.create_terminal_row_tab(row_id, rows, cols))
+    }
+
+    /// Put the tabs of terminal row `row_id` in the order `terminal_ids`.
+    pub(crate) fn row_reorder_terminal_row_tabs(
+        &mut self,
+        row_id: &str,
+        terminal_ids: Vec<String>,
+    ) -> Option<Result<EventReaction>> {
+        self.permitted_terminal_row(row_id)?;
+        Some(self.engine.apply(Command::ReorderTerminalRowTabs {
+            row_id: row_id.to_string(),
+            terminal_ids,
+        }))
+    }
+
+    /// Close every tab of terminal row `row_id`. Like closing one of its
+    /// terminals, it is not asked about the card: who is attached is asked by
+    /// the engine.
+    pub(crate) fn row_close_terminal_row(&mut self, row_id: &str) -> Result<EventReaction> {
+        self.engine.apply(Command::DeleteTerminalRow {
+            row_id: row_id.to_string(),
+        })
+    }
+
+    /// `Some` when this surface may change terminal row `row_id`; `None`, with
+    /// the refusal on the status line, when it may not.
+    fn permitted_terminal_row(&mut self, row_id: &str) -> Option<()> {
+        (!self.refuse_terminal_row_change_of(row_id)).then_some(())
+    }
+
     pub(crate) fn row_stage_file(
         &mut self,
         session_id: &str,
@@ -370,6 +409,7 @@ mod tests {
         "claim_startup_rerun",
         "reconnect_plan",
         "create_companion_terminal",
+        "create_terminal_row_tab",
         "kill_tab_runtime",
         "begin_close_companion_terminal",
         "hold_for_git_change",
@@ -382,7 +422,9 @@ mod tests {
         "DispatchAgentLaunch",
         "ToggleAgentAutoReopen",
         "DeleteTerminal",
+        "DeleteTerminalRow",
         "ReorderTerminals",
+        "ReorderTerminalRowTabs",
         "ReorderAgentTabs",
         "StageFile",
         "UnstageFile",
@@ -408,6 +450,8 @@ mod tests {
         "ReconnectSession",
         "RerunStartupCommand",
         "DeleteTerminal",
+        "DeleteTerminalRow",
+        "ReorderTerminalRowTabs",
         "KillSessionPty",
         "ReorderAgentTabs",
         "ReorderTerminals",
