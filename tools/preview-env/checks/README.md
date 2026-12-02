@@ -68,7 +68,7 @@ of its own as well, so name both:
 - **The workspace.** Before the first check, the runner asks whether the
   workspace is the seeded one and carries nothing a check left behind: the six
   seeded agents and no others, every tab running, `refactor-cache` with its
-  three tabs and every other agent its one, no terminal docked under an agent,
+  three tabs and every other agent its one, no terminal docked under an agent, no terminal row with more than one tab,
   the folder agent's folder present, both terminals up, no agent
   with a commit of its own, no branch named `checks-…` in the project, and no
   copy of the config file a check set aside. If it is, the run starts at once.
@@ -118,6 +118,10 @@ once the workspace is seeded.
 | `standalone-new-folder` | computer | New standalone agent: the name box opens pre-filled while random names are on by default and empty while they are off, and says the folder dux creates; Use an existing folder or project… opens the picker at its own height and Back returns with the name kept; Create agent makes an agent whose folder dux created. |
 | `task-manager-long-names` | computer, phone | In the Task Manager, an agent with a very long name keeps every column and its Force stop button inside the dialog on a wide computer, a narrow computer and a phone, nothing scrolls sideways, the name is shortened with an ellipsis, and its full name shows in a tooltip. |
 | `computer-tab-middle-click-close` | computer | On a computer, a real middle-button click on a tab of an agent with two tabs opens the Close tab confirmation, and after Cancel both tabs are still there in the same order. |
+| `computer-terminal-row-tabs-grow` | computer | On a computer, a standalone terminal row grows with the strip's + from one tab to three, and the list shows one row for it that says 3 tabs while the strip shows three pills. |
+| `computer-terminal-row-tab-middle-click-close` | computer | On a computer, a real middle-button click on a tab of a terminal row with several tabs opens the Close terminal confirmation, and after Cancel the tabs are still there in the same order. |
+| `computer-terminal-row-close-all` | computer | On a computer, Close… in the menu of a terminal row with three tabs asks to close all three, says how many, opens with Cancel focused, and Cancel leaves the row and its tabs. |
+| `phone-terminal-row-strip` | phone | On a phone, a terminal row with two tabs shows its strip under the header, and tapping the other pill selects that tab and moves the address to it. |
 
 The last column is each check's own `protects` sentence, word for word:
 `run.sh --list` prints those sentences, and the runner (and `--list`) refuses

@@ -267,6 +267,36 @@ async function dockTerminals(sessionId, count) {
   }
 }
 
+// Give the seeded project or standalone terminal row exactly `count` tabs, and
+// hand back the row's first tab's address and a hook that closes the tabs this
+// added. A scene that grows a row puts it back afterwards, or every later shot
+// of the list shows its tab count.
+async function growTerminalRow(kind, count) {
+  const tabs = async (rowId) =>
+    ((await get("/api/v1/workspace")).terminals || []).filter((t) => t.row && t.row.id === rowId)
+  const first = ((await get("/api/v1/workspace")).terminals || []).find(
+    (t) => t.owner.kind === kind && t.row && t.row.tab_index === 0,
+  )
+  if (!first) throw new Error(`the seed has no ${kind} terminal row to grow`)
+  const rowId = first.row.id
+  const before = (await tabs(rowId)).map((t) => t.id)
+  for (let i = before.length; i < count; i++) {
+    await api("POST", `/api/v1/terminal-rows/${rowId}/terminals`)
+    await sleep(800)
+  }
+  const added = (await tabs(rowId)).map((t) => t.id).filter((id) => !before.includes(id))
+  const path = (id) =>
+    kind === "project" ? `/api/v1/projects/${first.owner.project_id}/terminals/${id}` : `/api/v1/terminals/${id}`
+  return {
+    id: first.id,
+    rowId,
+    hash: kind === "project" ? `#/project/${first.owner.project_id}/terminal/${first.id}` : `#/terminal/${first.id}`,
+    undo: async () => {
+      for (const id of added) await api("DELETE", `${path(id)}?force_connected=true`).catch(() => {})
+    },
+  }
+}
+
 // A phone reopens an agent on the part this browser last left it on, so a
 // scene that showed one of its terminals earlier leaves the next scene on it.
 // Puts the screen back on the agent through its own switch.
@@ -1090,6 +1120,7 @@ async function expectDialogOpen(page, title) {
 
 module.exports = {
   dockTerminals,
+  growTerminalRow,
   ATTENTION_AGENT,
   ATTENTION_WORD,
   BASE,

@@ -146,6 +146,8 @@ In the terminal UI, selecting the row shows its tabs in the same strip an agent'
 dock uses, and the same tab keys, switch-by-number keys and clicks move between them. The
 row remembers the tab you looked at last.
 
+![The terminal UI with a standalone terminal row selected: the list row shows three tabs, and a strip of three numbered pills sits above the terminal.](/screens/tui-terminal-row-tabs.png)
+
 - **Add a tab** with the `add-terminal-tab` palette command, or `new-agent-tab` while the
   row is selected. It opens where the row's other tabs opened, and only in that row. A row
   takes as many tabs as an agent may (`agent_tabs_max` under `[ui]`); a full row refuses

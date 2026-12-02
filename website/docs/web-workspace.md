@@ -499,6 +499,8 @@ A project or standalone terminal's row can hold several shells, as tabs, the way
 
 Open the row and a strip above the terminal shows one pill per tab, the same pills an agent's terminal dock shows:
 
+![A standalone terminal row with three tabs: the strip above the terminal with a pill per tab and a + at its end, and the list showing one row for the terminal with its tab count.](/screens/web-terminal-row-tabs.png#full)
+
 - **The +** at the strip's end opens another shell in this row, where a new terminal of its kind opens: the project's root, or your home directory. It is off once the row has as many tabs as an agent may (`agent_tabs_max`); the button says so. **New standalone terminal** and a project's **New terminal at the project root** still make a new row.
 - **Pick a tab** by clicking its pill. Its glyph pulses and bounces while something runs in it. Clicking the row in the list opens the tab you last had on screen in it on that browser.
 - **Drag a pill** along the strip, with the main mouse button, to reorder the tabs; the order lasts until dux restarts, and the row is named after whichever tab is first.

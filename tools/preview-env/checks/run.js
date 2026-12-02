@@ -107,6 +107,8 @@ async function workspaceProblem() {
   for (const kind of ["project", "standalone"]) {
     if (!terminals.some((t) => t.owner.kind === kind)) return `there is no ${kind} terminal`
   }
+  const crowded = terminals.find((t) => t.row && t.row.tab_count > 1)
+  if (crowded) return `the terminal row ${crowded.row.id} has ${crowded.row.tab_count} tabs, which no seed makes`
   // Asked of the container rather than of dux: the folder lives outside the
   // preview's volumes, so a recreated container loses it, and dux's own word on
   // it is only as fresh as its last look.
@@ -150,6 +152,13 @@ async function backToSeed() {
     const id = t.owner.session_id ?? t.owner.sessionId
     await lib.api("DELETE", `/api/v1/sessions/${id}/terminals/${t.id}?force_connected=true`)
     console.log(`closed the terminal ${t.id} of an agent, which no seed makes`)
+  }
+  for (const t of (await lib.get("/api/v1/workspace")).terminals || []) {
+    if (!t.row || t.row.tab_index === 0) continue
+    const path =
+      t.owner.kind === "project" ? `/api/v1/projects/${t.owner.project_id}/terminals/${t.id}` : `/api/v1/terminals/${t.id}`
+    await lib.api("DELETE", `${path}?force_connected=true`)
+    console.log(`closed the extra tab ${t.id} of the terminal row ${t.row.id}, which no seed makes`)
   }
   const undone = lib
     .containerSh(
