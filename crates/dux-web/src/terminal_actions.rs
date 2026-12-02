@@ -25,8 +25,9 @@
 //! addresses, since a row id names its owner already and no other kind of row
 //! answers to it: `POST /api/v1/terminal-rows/:row/terminals` adds a tab,
 //! `POST /api/v1/terminal-rows/:row/reorder` puts the tabs in a new order, and
-//! `DELETE /api/v1/terminal-rows/:row` closes the row, every tab of it. One tab
-//! closes at its own terminal address, as any terminal does.
+//! `DELETE /api/v1/terminal-rows/:row` closes the row, every tab of it; a row
+//! that is not open is a 404 on each. One tab closes at its own terminal
+//! address, as any terminal does.
 
 use axum::{
     Json, Router,
@@ -352,7 +353,7 @@ async fn add_terminal_row_tab(
     Path(row): Path<String>,
     Query(operation): Query<OperationQuery>,
 ) -> Response {
-    if !id_within_bound(&row) {
+    if !id_within_bound(&row) || !state.engine.terminal_row_open(row.clone()).await {
         return unknown_terminal_row();
     }
     let (ticket, followed) = terminal_ticket(&operation);
@@ -395,7 +396,7 @@ async fn reorder_terminal_row_tabs(
     headers: HeaderMap,
     Json(body): Json<ReorderTerminalsBody>,
 ) -> Response {
-    if !id_within_bound(&row) {
+    if !id_within_bound(&row) || !state.engine.terminal_row_open(row.clone()).await {
         return unknown_terminal_row();
     }
     match state
@@ -425,7 +426,7 @@ async fn delete_terminal_row(
     client: crate::server::SocketClient,
     headers: HeaderMap,
 ) -> Response {
-    if !id_within_bound(&row) {
+    if !id_within_bound(&row) || !state.engine.terminal_row_open(row.clone()).await {
         return unknown_terminal_row();
     }
     let command = WireCommand::DeleteTerminalRow { row_id: row };

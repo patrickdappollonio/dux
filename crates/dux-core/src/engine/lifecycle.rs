@@ -634,16 +634,20 @@ pub fn closed_terminal_notice(label: &str) -> crate::status_text::StatusText {
 }
 
 /// The sentence a closed row of terminals is confirmed with: the row by the
-/// name it went by, how many shells ended with it, and that whatever ran in
-/// them is gone.
+/// name it went by, how many other tabs ended with it, and that whatever ran in
+/// them is gone. A row of one tab reads as the one terminal it was.
 pub fn closed_terminal_row_notice(name: &str, tabs: usize) -> crate::status_text::StatusText {
+    let others = match tabs.saturating_sub(1) {
+        0 => return closed_terminal_notice(name),
+        1 => "the other tab".to_string(),
+        more => format!("the other {more} tabs"),
+    };
     crate::status_text![
         "Closed terminal ",
         q(name),
         format!(
-            " and every tab of its row, {}. Their shells have stopped, so anything that was \
-             running in them is gone.",
-            crate::text::count_of(tabs, "tab")
+            " and {others} of its row. Their shells have stopped, so anything that was running \
+             in them is gone."
         )
     ]
 }
@@ -4636,7 +4640,8 @@ mod tests {
     use super::TerminatingPty;
     use super::{ClosedTabExit, clean_exit_closes_tab_row, closed_tab_exit_notice};
     use super::{
-        PrunedPty, agent_exit_with_companion_notice, closed_terminal_notice, detached_agent_notice,
+        PrunedPty, agent_exit_with_companion_notice, closed_terminal_notice,
+        closed_terminal_row_notice, detached_agent_notice,
     };
     use super::{RAPID_EXIT_WINDOW, rapid_exit_ends_run_badly, refused_resume_excerpt};
     use super::{REAPED_DRAIN_GRACE, agent_pty_ready_to_prune};
@@ -5199,6 +5204,27 @@ mod tests {
         let notice = closed_terminal_notice("dev server");
         assert!(notice.starts_with("Closed terminal \"dev server\"."));
         assert!(notice.contains("Its shell has stopped"));
+    }
+
+    /// A closed row of one tab is confirmed as one closed terminal; a row of
+    /// several says how many tabs went with the one it is named after.
+    #[test]
+    fn a_closed_terminal_rows_notice_counts_only_tabs_that_went_with_it() {
+        assert_eq!(
+            closed_terminal_row_notice("dev server", 1).message(),
+            "Closed terminal \"dev server\". Its shell has stopped, so anything that was running \
+             in it is gone."
+        );
+        assert_eq!(
+            closed_terminal_row_notice("dev server", 2).message(),
+            "Closed terminal \"dev server\" and the other tab of its row. Their shells have \
+             stopped, so anything that was running in them is gone."
+        );
+        assert!(
+            closed_terminal_row_notice("dev server", 3)
+                .message()
+                .starts_with("Closed terminal \"dev server\" and the other 2 tabs of its row.")
+        );
     }
 
     /// The sentence both surfaces say about a closed tab, in both shapes: with

@@ -6042,6 +6042,7 @@ mod tests {
         let scope = Scope {
             ptys: ["s1-slot".to_string()].into(),
             agents: std::collections::BTreeSet::new(),
+            terminal_rows: std::collections::BTreeSet::new(),
         };
         // Read with the registry's own clock far from the deadline: only the
         // revocation, not the registry's own quiet rule, can empty it here.
@@ -6120,6 +6121,7 @@ mod tests {
             let scope = Scope {
                 ptys: std::collections::BTreeSet::new(),
                 agents: ["s1".to_string()].into(),
+                terminal_rows: std::collections::BTreeSet::new(),
             };
             assert_eq!(
                 !attachments

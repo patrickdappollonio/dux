@@ -86,7 +86,7 @@ impl Engine {
     }
 
     /// What removing project `project_id` would end: every agent in it, as
-    /// [`Self::agent_scope`], and its own terminals.
+    /// [`Self::agent_scope`], and its own terminals and their rows.
     pub fn project_scope(&self, project_id: &str) -> Scope {
         let mut scope = Scope::default();
         let agents: Vec<String> = self
@@ -98,9 +98,14 @@ impl Engine {
         for agent in agents {
             self.add_agent(&mut scope, &agent);
         }
-        scope
-            .ptys
-            .extend(self.terminal_ids_owned_by(&TerminalOwner::Project(project_id.to_string())));
+        let owner = TerminalOwner::Project(project_id.to_string());
+        scope.ptys.extend(self.terminal_ids_owned_by(&owner));
+        scope.terminal_rows.extend(
+            self.terminal_rows
+                .iter()
+                .filter(|(_, row)| row.owner == owner)
+                .map(|(id, _)| id.clone()),
+        );
         scope
     }
 
@@ -140,10 +145,12 @@ impl Engine {
         Scope {
             ptys: [pty_id.to_string()].into(),
             agents: std::collections::BTreeSet::default(),
+            terminal_rows: std::collections::BTreeSet::default(),
         }
     }
 
-    /// What closing terminal row `row_id` would end: every tab of it.
+    /// What closing terminal row `row_id` would end: every tab of it, and
+    /// anything attached to the row, through a tab that has closed since too.
     pub fn terminal_row_scope(&self, row_id: &str) -> Scope {
         Scope {
             ptys: self
@@ -151,6 +158,7 @@ impl Engine {
                 .get(row_id)
                 .map_or_else(Default::default, |row| row.tabs.iter().cloned().collect()),
             agents: std::collections::BTreeSet::default(),
+            terminal_rows: [row_id.to_string()].into(),
         }
     }
 
@@ -330,6 +338,7 @@ impl Engine {
                 .map(|(tab, _)| tab.as_str().to_string())
                 .collect(),
             agents: std::collections::BTreeSet::default(),
+            terminal_rows: std::collections::BTreeSet::default(),
         }
     }
 
@@ -411,6 +420,9 @@ impl Engine {
             self.add_agent(&mut scope, &session.id);
         }
         scope.ptys.extend(self.companion_terminals.keys().cloned());
+        scope
+            .terminal_rows
+            .extend(self.terminal_rows.iter().map(|(id, _)| id.clone()));
         scope
     }
 }

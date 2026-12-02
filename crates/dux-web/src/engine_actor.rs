@@ -264,6 +264,8 @@ pub(crate) enum EngineRequest {
     /// The id of the row a project or standalone terminal is a tab of, `None`
     /// for an agent's terminal and an unknown id.
     TerminalRowOf(String, oneshot::Sender<Option<String>>),
+    /// Whether a row of project or standalone terminals with this id is open.
+    TerminalRowOpen(String, oneshot::Sender<bool>),
     /// Resolve the owner of a companion terminal, or `None` for an unknown id. Lets
     /// the nested PTY sockets and terminal REST routes enforce that a `:tid` belongs
     /// to its path owner before subscribing to or deleting it, which
@@ -1832,6 +1834,21 @@ impl EngineHandle {
         rx.await.unwrap_or(None)
     }
 
+    /// Whether terminal row `row_id` is open; `false` too for an engine thread
+    /// that is gone.
+    pub(crate) async fn terminal_row_open(&self, row_id: String) -> bool {
+        let (tx, rx) = oneshot::channel();
+        if self
+            .req_tx
+            .send(EngineRequest::TerminalRowOpen(row_id, tx))
+            .await
+            .is_err()
+        {
+            return false;
+        }
+        rx.await.unwrap_or(false)
+    }
+
     /// Create an extra tab for `session_id` (provider `None` → project default),
     /// replying `(tab_id, provider)`. Direct-return, mirroring `create_terminal`.
     pub(crate) async fn create_agent_tab(
@@ -2910,6 +2927,7 @@ fn request_mutates_spine(req: &EngineRequest) -> bool {
         | EngineRequest::TerminalOwnerOf(..)
         | EngineRequest::TerminalRoot(..)
         | EngineRequest::TerminalRowOf(..)
+        | EngineRequest::TerminalRowOpen(..)
         | EngineRequest::TabSession(..)
         | EngineRequest::SlotTabId(..)
         | EngineRequest::SessionWorktree(..)
@@ -4983,6 +5001,7 @@ fn request_row_change(req: &EngineRequest) -> Option<(RowChange, &RowAsker)> {
         | EngineRequest::TerminalOwnerOf(..)
         | EngineRequest::TerminalRoot(..)
         | EngineRequest::TerminalRowOf(..)
+        | EngineRequest::TerminalRowOpen(..)
         | EngineRequest::TabSession(..)
         | EngineRequest::SlotTabId(..)
         | EngineRequest::CreateAgentBranchPlan(..)
@@ -5384,6 +5403,9 @@ fn handle_request(
         }
         EngineRequest::TerminalRowOf(id, reply) => {
             answer(reply, engine.terminal_row_id(&id).map(str::to_string));
+        }
+        EngineRequest::TerminalRowOpen(id, reply) => {
+            answer(reply, engine.terminal_rows.get(&id).is_some());
         }
         EngineRequest::CreateAgentTab(session_id, provider, ticket, _, reply) => {
             answer(
@@ -10660,6 +10682,11 @@ mod tests {
                 false,
             ),
             (
+                "TerminalRowOpen",
+                EngineRequest::TerminalRowOpen("trow-1".into(), dead_reply()),
+                false,
+            ),
+            (
                 "CreateAgentTab",
                 EngineRequest::CreateAgentTab(
                     "s1".into(),
@@ -10969,7 +10996,7 @@ mod tests {
         // through with a copied-from-its-neighbour `false` that nothing reads.
         assert_eq!(
             request_kind_answers().len(),
-            53,
+            56,
             "every EngineRequest kind needs a row in request_kind_answers; \
              update the count deliberately when adding one"
         );

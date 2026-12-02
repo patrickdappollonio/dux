@@ -29,6 +29,14 @@ const SAFARI: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) App
 /// A server with project `p1` and agent `s1`, whose working copy is a git
 /// repository with one committed file, `f.txt`, changed on disk.
 async fn boot() -> (SocketAddr, dux_core::test_scratch::ScratchDir) {
+    boot_with_terminal("cat", &[]).await
+}
+
+/// [`boot`], with every terminal running `command` with `args`.
+async fn boot_with_terminal(
+    command: &str,
+    args: &[&str],
+) -> (SocketAddr, dux_core::test_scratch::ScratchDir) {
     let tmp = dux_core::test_scratch::ScratchDir::new();
     let root = tmp.path().to_path_buf();
     let run = |args: &[&str]| {
@@ -110,8 +118,8 @@ async fn boot() -> (SocketAddr, dux_core::test_scratch::ScratchDir) {
             ..Default::default()
         },
     );
-    engine.config.terminal.command = "cat".to_string();
-    engine.config.terminal.args = vec![];
+    engine.config.terminal.command = command.to_string();
+    engine.config.terminal.args = args.iter().map(|arg| (*arg).to_string()).collect();
     let (handle, _join) = spawn_engine_thread(engine);
     let app = router(handle);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -1907,4 +1915,99 @@ async fn a_write_through_another_root_is_judged_by_where_it_lands() {
     )
     .await;
     assert_eq!(status, 200, "a folder in no driven working copy: {body}");
+}
+
+/// What every terminal of these tests runs: a shell that numbers itself by the
+/// marks earlier ones left in the project's folder, leaves `tab-N`, and exits
+/// once `stop-N` appears there.
+const NUMBERED_SHELL: &str =
+    r#"n=$(ls | grep -c '^tab-'); touch "tab-$n"; while [ ! -e "stop-$n" ]; do sleep 0.05; done"#;
+
+/// The browsers `GET /api/v1/terminals` counts on terminal `id`.
+async fn browsers_on(addr: SocketAddr, id: &str) -> serde_json::Value {
+    let listed: serde_json::Value = reqwest::get(format!("http://{addr}/api/v1/terminals"))
+        .await
+        .expect("GET terminals")
+        .json()
+        .await
+        .expect("a JSON listing");
+    listed
+        .as_array()
+        .and_then(|terminals| terminals.iter().find(|terminal| terminal["id"] == id))
+        .map_or(serde_json::Value::Null, |terminal| {
+            terminal["remote_viewers"].clone()
+        })
+}
+
+/// A browser driving a project terminal row through its first tab counts on
+/// every tab of the row. It drops off the network while looked at, and then
+/// the first tab's shell exits by itself: the browser still counts on the tab
+/// left, and closing that tab or the whole row without forcing is refused for
+/// the presence grace, as it would be for an agent; nothing closes.
+#[tokio::test]
+async fn a_lost_driver_of_a_terminal_row_stays_in_the_way_after_its_tab_exits() {
+    let (addr, tmp) = boot_with_terminal("sh", &["-c", NUMBERED_SHELL]).await;
+    let (first, row) = create_terminal_as(addr, "/api/v1/projects/p1/terminals", As::Nobody).await;
+    let row = row.expect("a project terminal is a row");
+    wait_for("the first tab's shell started", || async {
+        tmp.path().join("tab-0").exists()
+    })
+    .await;
+    let (second, _) = create_terminal_as(
+        addr,
+        &format!("/api/v1/terminal-rows/{row}/terminals"),
+        As::Nobody,
+    )
+    .await;
+
+    let mut firefox = Page::open(addr, FIREFOX).await;
+    let socket = firefox
+        .show(addr, &format!("/ws/projects/p1/terminals/{first}/pty"))
+        .await;
+    firefox.type_into(socket).await;
+    wait_until_driving(addr, &firefox.events, 1).await;
+    assert_eq!(
+        browsers_on(addr, &second).await,
+        1,
+        "the browser with the row open counts on its other tab"
+    );
+
+    look_at(&mut firefox.sockets[socket]).await;
+    drop(firefox.sockets.remove(socket));
+    let reorder = format!("/api/v1/terminal-rows/{row}/reorder");
+    let order = json!({ "terminal_ids": [first, second] });
+    wait_for("the lost driver let go of the row", || async {
+        send(addr, &Method::POST, &reorder, Some(&order), As::Nobody)
+            .await
+            .0
+            == 200
+    })
+    .await;
+    std::fs::write(tmp.path().join("stop-0"), "").expect("stop the first tab's shell");
+    wait_for("the first tab's shell exited", || async {
+        browsers_on(addr, &first).await.is_null()
+    })
+    .await;
+
+    assert_eq!(
+        browsers_on(addr, &second).await,
+        1,
+        "the lost driver still counts on the row"
+    );
+    for (what, path) in [
+        (
+            "closing the tab left",
+            format!("/api/v1/projects/p1/terminals/{second}"),
+        ),
+        ("closing the row", format!("/api/v1/terminal-rows/{row}")),
+    ] {
+        let (status, body) = send(addr, &Method::DELETE, &path, None, As::Nobody).await;
+        assert_eq!(status, 409, "{what} over the lost driver: {body}");
+        let refused: serde_json::Value = serde_json::from_str(&body).expect("a refusal");
+        assert_eq!(
+            refused["blockers"][0]["target"]["id"], first,
+            "{what} names the tab the lost driver was on: {body}"
+        );
+    }
+    assert_eq!(browsers_on(addr, &second).await, 1, "nothing closed");
 }

@@ -489,8 +489,8 @@ pub(crate) struct AddAgentArgs {
     pub change: ChangeFlags,
 }
 
-/// `dux terminals add`: an agent's or a project's, or a standalone one when
-/// neither is named.
+/// `dux terminals add`: an agent's, a project's as a new row, a new tab of a
+/// terminal row, or a standalone one when none is named.
 #[derive(Args, Debug)]
 pub(crate) struct AddTerminalArgs {
     /// Open it in this agent's worktree. Not with --project or --row.
@@ -891,7 +891,9 @@ pub(crate) enum TerminalsSub {
     /// List terminals.
     #[command(visible_alias = "list")]
     Ls(ListFlags),
-    /// Open a terminal and print its id last.
+    /// Open a terminal and print its id last: in an agent's worktree, at a
+    /// project's root as a new row, as a new tab of a terminal row with --row,
+    /// or a standalone one when none is named.
     Add(AddTerminalArgs),
     /// Close a terminal, or with --row the whole terminal row it is a tab of.
     #[command(visible_alias = "remove")]

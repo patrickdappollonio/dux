@@ -9343,6 +9343,7 @@ impl App {
         let scope = dux_core::attachments::Scope {
             ptys: BTreeSet::default(),
             agents: [session_id.to_string()].into(),
+            terminal_rows: BTreeSet::default(),
         };
         self.engine
             .attachments
@@ -9355,6 +9356,7 @@ impl App {
         let scope = dux_core::attachments::Scope {
             ptys: [pty_id.to_string()].into(),
             agents: BTreeSet::default(),
+            terminal_rows: BTreeSet::default(),
         };
         self.engine
             .attachments

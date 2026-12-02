@@ -292,8 +292,15 @@ async fn closing_a_terminal_row_closes_every_tab_of_it_and_no_other_row() {
         None,
     )
     .await;
-    assert_eq!(status, 400, "{body}");
-    assert!(body.contains("no longer open"), "{body}");
+    assert_eq!(status, 404, "a closed row takes no tab: {body}");
+    let (status, _, body) = send(
+        addr,
+        Method::POST,
+        &format!("/api/v1/terminal-rows/{row}/reorder"),
+        Some(json!({ "terminal_ids": [id_of(&first), id_of(&second)] })),
+    )
+    .await;
+    assert_eq!(status, 404, "a closed row has no tabs to reorder: {body}");
     let (status, _, body) = send(
         addr,
         Method::DELETE,
@@ -301,5 +308,5 @@ async fn closing_a_terminal_row_closes_every_tab_of_it_and_no_other_row() {
         None,
     )
     .await;
-    assert_eq!(status, 400, "a closed row cannot close again: {body}");
+    assert_eq!(status, 404, "a closed row cannot close again: {body}");
 }

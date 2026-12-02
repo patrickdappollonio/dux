@@ -182,7 +182,8 @@ name of any terminal in it. A row holds at most `[ui] agent_tabs_max` tabs, as a
 does; one more is refused, and closing the row's last tab closes the row.
 Its `BROWSERS` counts the same way, for the browsers with the terminal open. A browser
 with any of an agent's tabs or terminals open counts on every terminal of that agent,
-because the whole agent is one row. Only the ones driving it, or that lost their
+because the whole agent is one row, and one with any tab of a terminal row open counts on
+every tab of that row. Only the ones driving it, or that lost their
 connection while driving it, hold up closing it (see below).
 
 ## Changes ask first, and wait until they are done

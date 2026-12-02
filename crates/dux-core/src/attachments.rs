@@ -221,13 +221,17 @@ impl Heard {
 }
 
 /// What a destructive change would cut off: these PTYs, and anything attached
-/// to these agents.
+/// to these agents or to these rows of terminals.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Scope {
     /// The PTYs, by id.
     pub ptys: BTreeSet<String>,
     /// The agents, by session id; anything attached to one of them is covered.
     pub agents: BTreeSet<String>,
+    /// The rows of project or standalone terminals, by row id; anything
+    /// attached to a pty placed in one of them is covered, a tab that has
+    /// closed since included ([`PtySizeOwners::placed_row`]).
+    pub terminal_rows: BTreeSet<String>,
 }
 
 impl Scope {
@@ -235,11 +239,12 @@ impl Scope {
     pub fn extend(&mut self, other: Scope) {
         self.ptys.extend(other.ptys);
         self.agents.extend(other.agents);
+        self.terminal_rows.extend(other.terminal_rows);
     }
 
     /// Whether the scope covers nothing.
     pub fn is_empty(&self) -> bool {
-        self.ptys.is_empty() && self.agents.is_empty()
+        self.ptys.is_empty() && self.agents.is_empty() && self.terminal_rows.is_empty()
     }
 
     fn covers(&self, target: &Target) -> bool {
@@ -952,9 +957,10 @@ impl Attachments {
             if refused {
                 return Err(blockers);
             }
+            let owners = state.owners.clone();
             state
                 .presences
-                .retain(|presence| !scope.covers(&presence.target));
+                .retain(|presence| !covers(&scope, owners.as_deref(), &presence.target));
             Ok(state.install(scope, life))
         })
     }
@@ -1126,7 +1132,7 @@ impl State {
     fn reserved(&self, target: &Target) -> bool {
         self.reservations
             .values()
-            .any(|reservation| reservation.scope.covers(target))
+            .any(|reservation| covers(&reservation.scope, self.owners.as_deref(), target))
     }
 
     fn blockers(
@@ -1176,7 +1182,7 @@ impl State {
             let Some(facts) = &attachment.facts else {
                 continue;
             };
-            if !scope.covers(&attachment.target)
+            if !covers(scope, self.owners.as_deref(), &attachment.target)
                 || exempted(&attachment.connection)
                 || attachment.pty_conn.is_some_and(|seat| seats.contains(&seat))
                 // Quiet and not looked at is a dead peer; a looked-at one keeps
@@ -1200,7 +1206,7 @@ impl State {
         }
         for presence in &self.presences {
             if presence.until <= now
-                || !scope.covers(&presence.target)
+                || !covers(scope, self.owners.as_deref(), &presence.target)
                 || exempted(&presence.connection)
                 || presence
                     .page
@@ -1336,6 +1342,21 @@ fn row_of(owners: Option<&PtySizeOwners>, target: &Target) -> RowKey {
         .unwrap_or_else(|| RowKey::of(&target.id, target.agent.as_deref(), None))
 }
 
+/// Whether `scope` covers `target`: by its pty or its agent, or by the row of
+/// terminals `owners` placed its pty in.
+fn covers(scope: &Scope, owners: Option<&PtySizeOwners>, target: &Target) -> bool {
+    if scope.covers(target) {
+        return true;
+    }
+    if scope.terminal_rows.is_empty() {
+        return false;
+    }
+    match row_of(owners, target) {
+        RowKey::Terminal(row) => scope.terminal_rows.contains(&row),
+        RowKey::Agent(_) => false,
+    }
+}
+
 /// The blocker `facts` make of `target`, as one that is not driving it.
 fn blocker(facts: &ConnectionFacts, target: &Target) -> Blocker {
     Blocker {
@@ -1375,8 +1396,8 @@ mod tests {
 
     fn agent_scope(agent: &str) -> Scope {
         Scope {
-            ptys: BTreeSet::new(),
             agents: [agent.to_string()].into(),
+            ..Scope::default()
         }
     }
 
@@ -2404,6 +2425,7 @@ mod tests {
         let closing_the_terminal = Scope {
             ptys: ["term-1".to_string()].into(),
             agents: ["s1".to_string()].into(),
+            ..Scope::default()
         };
         assert!(
             !attachments

@@ -224,8 +224,9 @@ struct TerminalWithViewers {
 }
 
 impl TerminalWithViewers {
-    /// The terminal with the browsers attached to its row: its agent's row for
-    /// an agent's terminal, which is what closing it is judged against.
+    /// The terminal with the browsers attached to its row, which is what
+    /// closing it is judged against: its agent's row for an agent's terminal,
+    /// its terminal row, every tab of it, for any other.
     fn counting(terminal: TerminalView, attachments: &dux_core::attachments::Attachments) -> Self {
         let mut scope = dux_core::attachments::Scope {
             ptys: [terminal.id.clone()].into(),
@@ -235,7 +236,11 @@ impl TerminalWithViewers {
             TerminalOwnerView::Session { session_id } => {
                 scope.agents.insert(session_id.clone());
             }
-            TerminalOwnerView::Project { .. } | TerminalOwnerView::Standalone { .. } => {}
+            TerminalOwnerView::Project { .. } | TerminalOwnerView::Standalone { .. } => {
+                scope
+                    .terminal_rows
+                    .extend(terminal.row.as_ref().map(|row| row.id.clone()));
+            }
         }
         let remote_viewers = attachments.remote_viewers(&scope, std::time::Instant::now());
         Self {

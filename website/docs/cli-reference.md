@@ -797,7 +797,7 @@ dux terminals [OPTIONS] <COMMAND>
 ```
 
 - [`dux terminals ls`](#dux-terminals-ls): List terminals.
-- [`dux terminals add`](#dux-terminals-add): Open a terminal and print its id last.
+- [`dux terminals add`](#dux-terminals-add): Open a terminal and print its id last: in an agent's worktree, at a project's root as a new row, as a new tab of a terminal row with `--row`, or a standalone one when none is named.
 - [`dux terminals rm`](#dux-terminals-rm): Close a terminal, or with `--row` the whole terminal row it is a tab of.
 
 ### `dux terminals ls`
@@ -817,7 +817,7 @@ dux terminals ls [OPTIONS]
 
 ### `dux terminals add`
 
-Open a terminal and print its id last.
+Open a terminal and print its id last: in an agent's worktree, at a project's root as a new row, as a new tab of a terminal row with `--row`, or a standalone one when none is named.
 
 ```text
 dux terminals add [OPTIONS]
