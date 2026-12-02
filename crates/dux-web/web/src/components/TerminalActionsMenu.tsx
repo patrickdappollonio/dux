@@ -11,7 +11,13 @@ import { usePartChangeReason } from "@/hooks/use-agent-active-elsewhere"
 import { MENU_GROUP_LABELS } from "@/lib/menuGroupLabels"
 import { editorRootForTarget } from "@/lib/editorRoot"
 import { EDITOR_TAB_REL } from "@/lib/openerPage"
-import { openDeleteTerminal, openEditor, standaloneEditorHash, useDux } from "@/lib/store"
+import {
+  openDeleteTerminal,
+  openDeleteTerminalRow,
+  openEditor,
+  standaloneEditorHash,
+  useDux,
+} from "@/lib/store"
 import { ownerSessionId } from "@/lib/terminalOwner"
 import { spineListsTerminal } from "@/lib/terminals"
 import type { TerminalOwnerRef } from "@/lib/store"
@@ -49,7 +55,11 @@ export function TerminalActionsMenu({
   const editorRoot = editorRootForTarget({ kind: "terminal", terminalId, owner })
   // A terminal just created is on screen before the workspace lists it, and
   // its close confirm has nothing to confirm until then, so Close… waits.
-  const listed = spineListsTerminal(useDux().spine?.terminals, terminalId)
+  const terminals = useDux().spine?.terminals
+  const listed = spineListsTerminal(terminals, terminalId)
+  // Close… closes every tab of a terminal row, through one confirmation.
+  const row = terminals?.find((t) => t.id === terminalId)?.row
+  const closeRow = row !== undefined && row.tab_count > 1 ? row.id : null
   // Closing changes the row the terminal belongs to: its agent's, or its own.
   const sessionId = ownerSessionId(owner)
   const changeReason = usePartChangeReason()(
@@ -99,7 +109,9 @@ export function TerminalActionsMenu({
           <DropdownMenuItem
             disabled={changeReason !== null}
             aria-describedby={closeReason.describedBy ?? reasonAbove?.describedBy}
-            onClick={() => openDeleteTerminal(terminalId)}
+            onClick={() =>
+              closeRow === null ? openDeleteTerminal(terminalId) : openDeleteTerminalRow(closeRow)
+            }
           >
             <X />
             Close…

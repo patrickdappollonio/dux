@@ -18,10 +18,12 @@ export class TerminalsApiError extends Error {
 }
 
 // The 201 body for a terminal create: the new terminal's id (used to open the
-// nested PTY socket and focus it) plus its display label.
+// nested PTY socket and focus it) plus its display label, and for a project or
+// standalone terminal the row it is a tab of.
 export interface CreatedTerminal {
   terminal_id: string
   label: string
+  row_id?: string
 }
 
 const request = createJsonRequest(
@@ -67,6 +69,22 @@ export const terminalsApi = {
     request<void>(
       "DELETE",
       `/api/v1/terminals/${encodeURIComponent(terminalId)}` + forceConnectedQuery(accepted, true),
+    ),
+  // A terminal row's own address. `terminalIds` of a reorder must be exactly
+  // the row's tabs.
+  addRowTab: (rowId: string) =>
+    request<CreatedTerminal>(
+      "POST",
+      `/api/v1/terminal-rows/${encodeURIComponent(rowId)}/terminals`,
+    ),
+  reorderRow: (rowId: string, terminalIds: string[]) =>
+    request<void>("POST", `/api/v1/terminal-rows/${encodeURIComponent(rowId)}/reorder`, {
+      terminal_ids: terminalIds,
+    }),
+  removeRow: (rowId: string, accepted: readonly string[] | null = null) =>
+    request<void>(
+      "DELETE",
+      `/api/v1/terminal-rows/${encodeURIComponent(rowId)}` + forceConnectedQuery(accepted, true),
     ),
   // Reorder every terminal as one global list. `terminalIds` must be the complete
   // set of every current terminal id, whatever its owner, in the desired order; the server

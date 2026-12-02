@@ -218,6 +218,39 @@ describe("project confirmations name the project as a chip", () => {
     expect(hint).toBe(`${label} is driving a terminal of this project. Take it over on this device first.`)
   })
 
+  it("Delete project names the device driving one terminal row of several tabs", async () => {
+    const { deviceLabel } = await import("@/lib/deviceLabel")
+    const ua = "Mozilla/5.0 (X11; Linux x86_64; rv:120.0) Gecko/20100101 Firefox/120.0"
+    const owner = { kind: "project", project_id: "p1" }
+    seed({
+      deleteProjectTarget: "p1",
+      ownPtyConnIds: {},
+      spine: {
+        projects: [project],
+        sessions: [],
+        terminals: [
+          { id: "pt-1", owner, label: "Terminal 1", input_owner: "conn-firefox", input_owner_device: ua, row: { id: "trow-1", tab_index: 0, tab_count: 2 } },
+          { id: "pt-2", owner, label: "Terminal 2", row: { id: "trow-1", tab_index: 1, tab_count: 2 } },
+        ],
+        sidebar: { groups: [] },
+      },
+    } as unknown as Partial<DuxState>)
+    render(<DeleteProjectDialog />)
+    const label = deviceLabel(ua) ?? ""
+    const notes = screen.getAllByText(/driven from/)
+    expect(notes.map(chips)).toEqual([["Terminal 1", label]])
+    const { drivenElsewhereHint, useProjectDrivenElsewhere } = await import(
+      "@/hooks/use-agent-active-elsewhere"
+    )
+    let hint: string | null = null
+    function Probe() {
+      hint = drivenElsewhereHint(useProjectDrivenElsewhere("p1"))
+      return null
+    }
+    render(<Probe />)
+    expect(hint).toBe(`${label} is driving a terminal of this project. Take it over on this device first.`)
+  })
+
   it("Check out default branch names the project and its current base", () => {
     seed({ checkoutDefaultBranchTarget: "p1" } as Partial<DuxState>)
     render(<CheckoutDefaultBranchDialog />)

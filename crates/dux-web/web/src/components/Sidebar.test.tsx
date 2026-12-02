@@ -466,6 +466,25 @@ describe("AppSidebar project terminals", () => {
     expect(screen.getByText("Terminal 2")).toBeTruthy()
   })
 
+  it("gives a terminal row of several tabs one icon on the rail", () => {
+    const spine = projectTerminalSpine()!
+    const tab = spine.terminals[0]
+    spine.terminals = [
+      { ...tab, id: "pt-1", row: { id: "trow-1", tab_index: 0, tab_count: 2 } },
+      { ...tab, id: "pt-2", row: { id: "trow-1", tab_index: 1, tab_count: 2 } },
+    ]
+    mockState = makeState({ spine, bootstrap: { title: "dux", dux_version: "v1" } })
+    render(
+      <SidebarProvider>
+        <AppSidebar />
+      </SidebarProvider>,
+    )
+    const rail = screen.getByTestId("collapsed-agent-rail")
+    expect(
+      [...rail.querySelectorAll("[data-sidebar-row]")].map((row) => row.getAttribute("data-sidebar-row")),
+    ).toEqual(["terminal-row:trow-1"])
+  })
+
   it("offers a project-root terminal in the project ⋯ menu and calls createProjectTerminal", () => {
     // An agent-less project (only a project terminal) has no agent row, so its
     // project actions live in the per-project ⋯ menu of the app menu's Projects

@@ -5,11 +5,13 @@ import { useAttachedOverride } from "@/hooks/use-attached-override"
 import { InlineCode } from "@/components/ui/inline-code"
 import {
   closeDeleteTerminal,
+  closeDeleteTerminalRow,
   deleteTerminal,
+  deleteTerminalRow,
   useDux,
 } from "@/lib/store"
 import { ownerRefFromWire, ownerSessionId } from "@/lib/terminalOwner"
-import { terminalForeground } from "@/lib/terminals"
+import { terminalForeground, terminalRowTabs } from "@/lib/terminals"
 import type { TerminalView } from "@/lib/types"
 
 // Confirmation before closing a companion terminal, whose running process is
@@ -85,6 +87,77 @@ export function ConfirmDeleteTerminalDialog() {
       })}
     >
       {foreground || blockers?.length ? body : null}
+    </Modal>
+  )
+}
+
+// Confirmation before closing a terminal row, every tab of it: it says how many
+// tabs close and which running apps are killed, and leaves when the row does.
+export function ConfirmDeleteTerminalRowDialog() {
+  const { deleteTerminalRowTarget, spine } = useDux()
+  const tabs =
+    deleteTerminalRowTarget === null || spine === null
+      ? []
+      : terminalRowTabs(spine.terminals, deleteTerminalRowTarget)
+  const named = tabs[0]
+  const isOpen = deleteTerminalRowTarget !== null && named !== undefined
+  const { blockers, pending, cancelRef, confirm } = useAttachedOverride(
+    isOpen,
+    deleteTerminalRowTarget,
+  )
+  const running = tabs.flatMap((t) => {
+    const foreground = terminalForeground(t)
+    return foreground === null ? [] : [{ id: t.id, tab: t.label, foreground }]
+  })
+  // Read on every render, so a tab opened or closed while this is up shows; a
+  // row down to one tab reads as the close of one terminal.
+  const one = tabs.length === 1
+
+  async function handleConfirm() {
+    if (!deleteTerminalRowTarget) return
+    const target = deleteTerminalRowTarget
+    const done = await confirm((accepted) => deleteTerminalRow(target, accepted))
+    if (done) closeDeleteTerminalRow()
+  }
+
+  return (
+    <Modal
+      kind="confirm"
+      open={deleteTerminalRowTarget !== null}
+      vanished={named === undefined}
+      onClose={closeDeleteTerminalRow}
+      row={named === undefined ? null : { terminalId: named.id }}
+      title={
+        one ? (
+          <>
+            Close <InlineCode>{named?.label ?? ""}</InlineCode>?
+          </>
+        ) : (
+          <>
+            Close all {tabs.length} tabs of <InlineCode>{named?.label ?? ""}</InlineCode>?
+          </>
+        )
+      }
+      cancelLabel="Cancel"
+      safeRef={cancelRef}
+      confirm={guardedConfirmAction({
+        verb: one ? "Close terminal" : `Close ${tabs.length} tabs`,
+        blockers,
+        pending,
+        onConfirm: () => void handleConfirm(),
+      })}
+    >
+      {running.length > 0 || blockers?.length ? (
+        <>
+          {running.map(({ id, tab, foreground }) => (
+            <p key={id} className="text-sm text-destructive">
+              <InlineCode>{foreground}</InlineCode> is running in{" "}
+              <InlineCode>{tab}</InlineCode> and will be killed.
+            </p>
+          ))}
+          {blockers?.length ? <AttachedSection blockers={blockers} /> : null}
+        </>
+      ) : null}
     </Modal>
   )
 }

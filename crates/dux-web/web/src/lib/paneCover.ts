@@ -1,5 +1,6 @@
 import { coverOwnsThePane, type AttachCover } from "./attachCover"
 import { createKeyedRegistry } from "./keyedRegistry"
+import { terminalRowOf } from "./terminals"
 
 // Which cover is over one pane, keyed by pty id, for the chrome that sits
 // outside the pane. Only the pane knows (it is the one that resolves the
@@ -49,6 +50,18 @@ export function agentRowKey(sessionId: string): string {
   return `agent:${sessionId}`
 }
 
+/** The row key of a row of project or standalone terminals, every tab of it. */
+export function rowKeyOfTerminalRow(rowId: string): string {
+  return `terminal-row:${rowId}`
+}
+
+/** The row key of a project or standalone terminal: its terminal row's, or its
+ * own while no row is known for it. */
+export function terminalRowKeyOf(terminalId: string): string {
+  const row = terminalRowOf(terminalId)
+  return row === null ? `terminal:${terminalId}` : rowKeyOfTerminalRow(row)
+}
+
 /** The row key of the part a pane streams. */
 export function rowKeyOfPart(
   part:
@@ -58,7 +71,7 @@ export function rowKeyOfPart(
   if (part.kind === "agent") return agentRowKey(part.sessionId)
   return part.owner.kind === "session" && part.owner.sessionId !== undefined
     ? agentRowKey(part.owner.sessionId)
-    : `terminal:${part.id}`
+    : terminalRowKeyOf(part.id)
 }
 
 /** The row key of what a shell has selected: an agent's tab, or a terminal. */

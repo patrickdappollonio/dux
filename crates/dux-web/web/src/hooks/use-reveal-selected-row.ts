@@ -2,6 +2,8 @@ import * as React from "react"
 
 import { hasMoreAbove, hasMoreBelow } from "@/hooks/use-scroll-edges"
 import type { SelectedTarget } from "@/lib/store"
+import { terminalRowOf } from "@/lib/terminals"
+import type { TerminalView } from "@/lib/types"
 
 // The attribute a sidebar row carries, set to its row key, so the reveal can
 // find it.
@@ -12,20 +14,28 @@ export function agentRowKey(sessionId: string): string {
   return `agent:${sessionId}`
 }
 
-/** The row key of a terminal's sidebar row. */
-export function terminalRowKey(terminalId: string): string {
-  return `terminal:${terminalId}`
+/** The row key of a terminal's sidebar row: its terminal row's, which every
+ * tab of the row shares, or its own when it is no row's tab. */
+export function terminalRowKey(terminal: Pick<TerminalView, "id" | "row">): string {
+  return terminal.row === undefined ? `terminal:${terminal.id}` : `terminal-row:${terminal.row.id}`
 }
 
 /**
- * The sidebar row a selection lands on. An agent's tabs share one row, so
- * moving between them is not a new row and reveals nothing.
+ * The sidebar row a selection lands on. An agent's tabs share one row, and so
+ * do a terminal row's, so moving between them reveals nothing.
  */
-export function selectedRowKey(target: SelectedTarget | null): string | null {
+export function selectedRowKey(
+  target: SelectedTarget | null,
+  terminals: readonly TerminalView[],
+): string | null {
   if (target === null) return null
-  return target.kind === "agent"
-    ? agentRowKey(target.sessionId)
-    : terminalRowKey(target.terminalId)
+  if (target.kind === "agent") return agentRowKey(target.sessionId)
+  const terminal = terminals.find((t) => t.id === target.terminalId)
+  if (terminal !== undefined) return terminalRowKey(terminal)
+  // A tab just added is selected before the workspace lists it; the row record
+  // already knows its row.
+  const rowId = terminalRowOf(target.terminalId)
+  return rowId === null ? `terminal:${target.terminalId}` : `terminal-row:${rowId}`
 }
 
 // A row that is not laid out (inside a hidden list, such as the rail while the

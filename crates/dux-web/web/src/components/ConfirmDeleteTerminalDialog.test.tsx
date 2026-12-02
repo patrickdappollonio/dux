@@ -10,7 +10,12 @@ import type { TerminalView } from "@/lib/types"
 let mockState: DuxState
 vi.mock("@/lib/store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/store")>()
-  return { ...actual, useDux: () => mockState, deleteTerminal: vi.fn() }
+  return {
+    ...actual,
+    useDux: () => mockState,
+    deleteTerminal: vi.fn(),
+    deleteTerminalRow: vi.fn(),
+  }
 })
 
 // The real store boots on import (localStorage + bootstrap fetch). jsdom doesn't
@@ -29,7 +34,7 @@ function installBootStubs() {
   )
 }
 installBootStubs()
-const { ConfirmDeleteTerminalDialog } = await import(
+const { ConfirmDeleteTerminalDialog, ConfirmDeleteTerminalRowDialog } = await import(
   "./ConfirmDeleteTerminalDialog"
 )
 const store = await import("@/lib/store")
@@ -171,5 +176,79 @@ describe("ConfirmDeleteTerminalDialog", () => {
     expect(button.disabled).toBe(true)
     fireEvent.click(button)
     expect(vi.mocked(store.deleteTerminal)).not.toHaveBeenCalled()
+  })
+})
+
+describe("ConfirmDeleteTerminalRowDialog", () => {
+  function seedRow(rowId: string, foregrounds: (string | null)[]) {
+    mockState = {
+      deleteTerminalRowTarget: rowId,
+      spine: {
+        sessions: [],
+        projects: [],
+        terminals: foregrounds.map((fg, i) =>
+          term({
+            id: `st-${i + 1}`,
+            label: `Terminal ${i + 1}`,
+            owner: { kind: "standalone", cwd_label: "~" },
+            foreground_cmd: fg,
+            row: { id: "trow-1", tab_index: i, tab_count: foregrounds.length },
+          }),
+        ),
+      },
+    } as unknown as DuxState
+  }
+
+  it("says how many tabs close, names the row, and warns of each running app", () => {
+    seedRow("trow-1", [null, "vim", "htop"])
+    render(<ConfirmDeleteTerminalRowDialog />)
+    expect(screen.getByRole("heading").textContent).toBe("Close all 3 tabs of Terminal 1?")
+    expect(screen.getByText("Terminal 1").tagName).toBe("CODE")
+    expect(screen.getByText("vim")).toBeTruthy()
+    expect(screen.getByText("htop")).toBeTruthy()
+    expect(screen.getAllByText(/will be killed/)).toHaveLength(2)
+  })
+
+  it("closes the whole row with one request on confirm", () => {
+    seedRow("trow-1", [null, null])
+    vi.mocked(store.deleteTerminalRow).mockClear()
+    vi.mocked(store.deleteTerminalRow).mockResolvedValueOnce(null)
+    render(<ConfirmDeleteTerminalRowDialog />)
+    fireEvent.click(screen.getByRole("button", { name: "Close 2 tabs" }))
+    expect(vi.mocked(store.deleteTerminalRow)).toHaveBeenCalledWith("trow-1", null)
+  })
+
+  it("keeps its words right as the row's tab count drops to one while it is open", () => {
+    seedRow("trow-1", [null, null])
+    const { rerender } = render(<ConfirmDeleteTerminalRowDialog />)
+    expect(screen.getByRole("heading").textContent).toBe("Close all 2 tabs of Terminal 1?")
+    seedRow("trow-1", [null])
+    rerender(<ConfirmDeleteTerminalRowDialog />)
+    // One tab left reads as the close of one terminal does.
+    expect(screen.getByRole("heading").textContent).toBe("Close Terminal 1?")
+    expect(screen.getByRole("button", { name: "Close terminal" })).toBeTruthy()
+  })
+
+  it("names the right app in each of two tabs with the same label", () => {
+    seedRow("trow-1", ["vim", "htop"])
+    for (const t of mockState.spine!.terminals) t.label = "Terminal 1"
+    // React says when two lines share a key, because it may then drop or
+    // repeat one of them as they change.
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {})
+    const { rerender } = render(<ConfirmDeleteTerminalRowDialog />)
+    mockState.spine!.terminals[0].foreground_cmd = null
+    rerender(<ConfirmDeleteTerminalRowDialog />)
+    const keyErrors = errors.mock.calls.filter((args) => String(args[0]).includes("same key"))
+    errors.mockRestore()
+    expect(keyErrors).toEqual([])
+    expect(screen.getAllByText(/will be killed/).map((p) => p.textContent)).toEqual([
+      "htop is running in Terminal 1 and will be killed.",
+    ])
+  })
+
+  it("is not up for a row that is gone", () => {
+    seedRow("trow-9", [null, null])
+    render(<ConfirmDeleteTerminalRowDialog />)
+    expect(screen.queryByRole("heading")).toBeNull()
   })
 })

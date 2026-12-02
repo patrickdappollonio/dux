@@ -670,6 +670,69 @@ describe("TerminalArea project terminals", () => {
   })
 })
 
+describe("TerminalArea terminal rows", () => {
+  function rowState(agentTabsMax: number): DuxState {
+    const tab = (id: string, index: number) => ({
+      id,
+      label: `Terminal ${index + 1}`,
+      owner: { kind: "standalone", cwd_label: "~" },
+      has_output: true,
+      working: false,
+      typing: false,
+      foreground_cmd: null,
+      row: { id: "trow-1", tab_index: index, tab_count: 2 },
+    })
+    const state = makeState({
+      spine: {
+        projects: [],
+        sessions: [],
+        terminals: [tab("st-1", 0), tab("st-2", 1)],
+        sidebar: { groups: [], agentless_start: null },
+      } as unknown as DuxState["spine"],
+      selectedTarget: { kind: "terminal", terminalId: "st-2", owner: { kind: "standalone" } },
+      pendingRowTabOrder: {},
+      addRowTabInFlight: [],
+    } as Partial<DuxState>)
+    return { ...state, bootstrap: { ...state.bootstrap!, agent_tabs_max: agentTabsMax } }
+  }
+
+  it("shows the row's tabs above the terminal, the shown one selected, and a + for this row", async () => {
+    mockState = rowState(20)
+    render(<TerminalArea />)
+    const strip = within(screen.getByTestId("terminal-row-strip"))
+    const pills = strip.getAllByRole("tab")
+    expect(pills.map((p) => p.textContent)).toEqual(["Terminal 1", "Terminal 2"])
+    expect(pills[1].getAttribute("aria-selected")).toBe("true")
+    expect(strip.getByLabelText("New terminal tab")).toHaveProperty("disabled", false)
+    expect(await screen.findByTestId("terminal-pane-stub")).toBeTruthy()
+    expect(paneProps.at(-1)).toMatchObject({ kind: "terminal", id: "st-2" })
+  })
+
+  it("shows a tab just added as the selected pill before the workspace lists it", async () => {
+    const { noteTerminalRow } = await import("@/lib/terminals")
+    noteTerminalRow("st-9", "trow-1")
+    mockState = {
+      ...rowState(20),
+      selectedTarget: { kind: "terminal", terminalId: "st-9", owner: { kind: "standalone" } },
+    }
+    render(<TerminalArea />)
+    const strip = within(screen.getByTestId("terminal-row-strip"))
+    const pills = strip.getAllByRole("tab")
+    expect(pills).toHaveLength(3)
+    expect(pills.map((p) => p.getAttribute("aria-selected"))).toEqual(["false", "false", "true"])
+    // Its close confirm has nothing to show until the workspace lists it.
+    expect(strip.getAllByLabelText("Terminal actions")).toHaveLength(2)
+  })
+
+  it("turns the + off at the tab limit an agent has", () => {
+    mockState = rowState(2)
+    render(<TerminalArea />)
+    expect(
+      within(screen.getByTestId("terminal-row-strip")).getByLabelText("New terminal tab"),
+    ).toHaveProperty("disabled", true)
+  })
+})
+
 // The model is what the center pane is decided from; the render below it is a
 // layout. These cover the ids and the lanes directly, where the rendered tests
 // above cover the dormant-card rule through the real surface.

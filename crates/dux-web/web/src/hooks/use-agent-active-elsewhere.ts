@@ -2,6 +2,7 @@ import { assertNever } from "@/lib/assertNever"
 import type { EditorRoot } from "@/lib/editorRoot"
 import { useOpenerVerdict } from "@/lib/openerPage"
 import { sessionLabel, workspaceProjectId } from "@/lib/agentWorkspace"
+import { foldTerminalRows } from "@/lib/flatTerminals"
 import {
   agentRowKey,
   rowBlockFor,
@@ -161,7 +162,9 @@ export function useProjectDrivenElsewhere(projectId: string | null): DrivenElsew
       name: sessionLabel(session),
       device: rowDriverLabel(state, { sessionId: session.id }),
     }))
-  const terminals = (state.spine?.terminals ?? [])
+  // One entry per terminal row, named after its first tab: another device
+  // drives the whole row, never one tab of it.
+  const terminals = foldTerminalRows(state.spine?.terminals ?? [])
     .filter((t) => t.owner.kind === "project" && t.owner.project_id === projectId)
     .map((t) => ({ t, row: rowKeyOfPart({ kind: "terminal", id: t.id, owner: { kind: "project" } }) }))
     .filter(
@@ -228,6 +231,21 @@ export function changeBlockReason(
       return `This device is reconnecting to this ${subject}, so actions that modify it are disabled until it hears again who is driving.`
     case "pending":
       return `This device is still connecting to this ${subject}, so actions that modify it are disabled until it knows who is driving.`
+  }
+}
+
+/// Why the + on a terminal row's strip is off while this device may not change
+/// the row, short enough for a hint.
+export function addToTerminalRowBlockHint(block: RowBlock, device: string | null): string {
+  switch (block) {
+    case "reconnecting":
+      return "Reconnecting to this terminal"
+    case "pending":
+      return "Still connecting to this terminal"
+    case "other":
+      return `This terminal is active on ${device ?? "another device"}. Take over to add a tab`
+    case "nobody":
+      return "Take over to add a tab"
   }
 }
 

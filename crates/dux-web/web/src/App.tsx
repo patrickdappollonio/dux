@@ -17,7 +17,10 @@ import { CommitDialog } from "@/components/CommitDialog"
 import { EditorOverlay } from "@/components/EditorOverlay"
 import { FirstLoadDialog } from "@/components/FirstLoadDialog"
 import { ConfigEditorDialog } from "@/components/ConfigEditorDialog"
-import { ConfirmDeleteTerminalDialog } from "@/components/ConfirmDeleteTerminalDialog"
+import {
+  ConfirmDeleteTerminalDialog,
+  ConfirmDeleteTerminalRowDialog,
+} from "@/components/ConfirmDeleteTerminalDialog"
 import { ConfirmCloseTabDialog } from "@/components/ConfirmCloseTabDialog"
 import { ConfirmStopTabDialog } from "@/components/ConfirmStopTabDialog"
 import { ConfirmDetachAgentDialog } from "@/components/ConfirmDetachAgentDialog"
@@ -108,6 +111,7 @@ function GlobalOverlays() {
       <ChangeProviderDialog />
       <DeleteSessionDialog />
       <ConfirmDeleteTerminalDialog />
+      <ConfirmDeleteTerminalRowDialog />
       <ConfirmCloseTabDialog />
       <ConfirmStopTabDialog />
       {/* At the root, not inside the Task Manager: the agent row menu opens the

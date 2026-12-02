@@ -69,6 +69,7 @@ The URL tracks what you are looking at, so you can bookmark a session or send a 
 - One of an agent's terminals is `#/agent/<sessionId>/terminal/<terminalId>`, or `#/agent/<sessionId>/tab/<tabId>/terminal/<terminalId>` with an extra tab on top of the agent. The link names the part you were typing into, and a link naming a terminal opens with that terminal on screen beside its agent. The layout (split or maximized) is not part of the link.
 - A project terminal is `#/project/<projectId>/terminal/<terminalId>`.
 - A standalone terminal is `#/terminal/<terminalId>`, with no owner in the address.
+- A project or standalone terminal with several tabs has no address of its own: each tab has the address above, and a link to one opens its row with that tab on screen.
 - The phone's Changes screen is the same link with `/changes` on the end.
 
 ### Back and Forward
@@ -242,7 +243,7 @@ The **Theater** button hands the whole screen to the terminal. The header, the p
 **Where the button is.**
 
 - **On a computer** it is in the terminal's header, beside **Macros…** and the pane's own `⋯`. When a long name needs the room, the header's buttons move into that `⋯` one at a time, **Theater** first, then **Macros…**, then **New tab…**, and come back as the room returns.
-- **On a phone** it is the first button in the flap that hangs off the band above the terminal. That band is the strip of the part on screen when the agent has two or more tabs or two or more terminals (its tab strip over the agent, the dock strip over a terminal) and the header itself otherwise, and the flap takes the colour of whichever one it is hanging from, so it always reads as part of it.
+- **On a phone** it is the first button in the flap that hangs off the band above the terminal. That band is the strip of the part on screen when the agent has two or more tabs or two or more terminals (its tab strip over the agent, the dock strip over a terminal), the tab strip of a project or standalone terminal, and the header itself otherwise, and the flap takes the colour of whichever one it is hanging from, so it always reads as part of it.
 
 **What happens when you go in.**
 
@@ -309,7 +310,7 @@ The pill goes with the terminal underneath it, so the header returns with **Back
 On a computer the top bar comes back the same way, with the **Theater** button in it, since a tablet without a keyboard gets that layout too and has no Escape key to leave with; the side panels stay away. The moment the card goes, theater picks up where it left off. A brief spinner during a quick reconnect is not a card and changes nothing.
 
 > [!TIP]
-> Theater is remembered per row of the agents list, in that browser, so the agent you like watching full-screen comes back full-screen and the others do not. Switching between an agent's tabs or terminals never takes you in or out of it; a project or standalone terminal keeps its own. If another device takes over the terminal, theater ends and the memory goes with it, so you always come back to the full layout to decide what to do next.
+> Theater is remembered per row of the agents list, in that browser, so the agent you like watching full-screen comes back full-screen and the others do not. Switching between an agent's tabs or terminals never takes you in or out of it; a project or standalone terminal's row keeps its own, whichever of its tabs is on screen. If another device takes over the terminal, theater ends and the memory goes with it, so you always come back to the full layout to decide what to do next.
 
 ### One writer, many watchers
 
@@ -486,9 +487,27 @@ There are three kinds of plain shell:
   - Its row shows the directory it opened in, shortened with `~` and marked with the `✷` standalone star, so the sidebar search finds it by path.
   - The other two show the `↳` arrow and their owner. The star always means the same thing: this one lives in your folder, not a working copy dux manages.
 
+A project or standalone terminal can hold more shells as tabs of its row. See [Tabs of a project or standalone terminal](#tabs-of-a-project-or-standalone-terminal) below.
+
 ![New terminal for an agent: a search box over every agent, grouped under its project with the standalone ones last, each row naming its state and the folder the terminal will open in.](/screens/new-terminal-for-agent.png)
 
 ![A standalone agent in the sidebar wearing the star over the folder it runs in, with the changes panel saying the folder has no git repository.](/screens/sidebar-standalone.png)
+
+### Tabs of a project or standalone terminal
+
+A project or standalone terminal's row can hold several shells, as tabs, the way an agent holds its terminals. The list keeps one row for all of them, named after its first tab, with how many tabs it has on its second line once there are two or more. The row says **Running** while any of its tabs runs something.
+
+Open the row and a strip above the terminal shows one pill per tab, the same pills an agent's terminal dock shows:
+
+- **The +** at the strip's end opens another shell in this row, where a new terminal of its kind opens: the project's root, or your home directory. It is off once the row has as many tabs as an agent may (`agent_tabs_max`); the button says so. **New standalone terminal** and a project's **New terminal at the project root** still make a new row.
+- **Pick a tab** by clicking its pill. Its glyph pulses and bounces while something runs in it. Clicking the row in the list opens the tab you last had on screen in it on that browser.
+- **Drag a pill** along the strip, with the main mouse button, to reorder the tabs; the order lasts until dux restarts, and the row is named after whichever tab is first.
+- **Close a tab** from its pill's `⋯` with **Close terminal…**, or by middle-clicking its pill. Both ask first. The tab beside it takes its place on screen, and closing the last tab closes the row.
+- **Close the whole row** with **Close…**, from the row's `⋯` in the list or from the `⋯` of the terminal on screen (on a phone, the flap's `⋯`). When the row has two or more tabs, **Close…** closes all of them, whichever tab is on screen: it asks once and says how many tabs will close. To close just one tab, use its pill.
+
+One device drives the whole row, every tab of it: taking over one tab takes them all, and while another device drives the row, the strip's +, its reordering and every close are off, as they are on an agent's strips. Picking another tab to watch still works.
+
+On a phone the strip sits under the header, and the action flap hangs from it.
 
 ### The terminal dock
 
@@ -589,7 +608,7 @@ On a screen narrower than a tablet, the computer layout keeps the sidebar at its
 - **Home** is the hub: your projects and sessions with the same `⋯` menus as desktop, the same **New agent…** launcher along the bottom, and a **cog** button that opens the app menu as a bottom sheet (submenus drill down in place, with a back arrow). The launcher's **▾** opens its list as a bottom sheet too. Tap a session to jump into its terminal.
 - **The terminal screen** is a full-screen terminal with a slim bar on top (Back, the agent's name over its assistant, branch and project, an optional PR chip, and the button that hides and shows the action flap), with the strip of the part on screen under it when the agent has two or more tabs or two or more terminals: the tab strip over the agent, the dock strip over a terminal.
 - **An agent's own terminals** are on the same screen, one part at a time: the agent/terminals switch in the flap shows them in place of the agent, with the dock strip when there are two or more. The header, the menu and the count stay the agent's, and the menu adds a **Terminal** group for the terminal in front of you: **Open editor in new tab** and **Close…**. The message box says what it is talking to: "Write a message to the agent…" over the agent, "Type a command…" over a terminal.
-- **A project or standalone terminal** gets the same screen and the same flap, minus the two things a terminal does not have: there is no changed-file count and no PR chip. Its `⋯` opens the terminal's own menu, with the **Input** group, then a **Terminal** group holding **Open editor in new tab** and **Close…**, then the same **Settings** drill.
+- **A project or standalone terminal** gets the same screen and the same flap, minus the two things a terminal does not have: there is no changed-file count and no PR chip. Its `⋯` opens the terminal's own menu, with the **Input** group, then a **Terminal** group holding **Open editor in new tab** and **Close…**, then the same **Settings** drill. When the terminal's row has two or more tabs, **Close…** closes every tab of the row, not only the one on screen; a pill's `⋯` in the strip closes one tab.
 - **The changes screen** is the full Changes pane. Tapping a file opens its diff in the standalone editor in the same browser tab, and Back comes back to the Changes screen.
 
 ### The action flap

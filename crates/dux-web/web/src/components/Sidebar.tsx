@@ -28,7 +28,7 @@ import { changesCountFor } from "@/lib/agentVitals"
 import { resolveInstanceTitle } from "@/lib/instanceTitle"
 import { partitionProjects } from "@/lib/projects"
 import { orderFlatRows, overlaidListInputs } from "@/lib/flatList"
-import { assembleFlatTerminals, type FlatTerminal } from "@/lib/flatTerminals"
+import { assembleFlatTerminals, foldTerminalRows, type FlatTerminal } from "@/lib/flatTerminals"
 import { terminalForeground, terminalTitle } from "@/lib/terminals"
 import { workspaceProjectId } from "@/lib/agentWorkspace"
 import {
@@ -50,6 +50,7 @@ import {
   openNewLauncher,
   selectSession,
   selectTerminal,
+  terminalRowLanding,
   agentSortValue,
   setSidebarWidth,
   SIDEBAR_INITIAL_WIDTH,
@@ -60,7 +61,7 @@ import { cn } from "@/lib/utils"
 import { useSidebarFloat } from "@/hooks/use-sidebar-float"
 import { useIsNarrowComputerLayout } from "@/hooks/use-mobile"
 import { WorkingGlyph } from "@/components/WorkingGlyph"
-import type { SessionView } from "@/lib/types"
+import type { SessionView, TerminalView } from "@/lib/types"
 import { sessionLabel } from "@/lib/agentWorkspace"
 import {
   agentRowKey,
@@ -168,7 +169,7 @@ function CollapsedTerminalIcon({
   // The row's cue ladder: typing outranks working, and the glyph hands over.
   const working = terminal.working && !terminal.typing
   return (
-    <SidebarMenuItem data-sidebar-row={terminalRowKey(terminal.id)}>
+    <SidebarMenuItem data-sidebar-row={terminalRowKey(terminal)}>
       <SimpleTooltip
         content={
           <div className="flex flex-col gap-0.5">
@@ -183,7 +184,7 @@ function CollapsedTerminalIcon({
           {...hover}
           isActive={selected}
           aria-label={`${title} (${ownerLabel})`}
-          onClick={() => selectTerminal(terminal.id, owner)}
+          onClick={() => selectTerminal(terminalRowLanding(terminal.id), owner)}
           className="touch-manipulation"
         >
           <span
@@ -215,16 +216,20 @@ function CollapsedAgentRail({
   entries,
   changes,
   selectedTarget,
+  terminals,
   iconHover,
 }: {
   /** The list's main rows, in its order. */
   entries: RailEntry[]
   changes: ChangesSlice
   selectedTarget: SelectedTarget | null
+  /** Every terminal, which names the row a selected terminal is a tab of. */
+  terminals: readonly TerminalView[]
   iconHover: RailIconHover
 }) {
   // The rail scrolls on its own, so it reveals a newly selected agent too.
-  const railRef = useRevealSelectedRow(selectedRowKey(selectedTarget))
+  const selectedKey = selectedRowKey(selectedTarget, terminals)
+  const railRef = useRevealSelectedRow(selectedKey)
 
   if (entries.length === 0) return null
 
@@ -253,13 +258,10 @@ function CollapsedAgentRail({
               />
             ) : (
               <CollapsedTerminalIcon
-                key={terminalRowKey(row.entry.terminal.id)}
+                key={terminalRowKey(row.entry.terminal)}
                 entry={row.entry}
                 hover={iconHover}
-                selected={
-                  selectedTarget?.kind === "terminal" &&
-                  selectedTarget.terminalId === row.entry.terminal.id
-                }
+                selected={selectedKey === terminalRowKey(row.entry.terminal)}
               />
             ),
           )}
@@ -529,9 +531,11 @@ export function AppSidebar() {
     pendingTerminalOrder: dux.pendingTerminalOrder,
     pendingTerminalPlacement: dux.pendingTerminalPlacement,
   })
+  // One icon per terminal row, as the list has one row for it.
+  const listTerminals = foldTerminalRows(listInputs.terminals)
   const decorated = new Map(
     assembleFlatTerminals(
-      listInputs.terminals,
+      listTerminals,
       listInputs.sessions,
       projects,
       projectName,
@@ -539,7 +543,7 @@ export function AppSidebar() {
   )
   const railEntries: RailEntry[] = orderFlatRows(
     listInputs.sessions,
-    listInputs.terminals,
+    listTerminals,
     agentSortValue(dux),
   ).main.map((row): RailEntry => {
     if (row.kind === "terminal") {
@@ -668,6 +672,7 @@ export function AppSidebar() {
           entries={railEntries}
           changes={changes}
           selectedTarget={selectedTarget}
+          terminals={spine?.terminals ?? []}
           iconHover={iconHover}
         />
       </SidebarContent>

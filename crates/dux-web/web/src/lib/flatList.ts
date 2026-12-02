@@ -56,7 +56,7 @@ export interface FlatRows {
 export function flatRowKey(row: FlatRow): string {
   return row.kind === "agent"
     ? agentRowKey(row.session.id)
-    : terminalRowKey(row.terminal.id)
+    : terminalRowKey(row.terminal)
 }
 
 // Whether the agent ALONE is inactive: detached or exited. This is the question

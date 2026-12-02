@@ -9,6 +9,8 @@ import { LazyTerminalPane } from "@/components/LazyTerminalPane"
 import { PrBanner } from "@/components/PrBanner"
 import { TheaterChrome } from "@/components/TheaterChrome"
 import { TheaterPill } from "@/components/TheaterPill"
+import { TerminalRowStrip } from "@/components/TerminalRowStrip"
+import { useTerminalRow } from "@/hooks/use-terminal-row"
 import { Welcome } from "@/components/Welcome"
 import { shouldShowTabStrip } from "@/lib/agentTabs"
 import { prKeyOf, samePrKey, sessionPrs } from "@/lib/pr"
@@ -93,6 +95,29 @@ function AgentTabLane({
       session={session}
       activeTabId={target.tabId}
       maxTabs={bootstrap?.agent_tabs_max}
+    />
+  )
+}
+
+// The strip of a project or standalone terminal row, above its terminal, in
+// the place an agent's tab strip takes. None for a terminal no row is known for.
+function TerminalRowLane({
+  target,
+  bootstrap,
+}: {
+  target: Extract<SelectedTarget, { kind: "terminal" }>
+  bootstrap: Bootstrap | null
+}) {
+  const row = useTerminalRow(target.terminalId)
+  if (row === null) return null
+  return (
+    <TerminalRowStrip
+      rowId={row.rowId}
+      owner={target.owner}
+      tabs={row.tabs}
+      activeTerminal={target.terminalId}
+      maxTabs={bootstrap?.agent_tabs_max}
+      unlisted={row.unlisted}
     />
   )
 }
@@ -297,6 +322,9 @@ export function TerminalArea() {
             tabs={tabs}
             bootstrap={bootstrap}
           />
+        ) : null}
+        {stack === null && selectedTarget.kind === "terminal" ? (
+          <TerminalRowLane target={selectedTarget} bootstrap={bootstrap} />
         ) : null}
       </TheaterChrome>
       <div className="relative min-h-0 flex-1 overflow-hidden">

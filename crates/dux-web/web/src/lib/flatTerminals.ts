@@ -11,6 +11,7 @@ import {
 } from "@/lib/terminalOwner"
 import type { ProjectView, SessionView, TerminalView } from "@/lib/types"
 import { sessionLabel, workspaceProjectId } from "@/lib/agentWorkspace"
+import { epoch } from "@/lib/sortSessions"
 
 // One terminal decorated for its row. `siblings` is the set the same owner shares,
 // so `terminalTitle` can disambiguate two terminals running the same app.
@@ -89,6 +90,38 @@ export function assembleFlatTerminals(
       ownerLabel,
       projectName: proj,
       siblings,
+    })
+  }
+  return out
+}
+
+// The terminals as the agents list sees them: a row's tabs fold into the tab it
+// is named after, running, typed into or updated when any of its tabs is.
+export function foldTerminalRows(terminals: readonly TerminalView[]): TerminalView[] {
+  const tabsByRow = new Map<string, TerminalView[]>()
+  for (const terminal of terminals) {
+    if (terminal.row === undefined) continue
+    const tabs = tabsByRow.get(terminal.row.id)
+    if (tabs) tabs.push(terminal)
+    else tabsByRow.set(terminal.row.id, [terminal])
+  }
+  const out: TerminalView[] = []
+  for (const terminal of terminals) {
+    const tabs = terminal.row === undefined ? undefined : tabsByRow.get(terminal.row.id)
+    if (tabs === undefined) {
+      out.push(terminal)
+      continue
+    }
+    if (tabs[0] !== terminal) continue
+    const named = tabs.reduce((a, b) => ((b.row?.tab_index ?? 0) < (a.row?.tab_index ?? 0) ? b : a))
+    out.push({
+      ...named,
+      working: tabs.some((t) => t.working),
+      typing: tabs.some((t) => t.typing),
+      updated_at: tabs.reduce(
+        (latest, t) => (epoch(t.updated_at) > epoch(latest) ? t.updated_at : latest),
+        named.updated_at,
+      ),
     })
   }
   return out

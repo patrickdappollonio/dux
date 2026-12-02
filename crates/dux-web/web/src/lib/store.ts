@@ -198,7 +198,14 @@ import {
   ownerSessionId,
   type TerminalOwnerRef,
 } from "./terminalOwner"
-import { ownerHasTerminal, spineListsTerminal } from "./terminals"
+import {
+  noteTerminalRow,
+  noteTerminalRows,
+  ownerHasTerminal,
+  terminalRowOf,
+  spineListsTerminal,
+  terminalRowTabs,
+} from "./terminals"
 import {
   layoutOnStart,
   resolvePhoneView,
@@ -524,6 +531,9 @@ export interface DuxState {
   // The companion terminal id pending close confirmation, or null. Mirrors the
   // TUI, which ALWAYS confirms terminal deletion (the running process is killed).
   deleteTerminalTarget: string | null
+  // The project or standalone terminal row pending close confirmation, every
+  // tab of it, or null.
+  deleteTerminalRowTarget: string | null
   // The tab pending close confirmation, or null. Closing always confirms.
   // Closing a tab ends it, closing the tab in the session slot hands the slot
   // to the leftmost other tab, and closing the agent's last live tab
@@ -551,6 +561,8 @@ export interface DuxState {
   // until it resolves (a double-click can't spawn two tabs). The per-agent tab
   // cap still guards the server; this is the common-case UX guard.
   createTabInFlight: string[]
+  // The terminal rows whose new tab is being created, so the + cannot make two.
+  addRowTabInFlight: string[]
   // Tab ids the user explicitly started from their dormant card, kept only for
   // the gap between the server accepting that start and the spine reporting
   // what came of it. It lets the pane mount over a tab still reporting no live
@@ -852,6 +864,9 @@ export interface DuxState {
   // for the top), each dropped once the spine shows it (see
   // `placeTerminalsInList`).
   pendingTerminalPlacement: Record<string, string | null>
+  // Each terminal row's tabs in the order just dragged, by row id, until the
+  // workspace has caught up with it (see `reorderTerminalRow`).
+  pendingRowTabOrder: Record<string, PendingRowTabOrder>
   // Optimistic overlay for an agent's tab strip, keyed by session id: the complete
   // list of its tab ids in the just-dragged order, cleared once the spine confirms
   // it (see `reorderTabs`).
@@ -1212,12 +1227,14 @@ let state: DuxState = {
   commitDrafts: {},
   deleteTarget: null,
   deleteTerminalTarget: null,
+  deleteTerminalRowTarget: null,
   closeTabTarget: null,
   stopTabTarget: null,
   stopAgentTarget: null,
   recreateWorkingCopyTarget: null,
   forceStopAgentTarget: null,
   createTabInFlight: [],
+  addRowTabInFlight: [],
   startedDormantTabs: [],
   endedInViewTab: null,
   discardTarget: null,
@@ -1306,6 +1323,7 @@ let state: DuxState = {
   stackTerminals: {},
   stackTabs: {},
   pendingTerminalPlacement: {},
+  pendingRowTabOrder: {},
   pendingTabOrder: {},
   pendingSlotTab: {},
   pendingCreateFocus: null,
@@ -2381,6 +2399,7 @@ function applyWorkspace(rawSpine: Spine, seq: number, pushed = false): void {
     ),
   )
   const prunedDormant = state.startedDormantTabs.filter((id) => !answeredTabIds.has(id))
+  noteTerminalRows(spine.terminals)
   const pinMove = keepScreenThroughPinMove(spine)
   const bareOpenedSlot = selectedBareAddressOpensSlot()
   setState({
@@ -2400,6 +2419,7 @@ function applyWorkspace(rawSpine: Spine, seq: number, pushed = false): void {
       spine,
       state.pendingTerminalPlacement,
     ),
+    pendingRowTabOrder: reconcilePendingRowTabOrder(spine, state.pendingRowTabOrder),
     pendingTabOrder: reconcilePendingTabOrder(spine, state.pendingTabOrder, {
       seq,
       pushed,
@@ -2556,7 +2576,8 @@ function reconcilePendingAgentOrder(
 // authoritative flat order is that collection sorted by the global `sort_order`
 // (which a reorder restamps to the dragged order). The overlay clears once that
 // server order shows what we optimistically applied, over the terminals both
-// still name.
+// still name. The server puts a terminal row's tabs together wherever any of
+// them comes first, so the overlay is compared with each row gathered that way.
 function reconcilePendingTerminalOrder(
   spine: Spine,
   pending: string[] | null,
@@ -2566,7 +2587,25 @@ function reconcilePendingTerminalOrder(
     .slice()
     .sort((a, b) => a.sort_order - b.sort_order)
     .map((t) => t.id)
-  return overlayShown(serverIds, pending) ? null : pending
+  return overlayShown(serverIds, rowTabsTogether(pending, spine.terminals)) ? null : pending
+}
+
+// `order` with each terminal row's tabs gathered at the place of the first of
+// them, in the row's order as `terminals` gives it.
+function rowTabsTogether(order: readonly string[], terminals: readonly TerminalView[]): string[] {
+  const rowOf = new Map(terminals.map((t) => [t.id, t.row?.id]))
+  const placed = new Set<string>()
+  const out: string[] = []
+  for (const id of order) {
+    const rowId = rowOf.get(id)
+    if (rowId === undefined) {
+      out.push(id)
+    } else if (!placed.has(rowId)) {
+      placed.add(rowId)
+      out.push(...terminalRowTabs(terminals, rowId).map((t) => t.id))
+    }
+  }
+  return out
 }
 
 // Drop each list-place overlay once the spine shows the terminal there, or the
@@ -2581,6 +2620,23 @@ function reconcilePendingTerminalPlacement(
   const kept = entries.filter(([terminalId, after]) => {
     const terminal = spine.terminals.find((t) => t.id === terminalId)
     return terminal !== undefined && (terminal.list_after ?? null) !== after
+  })
+  return kept.length === entries.length ? pending : Object.fromEntries(kept)
+}
+
+// Drop each terminal row's drag overlay once the spine shows it, the row is gone,
+// or, after the answer, the spine shows neither it nor the order the drag began
+// from, which only another device's later reorder can do.
+function reconcilePendingRowTabOrder(
+  spine: Spine,
+  pending: Record<string, PendingRowTabOrder>,
+): Record<string, PendingRowTabOrder> {
+  const entries = Object.entries(pending)
+  if (entries.length === 0) return pending
+  const kept = entries.filter(([rowId, entry]) => {
+    const ids = terminalRowTabs(spine.terminals, rowId).map((t) => t.id)
+    if (ids.length === 0 || overlayShown(ids, entry.ids)) return false
+    return !entry.answered || overlayShown(ids, entry.base)
   })
   return kept.length === entries.length ? pending : Object.fromEntries(kept)
 }
@@ -2748,6 +2804,15 @@ function pruneSelectionIfGone(
       return
     }
     fallBackTo(() => showAgentAfterDock(spine, dockSession))
+    return
+  }
+  const rowNeighbour = stillExists
+    ? null
+    : terminalRowNeighbour(previousTerminals, spine.terminals, target.terminalId)
+  if (rowNeighbour !== null) {
+    // Like a browser tab: a tab of a terminal row ending shows the tab beside
+    // it in the row, the one to its right or else the one to its left.
+    fallBackTo(() => selectTerminal(rowNeighbour, owner, { urlMode: "replace" }))
     return
   }
   if (!stillExists) {
@@ -3108,6 +3173,7 @@ function clearPendingOrders(): Partial<DuxState> {
     pendingAgentOrder: null,
     pendingTerminalOrder: null,
     pendingTerminalPlacement: {},
+    pendingRowTabOrder: {},
     pendingTabOrder: {},
   }
 }
@@ -5853,6 +5919,9 @@ export function selectTerminal(
   // "is this owner a session" is the entire question. Any other owner leaves it
   // null, which is exactly the state a project terminal already puts it in.
   const sessionId = ownerSessionId(owner)
+  // The row record, not the workspace, which does not list a tab just added.
+  const rowId = terminalRowOf(terminalId)
+  if (rowId !== null) lastShownRowTab.set(rowId, terminalId)
   setState(
     withTheaterLayout({
       selectedTarget: { kind: "terminal", terminalId, owner },
@@ -6053,6 +6122,24 @@ function dockNeighbour(
   return null
 }
 
+// The tab beside a closed tab of a terminal row as it stood before the close,
+// to its right else its left, or null when no other tab of the row is left.
+function terminalRowNeighbour(
+  before: readonly TerminalView[],
+  now: readonly TerminalView[],
+  closedId: string,
+): string | null {
+  const rowId = before.find((t) => t.id === closedId)?.row?.id
+  if (rowId === undefined) return null
+  const order = terminalRowTabs(before, rowId, state.pendingRowTabOrder).map((t) => t.id)
+  const alive = new Set(now.map((t) => t.id))
+  const at = order.indexOf(closedId)
+  for (const id of [...order.slice(at + 1), ...order.slice(0, at).reverse()]) {
+    if (alive.has(id)) return id
+  }
+  return null
+}
+
 // The agent alone once its dock has emptied under the user: the tab this page
 // last showed. A dormant first tab stays resting (`heldFirstTab`).
 function showAgentAfterDock(spine: Spine, sessionId: string): void {
@@ -6106,9 +6193,10 @@ export function createTerminal(sessionId: string): void {
 export function createProjectTerminal(projectId: string): void {
   terminalsApi
     .createForProject(projectId)
-    .then((created) =>
-      selectTerminal(created.terminal_id, { kind: "project", projectId }),
-    )
+    .then((created) => {
+      noteCreatedRow(created)
+      selectTerminal(created.terminal_id, { kind: "project", projectId })
+    })
     .catch((e) =>
       notifyError(
         e instanceof Error ? e.message : "Could not create the project terminal.",
@@ -6122,9 +6210,10 @@ export function createProjectTerminal(projectId: string): void {
 export function createStandaloneTerminal(): void {
   terminalsApi
     .createStandalone()
-    .then((created) =>
-      selectTerminal(created.terminal_id, { kind: "standalone" }),
-    )
+    .then((created) => {
+      noteCreatedRow(created)
+      selectTerminal(created.terminal_id, { kind: "standalone" })
+    })
     .catch((e) =>
       notifyError(
         e instanceof Error
@@ -6133,6 +6222,100 @@ export function createStandaloneTerminal(): void {
       ),
     )
 }
+
+// The row a create's answer names, learnt before any workspace document lists
+// the new terminal, so its pane drives the row from its first frame.
+function noteCreatedRow(created: { terminal_id: string; row_id?: string }): void {
+  if (created.row_id !== undefined) noteTerminalRow(created.terminal_id, created.row_id)
+}
+
+// Add a tab at the end of a terminal row and open it. A refusal (the row at its
+// tab limit) is said in the server's words.
+export function addTerminalRowTab(rowId: string, owner: TerminalOwnerRef): void {
+  if (state.addRowTabInFlight.includes(rowId)) return
+  setState({ addRowTabInFlight: [...state.addRowTabInFlight, rowId] })
+  const settled = () =>
+    setState({ addRowTabInFlight: state.addRowTabInFlight.filter((r) => r !== rowId) })
+  terminalsApi
+    .addRowTab(rowId)
+    .then((created) => {
+      settled()
+      noteTerminalRow(created.terminal_id, created.row_id ?? rowId)
+      selectTerminal(created.terminal_id, owner)
+    })
+    .catch((e) => {
+      settled()
+      notifyError(e instanceof Error ? e.message : "Could not add a tab to the terminal row.")
+    })
+}
+
+// A terminal row's tabs in the order just dragged, with the workspace's order
+// when the drag started and whether the server has answered.
+export interface PendingRowTabOrder {
+  ids: string[]
+  base: string[]
+  answered: boolean
+}
+
+// Put a terminal row's tabs in the order just dragged. The order shows at once
+// and until the workspace catches up with it (`reconcilePendingRowTabOrder`); a
+// refusal puts the row back and says why.
+export function reorderTerminalRow(rowId: string, orderedIds: string[]): void {
+  const base = terminalRowTabs(state.spine?.terminals ?? [], rowId).map((t) => t.id)
+  const entry: PendingRowTabOrder = { ids: orderedIds, base, answered: false }
+  setState({ pendingRowTabOrder: { ...state.pendingRowTabOrder, [rowId]: entry } })
+  terminalsApi.reorderRow(rowId, orderedIds).then(
+    () => {
+      // Only this request's own overlay: a later drag is waiting on its own answer.
+      if (state.pendingRowTabOrder[rowId] !== entry) return
+      setState({
+        pendingRowTabOrder: { ...state.pendingRowTabOrder, [rowId]: { ...entry, answered: true } },
+      })
+    },
+    (e) => {
+      if (state.pendingRowTabOrder[rowId] === entry) {
+        const { [rowId]: _dropped, ...rest } = state.pendingRowTabOrder
+        setState({ pendingRowTabOrder: rest })
+      }
+      notifyError(e instanceof Error ? e.message : "Could not reorder the terminal row's tabs.")
+    },
+  )
+}
+
+// Open the confirmation for closing a terminal row, every tab of it.
+export function openDeleteTerminalRow(rowId: string): void {
+  setState({ deleteTerminalRowTarget: rowId })
+}
+
+export function closeDeleteTerminalRow(): void {
+  setState({ deleteTerminalRowTarget: null })
+}
+
+// Close a terminal row, every tab of it, in one request. The selection leaves
+// it through the spine prune, as it does for a closed terminal.
+export function deleteTerminalRow(
+  rowId: string,
+  accepted: readonly string[] | null = null,
+): Promise<AttachedBlocker[] | null> {
+  return guardedChange(terminalsApi.removeRow(rowId, accepted), (e) =>
+    notifyError(e instanceof Error ? e.message : "Could not close the terminal row."),
+  )
+}
+
+// The tab a press on a terminal row's list entry opens: the one this page last
+// showed in the row while it is still there, else `terminalId`.
+export function terminalRowLanding(terminalId: string): string {
+  const terminals = state.spine?.terminals ?? []
+  const rowId = terminals.find((t) => t.id === terminalId)?.row?.id
+  if (rowId === undefined) return terminalId
+  const shown = lastShownRowTab.get(rowId)
+  return shown !== undefined && terminals.some((t) => t.id === shown && t.row?.id === rowId)
+    ? shown
+    : terminalId
+}
+
+// The tab last shown in each terminal row on this page, by row id.
+const lastShownRowTab = new Map<string, string>()
 
 // Open the close-terminal confirmation dialog for a companion terminal. The TUI
 // always confirms before killing a terminal's running process, so the web does
@@ -10425,13 +10608,25 @@ export function sessionActiveElsewhere(
   )
 }
 
-/// The spine's word on whether another device drives a terminal: a mounted
-/// pane's verdict first, then the terminal's owner against this page's own ids.
+/// The spine's word on whether another device drives a terminal's row: a
+/// mounted pane's verdict first, then each tab's owner against this page's ids.
 export function terminalActiveElsewhere(s: DuxState, terminalId: string): boolean {
-  const local = s.ptyOwnership?.[terminalId]
-  if (local !== undefined) return local === "elsewhere"
-  const owner = s.spine?.terminals.find((t) => t.id === terminalId)?.input_owner
-  return owner !== undefined && owner !== "" && !s.ownPtyConnIds?.[owner]
+  const tabs = rowTabsOf(s, terminalId)
+  const ids = tabs.length === 0 ? [terminalId] : tabs.map((t) => t.id)
+  if (ids.some((id) => s.ptyOwnership?.[id] === "elsewhere")) return true
+  if (ids.some((id) => s.ptyOwnership?.[id] === "mine")) return false
+  return tabs.some(
+    (t) => t.input_owner !== undefined && t.input_owner !== "" && !s.ownPtyConnIds?.[t.input_owner],
+  )
+}
+
+/// The tabs of a terminal's row, the terminal alone when it has no row, or none
+/// while the spine does not list it.
+function rowTabsOf(s: DuxState, terminalId: string): readonly TerminalView[] {
+  const terminals = s.spine?.terminals ?? []
+  const terminal = terminals.find((t) => t.id === terminalId)
+  if (terminal?.row !== undefined) return terminalRowTabs(terminals, terminal.row.id)
+  return terminal === undefined ? [] : [terminal]
 }
 
 /** Why this page may not change the row a part belongs to, or null when it
@@ -10482,9 +10677,9 @@ export function rowDriverLabel(
       ])
     )
   }
-  // A project or standalone terminal, a row of its own, as `partChangeBlock`.
+  // A project or standalone terminal's row, every tab of it, as `partChangeBlock`.
   const row = rowKeyOfPart({ kind: "terminal", id: part.terminalId, owner: { kind: "project" } })
-  return rowDriverDevice(row) ?? named(terminals.filter((t) => t.id === part.terminalId))
+  return rowDriverDevice(row) ?? named(rowTabsOf(s, part.terminalId))
 }
 
 // The Task Manager (the app menu's "Task Manager…"). Open/close just flip the
@@ -10565,6 +10760,8 @@ export function stopAllPlan(s: DuxState): {
     }
   }
   const stopped: string[] = []
+  // A terminal row is left once, by its name, whichever of its tabs runs.
+  const rowsLeft = new Set<string>()
   for (const t of terminals) {
     if (t.owner.kind === "session") {
       if (!blockedAgents.has(t.owner.session_id)) stopped.push(t.id)
@@ -10573,11 +10770,12 @@ export function stopAllPlan(s: DuxState): {
     const block = partChangeBlock(s, { terminalId: t.id })
     if (block === null) {
       stopped.push(t.id)
-    } else {
+    } else if (t.row === undefined || !rowsLeft.has(t.row.id)) {
+      if (t.row !== undefined) rowsLeft.add(t.row.id)
       left.push({
         kind: "terminal",
         id: t.id,
-        name: t.label,
+        name: terminalRowName(terminals, t),
         terminals: 0,
         device: block === "other" ? rowDriverLabel(s, { terminalId: t.id }) : null,
         block,
@@ -10585,6 +10783,13 @@ export function stopAllPlan(s: DuxState): {
     }
   }
   return { agents, terminals: stopped, left }
+}
+
+/** The name a terminal's row goes by, its first tab's label, or the terminal's
+ * own label when it is no row's tab. */
+function terminalRowName(terminals: readonly TerminalView[], terminal: TerminalView): string {
+  if (terminal.row === undefined) return terminal.label
+  return terminalRowTabs(terminals, terminal.row.id)[0]?.label ?? terminal.label
 }
 
 /** What "Force stop everything" leaves running, and why: one sentence per
@@ -10704,16 +10909,19 @@ export async function stopAllRunning(
   // loop and no owner kind can be missed.
   const terminals = only?.terminals ?? plan?.terminals ?? []
   // One row of the agents list at a time: an agent with its own terminals, or
-  // a terminal that is a row of its own. A row another device drives refuses
-  // every stop in it the same way, so its first refusal ends that row's stops
-  // and the rows refused are said once, together, below.
+  // a project or standalone terminal row, every tab of it. A row another device
+  // drives refuses every stop in it the same way, so its first refusal ends that
+  // row's stops and the rows refused are said once, together, below.
   type StopRow = { agent: string | null; session: string | null; terminals: string[] }
   const rows = new Map<string, StopRow>()
   for (const id of agents) rows.set(agentRowKey(id), { agent: id, session: id, terminals: [] })
   for (const id of terminals) {
     const owner = findTerminalOwner(id)
     const session = owner?.kind === "session" ? owner.sessionId : null
-    const key = session !== null ? agentRowKey(session) : `terminal:${id}`
+    const key =
+      session !== null
+        ? agentRowKey(session)
+        : rowKeyOfPart({ kind: "terminal", id, owner: { kind: "project" } })
     const row = rows.get(key) ?? { agent: null, session, terminals: [] }
     row.terminals.push(id)
     rows.set(key, row)
@@ -10764,18 +10972,19 @@ export async function stopAllRunning(
       })
       return
     }
-    for (const id of rest) {
-      const t = state.spine?.terminals.find((x) => x.id === id)
-      left.push({
-        kind: "terminal",
-        id,
-        name: t?.label ?? id,
-        terminals: 0,
-        device: null,
-        block: "other",
-        said,
-      })
-    }
+    // A terminal row: what is left of it is said once, by the row's name.
+    const terminals = state.spine?.terminals ?? []
+    const id = rest[0]
+    const t = terminals.find((x) => x.id === id)
+    left.push({
+      kind: "terminal",
+      id,
+      name: t === undefined ? id : terminalRowName(terminals, t),
+      terminals: 0,
+      device: null,
+      block: "other",
+      said,
+    })
   }
   await Promise.all(
     [...rows.values()].map(async (row) => {

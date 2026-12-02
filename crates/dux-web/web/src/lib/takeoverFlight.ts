@@ -10,6 +10,8 @@
 
 import { useSyncExternalStore } from "react"
 
+import { rowKeyOfTerminalRow, terminalRowKeyOf } from "./paneCover"
+
 /// How long a change waits for a take-over before it is given up on.
 export const TAKEOVER_WAIT_MS = 4000
 
@@ -48,7 +50,7 @@ export function beginTakeoverFlight(row: string): (landed: boolean) => void {
 }
 
 /// The row keys a request to `path` may change, read from the address alone:
-/// an agent's routes and a terminal's. Empty for a request that names no row.
+/// an agent's routes, a terminal row's and a terminal's. Empty for a request that names no row.
 /// A dropped file names its pane's pty and a reorder of the terminals names
 /// them in its body, neither of which says which rows change, so each asks by
 /// row itself (`takeoverRefusalForRows`).
@@ -67,9 +69,11 @@ function rowsOfRequest(path: string): string[] {
   }
   const session = after("sessions")
   if (session !== undefined && session !== "") return [`agent:${session}`]
+  const row = after("terminal-rows")
+  if (row !== undefined && row !== "") return [rowKeyOfTerminalRow(row)]
   const terminal = after("terminals")
   if (terminal === "reorder") return []
-  if (terminal !== undefined && terminal !== "") return [`terminal:${terminal}`]
+  if (terminal !== undefined && terminal !== "") return [terminalRowKeyOf(terminal)]
   return []
 }
 

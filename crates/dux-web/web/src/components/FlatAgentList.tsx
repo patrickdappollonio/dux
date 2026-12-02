@@ -90,6 +90,7 @@ import {
 } from "@/lib/flatList"
 import {
   assembleFlatTerminals,
+  foldTerminalRows,
   terminalStateWord,
   type FlatTerminal,
 } from "@/lib/flatTerminals"
@@ -120,9 +121,10 @@ import {
   reorderTerminals,
   setAgentSearch,
   setAgentSort,
+  terminalRowLanding,
   useDux,
 } from "@/lib/store"
-import { terminalForeground, terminalTitle } from "@/lib/terminals"
+import { terminalForeground, terminalRowTabs, terminalTitle } from "@/lib/terminals"
 import type { DuxState, SelectedTarget, TerminalOwnerRef } from "@/lib/store"
 import { matchOwner } from "@/lib/terminalOwner"
 import type { SessionView } from "@/lib/types"
@@ -190,6 +192,17 @@ function RowLineTwo({ children }: { children: ReactNode }) {
     <span className="flex items-baseline gap-1.5 text-xs text-muted-foreground">
       {children}
     </span>
+  )
+}
+
+// Line two's tab count, shared by both row kinds, shown only for several tabs.
+function RowTabCount({ count }: { count: number }) {
+  if (count <= 1) return null
+  return (
+    <>
+      <Dot className="text-muted-foreground" />
+      <span className="shrink-0">{count} tabs</span>
+    </>
   )
 }
 
@@ -389,12 +402,7 @@ function AgentFlatRow({
                     carries the drift note on hover. The branch stays searchable
                     (lib/agentSearch.ts still matches on it); a branch-only query
                     simply highlights nothing visible. */}
-                {tabCount > 1 ? (
-                  <>
-                    <Dot className="text-muted-foreground" />
-                    <span className="shrink-0">{tabCount} tabs</span>
-                  </>
-                ) : null}
+                <RowTabCount count={tabCount} />
               </RowLineTwo>
             </span>
           </button>
@@ -428,7 +436,8 @@ function AgentFlatRow({
 }
 
 // The two-line terminal row, mirroring the agent row's shape: line two is
-// `↳ {ownerLabel} · {stateWord}`, with the standalone star in place of the arrow.
+// `↳ {ownerLabel} · {stateWord}`, with the standalone star in place of the arrow,
+// then the tab count when the row has several.
 function TerminalFlatRow({
   entry: { terminal, siblings, owner, ownerLabel },
   active,
@@ -459,6 +468,7 @@ function TerminalFlatRow({
   // typing (typing owns the caret) so the two read apart.
   const working = terminal.working && !terminal.typing
   const word = terminalStateWord(terminal)
+  const tabCount = terminal.row?.tab_count ?? 1
   const frameRef = useRef<HTMLSpanElement>(null)
   const wordRef = useRef<HTMLSpanElement>(null)
   useWorkingPulseAnchor(working, frameRef, wordRef)
@@ -475,7 +485,7 @@ function TerminalFlatRow({
   // activation keeps a plain click a select, and the wrapper is Y-locked.
 
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } =
-    useSortable({ id: terminalRowKey(terminal.id) })
+    useSortable({ id: terminalRowKey(terminal) })
   const style: CSSProperties = {
     transform: transform
       ? `translate3d(0, ${Math.round(transform.y)}px, 0)`
@@ -489,7 +499,7 @@ function TerminalFlatRow({
     <div
       ref={setNodeRef}
       style={style}
-      data-sidebar-row={terminalRowKey(terminal.id)}
+      data-sidebar-row={terminalRowKey(terminal)}
       className={cn(
         "relative flex items-stretch rounded-md pr-1 transition-colors",
         REVEAL_ROW,
@@ -504,7 +514,7 @@ function TerminalFlatRow({
         {...dragProps}
         type="button"
         id={pickId}
-        onClick={() => onSelect(terminal.id, owner)}
+        onClick={() => onSelect(terminalRowLanding(terminal.id), owner)}
         className="flex min-w-0 flex-1 touch-manipulation items-start gap-2.5 py-2 pl-2 text-left max-md:min-h-10"
       >
         <WorkingGlyph
@@ -543,6 +553,7 @@ function TerminalFlatRow({
             )}
             <Dot className="text-muted-foreground" />
             <RowStateWord key={word.label} ref={wordRef} word={word} working={working} />
+            <RowTabCount count={tabCount} />
           </RowLineTwo>
         </span>
       </button>
@@ -797,23 +808,29 @@ function flatAgentListModel(dux: DuxState) {
     pendingTerminalOrder: dux.pendingTerminalOrder,
     pendingTerminalPlacement: dux.pendingTerminalPlacement,
   })
-  const { main, inactive } = orderFlatRows(sessions, terminals, agentSort)
+  // One entry per terminal row, so a row of several tabs sorts and shows once;
+  // the drop plan still reads every terminal, which the server's order names.
+  const listTerminals = foldTerminalRows(terminals)
+  const { main, inactive } = orderFlatRows(sessions, listTerminals, agentSort)
   const decorated = new Map(
-    assembleFlatTerminals(terminals, sessions, rawProjects, projectName).map(
+    assembleFlatTerminals(listTerminals, sessions, rawProjects, projectName).map(
       (entry) => [entry.terminal.id, entry],
     ),
   )
+  // A terminal row matches when any of its tabs does.
   const rowMatches = (row: FlatRow) => {
     if (row.kind === "agent") return sessionMatches(row.session, projectName, query)
     const entry = decorated.get(row.terminal.id)!
-    return matchesTerminalQuery(entry.terminal, entry.ownerLabel, entry.projectName, query)
+    const rowId = entry.terminal.row?.id
+    const tabs = rowId === undefined ? [entry.terminal] : terminalRowTabs(terminals, rowId)
+    return tabs.some((t) => matchesTerminalQuery(t, entry.ownerLabel, entry.projectName, query))
   }
   const visibleMain = main.filter(rowMatches)
   const visibleQuiet = inactive.filter((session) =>
     sessionMatches(session, projectName, query),
   )
   const agentCount = sessions.length
-  const terminalCount = terminals.filter(isListTerminal).length
+  const terminalCount = listTerminals.filter(isListTerminal).length
   const { nothing, nothingMatches, emptyVerbIsAddProject } = flatListEmptyState({
     projectCount: spine ? rawProjects.length : null,
     agentCount,
@@ -827,6 +844,7 @@ function flatAgentListModel(dux: DuxState) {
     agentSort,
     sessions,
     terminals,
+    listTerminals,
     decorated,
     projectName,
     visibleMain,
@@ -852,6 +870,7 @@ export function FlatAgentList({ handlers }: { handlers: FlatSelectHandlers }) {
     agentSort,
     sessions,
     terminals,
+    listTerminals,
     decorated,
     projectName,
     visibleMain,
@@ -866,7 +885,8 @@ export function FlatAgentList({ handlers }: { handlers: FlatSelectHandlers }) {
   const agentSearch = query
   // A newly selected row is scrolled into view, a just-created one as soon as
   // its row arrives, so a launch never happens out of sight below the fold.
-  const revealRef = useRevealSelectedRow(selectedRowKey(selectedTarget))
+  const selectedKey = selectedRowKey(selectedTarget, terminals)
+  const revealRef = useRevealSelectedRow(selectedKey)
   // Mouse drags on a 6px pull; touch drags on a HOLD, or it fights the list's
   // scroll gesture. The values live in lib/dragActivation.ts.
   const sensors = useSensors(
@@ -902,11 +922,14 @@ export function FlatAgentList({ handlers }: { handlers: FlatSelectHandlers }) {
     keyOf: (row) =>
       row.kind === "agent"
         ? agentRowKey(row.session.id)
-        : terminalRowKey(row.terminal.terminal.id),
+        : terminalRowKey(row.terminal.terminal),
     onPick: (row) =>
       row.kind === "agent"
         ? handlers.onSelectSession(row.session.id)
-        : handlers.onSelectTerminal(row.terminal.terminal.id, row.terminal.owner),
+        : handlers.onSelectTerminal(
+            terminalRowLanding(row.terminal.terminal.id),
+            row.terminal.owner,
+          ),
   })
 
   // Move the dragged row to the slot the active sort DISPLAYS, over the complete
@@ -918,7 +941,7 @@ export function FlatAgentList({ handlers }: { handlers: FlatSelectHandlers }) {
     const { active, over } = event
     if (!over) return
     const plan = planListDrop(
-      listDragBaseline(sessions, terminals, agentSort),
+      listDragBaseline(sessions, listTerminals, agentSort),
       String(active.id),
       String(over.id),
       sessions,
@@ -1048,10 +1071,7 @@ export function FlatAgentList({ handlers }: { handlers: FlatSelectHandlers }) {
                       <TerminalFlatRow
                         key={key}
                         entry={decorated.get(row.terminal.id)!}
-                        active={
-                          selectedTarget?.kind === "terminal" &&
-                          selectedTarget.terminalId === row.terminal.id
-                        }
+                        active={selectedKey === key}
                         onSelect={handlers.onSelectTerminal}
                         sortable
                         query={query}
