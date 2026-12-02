@@ -5377,6 +5377,18 @@ impl App {
         width: u16,
     ) -> Line<'static> {
         let desc_style = Style::default().fg(self.theme.hint_dim_desc_fg);
+        let focus_agent = self.bindings.labels_for(Action::FocusAgent);
+        // A project or standalone terminal's row lists only terminals that run.
+        if matches!(context.active_surface, SessionSurface::Terminal)
+            && self.selected_terminal_row().is_some()
+        {
+            return pane_hint_line_after(
+                &self.theme,
+                Span::styled("Terminal is running.", desc_style),
+                &[Hint::key(focus_agent, "focus and type")],
+                width,
+            );
+        }
         if matches!(context.active_surface, SessionSurface::Terminal) {
             let text = match context.terminal_status {
                 CompanionTerminalStatus::Running => {
@@ -5391,7 +5403,6 @@ impl App {
             };
             return Line::from(Span::styled(text, desc_style));
         }
-        let focus_agent = self.bindings.labels_for(Action::FocusAgent);
         if context.session_active {
             let scroll_up = self.bindings.labels_for(Action::ScrollPageUp);
             let scroll_down = self.bindings.labels_for(Action::ScrollPageDown);

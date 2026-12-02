@@ -833,6 +833,26 @@ mod tests {
     }
 
     #[test]
+    fn a_running_terminal_row_shown_without_focus_says_it_is_running() {
+        let (mut app, _) = app_with_a_terminal_row(1);
+        app.focus = FocusPane::Left;
+        let screen = draw(&mut app);
+        let focus_key = app
+            .bindings
+            .label_for(crate::keybindings::Action::FocusAgent);
+        let hint = screen
+            .lines()
+            .find(|line| line.contains("Terminal is running."))
+            .unwrap_or_else(|| panic!("no running hint in:\n{screen}"));
+        assert!(
+            hint.contains(&focus_key) && hint.contains("focus and type"),
+            "{hint}"
+        );
+        assert!(!screen.contains("not launched"), "{screen}");
+        assert!(!screen.contains("Companion terminal"), "{screen}");
+    }
+
+    #[test]
     fn the_close_terminal_dialog_closes_when_its_terminal_exits() {
         let (mut app, row) = app_with_a_terminal_row(2);
         let ids = tabs(&app, &row);
