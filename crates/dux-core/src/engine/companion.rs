@@ -1467,6 +1467,24 @@ mod tests {
         }
     }
 
+    /// The report line of `engine_with_a_project_that_reports_its_terminals`,
+    /// read once it is complete, with the breaks the terminal put in where it
+    /// wrapped a long line removed: a long temporary directory wraps the line
+    /// at 80 columns, and the line itself ends in the project environment.
+    fn reported_line(client: &crate::pty::PtyClient) -> String {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let text = client.visible_text_excerpt(usize::MAX).replace('\n', "");
+            let complete = text
+                .split_once("project=[")
+                .is_some_and(|(_, rest)| rest.contains(']'));
+            if complete || std::time::Instant::now() >= deadline {
+                return text;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
     #[test]
     fn create_project_terminal_unknown_project_errors() {
         let (mut engine, _tmp) = test_engine();
@@ -1560,7 +1578,7 @@ mod tests {
             .expect("a second tab of the standalone row");
 
         let repo_dir = std::fs::canonicalize(repo.path()).expect("canonical project dir");
-        let output = read_until(&engine.companion_terminals[&project_tab].client, "cwd=");
+        let output = reported_line(&engine.companion_terminals[&project_tab].client);
         assert!(
             output.contains(&format!("cwd=[{}]", repo_dir.display()))
                 || output.contains(&format!("cwd=[{}]", repo.path().display())),
@@ -1570,7 +1588,7 @@ mod tests {
             output.contains("global=[global] project=[project]"),
             "{output}"
         );
-        let output = read_until(&engine.companion_terminals[&standalone_tab].client, "cwd=");
+        let output = reported_line(&engine.companion_terminals[&standalone_tab].client);
         assert!(
             output.contains("global=[global] project=[]"),
             "a standalone row's tab gets the global environment alone: {output}"
