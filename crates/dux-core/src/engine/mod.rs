@@ -114,9 +114,9 @@ pub use lifecycle::{
     PtyGoneNotice, RAPID_EXIT_WINDOW, ReapedTerminations, RecreateRestartSweep, RemovalProcesses,
     RunUse, ShutdownReport, TabExit, TabsAfterRecreate, TerminatingOwner, TerminatingPty,
     agent_exit_with_companion_notice, clean_exit_closes_tab_row, closed_tab_exit_notice,
-    closed_terminal_notice, detach_busy_message, detach_clean_final, detach_confirm_body,
-    detach_confirm_prose, detach_forced_final, detach_not_running_message, detach_status_key,
-    detached_agent_notice, format_shutdown_result, format_shutdown_start,
+    closed_terminal_notice, closed_terminal_row_notice, detach_busy_message, detach_clean_final,
+    detach_confirm_body, detach_confirm_prose, detach_forced_final, detach_not_running_message,
+    detach_status_key, detached_agent_notice, format_shutdown_result, format_shutdown_start,
 };
 pub(crate) use pending_removals::{
     OccupancyFacts, Occupant, StoppingProcesses, is_symlink, link_occupant_in, occupant_in,
@@ -558,6 +558,9 @@ pub struct Engine {
     pub launched_drop_paste: HashMap<TabId, LaunchedDropPaste>,
     /// Every open terminal, by terminal id.
     pub companion_terminals: HashMap<String, CompanionTerminal>,
+    /// The rows of the agents list that project and standalone terminals make,
+    /// each holding its terminals as tabs.
+    pub terminal_rows: crate::model::TerminalRows,
     /// Persisted **extra tabs** (secondary provider tabs), keyed by tab id with
     /// the owning `session_id` carried in the value (mirrors `companion_terminals`
     /// so ownership resolves O(1) with no side index). The session-slot tab has no entry:
@@ -7161,9 +7164,9 @@ impl Engine {
     }
 
     /// The row of the agents list a pty belongs to, which is what a device
-    /// drives: its agent's for a tab or a terminal an agent owns, its own for
-    /// a project or standalone terminal and for an id this engine does not
-    /// know.
+    /// drives: its agent's for a tab or a terminal an agent owns, its terminal
+    /// row's for a project or standalone terminal, and its own for an id this
+    /// engine does not know.
     pub fn pty_row(&self, pty_id: &str) -> crate::pty_owners::RowKey {
         let agent = self.owning_session_for_tab(pty_id).or_else(|| {
             self.companion_terminals
@@ -7174,7 +7177,7 @@ impl Engine {
                     | crate::model::TerminalOwner::Standalone => None,
                 })
         });
-        crate::pty_owners::RowKey::of(pty_id, agent.as_deref())
+        crate::pty_owners::RowKey::of(pty_id, agent.as_deref(), self.terminal_row_id(pty_id))
     }
 
     /// Swap which provider (CLI) an agent session uses on its NEXT launch.
@@ -16317,7 +16320,6 @@ mod resource_monitor_targets_tests {
                 client: spawn_cat(worktree.path()),
                 sort_order: 1,
                 created_at: chrono::Utc::now(),
-                list_after: None,
             },
         );
         engine.sync_has_active_processes();
@@ -16382,7 +16384,6 @@ mod resource_monitor_targets_tests {
                 client: spawn_cat(worktree.path()),
                 sort_order: 1,
                 created_at: chrono::Utc::now(),
-                list_after: None,
             },
         );
 

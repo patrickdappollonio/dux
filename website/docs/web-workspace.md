@@ -322,8 +322,8 @@ look at it picks it up.
 agent's tab has it for every tab and every companion terminal of that agent, and taking
 one over takes them all, so one device never drives the agent while another drives its
 dev server. A terminal you open on an agent somebody else is driving is theirs too: you
-watch it until you press **Take over**. A project or standalone terminal is driven on its
-own.
+watch it until you press **Take over**. A project or standalone terminal is driven as its
+own row, together with any other tabs of that row.
 
 When a confirmation tells you who else is in the way, it offers to go ahead only over
 devices that lost their connection while looking at it. For a device that is driving, it
@@ -521,7 +521,7 @@ Closing a companion terminal is guarded the way stopping its agent is: while ano
 device has any of the agent's tabs or terminals open, dux refuses and names that device,
 and you can go ahead anyway from the dialog. Closing or stopping one of the agent's tabs is
 guarded the same way. A project or standalone terminal is refused
-only over a device that has that terminal open.
+only over a device that has that terminal, or another tab of its row, open.
 
 Nothing closes a standalone terminal for you. Removing a project closes that project's
 terminals and deleting an agent closes that agent's; neither touches a standalone one. It

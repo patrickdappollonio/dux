@@ -4523,14 +4523,22 @@ fn keys_of(value: &serde_json::Value) -> Vec<String> {
 }
 
 /// Assert `value` is a terminal entry with exactly the pinned key set. A
-/// project or standalone terminal is a row of the agents list and also carries
-/// its place there, `list_after`, whenever it sits after an agent; an agent's
-/// own terminal never does.
+/// project or standalone terminal is a tab of a row of the agents list and
+/// also carries that row, `row`, and the row's place there, `list_after`,
+/// whenever it sits after an agent; an agent's own terminal carries neither.
 fn assert_terminal_shape(value: &serde_json::Value, where_: &str) {
     let mut expected: Vec<&str> = TERMINAL_KEYS.to_vec();
-    if value["owner"]["kind"] != "session" && value.get("list_after").is_some() {
-        expected.push("list_after");
+    if value["owner"]["kind"] != "session" {
+        expected.push("row");
+        if value.get("list_after").is_some() {
+            expected.push("list_after");
+        }
         expected.sort_unstable();
+        assert_eq!(
+            keys_of(&value["row"]),
+            vec!["id", "tab_count", "tab_index"],
+            "the row of a terminal on {where_}"
+        );
     }
     assert_eq!(
         keys_of(value),

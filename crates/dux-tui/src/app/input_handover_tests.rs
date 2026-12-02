@@ -1693,7 +1693,6 @@ mod hand_overs_without_a_key {
                 client: ready_program(received, program),
                 sort_order: 0,
                 created_at: chrono::Utc::now(),
-                list_after: None,
             },
         );
         rig.app.rebuild_left_items();
@@ -2439,7 +2438,6 @@ mod hand_overs_without_a_key {
                 client: ready_program(&received, Program::Plain),
                 sort_order: 0,
                 created_at: chrono::Utc::now(),
-                list_after: None,
             },
         );
         rig.app.rebuild_left_items();

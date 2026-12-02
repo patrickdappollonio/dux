@@ -1665,11 +1665,13 @@ struct PtyUpgrade<'a> {
     headers: &'a HeaderMap,
 }
 
+/// `terminal_row` is the row a project or standalone terminal is a tab of,
+/// `None` for an agent's pty, whose row is the agent's.
 fn upgrade_pty_socket(
     upgrade: PtyUpgrade<'_>,
     state: &AppState,
     target: PtyTarget,
-    agent: Option<&str>,
+    (agent, terminal_row): (Option<&str>, Option<&str>),
     permit: tokio::sync::OwnedSemaphorePermit,
 ) -> Response {
     let PtyUpgrade {
@@ -1682,6 +1684,7 @@ fn upgrade_pty_socket(
     let attach = PtyAttach {
         target: target.attachment_target(agent),
         client,
+        row: dux_core::pty_owners::RowKey::of(target.pty_id(), agent, terminal_row),
     };
     let context = PtySocketContext::of(state, peer_ip, permit, headers);
     ws.max_message_size(MAX_WS_MESSAGE_SIZE)
@@ -1744,6 +1747,9 @@ impl PtySocketContext {
 struct PtyAttach {
     target: dux_core::attachments::Target,
     client: SocketClient,
+    /// The row of the agents list the pty is part of, which is what its
+    /// socket's device drives.
+    row: dux_core::pty_owners::RowKey,
 }
 
 /// Upgrade handler for `GET /ws/sessions/:id/pty`: stream the agent session's main
@@ -1801,7 +1807,7 @@ async fn ws_session_pty_upgrade(
         },
         &state,
         PtyTarget::Agent(slot_tab_id),
-        Some(&id),
+        (Some(&id), None),
         permit,
     )
 }
@@ -1862,7 +1868,7 @@ async fn ws_terminal_pty_upgrade(
         },
         &state,
         PtyTarget::Terminal(tid),
-        Some(&id),
+        (Some(&id), None),
         permit,
     )
 }
@@ -1901,6 +1907,7 @@ async fn ws_project_terminal_pty_upgrade(
         Some(owner) if owner.is_at_route(dux_core::model::TerminalRoute::Project(&id)) => {}
         _ => return (StatusCode::NOT_FOUND, "unknown terminal").into_response(),
     }
+    let terminal_row = state.engine.terminal_row_of(tid.clone()).await;
     let Some(permit) = acquire_ws_permit(
         &state.ws_terminal_semaphore,
         peer.ip(),
@@ -1923,7 +1930,7 @@ async fn ws_project_terminal_pty_upgrade(
         },
         &state,
         PtyTarget::Terminal(tid),
-        None,
+        (None, terminal_row.as_deref()),
         permit,
     )
 }
@@ -1957,6 +1964,7 @@ async fn ws_standalone_terminal_pty_upgrade(
         Some(owner) if owner.is_at_route(dux_core::model::TerminalRoute::Standalone) => {}
         _ => return (StatusCode::NOT_FOUND, "unknown terminal").into_response(),
     }
+    let terminal_row = state.engine.terminal_row_of(tid.clone()).await;
     let Some(permit) = acquire_ws_permit(
         &state.ws_terminal_semaphore,
         peer.ip(),
@@ -1979,7 +1987,7 @@ async fn ws_standalone_terminal_pty_upgrade(
         },
         &state,
         PtyTarget::Terminal(tid),
-        None,
+        (None, terminal_row.as_deref()),
         permit,
     )
 }
@@ -2085,7 +2093,7 @@ async fn ws_tab_pty_upgrade(
             },
             &state,
             PtyTarget::Tab(tab),
-            Some(&id),
+            (Some(&id), None),
             permit,
         );
     }
@@ -2131,6 +2139,7 @@ async fn ws_tab_pty_upgrade(
             let attach = PtyAttach {
                 target: target.attachment_target(Some(&id)),
                 client,
+                row: dux_core::pty_owners::RowKey::Agent(id.clone()),
             };
             handle_pty_socket(socket, target, attach, context, socket_auth).await;
         })
@@ -2311,10 +2320,7 @@ fn seat_pty_socket(
     target: &PtyTarget,
     attach: &PtyAttach,
 ) -> Arc<dux_core::pty_owners::Seat> {
-    owners.join_row(
-        target.pty_id(),
-        dux_core::pty_owners::RowKey::of(target.pty_id(), attach.target.agent.as_deref()),
-    );
+    owners.join_row(target.pty_id(), attach.row.clone());
     Arc::new(owners.take_seat(attach.client.page.as_ref(), target.pty_id()))
 }
 
@@ -4519,7 +4525,7 @@ impl AttachmentGuard {
         live_limits: Arc<crate::engine_actor::LiveServerLimits>,
     ) -> Option<Self> {
         let attachments = engine.attachments().clone();
-        let PtyAttach { target, client } = attach;
+        let PtyAttach { target, client, .. } = attach;
         let (token, own_connection) = attachments
             .attach_terminal(
                 client.link.as_deref(),

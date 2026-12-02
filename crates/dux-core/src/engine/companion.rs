@@ -61,13 +61,14 @@ impl Engine {
             TerminalOwner::Session(session_id.to_string()),
             Path::new(session.directory()),
             &env,
-            rows,
-            cols,
+            (rows, cols),
+            None,
         )
     }
 
-    /// Spawn a new project terminal at the given project's repo root and register
-    /// it in `companion_terminals`. Returns the generated `(terminal_id, label)`.
+    /// Spawn a new project terminal at the given project's repo root, in a new
+    /// row of the agents list of its own, and register it in
+    /// `companion_terminals`. Returns the generated `(terminal_id, label)`.
     ///
     /// A project terminal is a plain shell with no agent attached: the same
     /// terminal command and the global env merged with the project's, owned by
@@ -85,11 +86,111 @@ impl Engine {
         rows: u16,
         cols: u16,
     ) -> Result<(String, String)> {
+        let (dir, env) = self.project_terminal_spawn(project_id)?;
+        self.spawn_terminal(
+            TerminalOwner::Project(project_id.to_string()),
+            &dir,
+            &env,
+            (rows, cols),
+            None,
+        )
+    }
+
+    /// Spawn a new standalone terminal in the user's home directory, in a new
+    /// row of the agents list of its own, and register it in
+    /// `companion_terminals`. Returns the generated `(terminal_id, label)`.
+    ///
+    /// A standalone terminal belongs to no agent and no project, so it takes its
+    /// directory from [`crate::home_path::standalone_terminal_dir`] rather than
+    /// an owner's path and gets the global environment with no project overlay,
+    /// where the owned kinds merge `config.env` with their project's `env`.
+    ///
+    /// Like a project terminal it does not run any `startup_command`: that is
+    /// worktree provisioning for new agents, not a shell rc.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a removal has claimed the directory, the
+    /// environment cannot be resolved, or the shell fails to spawn.
+    pub fn create_standalone_terminal(&mut self, rows: u16, cols: u16) -> Result<(String, String)> {
+        let (dir, env) = self.standalone_terminal_spawn()?;
+        self.spawn_terminal(TerminalOwner::Standalone, &dir, &env, (rows, cols), None)
+    }
+
+    /// Spawn a new terminal as the last tab of the project or standalone
+    /// terminal row `row_id`, where a new row of that kind opens and with the
+    /// same environment. Returns the generated `(terminal_id, label)`.
+    ///
+    /// A row holds as many tabs as an agent may: `[ui] agent_tabs_max`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a row that is not open, a row already at the tab
+    /// limit, and every error a new row of the same kind can meet.
+    pub fn create_terminal_row_tab(
+        &mut self,
+        row_id: &str,
+        rows: u16,
+        cols: u16,
+    ) -> Result<(String, String)> {
+        let Some(row) = self.terminal_rows.get(row_id) else {
+            bail!(
+                "Terminal row {row_id} is no longer open, so dux did not add a tab to it. Open a new terminal instead."
+            );
+        };
+        let max = usize::from(self.agent_tabs_max());
+        if row.tabs.len() >= max {
+            let name = self.terminal_row_name(row_id);
+            bail!(
+                "Terminal row {name} already has the maximum of {max} tabs, so dux did not open another. Close one of its tabs first, or raise agent_tabs_max under [ui] in config.toml."
+            );
+        }
+        let owner = row.owner.clone();
+        let (dir, env) = match &owner {
+            TerminalOwner::Project(project_id) => self.project_terminal_spawn(project_id)?,
+            TerminalOwner::Standalone => self.standalone_terminal_spawn()?,
+            TerminalOwner::Session(_) => {
+                bail!(
+                    "Terminal row {row_id} belongs to an agent, which keeps its terminals itself."
+                )
+            }
+        };
+        self.spawn_terminal(owner, &dir, &env, (rows, cols), Some(row_id))
+    }
+
+    /// The name a terminal row goes by: the label of its first tab, or its id
+    /// when it is not open.
+    pub fn terminal_row_name(&self, row_id: &str) -> String {
+        self.terminal_rows
+            .get(row_id)
+            .and_then(|row| row.tabs.first())
+            .and_then(|first| self.companion_terminals.get(first))
+            .map_or_else(|| row_id.to_string(), |terminal| terminal.label.clone())
+    }
+
+    /// The id of the row `terminal_id` is a tab of, `None` for an agent's
+    /// terminal and for an id that names no open terminal.
+    pub fn terminal_row_id(&self, terminal_id: &str) -> Option<&str> {
+        self.terminal_rows.row_of(terminal_id).map(|(id, _)| id)
+    }
+
+    /// The agent the row of terminal `terminal_id` sits right after in the
+    /// agents list's manual order, `None` for the top and for a terminal that
+    /// is not in a row.
+    pub fn terminal_list_after(&self, terminal_id: &str) -> Option<&str> {
+        self.terminal_rows
+            .row_of(terminal_id)
+            .and_then(|(_, row)| row.list_after.as_deref())
+    }
+
+    /// Where a project terminal of `project_id` opens and the environment it
+    /// gets, refused for an unknown project, a path that is not a directory on
+    /// disk, or an environment that cannot be resolved.
+    fn project_terminal_spawn(&self, project_id: &str) -> Result<(PathBuf, Vec<(String, String)>)> {
         let project = self
             .projects
             .iter()
             .find(|p| p.id == project_id)
-            .cloned()
             .context("unknown project")?;
 
         if !Path::new(&project.path).is_dir() {
@@ -107,53 +208,30 @@ impl Engine {
             },
             "open the project terminal",
         )?;
-
-        self.spawn_terminal(
-            TerminalOwner::Project(project_id.to_string()),
-            Path::new(&project.path),
-            &env,
-            rows,
-            cols,
-        )
+        Ok((PathBuf::from(&project.path), env))
     }
 
-    /// Spawn a new standalone terminal in the user's home directory and register
-    /// it in `companion_terminals`. Returns the generated `(terminal_id, label)`.
-    ///
-    /// A standalone terminal belongs to no agent and no project, so it takes its
-    /// directory from [`crate::home_path::standalone_terminal_dir`] rather than
-    /// an owner's path and gets the global environment with no project overlay,
-    /// where the owned kinds merge `config.env` with their project's `env`.
-    ///
-    /// Like a project terminal it does not run any `startup_command`: that is
-    /// worktree provisioning for new agents, not a shell rc.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when a removal has claimed the directory, the
-    /// environment cannot be resolved, or the shell fails to spawn.
-    pub fn create_standalone_terminal(&mut self, rows: u16, cols: u16) -> Result<(String, String)> {
+    /// Where a standalone terminal opens and the environment it gets: the
+    /// global half only, since there is no project to overlay.
+    fn standalone_terminal_spawn(&self) -> Result<(PathBuf, Vec<(String, String)>)> {
         let dir = crate::home_path::standalone_terminal_dir();
-        // The global half only. `resolve_agent_env` merges a project's env over
-        // the global one; passing an empty map is exactly "there is no project".
         let env = crate::engine::resolve_env_or_refuse(
             &self.config.env,
             crate::engine::EnvOverlay::GlobalOnly,
             "open the standalone terminal",
         )?;
-
-        self.spawn_terminal(TerminalOwner::Standalone, &dir, &env, rows, cols)
+        Ok((dir, env))
     }
 
-    /// Shared spawn for every owner: run the configured terminal command at
-    /// `cwd` with `env` and register the PTY under a fresh `term-N` id.
+    /// Shared spawn for every owner: register a fresh `term-N` PTY. A project
+    /// or standalone terminal joins row `join` as its last tab, or opens a new row.
     fn spawn_terminal(
         &mut self,
         owner: TerminalOwner,
         cwd: &Path,
         env: &[(String, String)],
-        rows: u16,
-        cols: u16,
+        (rows, cols): (u16, u16),
+        join: Option<&str>,
     ) -> Result<(String, String)> {
         // A companion terminal is a plain shell, so it opts out of agent-signal
         // tracking: its bytes are never scanned for OSC or bell attention
@@ -241,15 +319,21 @@ impl Engine {
         }
         self.terminal_counter += 1;
         let terminal_id = format!("term-{}", self.terminal_counter);
-        // A new list row lands at the end of the list, after the last agent in
-        // the stored order. An agent's own terminal is not a list row.
-        let list_after = match owner.as_ref() {
-            crate::model::TerminalOwnerRef::Session(_) => None,
-            crate::model::TerminalOwnerRef::Project(_)
-            | crate::model::TerminalOwnerRef::Standalone => {
-                self.sessions.last().map(|session| session.id.clone())
+        // Reuse the monotonic terminal counter so the default drag order
+        // equals creation order; reorders rewrite this later.
+        let sort_order =
+            u64::try_from(self.terminal_counter).expect("the terminal counter fits in u64");
+        if owner.is_list_row() {
+            if let Some(row) = join.and_then(|row_id| self.terminal_rows.get_mut(row_id)) {
+                row.tabs.push(terminal_id.clone());
+            } else {
+                // A new list row lands at the end of the list, after the last
+                // agent in the stored order.
+                let list_after = self.sessions.last().map(|session| session.id.clone());
+                self.terminal_rows
+                    .open(owner.clone(), &terminal_id, sort_order, list_after);
             }
-        };
+        }
 
         self.companion_terminals.insert(
             terminal_id.clone(),
@@ -258,12 +342,8 @@ impl Engine {
                 label: label.clone(),
                 foreground_cmd: None,
                 client,
-                // Reuse the monotonic terminal counter so the default drag order
-                // equals creation order; reorders rewrite this later.
-                sort_order: u64::try_from(self.terminal_counter)
-                    .expect("the terminal counter fits in u64"),
+                sort_order,
                 created_at: chrono::Utc::now(),
-                list_after,
             },
         );
 
@@ -290,12 +370,15 @@ impl Engine {
         format!("Terminal {number}")
     }
 
-    /// Put a project or standalone terminal's row right after `after_agent` in
-    /// the agents list's manual order, or first when `None`. Runtime only, like
-    /// the terminal.
+    /// Put the row of project or standalone terminal `terminal_id`, every tab
+    /// of it, right after `after_agent` in the agents list's manual order, or
+    /// first when `None`. Runtime only, like the terminal.
     pub fn place_terminal_in_list(&mut self, terminal_id: &str, after_agent: Option<String>) {
-        if let Some(terminal) = self.companion_terminals.get_mut(terminal_id) {
-            terminal.list_after = after_agent;
+        let Some(row_id) = self.terminal_row_id(terminal_id).map(str::to_string) else {
+            return;
+        };
+        if let Some(row) = self.terminal_rows.get_mut(&row_id) {
+            row.list_after = after_agent;
         }
     }
 
@@ -1400,6 +1483,256 @@ mod tests {
             engine.companion_terminals.is_empty(),
             "no terminal should have been registered"
         );
+    }
+
+    /// A project with a real folder and an environment of its own, and a
+    /// terminal command that prints where it started and what it was given.
+    fn engine_with_a_project_that_reports_its_terminals() -> (
+        crate::engine::Engine,
+        crate::test_scratch::ScratchDir,
+        tempfile::TempDir,
+    ) {
+        let (mut engine, tmp) = test_engine();
+        let repo = tempfile::tempdir().expect("project dir");
+        let mut project = sample_project("p1", repo.path().to_string_lossy().as_ref());
+        project
+            .env
+            .insert("DUX_PROJECT".to_string(), "project".to_string());
+        engine.projects.push(project);
+        engine
+            .config
+            .env
+            .insert("DUX_GLOBAL".to_string(), "global".to_string());
+        engine.config.terminal.command = "sh".to_string();
+        engine.config.terminal.args = vec![
+            "-c".to_string(),
+            "echo \"cwd=[$(pwd)] global=[$DUX_GLOBAL] project=[$DUX_PROJECT]\"; sleep 30"
+                .to_string(),
+        ];
+        (engine, tmp, repo)
+    }
+
+    /// A tab added to a row opens where a new row of its kind opens, with the
+    /// same environment, and joins that row and no other.
+    #[test]
+    fn a_tab_added_to_a_terminal_row_opens_where_the_row_lives() {
+        let (mut engine, _tmp, repo) = engine_with_a_project_that_reports_its_terminals();
+        let (project_first, _) = engine
+            .create_project_terminal("p1", 24, 80)
+            .expect("project terminal");
+        let (standalone_first, _) = engine
+            .create_standalone_terminal(24, 80)
+            .expect("standalone terminal");
+        let project_row = engine
+            .terminal_row_id(&project_first)
+            .expect("a project terminal is a row")
+            .to_string();
+        let standalone_row = engine
+            .terminal_row_id(&standalone_first)
+            .expect("a standalone terminal is a row")
+            .to_string();
+        assert_ne!(project_row, standalone_row);
+
+        let (project_tab, _) = engine
+            .create_terminal_row_tab(&project_row, 24, 80)
+            .expect("a second tab of the project row");
+        let (standalone_tab, _) = engine
+            .create_terminal_row_tab(&standalone_row, 24, 80)
+            .expect("a second tab of the standalone row");
+
+        let repo_dir = std::fs::canonicalize(repo.path()).expect("canonical project dir");
+        let output = read_until(&engine.companion_terminals[&project_tab].client, "cwd=");
+        assert!(
+            output.contains(&format!("cwd=[{}]", repo_dir.display()))
+                || output.contains(&format!("cwd=[{}]", repo.path().display())),
+            "a project row's tab opens in the project folder: {output}"
+        );
+        assert!(
+            output.contains("global=[global] project=[project]"),
+            "{output}"
+        );
+        let output = read_until(&engine.companion_terminals[&standalone_tab].client, "cwd=");
+        assert!(
+            output.contains("global=[global] project=[]"),
+            "a standalone row's tab gets the global environment alone: {output}"
+        );
+        assert_eq!(
+            engine.companion_terminals[&standalone_tab]
+                .client
+                .spawn_dir(),
+            crate::home_path::standalone_terminal_dir()
+        );
+
+        assert_eq!(
+            engine.terminal_rows.get(&project_row).expect("open").tabs,
+            vec![project_first, project_tab.clone()]
+        );
+        assert_eq!(
+            engine
+                .terminal_rows
+                .get(&standalone_row)
+                .expect("open")
+                .tabs,
+            vec![standalone_first, standalone_tab]
+        );
+        assert_eq!(
+            engine.companion_terminals[&project_tab].owner,
+            TerminalOwner::Project("p1".to_string())
+        );
+    }
+
+    /// The row is its own thing: closing its first tab, reordering its tabs or
+    /// adding one changes neither its id nor its place in the list, nor the
+    /// row a device drives.
+    #[test]
+    fn a_terminal_row_keeps_its_id_and_place_whichever_tabs_close() {
+        let (mut engine, _tmp, _dir) = engine_with_two_agents_and_a_project();
+        let (first, _) = engine
+            .create_project_terminal("p1", 24, 80)
+            .expect("project terminal");
+        let row = engine.terminal_row_id(&first).expect("a row").to_string();
+        engine.place_terminal_in_list(&first, Some("s1".to_string()));
+        let (second, _) = engine
+            .create_terminal_row_tab(&row, 24, 80)
+            .expect("second tab");
+        let (third, _) = engine
+            .create_terminal_row_tab(&row, 24, 80)
+            .expect("third tab");
+        let place = |engine: &crate::engine::Engine, id: &str| {
+            let view = engine
+                .spine()
+                .terminals
+                .into_iter()
+                .find(|terminal| terminal.id == id)
+                .expect("listed");
+            let row = view.row.expect("a row tab");
+            (
+                row.id,
+                row.tab_index,
+                row.tab_count,
+                view.list_after,
+                view.sort_order,
+            )
+        };
+        let (_, _, _, list_after, sort_order) = place(&engine, &first);
+        assert_eq!(list_after.as_deref(), Some("s1"));
+
+        engine
+            .apply(crate::engine::Command::ReorderTerminalRowTabs {
+                row_id: row.clone(),
+                terminal_ids: vec![third.clone(), first.clone(), second.clone()],
+            })
+            .expect("reorder the row's tabs");
+        assert_eq!(
+            place(&engine, &third),
+            (row.clone(), 0, 3, list_after.clone(), sort_order)
+        );
+
+        engine
+            .apply(crate::engine::Command::DeleteTerminal {
+                terminal_id: third.clone(),
+            })
+            .expect("close the first tab");
+        engine
+            .apply(crate::engine::Command::DeleteTerminal {
+                terminal_id: first.clone(),
+            })
+            .expect("close the tab that opened the row");
+        assert_eq!(
+            place(&engine, &second),
+            (row.clone(), 0, 1, list_after, sort_order),
+            "the last tab left is still the same row, in the same place"
+        );
+        assert_eq!(
+            engine.pty_row(&second),
+            crate::pty_owners::RowKey::Terminal(row.clone())
+        );
+
+        engine
+            .apply(crate::engine::Command::DeleteTerminal {
+                terminal_id: second,
+            })
+            .expect("close the last tab");
+        assert!(
+            engine.terminal_rows.get(&row).is_none(),
+            "the row ends with its last tab"
+        );
+    }
+
+    /// A row stops at the number of tabs an agent stops at, and says so.
+    #[test]
+    fn a_terminal_row_stops_at_the_agent_tab_limit() {
+        let (mut engine, _tmp, _dir) = engine_with_two_agents_and_a_project();
+        engine.config.ui.agent_tabs_max = 2;
+        let (first, label) = engine
+            .create_project_terminal("p1", 24, 80)
+            .expect("project terminal");
+        let row = engine.terminal_row_id(&first).expect("a row").to_string();
+        engine
+            .create_terminal_row_tab(&row, 24, 80)
+            .expect("the second tab is within the limit");
+
+        let refused = engine
+            .create_terminal_row_tab(&row, 24, 80)
+            .expect_err("a third tab is over the limit")
+            .to_string();
+        assert!(refused.contains(&label), "names the row: {refused}");
+        assert!(refused.contains("maximum of 2 tabs"), "{refused}");
+        assert!(refused.contains("agent_tabs_max"), "{refused}");
+        assert_eq!(engine.terminal_rows.get(&row).expect("open").tabs.len(), 2);
+        assert_eq!(engine.companion_terminals.len(), 2);
+    }
+
+    /// Closing a whole row ends every tab of it and the row, and nothing of
+    /// any other row.
+    #[test]
+    fn closing_a_terminal_row_ends_every_tab_of_it_and_nothing_else() {
+        let (mut engine, _tmp, _dir) = engine_with_two_agents_and_a_project();
+        let (first, _) = engine
+            .create_project_terminal("p1", 24, 80)
+            .expect("project terminal");
+        let row = engine.terminal_row_id(&first).expect("a row").to_string();
+        let (second, _) = engine
+            .create_terminal_row_tab(&row, 24, 80)
+            .expect("second tab");
+        let (other, _) = engine
+            .create_project_terminal("p1", 24, 80)
+            .expect("a second row of the same project");
+        let (own, _) = engine
+            .create_companion_terminal("s1", 24, 80)
+            .expect("an agent's terminal");
+
+        engine
+            .apply(crate::engine::Command::DeleteTerminalRow {
+                row_id: row.clone(),
+            })
+            .expect("close the row");
+
+        assert!(!engine.companion_terminals.contains_key(&first));
+        assert!(!engine.companion_terminals.contains_key(&second));
+        assert!(engine.terminal_rows.get(&row).is_none());
+        assert!(engine.companion_terminals.contains_key(&other));
+        assert!(engine.companion_terminals.contains_key(&own));
+        let refused = engine
+            .create_terminal_row_tab(&row, 24, 80)
+            .expect_err("a closed row takes no tabs")
+            .to_string();
+        assert!(refused.contains("no longer open"), "{refused}");
+    }
+
+    /// An agent's terminals are in no row: the agent is their row.
+    #[test]
+    fn an_agents_terminal_is_in_no_terminal_row() {
+        let (mut engine, _tmp, _dir) = engine_with_two_agents_and_a_project();
+        let (own, _) = engine
+            .create_companion_terminal("s1", 24, 80)
+            .expect("an agent's terminal");
+        assert_eq!(engine.terminal_row_id(&own), None);
+        assert_eq!(
+            engine.pty_row(&own),
+            crate::pty_owners::RowKey::Agent("s1".to_string())
+        );
+        assert!(engine.terminal_rows.iter().next().is_none());
     }
 
     /// An engine with two agents and one project, all on real directories, and

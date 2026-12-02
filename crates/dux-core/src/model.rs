@@ -1788,6 +1788,17 @@ impl TerminalOwner {
         }
     }
 
+    /// Placement: does a terminal of this owner sit in a row of the agents
+    /// list of its own ([`TerminalRow`])? A project or standalone terminal
+    /// does, as one tab of such a row; an agent's terminal sits with its agent
+    /// and is never in one.
+    pub fn is_list_row(&self) -> bool {
+        match self {
+            Self::Session(_) => false,
+            Self::Project(_) | Self::Standalone => true,
+        }
+    }
+
     /// Presentation: borrow the owner for naming/projection. Exhaustive, so a
     /// new kind must decide how it is presented before this compiles.
     pub fn as_ref(&self) -> TerminalOwnerRef<'_> {
@@ -1896,12 +1907,101 @@ pub struct CompanionTerminal {
     /// compute the same "recently created" order over terminals and agents.
     /// RUNTIME ONLY (memory-only, like the terminal itself).
     pub created_at: DateTime<Utc>,
-    /// A project or standalone terminal's manual place in the agents list:
-    /// right after this agent in the stored agent order, first when `None`.
-    /// RUNTIME ONLY, so the stored agent order never names a terminal and a
-    /// restart forgets it along with the terminal. An agent's own terminals
-    /// are not list rows and leave it `None`.
+}
+
+/// A row of the agents list made of project or standalone terminals: one or
+/// more shells shown as the row's tabs, all with the row's owner. RUNTIME
+/// ONLY, like its terminals: no SQLite row, nothing survives a restart.
+///
+/// The row is its own thing rather than its first terminal, so its id, its
+/// place in the list and who drives it stay the same whichever of its tabs
+/// close, the first included. It ends with its last tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerminalRow {
+    /// Who every tab of the row belongs to: a project or nothing.
+    pub owner: TerminalOwner,
+    /// The row's terminals by id, in tab order. The first is the one a surface
+    /// names the row after. Never empty while the row is in
+    /// [`TerminalRows`].
+    pub tabs: Vec<String>,
+    /// The row's manual (drag) position among list rows that share a
+    /// `list_after` anchor, ascending. Stamped at open from the terminal
+    /// counter, like a terminal's `sort_order`, and rewritten only by
+    /// [`crate::engine::Engine`]'s global terminal reorder.
+    pub sort_order: u64,
+    /// The row's manual place in the agents list: right after this agent in
+    /// the stored agent order, first when `None`. Runtime only, so the stored
+    /// agent order never names a terminal.
     pub list_after: Option<String>,
+}
+
+/// Every [`TerminalRow`] that is open, by row id (`trow-N`, from a counter of
+/// its own so a row id is never a terminal id).
+#[derive(Debug, Default)]
+pub struct TerminalRows {
+    counter: u64,
+    rows: std::collections::HashMap<String, TerminalRow>,
+}
+
+impl TerminalRows {
+    /// Open a new row whose only tab is `terminal_id`, returning its id.
+    pub fn open(
+        &mut self,
+        owner: TerminalOwner,
+        terminal_id: &str,
+        sort_order: u64,
+        list_after: Option<String>,
+    ) -> String {
+        self.counter += 1;
+        let id = format!("trow-{}", self.counter);
+        self.rows.insert(
+            id.clone(),
+            TerminalRow {
+                owner,
+                tabs: vec![terminal_id.to_string()],
+                sort_order,
+                list_after,
+            },
+        );
+        id
+    }
+
+    /// The row with id `row_id`.
+    pub fn get(&self, row_id: &str) -> Option<&TerminalRow> {
+        self.rows.get(row_id)
+    }
+
+    /// The row with id `row_id`, to change.
+    pub fn get_mut(&mut self, row_id: &str) -> Option<&mut TerminalRow> {
+        self.rows.get_mut(row_id)
+    }
+
+    /// The id of the row `terminal_id` is a tab of, with the row.
+    pub fn row_of(&self, terminal_id: &str) -> Option<(&str, &TerminalRow)> {
+        self.rows
+            .iter()
+            .find(|(_, row)| row.tabs.iter().any(|tab| tab == terminal_id))
+            .map(|(id, row)| (id.as_str(), row))
+    }
+
+    /// Every open row, in no particular order.
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &TerminalRow)> {
+        self.rows.iter()
+    }
+
+    /// Every open row, to change.
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (&String, &mut TerminalRow)> {
+        self.rows.iter_mut()
+    }
+
+    /// `terminal_id` is gone: take it out of its row, and end the row when it
+    /// was the row's last tab.
+    pub fn leave(&mut self, terminal_id: &str) {
+        for row in self.rows.values_mut() {
+            row.tabs.retain(|tab| tab != terminal_id);
+        }
+        self.rows.retain(|_, row| !row.tabs.is_empty());
+    }
 }
 
 #[cfg(test)]

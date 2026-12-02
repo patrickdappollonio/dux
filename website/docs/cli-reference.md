@@ -798,7 +798,7 @@ dux terminals [OPTIONS] <COMMAND>
 
 - [`dux terminals ls`](#dux-terminals-ls): List terminals.
 - [`dux terminals add`](#dux-terminals-add): Open a terminal and print its id last.
-- [`dux terminals rm`](#dux-terminals-rm): Close a terminal.
+- [`dux terminals rm`](#dux-terminals-rm): Close a terminal, or with `--row` the whole terminal row it is a tab of.
 
 ### `dux terminals ls`
 
@@ -825,8 +825,9 @@ dux terminals add [OPTIONS]
 
 | Flag | Value | Description |
 |---|---|---|
-| `--agent` | `<AGENT>` | Open it in this agent's worktree. Not with `--project`. |
-| `--project` | `<PROJECT>` | Open it at this project's root. |
+| `--agent` | `<AGENT>` | Open it in this agent's worktree. Not with `--project` or `--row`. |
+| `--project` | `<PROJECT>` | Open it at this project's root, as a new row. Not with `--row`. |
+| `--row` | `<ROW>` | Open it as a new tab of this terminal row: the row's id, or the id or name of a terminal in it. It opens where the row's terminals do. |
 | `--yes` |  | Do not ask for confirmation (required without a terminal). |
 | `--no-wait` |  | Print the operation id and return without waiting for the change. |
 | `--wait-timeout` | `<SECONDS>` | Wait at most this many seconds for the change to finish (at most a day). Not with `--no-wait`. |
@@ -836,7 +837,7 @@ dux terminals add [OPTIONS]
 
 Also: `remove`
 
-Close a terminal.
+Close a terminal, or with `--row` the whole terminal row it is a tab of.
 
 ```text
 dux terminals rm [OPTIONS] <TERMINAL>
@@ -844,10 +845,11 @@ dux terminals rm [OPTIONS] <TERMINAL>
 
 | Argument | Description |
 |---|---|
-| `<TERMINAL>` | Required. A terminal's id or its name in the list; a name two terminals share is refused with both ids. |
+| `<TERMINAL>` | Required. A terminal's id or its name in the list; a name two terminals share is refused with both ids. With `--row`, a terminal row's id works too. |
 
 | Flag | Value | Description |
 |---|---|---|
+| `--row` |  | Close the whole terminal row, every tab of it, not one terminal. |
 | `--yes` |  | Do not ask for confirmation (required without a terminal). |
 | `--no-wait` |  | Print the operation id and return without waiting for the change. |
 | `--wait-timeout` | `<SECONDS>` | Wait at most this many seconds for the change to finish (at most a day). Not with `--no-wait`. |

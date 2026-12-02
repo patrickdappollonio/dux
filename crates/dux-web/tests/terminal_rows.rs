@@ -1,0 +1,305 @@
+//! A project or standalone terminal is one tab of a terminal row, as a client
+//! of the HTTP API sees it: the row grows by a tab at
+//! `/api/v1/terminal-rows/:row/terminals`, puts its tabs in a new order at
+//! `/api/v1/terminal-rows/:row/reorder`, loses one tab at that terminal's own
+//! address and closes whole at `/api/v1/terminal-rows/:row`. The row's id and
+//! its place in the list stay the same whichever tabs close, the first
+//! included, and it stops at `[ui] agent_tabs_max` tabs.
+
+use std::net::SocketAddr;
+
+use dux_core::config::{DuxPaths, ProjectConfig};
+use dux_core::storage::SessionStore;
+use dux_web::bootstrap::bootstrap_engine;
+use dux_web::engine_actor::spawn_engine_thread;
+use dux_web::server::router;
+use reqwest::Method;
+use serde_json::{Value, json};
+
+/// A server with project `p1`, agent `s1` and a limit of three tabs a row.
+async fn boot() -> (SocketAddr, dux_core::test_scratch::ScratchDir) {
+    let tmp = dux_core::test_scratch::ScratchDir::new();
+    let root = tmp.path().to_path_buf();
+    let repo = root.join("repo");
+    let worktree = root.join("wt1");
+    std::fs::create_dir_all(&repo).expect("create the project folder");
+    std::fs::create_dir_all(&worktree).expect("create the agent's folder");
+    let paths = DuxPaths {
+        root: root.clone(),
+        config_path: root.join("config.toml"),
+        sessions_db_path: root.join("sessions.sqlite3"),
+        worktrees_root: root.join("worktrees"),
+        lock_path: root.join("dux.lock"),
+        socket_path: root.join("dux.sock"),
+    };
+    std::fs::create_dir_all(&paths.worktrees_root).expect("create the test directory");
+    {
+        let store = SessionStore::open(&paths.sessions_db_path).expect("open the session store");
+        store
+            .upsert_project(&ProjectConfig {
+                id: "p1".to_string(),
+                path: repo.to_string_lossy().into_owned(),
+                name: Some("p1".to_string()),
+                default_provider: None,
+                leading_branch: None,
+                auto_reopen_agents: None,
+                startup_command: None,
+                env: std::collections::BTreeMap::new(),
+            })
+            .expect("save the test project");
+        let now = chrono::Utc::now();
+        store
+            .create_session(&dux_core::model::AgentSession {
+                id: "s1".to_string(),
+                slot_tab_id: "s1-slot".to_string(),
+                provider: dux_core::model::ProviderKind::new("claude"),
+                title: None,
+                started_providers: Vec::new(),
+                desired_running: true,
+                auto_reopen_enabled: false,
+                status: dux_core::model::SessionStatus::Detached,
+                created_at: now,
+                updated_at: now,
+                last_focused_tab: None,
+                workspace: dux_core::model::AgentWorkspace::Managed(
+                    dux_core::model::ManagedWorkspace {
+                        project_id: "p1".to_string(),
+                        project_path: None,
+                        source_branch: "main".to_string(),
+                        branch_name: "feat".to_string(),
+                        initial_branch: "feat".to_string(),
+                        branch_provenance: dux_core::model::BranchProvenance::CreatedByDux,
+                        worktree_path: worktree.to_string_lossy().into_owned(),
+                    },
+                ),
+            })
+            .expect("save the test agent");
+    }
+    let mut engine = bootstrap_engine(&paths).expect("bootstrap the test engine");
+    dux_core::test_provider::defuse_config(&mut engine.config);
+    engine.config.terminal.command = "cat".to_string();
+    engine.config.terminal.args = vec![];
+    engine.config.ui.agent_tabs_max = 3;
+    let (handle, _join) = spawn_engine_thread(engine);
+    let app = router(handle);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind a loopback port");
+    let addr = listener.local_addr().expect("read the bound address");
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .expect("serve the test router");
+    });
+    (addr, tmp)
+}
+
+/// Send `method path` with `body`, answering the status, the `Location` header
+/// and the body text.
+async fn send(
+    addr: SocketAddr,
+    method: Method,
+    path: &str,
+    body: Option<Value>,
+) -> (u16, Option<String>, String) {
+    let mut request = reqwest::Client::new().request(method, format!("http://{addr}{path}"));
+    if let Some(body) = body {
+        request = request.json(&body);
+    }
+    let response = request.send().await.expect("send the request");
+    let status = response.status().as_u16();
+    let location = response
+        .headers()
+        .get("location")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    (status, location, response.text().await.unwrap_or_default())
+}
+
+/// A terminal create or a tab add that must succeed: its answer as JSON, and
+/// its `Location`.
+async fn created(addr: SocketAddr, path: &str) -> (Value, String) {
+    let (status, location, body) = send(addr, Method::POST, path, None).await;
+    assert_eq!(status, 201, "{path}: {body}");
+    (
+        serde_json::from_str(&body).expect("a created terminal"),
+        location.expect("a Location"),
+    )
+}
+
+/// Every terminal the server lists, as the command line and a fresh page read
+/// them.
+async fn terminals(addr: SocketAddr) -> Vec<Value> {
+    reqwest::get(format!("http://{addr}/api/v1/terminals"))
+        .await
+        .expect("GET terminals")
+        .json()
+        .await
+        .expect("a JSON listing")
+}
+
+/// What the listing says about terminal `id`: its row, its place among the
+/// row's tabs, how many tabs the row has, the row's list anchor and its drag
+/// position.
+async fn place(addr: SocketAddr, id: &str) -> (String, u64, u64, Value, u64) {
+    let listed = terminals(addr).await;
+    let terminal = listed
+        .iter()
+        .find(|terminal| terminal["id"] == id)
+        .unwrap_or_else(|| panic!("{id} is not listed: {listed:?}"));
+    (
+        terminal["row"]["id"]
+            .as_str()
+            .expect("a row id")
+            .to_string(),
+        terminal["row"]["tab_index"].as_u64().expect("a tab index"),
+        terminal["row"]["tab_count"].as_u64().expect("a tab count"),
+        terminal["list_after"].clone(),
+        terminal["sort_order"].as_u64().expect("a sort order"),
+    )
+}
+
+fn id_of(created: &Value) -> String {
+    created["terminal_id"]
+        .as_str()
+        .expect("a terminal id")
+        .to_string()
+}
+
+#[tokio::test]
+async fn a_terminal_row_grows_reorders_and_keeps_its_identity_as_tabs_close() {
+    let (addr, _tmp) = boot().await;
+    let (first, _) = created(addr, "/api/v1/projects/p1/terminals").await;
+    let row = first["row_id"].as_str().expect("a row id").to_string();
+    let first = id_of(&first);
+    let (status, _, body) = send(
+        addr,
+        Method::POST,
+        "/api/v1/terminals/place",
+        Some(json!({ "terminal_id": first, "after_agent": null })),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let (_, _, _, anchor, sort_order) = place(addr, &first).await;
+    assert_eq!(anchor, Value::Null, "the row was moved to the top");
+
+    let mut tabs = vec![first.clone()];
+    for _ in 0..2 {
+        let (tab, location) =
+            created(addr, &format!("/api/v1/terminal-rows/{row}/terminals")).await;
+        assert_eq!(tab["row_id"], row.as_str());
+        let id = id_of(&tab);
+        assert_eq!(location, format!("/api/v1/projects/p1/terminals/{id}"));
+        tabs.push(id);
+    }
+    for (index, tab) in (0u64..).zip(&tabs) {
+        assert_eq!(
+            place(addr, tab).await,
+            (row.clone(), index, 3, Value::Null, sort_order),
+            "every tab carries the row and the row's place"
+        );
+    }
+
+    let (status, _, body) = send(
+        addr,
+        Method::POST,
+        &format!("/api/v1/terminal-rows/{row}/terminals"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 400, "a fourth tab is over the limit: {body}");
+    assert!(body.contains("maximum of 3 tabs"), "{body}");
+    assert!(body.contains("agent_tabs_max"), "{body}");
+
+    let reordered = vec![tabs[2].clone(), tabs[0].clone(), tabs[1].clone()];
+    let (status, _, body) = send(
+        addr,
+        Method::POST,
+        &format!("/api/v1/terminal-rows/{row}/reorder"),
+        Some(json!({ "terminal_ids": reordered })),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(place(addr, &tabs[2]).await.1, 0, "the new first tab");
+    assert_eq!(place(addr, &tabs[1]).await.1, 2);
+
+    for closed in [&tabs[2], &tabs[0]] {
+        let (status, _, body) = send(
+            addr,
+            Method::DELETE,
+            &format!("/api/v1/projects/p1/terminals/{closed}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, 204, "{body}");
+    }
+    assert_eq!(
+        place(addr, &tabs[1]).await,
+        (row.clone(), 0, 1, Value::Null, sort_order),
+        "the tab left is the same row, in the same place, with the first tab gone"
+    );
+
+    // Room again: the row takes a tab where a new row of its kind opens.
+    let (tab, _) = created(addr, &format!("/api/v1/terminal-rows/{row}/terminals")).await;
+    assert_eq!(place(addr, &id_of(&tab)).await.0, row);
+}
+
+#[tokio::test]
+async fn closing_a_terminal_row_closes_every_tab_of_it_and_no_other_row() {
+    let (addr, _tmp) = boot().await;
+    let (first, _) = created(addr, "/api/v1/terminals").await;
+    let row = first["row_id"].as_str().expect("a row id").to_string();
+    let (second, location) = created(addr, &format!("/api/v1/terminal-rows/{row}/terminals")).await;
+    assert_eq!(
+        location,
+        format!("/api/v1/terminals/{}", id_of(&second)),
+        "a standalone row's tab answers at the standalone address"
+    );
+    let (other, _) = created(addr, "/api/v1/terminals").await;
+    assert_ne!(other["row_id"], row.as_str(), "a new terminal is a new row");
+    let (own, _) = created(addr, "/api/v1/sessions/s1/terminals").await;
+    assert!(
+        own.get("row_id").is_none(),
+        "an agent's terminal is in no row"
+    );
+
+    let (status, _, body) = send(
+        addr,
+        Method::DELETE,
+        &format!("/api/v1/terminal-rows/{row}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 204, "{body}");
+
+    let listed: Vec<String> = terminals(addr)
+        .await
+        .iter()
+        .map(|terminal| terminal["id"].as_str().expect("an id").to_string())
+        .collect();
+    assert!(!listed.contains(&id_of(&first)), "{listed:?}");
+    assert!(!listed.contains(&id_of(&second)), "{listed:?}");
+    assert!(listed.contains(&id_of(&other)), "{listed:?}");
+    assert!(listed.contains(&id_of(&own)), "{listed:?}");
+
+    let (status, _, body) = send(
+        addr,
+        Method::POST,
+        &format!("/api/v1/terminal-rows/{row}/terminals"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 400, "{body}");
+    assert!(body.contains("no longer open"), "{body}");
+    let (status, _, body) = send(
+        addr,
+        Method::DELETE,
+        &format!("/api/v1/terminal-rows/{row}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 400, "a closed row cannot close again: {body}");
+}

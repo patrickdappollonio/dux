@@ -980,18 +980,28 @@ pub(crate) fn terminals(
             workspace::terminals_ls(client, shape(&list))
         }),
         TerminalsSub::Add(args) => {
-            let owner = match (&args.agent, &args.project) {
-                (Some(agent), _) => workspace::TerminalFor::Agent(agent.clone()),
-                (_, Some(project)) => workspace::TerminalFor::Project(project.clone()),
-                (None, None) => workspace::TerminalFor::Standalone,
+            let owner = match (&args.agent, &args.project, &args.row) {
+                (Some(agent), _, _) => workspace::TerminalFor::Agent(agent.clone()),
+                (_, Some(project), _) => workspace::TerminalFor::Project(project.clone()),
+                (_, _, Some(row)) => workspace::TerminalFor::Row(row.clone()),
+                (None, None, None) => workspace::TerminalFor::Standalone,
             };
             guarded_on_dux(selection, err, &args.guarded, |client, force| {
                 workspace::terminals_add(client, owner, force)
             })
         }
-        TerminalsSub::Rm { terminal, guarded } => {
+        TerminalsSub::Rm {
+            terminal,
+            row,
+            guarded,
+        } => {
+            let what = if row {
+                workspace::TerminalsRm::Row
+            } else {
+                workspace::TerminalsRm::Terminal
+            };
             guarded_on_dux(selection, err, &guarded, |client, force| {
-                workspace::terminals_rm(client, &terminal, force)
+                workspace::terminals_rm(client, &terminal, what, force)
             })
         }
     }

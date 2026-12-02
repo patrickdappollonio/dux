@@ -2759,13 +2759,15 @@ impl Engine {
     /// or a later recycled `term-N` id could inherit stale activity and read as
     /// working/typing before it has emitted a byte. The terminal analogue of
     /// [`Engine::clear_tab_runtime`]; call it wherever a terminal leaves
-    /// `companion_terminals`.
+    /// `companion_terminals`. It also takes the terminal out of its row, which
+    /// ends with its last tab.
     pub fn clear_terminal_runtime(&mut self, terminal_id: &str) {
         self.pty_activity.remove(terminal_id);
         self.terminal_activity_at.remove(terminal_id);
         self.pty_input.remove(terminal_id);
         self.pty_pointer.remove(terminal_id);
         self.pty_used.remove(terminal_id);
+        self.terminal_rows.leave(terminal_id);
     }
 
     /// Engine half of the session-deletion cascade: remove the session from the

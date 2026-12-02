@@ -34,18 +34,21 @@ pub enum RowKey {
     /// An agent's row: its provider tabs and its companion terminals, keyed by
     /// the agent's session id.
     Agent(String),
-    /// A project or standalone terminal's row, keyed by the terminal id: the
-    /// terminal is the whole row.
+    /// A row of project or standalone terminals, every tab of it, keyed by
+    /// the row's id ([`crate::model::TerminalRows`]). A pty no row is known
+    /// for stands alone under its own id.
     Terminal(String),
 }
 
 impl RowKey {
     /// The row a pty belongs to: its agent's when it has one (a tab, or a
-    /// terminal the agent owns), otherwise a row of its own.
-    pub fn of(pty_id: &str, agent: Option<&str>) -> Self {
-        match agent {
-            Some(agent) => Self::Agent(agent.to_string()),
-            None => Self::Terminal(pty_id.to_string()),
+    /// terminal the agent owns), else its terminal row's, otherwise a row of
+    /// its own.
+    pub fn of(pty_id: &str, agent: Option<&str>, terminal_row: Option<&str>) -> Self {
+        match (agent, terminal_row) {
+            (Some(agent), _) => Self::Agent(agent.to_string()),
+            (None, Some(row)) => Self::Terminal(row.to_string()),
+            (None, None) => Self::Terminal(pty_id.to_string()),
         }
     }
 }
@@ -475,6 +478,15 @@ impl PtySizeOwners {
     /// Panics when the owners lock is poisoned by an earlier panic while it was held.
     pub fn join_row(&self, pty_id: &str, row: RowKey) {
         self.lock().place(pty_id, row);
+    }
+
+    /// The row a surface placed `pty_id` in, `None` when none has.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the owners lock is poisoned by an earlier panic while it was held.
+    pub fn placed_row(&self, pty_id: &str) -> Option<RowKey> {
+        self.lock().row_of.get(pty_id).cloned()
     }
 
     /// Who drives `row` right now, with `pty_id` placed in the row first:

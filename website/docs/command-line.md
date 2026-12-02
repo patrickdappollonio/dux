@@ -64,9 +64,9 @@ environment) do not need dux running; [see below](#resources-kept-in-configtoml)
 | [`dux agents prs sort <agent> auto\|manual`](/docs/cli-reference#dux-agents-prs-sort) | Orders the pull requests automatically (open, draft, merged, closed, newest first) or in your own order. |
 | [`dux agents prs move <agent> <ref> <to>`](/docs/cli-reference#dux-agents-prs-move) | Moves one to the `top`, `up`, `down`, or to a position counted from 1. |
 | [`dux agents prs branches <agent>`](/docs/cli-reference#dux-agents-prs-branches) | Every branch the agent's worktree has been on, the current one first and the rest newest first, with its former names and its pull requests, then the pull requests on none of them: the ones you attached, and any dux found on a branch not listed. |
-| [`dux terminals ls`](/docs/cli-reference#dux-terminals-ls) | Every terminal and who owns it. |
-| [`dux terminals add`](/docs/cli-reference#dux-terminals-add) | Opens a terminal: in an agent's worktree with `--agent`, at a project's root with `--project`, or a standalone one in your home folder with neither. |
-| [`dux terminals rm <terminal>`](/docs/cli-reference#dux-terminals-rm) | Closes a terminal. |
+| [`dux terminals ls`](/docs/cli-reference#dux-terminals-ls) | Every terminal, who owns it, and for a project or standalone terminal the row it is a tab of. |
+| [`dux terminals add`](/docs/cli-reference#dux-terminals-add) | Opens a terminal: in an agent's worktree with `--agent`, at a project's root with `--project`, or a standalone one in your home folder with neither. Each of the last two is a new row of the agents list; `--row <row>` opens one as another tab of a row that is already there instead. |
+| [`dux terminals rm <terminal>`](/docs/cli-reference#dux-terminals-rm) | Closes a terminal. With `--row`, closes the whole row it is a tab of, every tab of it. |
 | [`dux macros ls`](/docs/cli-reference#dux-macros-ls), `show`, `add`, `rm` | Macros. `add <name> <text>` takes `--surface agent`, `terminal` or `both` (`agent` by default) and replaces a macro of the same name. |
 | [`dux providers ls`](/docs/cli-reference#dux-providers-ls), `show <name>` | Providers, built-in and your own. |
 | [`dux keys ls`](/docs/cli-reference#dux-keys-ls) | The terminal UI's keybindings. |
@@ -173,7 +173,13 @@ pick agents without a `show` for each.
 > or terminals it has open. So it can be higher than the count on the agent's row in the
 > terminal UI, which shows only the browsers that have it open right now.
 
-`dux terminals ls` has the columns `ID`, `LABEL`, `OWNER`, `RUNNING` and `BROWSERS`.
+`dux terminals ls` has the columns `ID`, `LABEL`, `OWNER`, `ROW`, `TAB`, `RUNNING` and
+`BROWSERS`. A project or standalone terminal is a tab of a row of the agents list: `ROW`
+is that row's id, which stays the same however many of its tabs close, and `TAB` is the
+terminal's place among the row's tabs, such as `2/3`. An agent's own terminals sit with
+the agent and leave both blank. `--row` on `add` and `rm` takes the row's id, or the id or
+name of any terminal in it. A row holds at most `[ui] agent_tabs_max` tabs, as an agent
+does; one more is refused, and closing the row's last tab closes the row.
 Its `BROWSERS` counts the same way, for the browsers with the terminal open. A browser
 with any of an agent's tabs or terminals open counts on every terminal of that agent,
 because the whole agent is one row. Only the ones driving it, or that lost their
@@ -246,8 +252,8 @@ device takes it over.
 
 ### An agent another device is driving
 
-One device at a time drives an agent together with its tabs and terminals, or a project or
-standalone terminal (see [The workspace in the browser](/docs/web-workspace)). While one
+One device at a time drives an agent together with its tabs and terminals, or a row of
+project or standalone terminals together with every tab of it (see [The workspace in the browser](/docs/web-workspace)). While one
 does, a change to it from the command line is refused, naming the device:
 
 ```text
@@ -256,7 +262,8 @@ The command line cannot take over. Add --dangerously-ignore-connected to make th
 ```
 
 That covers `dux agents start`, `stop` and `rm`, `dux agents tabs add`, `start`, `stop`
-and `rm`, and `dux terminals add --agent` and `rm`. It also covers a command that would
+and `rm`, `dux terminals add --agent` and `--row`, and `dux terminals rm`, with or
+without `--row`. It also covers a command that would
 reach a driven agent without naming it: `dux projects rm` on the project it is in, and
 `dux agents start` on another agent that runs in the same folder, which would stop it;
 the refusal then names that agent. The command exits 3. The same flag,

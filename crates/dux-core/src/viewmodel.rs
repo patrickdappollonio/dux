@@ -866,13 +866,11 @@ pub struct TerminalView {
     /// slowly and the coarse `sessions.changed` signal stays calm. The web UI
     /// shows this as the terminal's title when present, falling back to `label`.
     pub foreground_cmd: Option<String>,
-    /// The terminal's manual (drag) position among all terminals, ascending:
-    /// it orders an agent's own terminals and list terminals that share a
-    /// `list_after` anchor. Projected verbatim from
-    /// [`crate::model::CompanionTerminal::sort_order`]; the base order both
-    /// surfaces render before applying the active sort mode on top. Stamped at
-    /// spawn from a monotonic counter (so it defaults to creation order) and
-    /// rewritten only by a reorder. Runtime-only, like the terminal itself.
+    /// The manual (drag) position, ascending: an agent's terminal's own
+    /// [`crate::model::CompanionTerminal::sort_order`], or for a tab of a
+    /// terminal row its row's [`crate::model::TerminalRow::sort_order`], the
+    /// same for every tab. The base order both surfaces render before applying
+    /// the active sort mode. Runtime-only, like the terminal itself.
     pub sort_order: u64,
     /// Terminal spawn time as an RFC 3339 / ISO 8601 string. Same representation
     /// as [`SessionView::created_at`], so both surfaces can compute the same
@@ -905,10 +903,46 @@ pub struct TerminalView {
     pub input_owner_device: Option<String>,
     /// A project or standalone terminal's manual place in the agents list: the
     /// agent its row sits right after in the stored agent order, absent for the
-    /// top. Projected from [`crate::model::CompanionTerminal::list_after`]; an
-    /// agent's own terminals are not list rows and never carry it.
+    /// top. Projected from [`crate::model::TerminalRow::list_after`], the same
+    /// for every tab of the row; an agent's own terminals are not list rows and
+    /// never carry it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub list_after: Option<String>,
+    /// The row of the agents list a project or standalone terminal is a tab
+    /// of, and its place among the row's tabs. Absent for an agent's own
+    /// terminal, which sits with its agent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub row: Option<TerminalRowPlaceView>,
+}
+
+/// Where a project or standalone terminal sits in its row: one list row per
+/// row id, its tabs in `tab_index` order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TerminalRowPlaceView {
+    /// The row's id (`trow-N`). It stays the same for the row's whole life,
+    /// whichever of its tabs close, and is what a whole-row request names.
+    pub id: String,
+    /// This terminal's place among the row's tabs, from 0. The tab at 0 is
+    /// the one the row is named after.
+    pub tab_index: usize,
+    /// How many tabs the row has.
+    pub tab_count: usize,
+}
+
+/// The base order of the flat terminal collection: `sort_order` ascending, the
+/// tabs of one row together in tab order, and the id breaking any other tie so
+/// the order never depends on the map it was read from.
+fn sort_terminal_views(terminals: &mut [TerminalView]) {
+    terminals.sort_by(|a, b| {
+        let place = |view: &TerminalView| {
+            (
+                view.sort_order,
+                view.row.as_ref().map(|row| (row.id.clone(), row.tab_index)),
+                view.id.clone(),
+            )
+        };
+        place(a).cmp(&place(b))
+    });
 }
 
 /// The wire shape of [`crate::tab_verdict::TabRunVerdict`]: the enum flattened
@@ -1517,6 +1551,7 @@ impl Engine {
     /// build sites so their field set (and the `updated_at` derivation) can never
     /// drift.
     fn terminal_view(&self, id: &str, t: &crate::model::CompanionTerminal) -> TerminalView {
+        let row = self.terminal_rows.row_of(id);
         TerminalView {
             id: id.to_string(),
             owner: t.owner.to_view(t.client.spawn_dir()),
@@ -1531,8 +1566,13 @@ impl Engine {
             working: self.terminal_is_working(id),
             typing: self.is_typing(id),
             foreground_cmd: t.foreground_cmd.clone(),
-            sort_order: t.sort_order,
-            list_after: t.list_after.clone(),
+            sort_order: row.map_or(t.sort_order, |(_, row)| row.sort_order),
+            list_after: row.and_then(|(_, row)| row.list_after.clone()),
+            row: row.map(|(row_id, row)| TerminalRowPlaceView {
+                id: row_id.to_string(),
+                tab_index: row.tabs.iter().position(|tab| tab == id).unwrap_or(0),
+                tab_count: row.tabs.len(),
+            }),
             created_at: t.created_at.to_rfc3339(),
             // The wall-clock time of the last activity, recorded when it
             // happened, so the same activity reads the same on every rebuild,
@@ -1560,11 +1600,11 @@ impl Engine {
             .iter()
             .map(|(id, t)| self.terminal_view(id, t))
             .collect();
-        terminals.sort_by_key(|a| a.sort_order);
+        sort_terminal_views(&mut terminals);
         terminals
     }
 
-    /// Every terminal owned by `owner`, in the same `sort_order` ascending order
+    /// Every terminal owned by `owner`, in the same order
     /// as the flat [`Engine::terminal_views`].
     ///
     /// The flat, owner-tagged collection is what the browser receives. The thin
@@ -1580,7 +1620,7 @@ impl Engine {
             .filter(|(_, t)| t.owner.as_ref() == owner)
             .map(|(id, t)| self.terminal_view(id, t))
             .collect();
-        terminals.sort_by_key(|a| a.sort_order);
+        sort_terminal_views(&mut terminals);
         terminals
     }
 

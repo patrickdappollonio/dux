@@ -493,12 +493,16 @@ pub(crate) struct AddAgentArgs {
 /// neither is named.
 #[derive(Args, Debug)]
 pub(crate) struct AddTerminalArgs {
-    /// Open it in this agent's worktree. Not with --project.
-    #[arg(long, value_name = "AGENT", conflicts_with = "project")]
+    /// Open it in this agent's worktree. Not with --project or --row.
+    #[arg(long, value_name = "AGENT", conflicts_with_all = ["project", "row"])]
     pub agent: Option<String>,
-    /// Open it at this project's root.
-    #[arg(long, value_name = "PROJECT")]
+    /// Open it at this project's root, as a new row. Not with --row.
+    #[arg(long, value_name = "PROJECT", conflicts_with = "row")]
     pub project: Option<String>,
+    /// Open it as a new tab of this terminal row: the row's id, or the id or
+    /// name of a terminal in it. It opens where the row's terminals do.
+    #[arg(long, value_name = "ROW")]
+    pub row: Option<String>,
     #[command(flatten)]
     pub guarded: GuardedChangeFlags,
 }
@@ -889,12 +893,15 @@ pub(crate) enum TerminalsSub {
     Ls(ListFlags),
     /// Open a terminal and print its id last.
     Add(AddTerminalArgs),
-    /// Close a terminal.
+    /// Close a terminal, or with --row the whole terminal row it is a tab of.
     #[command(visible_alias = "remove")]
     Rm {
         /// A terminal's id or its name in the list; a name two terminals share is
-        /// refused with both ids.
+        /// refused with both ids. With --row, a terminal row's id works too.
         terminal: String,
+        /// Close the whole terminal row, every tab of it, not one terminal.
+        #[arg(long)]
+        row: bool,
         #[command(flatten)]
         guarded: GuardedChangeFlags,
     },

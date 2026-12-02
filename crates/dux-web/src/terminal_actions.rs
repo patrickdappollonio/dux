@@ -19,6 +19,14 @@
 //!
 //! `POST /api/v1/terminals/place` moves one project or standalone terminal's row
 //! in the agents list's manual order: right after the agent it names, or first.
+//!
+//! A project or standalone terminal is one tab of a terminal row, which has an
+//! id of its own (`trow-N`) for its whole life. The rows have un-nested
+//! addresses, since a row id names its owner already and no other kind of row
+//! answers to it: `POST /api/v1/terminal-rows/:row/terminals` adds a tab,
+//! `POST /api/v1/terminal-rows/:row/reorder` puts the tabs in a new order, and
+//! `DELETE /api/v1/terminal-rows/:row` closes the row, every tab of it. One tab
+//! closes at its own terminal address, as any terminal does.
 
 use axum::{
     Json, Router,
@@ -29,7 +37,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use dux_core::model::TerminalRoute;
+use dux_core::model::{TerminalOwner, TerminalRoute};
 use dux_core::operations::{OperationKind, OperationView};
 use dux_core::wire::WireCommand;
 
@@ -71,14 +79,26 @@ pub fn routes() -> Router<AppState> {
             "/api/v1/terminals/{tid}",
             delete(delete_standalone_terminal),
         )
+        .route(
+            "/api/v1/terminal-rows/{row}/terminals",
+            post(add_terminal_row_tab),
+        )
+        .route(
+            "/api/v1/terminal-rows/{row}/reorder",
+            post(reorder_terminal_row_tabs),
+        )
+        .route("/api/v1/terminal-rows/{row}", delete(delete_terminal_row))
 }
 
 /// 201 body for a terminal create: the new terminal's id (used to open the nested
-/// PTY socket) plus its display label.
+/// PTY socket) plus its display label, and for a project or standalone terminal
+/// the id of the row it is a tab of.
 #[derive(Serialize)]
 struct CreatedTerminal {
     terminal_id: String,
     label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    row_id: Option<String>,
 }
 
 /// `POST /api/v1/sessions/:id/terminals`: create a companion terminal for a
@@ -103,7 +123,11 @@ async fn create_terminal(
             (
                 StatusCode::CREATED,
                 [(header::LOCATION, location)],
-                Json(CreatedTerminal { terminal_id, label }),
+                Json(CreatedTerminal {
+                    terminal_id,
+                    label,
+                    row_id: None,
+                }),
             )
                 .into_response()
         }
@@ -134,10 +158,15 @@ async fn create_project_terminal(
         Ok(_) if let Some(record) = &followed => ticket_accepted(record),
         Ok((terminal_id, label)) => {
             let location = format!("/api/v1/projects/{id}/terminals/{terminal_id}");
+            let row_id = state.engine.terminal_row_of(terminal_id.clone()).await;
             (
                 StatusCode::CREATED,
                 [(header::LOCATION, location)],
-                Json(CreatedTerminal { terminal_id, label }),
+                Json(CreatedTerminal {
+                    terminal_id,
+                    label,
+                    row_id,
+                }),
             )
                 .into_response()
         }
@@ -159,10 +188,15 @@ async fn create_standalone_terminal(
         Ok(_) if let Some(record) = &followed => ticket_accepted(record),
         Ok((terminal_id, label)) => {
             let location = format!("/api/v1/terminals/{terminal_id}");
+            let row_id = state.engine.terminal_row_of(terminal_id.clone()).await;
             (
                 StatusCode::CREATED,
                 [(header::LOCATION, location)],
-                Json(CreatedTerminal { terminal_id, label }),
+                Json(CreatedTerminal {
+                    terminal_id,
+                    label,
+                    row_id,
+                }),
             )
                 .into_response()
         }
@@ -309,6 +343,95 @@ async fn place_terminal_in_list(
     }
 }
 
+/// `POST /api/v1/terminal-rows/:row/terminals` adds a terminal as the last tab
+/// of a project or standalone terminal row. It opens where a new row of that
+/// kind opens, with the same environment, and answers as a create does, the
+/// `Location` being the new terminal's own address.
+async fn add_terminal_row_tab(
+    State(state): State<AppState>,
+    Path(row): Path<String>,
+    Query(operation): Query<OperationQuery>,
+) -> Response {
+    if !id_within_bound(&row) {
+        return unknown_terminal_row();
+    }
+    let (ticket, followed) = terminal_ticket(&operation);
+    match state
+        .engine
+        .create_terminal_row_tab(row.clone(), ticket)
+        .await
+    {
+        Ok(_) if let Some(record) = &followed => ticket_accepted(record),
+        Ok((terminal_id, label)) => {
+            let location = match state.engine.terminal_owner_of(terminal_id.clone()).await {
+                Some(TerminalOwner::Project(project_id)) => {
+                    format!("/api/v1/projects/{project_id}/terminals/{terminal_id}")
+                }
+                Some(TerminalOwner::Standalone | TerminalOwner::Session(_)) | None => {
+                    format!("/api/v1/terminals/{terminal_id}")
+                }
+            };
+            (
+                StatusCode::CREATED,
+                [(header::LOCATION, location)],
+                Json(CreatedTerminal {
+                    terminal_id,
+                    label,
+                    row_id: Some(row),
+                }),
+            )
+                .into_response()
+        }
+        Err(e) => refusal(e, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// `POST /api/v1/terminal-rows/:row/reorder`: put the row's tabs in the order
+/// `terminal_ids` gives, which must be every tab of the row. The row keeps its
+/// place in the list. Runtime-only, so no persistence.
+async fn reorder_terminal_row_tabs(
+    State(state): State<AppState>,
+    Path(row): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<ReorderTerminalsBody>,
+) -> Response {
+    if !id_within_bound(&row) {
+        return unknown_terminal_row();
+    }
+    match state
+        .engine
+        .apply_wire_scoped(
+            WireCommand::ReorderTerminalRowTabs {
+                row_id: row,
+                terminal_ids: body.terminal_ids,
+            },
+            scope_from_headers(&headers, &state.connections),
+        )
+        .await
+    {
+        Ok(_) => StatusCode::OK.into_response(),
+        Err(e) => refusal(e, StatusCode::BAD_REQUEST),
+    }
+}
+
+/// `DELETE /api/v1/terminal-rows/:row` closes a row of project or standalone
+/// terminals, every tab of it: refused over a device driving the row or one
+/// that lost its connection while driving it, as closing one of its tabs is.
+async fn delete_terminal_row(
+    State(state): State<AppState>,
+    Path(row): Path<String>,
+    Query(operation): Query<OperationQuery>,
+    Query(force): Query<ForceConnectedQuery>,
+    client: crate::server::SocketClient,
+    headers: HeaderMap,
+) -> Response {
+    if !id_within_bound(&row) {
+        return unknown_terminal_row();
+    }
+    let command = WireCommand::DeleteTerminalRow { row_id: row };
+    dispatch_close(&state, command, &headers, &operation, &force, &client).await
+}
+
 /// The shared delete dispatch: `WireCommand::DeleteTerminal` is id-keyed and
 /// owner-blind by design; ownership was already enforced by the route above.
 async fn dispatch_delete(
@@ -320,6 +443,19 @@ async fn dispatch_delete(
     client: &crate::server::SocketClient,
 ) -> Response {
     let command = WireCommand::DeleteTerminal { terminal_id: tid };
+    dispatch_close(state, command, headers, operation, force, client).await
+}
+
+/// Close one terminal or one terminal row through the guarded dispatch:
+/// `204 No Content`, or the operation when the client follows it.
+async fn dispatch_close(
+    state: &AppState,
+    command: WireCommand,
+    headers: &HeaderMap,
+    operation: &OperationQuery,
+    force: &ForceConnectedQuery,
+    client: &crate::server::SocketClient,
+) -> Response {
     let result = match dispatch_guarded(
         state,
         command,
@@ -364,6 +500,10 @@ fn terminal_ticket(
 
 fn unknown_terminal() -> Response {
     (StatusCode::NOT_FOUND, "unknown terminal").into_response()
+}
+
+fn unknown_terminal_row() -> Response {
+    (StatusCode::NOT_FOUND, "unknown terminal row").into_response()
 }
 
 fn unknown_project() -> Response {

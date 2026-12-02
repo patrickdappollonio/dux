@@ -87,6 +87,7 @@ impl Engine {
             Command::RemoveProject { project_id, .. }
             | Command::DeleteProject { project_id, .. } => self.project_admission(project_id),
             Command::DeleteTerminal { terminal_id } => self.terminal_admission(terminal_id),
+            Command::DeleteTerminalRow { row_id } => self.terminal_row_admission(row_id),
             Command::UpdateMacros { .. }
             | Command::ChangeConfigSet(
                 ConfigSetChange::ReplaceMacros { .. }
@@ -130,6 +131,25 @@ impl Engine {
                 terminal_id.to_string(),
             ))],
         }
+    }
+
+    /// A change that ends every tab of terminal row `row_id`: each tab as
+    /// [`Self::terminal_admission`] wants and holds it.
+    pub(crate) fn terminal_row_admission(&self, row_id: &str) -> Admission {
+        let mut admission = Admission {
+            wants: Vec::new(),
+            takes: Vec::new(),
+        };
+        for tab in self
+            .terminal_rows
+            .get(row_id)
+            .map_or(&[][..], |row| row.tabs.as_slice())
+        {
+            let one = self.terminal_admission(tab);
+            admission.wants.extend(one.wants);
+            admission.takes.extend(one.takes);
+        }
+        admission
     }
 
     /// Admit `admission`, holding its keys on `record` when there is one.
@@ -182,6 +202,7 @@ impl Engine {
             WireCommand::DeleteTerminal { terminal_id } => {
                 Some(self.terminal_admission(terminal_id))
             }
+            WireCommand::DeleteTerminalRow { row_id } => Some(self.terminal_row_admission(row_id)),
             WireCommand::UpdateMacros { .. }
             | WireCommand::SetMacro { .. }
             | WireCommand::RemoveMacro { .. } => Some(Self::whole(InFlightKey::MacroList)),

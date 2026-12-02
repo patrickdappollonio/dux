@@ -143,13 +143,24 @@ impl Engine {
         }
     }
 
+    /// What closing terminal row `row_id` would end: every tab of it.
+    pub fn terminal_row_scope(&self, row_id: &str) -> Scope {
+        Scope {
+            ptys: self
+                .terminal_rows
+                .get(row_id)
+                .map_or_else(Default::default, |row| row.tabs.iter().cloned().collect()),
+            agents: std::collections::BTreeSet::default(),
+        }
+    }
+
     /// Who ending one tab or terminal is judged against: a device with any
     /// part of a row open is attached to the whole row, so closing or stopping
     /// one of an agent's tabs or closing one of its terminals is judged exactly
-    /// as stopping the agent is, and a project or standalone terminal, a row of
-    /// its own, by itself. Only the pty itself is reserved
-    /// ([`Self::reserve_destruction_judging`]), so the rest of the row keeps
-    /// taking new attaches while it ends.
+    /// as stopping the agent is, and closing one tab of a row of project or
+    /// standalone terminals exactly as closing the row is. Only the pty itself
+    /// is reserved ([`Self::reserve_destruction_judging`]), so the rest of the
+    /// row keeps taking new attaches while it ends.
     pub fn pty_row_scope(&self, pty_id: &str) -> Scope {
         match self.pty_row(pty_id) {
             crate::pty_owners::RowKey::Agent(session_id) => {
@@ -157,7 +168,11 @@ impl Engine {
                 scope.ptys.insert(pty_id.to_string());
                 scope
             }
-            crate::pty_owners::RowKey::Terminal(_) => Self::pty_scope(pty_id),
+            crate::pty_owners::RowKey::Terminal(row_id) => {
+                let mut scope = self.terminal_row_scope(&row_id);
+                scope.ptys.insert(pty_id.to_string());
+                scope
+            }
         }
     }
 
@@ -240,6 +255,7 @@ impl Engine {
                     )
                     .map(Some);
             }
+            Command::DeleteTerminalRow { row_id } => self.terminal_row_scope(row_id),
             Command::DispatchAgentLaunch { request } => {
                 let scope = self.launch_conflict_scope(&request.session.id);
                 if scope.is_empty() {
@@ -621,6 +637,61 @@ mod tests {
         };
         close_terminal(&mut engine, &companion, Some(forced)).expect("forced");
         assert!(!engine.companion_terminals.contains_key(&companion));
+    }
+
+    /// A device in the way of one tab of a row of terminals is in the way of
+    /// the whole row: closing another tab of it, or the row, is refused naming
+    /// that device and nothing closes; forcing goes ahead.
+    #[test]
+    fn closing_a_tab_or_a_whole_terminal_row_is_judged_against_every_tab_of_it() {
+        let (mut engine, _tmp, _worktree, _, standalone) =
+            engine_with_a_watched_agent_and_terminals();
+        let row = engine
+            .terminal_row_id(&standalone)
+            .expect("a standalone terminal is a row")
+            .to_string();
+        let (second, _) = engine
+            .create_terminal_row_tab(&row, 24, 80)
+            .expect("a second tab");
+        lost_while_looked_at(
+            &engine,
+            "e3",
+            None,
+            "192.168.1.7",
+            Target {
+                kind: TargetKind::Terminal,
+                id: standalone.clone(),
+                agent: None,
+            },
+        );
+
+        let refused = close_terminal(&mut engine, &second, None).expect_err("refused");
+        assert!(refused.contains("192.168.1.7"), "{refused}");
+        let refused = engine
+            .apply(crate::engine::Command::DeleteTerminalRow {
+                row_id: row.clone(),
+            })
+            .map(|_| ())
+            .expect_err("refused")
+            .to_string();
+        assert!(refused.contains("192.168.1.7"), "{refused}");
+        assert!(engine.companion_terminals.contains_key(&standalone));
+        assert!(engine.companion_terminals.contains_key(&second));
+
+        engine.dispatch_policy = Some(crate::attachments::Policy {
+            requester: None,
+            force: true,
+            accepted: None,
+            asker: crate::attachments::Asker::Nobody,
+        });
+        engine
+            .apply(crate::engine::Command::DeleteTerminalRow {
+                row_id: row.clone(),
+            })
+            .expect("forced");
+        engine.dispatch_policy = None;
+        assert!(engine.terminal_rows.get(&row).is_none());
+        assert!(!engine.companion_terminals.contains_key(&second));
     }
 
     /// Closing or stopping one of an agent's tabs is judged against the whole

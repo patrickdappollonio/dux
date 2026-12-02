@@ -252,6 +252,7 @@ pub fn bootstrap_engine(paths: &DuxPaths) -> Result<Engine> {
         running_provider_pins: HashMap::new(),
         launched_drop_paste: HashMap::new(),
         companion_terminals: HashMap::new(),
+        terminal_rows: dux_core::model::TerminalRows::default(),
         agent_tabs: agent_tabs
             .into_iter()
             .map(|t| (TabId::new(t.id.clone()), t))

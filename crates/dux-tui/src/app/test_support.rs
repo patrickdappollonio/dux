@@ -195,6 +195,7 @@ pub(crate) fn test_app(bindings: RuntimeBindings) -> App {
         running_provider_pins: std::collections::HashMap::new(),
         launched_drop_paste: HashMap::default(),
         companion_terminals: std::collections::HashMap::new(),
+        terminal_rows: dux_core::model::TerminalRows::default(),
         agent_tabs: std::collections::HashMap::new(),
         slot_tab_positions: std::collections::HashMap::new(),
         slot_tab_created_ms: std::collections::HashMap::new(),
@@ -950,6 +951,13 @@ pub(crate) fn add_terminal(app: &mut App, id: &str, owner: dux_core::model::Term
         .map(|terminal| terminal.sort_order + 1)
         .max()
         .unwrap_or(0);
+    // A project or standalone terminal is a row of the agents list of its own,
+    // as the engine opens one.
+    if owner.is_list_row() {
+        app.engine
+            .terminal_rows
+            .open(owner.clone(), id, sort_order, None);
+    }
     app.engine.companion_terminals.insert(
         id.to_string(),
         dux_core::model::CompanionTerminal {
@@ -959,7 +967,6 @@ pub(crate) fn add_terminal(app: &mut App, id: &str, owner: dux_core::model::Term
             client,
             sort_order,
             created_at: Utc::now(),
-            list_after: None,
         },
     );
     app.rebuild_left_items();

@@ -38,6 +38,9 @@ pub enum RowChange {
     Agent(String),
     /// The row this tab or terminal belongs to.
     Pty(String),
+    /// A row of project or standalone terminals, by row id: adding a tab to
+    /// it, reordering its tabs, closing it.
+    TerminalRow(String),
     /// A new order for every terminal: the row of each agent whose own
     /// terminals would change places.
     TerminalOrder(Vec<String>),
@@ -192,6 +195,10 @@ pub fn row_change(command: &WireCommand) -> RowChange {
             restart_tabs: true,
         } => RowChange::StartAgent(session_id.clone()),
         WireCommand::DeleteTerminal { terminal_id } => RowChange::Pty(terminal_id.clone()),
+        WireCommand::DeleteTerminalRow { row_id }
+        | WireCommand::ReorderTerminalRowTabs { row_id, .. } => {
+            RowChange::TerminalRow(row_id.clone())
+        }
         WireCommand::ReorderTerminals { terminal_ids } => {
             RowChange::TerminalOrder(terminal_ids.clone())
         }
@@ -369,6 +376,7 @@ impl Engine {
         match change {
             RowChange::Agent(session_id) => named(RowKey::Agent(session_id.clone())),
             RowChange::Pty(pty_id) => named(self.pty_row(pty_id)),
+            RowChange::TerminalRow(row_id) => named(RowKey::Terminal(row_id.clone())),
             RowChange::TerminalOrder(order) => self
                 .agents_reordered_by(order)
                 .into_iter()
@@ -407,19 +415,22 @@ impl Engine {
                         Reach::Also(self.agent_label(session_id)),
                     )
                 });
-                let terminals = self
-                    .companion_terminals
-                    .iter()
-                    .filter(|(_, terminal)| {
-                        terminal.owner == TerminalOwner::Project(project_id.clone())
-                    })
-                    .map(|(id, terminal)| {
-                        (
-                            RowKey::Terminal(id.clone()),
-                            Reach::Also(terminal.label.clone()),
-                        )
-                    });
-                agents.chain(terminals).collect()
+                let owner = TerminalOwner::Project(project_id.clone());
+                let mut terminal_rows: Vec<(RowKey, Reach)> = Vec::new();
+                for (id, terminal) in &self.companion_terminals {
+                    if terminal.owner != owner {
+                        continue;
+                    }
+                    let (row, label) = match self.terminal_row_id(id) {
+                        Some(row_id) => (row_id.to_string(), self.terminal_row_name(row_id)),
+                        None => (id.clone(), terminal.label.clone()),
+                    };
+                    let row = RowKey::Terminal(row);
+                    if !terminal_rows.iter().any(|(seen, _)| seen == &row) {
+                        terminal_rows.push((row, Reach::Also(label)));
+                    }
+                }
+                agents.chain(terminal_rows).collect()
             }
             RowChange::ProjectCheckout(project_id) => {
                 let Some(checkout) = self
@@ -613,6 +624,73 @@ mod tests {
         owners.leave_seat(&second);
         asked_by(&mut engine, &[page("a")], &agent)
             .expect("nobody drives once the driver's sockets have gone");
+    }
+
+    /// A row of terminals is driven as one: a device driving one tab of it
+    /// drives every tab, the ones nobody opened included, so a change to any
+    /// tab or to the row is refused to everybody else; a take-over through
+    /// another tab moves the whole row; and closing the tab the row was
+    /// opened with leaves the row driven as it was.
+    #[test]
+    fn one_device_drives_every_tab_of_a_terminal_row() {
+        let (mut engine, _tmp, _worktree, owners, companion, standalone) = serving_engine();
+        let row = engine
+            .terminal_row_id(&standalone)
+            .expect("a standalone terminal is a row")
+            .to_string();
+        let (second, _) = engine
+            .create_terminal_row_tab(&row, 24, 80)
+            .expect("a second tab");
+        for tab in [&standalone, &second] {
+            owners.join_row(tab, engine.pty_row(tab));
+        }
+        let first_seat = owners.take_seat(Some(&page("a")), &standalone);
+        owners.may_write(&standalone, first_seat.id(), Some(FIREFOX), || {});
+
+        let changes = [
+            RowChange::Pty(standalone.clone()),
+            RowChange::Pty(second.clone()),
+            RowChange::TerminalRow(row.clone()),
+        ];
+        for change in &changes {
+            let refused = asked_by(&mut engine, &[page("b")], change).expect_err("not the driver");
+            assert!(
+                refused.contains("Firefox on Linux"),
+                "{change:?}: {refused}"
+            );
+            asked_by(&mut engine, &[page("a")], change).expect("the driving page");
+        }
+        asked_by(&mut engine, &[page("b")], &RowChange::Pty(companion))
+            .expect("an agent's terminal is not in the row");
+
+        let second_seat = owners.take_seat(Some(&page("b")), &second);
+        let taken = owners.claim_for_resize(
+            &second,
+            second_seat.id(),
+            ResizeIntent::TakeOver {
+                expected_owner: None,
+            },
+            Some(FIREFOX),
+            |_| {},
+        );
+        assert!(taken.apply);
+        asked_by(
+            &mut engine,
+            &[page("b")],
+            &RowChange::Pty(standalone.clone()),
+        )
+        .expect("taking over one tab took the row");
+        asked_by(
+            &mut engine,
+            &[page("a")],
+            &RowChange::TerminalRow(row.clone()),
+        )
+        .expect_err("the page that lost the row");
+
+        engine.begin_close_companion_terminal(&standalone);
+        asked_by(&mut engine, &[page("a")], &RowChange::Pty(second.clone()))
+            .expect_err("the row is driven as it was after its first tab closed");
+        asked_by(&mut engine, &[page("b")], &RowChange::TerminalRow(row)).expect("its driver");
     }
 
     /// A request is judged for every row it would change: removing a project

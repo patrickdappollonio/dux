@@ -5748,6 +5748,7 @@ impl App {
             running_provider_pins: HashMap::new(),
             launched_drop_paste: HashMap::default(),
             companion_terminals: HashMap::new(),
+            terminal_rows: dux_core::model::TerminalRows::default(),
             agent_tabs: agent_tabs
                 .into_iter()
                 .map(|t| (TabId::new(t.id.clone()), t))
@@ -8411,7 +8412,7 @@ impl App {
                     created_at: terminal.created_at,
                     updated_at,
                     busy: self.engine.terminal_is_working(id) || self.engine.is_typing(id),
-                    after_agent: terminal.list_after.as_deref(),
+                    after_agent: self.engine.terminal_list_after(id),
                 })
             })
             .collect()

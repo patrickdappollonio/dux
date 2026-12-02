@@ -277,6 +277,14 @@ pub enum Command {
         terminal_id: String,
     },
 
+    /// Close a row of project or standalone terminals: every tab of it is
+    /// closed as [`Command::DeleteTerminal`] closes one, and the row ends with
+    /// them. Refused for a row that is not open.
+    DeleteTerminalRow {
+        /// The row to close.
+        row_id: String,
+    },
+
     /// Persist the global `env` block to the user config file. The engine
     /// eager-saves through `Engine::config_writer` and reports the result
     /// synchronously, rolling the in-memory env back if the write fails.
@@ -337,6 +345,18 @@ pub enum Command {
         terminal_id: String,
         /// The agent its row sits right after, `None` for the top.
         after_agent: Option<String>,
+    },
+
+    /// Put the tabs of one row of project or standalone terminals in a new
+    /// order. `terminal_ids` must be exactly the row's tabs, under the same
+    /// strict validation as [`Command::ReorderTerminals`]. The row keeps its
+    /// place in the list. Runtime only. Silent success: the strip moving is
+    /// the feedback.
+    ReorderTerminalRowTabs {
+        /// The row whose tabs move.
+        row_id: String,
+        /// Every tab of the row, in the new order.
+        terminal_ids: Vec<String>,
     },
 
     /// Persist a new left-to-right order for ONE agent's provider tabs, the slot
@@ -810,6 +830,8 @@ impl Engine {
 
             Command::DeleteTerminal { terminal_id } => Ok(self.apply_delete_terminal(terminal_id)),
 
+            Command::DeleteTerminalRow { row_id } => self.apply_delete_terminal_row(&row_id),
+
             Command::PersistGlobalEnv { env } => Ok(self.apply_persist_global_env(env)),
 
             Command::ReloadConfig => Ok(self.apply_reload_config()),
@@ -833,6 +855,13 @@ impl Engine {
                 after_agent,
             } => self
                 .checked_place_terminal_in_list(&terminal_id, after_agent)
+                .map(|()| EventReaction::Nothing),
+
+            Command::ReorderTerminalRowTabs {
+                row_id,
+                terminal_ids,
+            } => self
+                .reorder_terminal_row_tabs(&row_id, &terminal_ids)
                 .map(|()| EventReaction::Nothing),
 
             Command::ReorderAgentTabs {
@@ -957,6 +986,33 @@ impl Engine {
     fn apply_delete_terminal(&mut self, terminal_id: String) -> EventReaction {
         let label = self.begin_close_companion_terminal(&terminal_id);
         EventReaction::DeleteTerminalView(Box::new(DeleteTerminalView { terminal_id, label }))
+    }
+
+    /// [`Command::DeleteTerminalRow`]: close every tab of the row gracefully,
+    /// as [`Self::apply_delete_terminal`] closes one, with one status for the
+    /// whole row rather than one per tab.
+    fn apply_delete_terminal_row(&mut self, row_id: &str) -> anyhow::Result<EventReaction> {
+        let Some(row) = self.terminal_rows.get(row_id) else {
+            anyhow::bail!(
+                "Terminal row {row_id} is no longer open, so there is nothing of it to close."
+            );
+        };
+        let tabs = row.tabs.clone();
+        let name = self.terminal_row_name(row_id);
+        let mut reactions = vec![EventReaction::Status(StatusUpdate::info(
+            crate::engine::closed_terminal_row_notice(&name, tabs.len()),
+        ))];
+        for terminal_id in tabs {
+            self.begin_close_companion_terminal(&terminal_id);
+            // No label: the row's status above stands for every tab.
+            reactions.push(EventReaction::DeleteTerminalView(Box::new(
+                DeleteTerminalView {
+                    terminal_id,
+                    label: None,
+                },
+            )));
+        }
+        Ok(EventReaction::Multi(reactions))
     }
 
     /// Why a create may not start, before anything of it is minted: another
@@ -2055,11 +2111,50 @@ impl Engine {
         validate_reorder(&current, terminal_ids, "terminal")?;
 
         for (index, id) in terminal_ids.iter().enumerate() {
+            let sort_order = u64::try_from(index).expect("a terminal list index fits in u64");
             if let Some(terminal) = self.companion_terminals.get_mut(id) {
-                terminal.sort_order =
-                    u64::try_from(index).expect("a terminal list index fits in u64");
+                terminal.sort_order = sort_order;
             }
         }
+        // A terminal row takes the place of its tab that comes first in the
+        // new order; the order of its tabs is its own and stays as it is.
+        let first_place: std::collections::HashMap<&str, u64> = terminal_ids
+            .iter()
+            .enumerate()
+            .map(|(index, id)| {
+                (
+                    id.as_str(),
+                    u64::try_from(index).expect("a terminal list index fits in u64"),
+                )
+            })
+            .collect();
+        for (_, row) in self.terminal_rows.iter_mut() {
+            if let Some(place) = row
+                .tabs
+                .iter()
+                .filter_map(|tab| first_place.get(tab.as_str()))
+                .min()
+            {
+                row.sort_order = *place;
+            }
+        }
+        Ok(())
+    }
+
+    /// [`Command::ReorderTerminalRowTabs`]: validate the new order against the
+    /// row's tabs, then put them in it.
+    fn reorder_terminal_row_tabs(
+        &mut self,
+        row_id: &str,
+        terminal_ids: &[String],
+    ) -> anyhow::Result<()> {
+        let Some(row) = self.terminal_rows.get_mut(row_id) else {
+            anyhow::bail!(
+                "Terminal row {row_id} is no longer open, so its tabs cannot be reordered."
+            );
+        };
+        validate_reorder(&row.tabs, terminal_ids, "tab")?;
+        row.tabs = terminal_ids.to_vec();
         Ok(())
     }
 
@@ -3952,7 +4047,6 @@ mod tests {
                 client: spawn_cat_v_pty(),
                 sort_order,
                 created_at: chrono::Utc::now(),
-                list_after: None,
             },
         );
     }
@@ -4009,6 +4103,12 @@ mod tests {
             .get_mut("term-project")
             .expect("inserted")
             .owner = crate::model::TerminalOwner::Project("p1".to_string());
+        engine.terminal_rows.open(
+            crate::model::TerminalOwner::Project("p1".to_string()),
+            "term-project",
+            1,
+            None,
+        );
 
         engine
             .apply(Command::PlaceTerminalInList {
@@ -4016,12 +4116,7 @@ mod tests {
                 after_agent: Some("s1".into()),
             })
             .expect("a project terminal is a list row");
-        assert_eq!(
-            engine.companion_terminals["term-project"]
-                .list_after
-                .as_deref(),
-            Some("s1")
-        );
+        assert_eq!(engine.terminal_list_after("term-project"), Some("s1"));
 
         let err = engine
             .apply(Command::PlaceTerminalInList {

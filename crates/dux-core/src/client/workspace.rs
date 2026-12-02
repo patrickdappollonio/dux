@@ -234,6 +234,65 @@ struct Terminal {
     foreground_cmd: Option<String>,
     #[serde(default)]
     remote_viewers: Option<usize>,
+    /// The terminal row a project or standalone terminal is a tab of.
+    #[serde(default)]
+    row: Option<RowPlace>,
+}
+
+/// Where a project or standalone terminal sits in its terminal row.
+#[derive(Clone, Debug, Deserialize)]
+struct RowPlace {
+    id: String,
+    tab_index: usize,
+    tab_count: usize,
+}
+
+/// A terminal row as the command line names it: its id, the terminals of it
+/// in tab order, and the first of them, which it goes by.
+struct TerminalRow<'a> {
+    id: String,
+    tabs: Vec<&'a Terminal>,
+}
+
+impl TerminalRow<'_> {
+    fn name(&self) -> &str {
+        self.tabs
+            .first()
+            .map_or(self.id.as_str(), |first| &first.label)
+    }
+}
+
+/// The terminal row `query` names: a row id, or the id or name of any
+/// terminal of the row.
+fn find_terminal_row<'a>(
+    terminals: &'a [Terminal],
+    query: &str,
+) -> Result<TerminalRow<'a>, CliError> {
+    let named_row = terminals
+        .iter()
+        .filter_map(|terminal| terminal.row.as_ref())
+        .find(|row| row.id == query);
+    let id = if let Some(row) = named_row {
+        row.id.clone()
+    } else {
+        let terminal = output::select("terminal", query, terminals, |t| &t.id, |t| &t.label)?;
+        let Some(row) = &terminal.row else {
+            return Err(CliError::new(
+                Exit::Usage,
+                format!(
+                    "Terminal {} belongs to an agent, which keeps its terminals itself, so it is in no terminal row. Name a project or standalone terminal, or its row, as dux terminals ls lists them.",
+                    terminal.label
+                ),
+            ));
+        };
+        row.id.clone()
+    };
+    let mut tabs: Vec<&Terminal> = terminals
+        .iter()
+        .filter(|terminal| terminal.row.as_ref().is_some_and(|row| row.id == id))
+        .collect();
+    tabs.sort_by_key(|terminal| terminal.row.as_ref().map_or(0, |row| row.tab_index));
+    Ok(TerminalRow { id, tabs })
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -986,12 +1045,23 @@ pub fn terminals_ls(client: &Client, shape: Shape) -> Result<String, CliError> {
                 Owner::Standalone { .. } => ("standalone", None),
             };
             let viewers = terminal.remote_viewers.unwrap_or(0);
+            let (row, tab) = terminal.row.as_ref().map_or_else(
+                || (String::new(), String::new()),
+                |row| {
+                    (
+                        row.id.clone(),
+                        format!("{}/{}", row.tab_index + 1, row.tab_count),
+                    )
+                },
+            );
             Row {
                 id: terminal.id.clone(),
                 cells: vec![
                     terminal.id.clone(),
                     terminal.label.clone(),
                     owner.clone(),
+                    row,
+                    tab,
                     running.clone(),
                     viewers.to_string(),
                 ],
@@ -1001,6 +1071,9 @@ pub fn terminals_ls(client: &Client, shape: Shape) -> Result<String, CliError> {
                     "owner": kind,
                     "owner_id": owner_id,
                     "owner_name": owner,
+                    "row": terminal.row.as_ref().map(|row| &row.id),
+                    "tab": terminal.row.as_ref().map(|row| row.tab_index + 1),
+                    "tabs": terminal.row.as_ref().map(|row| row.tab_count),
                     "running": terminal.foreground_cmd,
                     "remote_viewers": viewers,
                 }),
@@ -1009,7 +1082,7 @@ pub fn terminals_ls(client: &Client, shape: Shape) -> Result<String, CliError> {
         .collect();
     Ok(output::render(
         &Listing {
-            headers: vec!["ID", "LABEL", "OWNER", "RUNNING", "BROWSERS"],
+            headers: vec!["ID", "LABEL", "OWNER", "ROW", "TAB", "RUNNING", "BROWSERS"],
             rows,
         },
         shape,
@@ -2836,6 +2909,9 @@ pub enum TerminalFor {
     Project(String),
     /// A terminal that belongs to nothing.
     Standalone,
+    /// A new tab of a terminal row, by the row's id or the id or name of a
+    /// terminal of it.
+    Row(String),
 }
 
 /// `dux terminals add`.
@@ -2869,21 +2945,65 @@ pub fn terminals_add(
             "Open a standalone terminal in the home folder".to_string(),
             "/api/v1/terminals".to_string(),
         ),
+        TerminalFor::Row(query) => {
+            let document = WorkspaceDocument::read(client)?;
+            let row = find_terminal_row(&document.terminals, &query)?;
+            let owner = row.tabs.first().map_or_else(String::new, |first| {
+                format!(" ({})", owner_words(&first.owner, &document))
+            });
+            (
+                format!(
+                    "Open a terminal as a new tab of terminal row {}{owner}",
+                    row.name()
+                ),
+                format!("/api/v1/terminal-rows/{}/terminals", segment(&row.id)),
+            )
+        }
     };
     Ok(Planned::new(question, Method::Post, path, None).forced(if_attached))
 }
 
-/// `dux terminals rm <t>`.
+/// How much `dux terminals rm` closes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TerminalsRm {
+    /// The one terminal named.
+    Terminal,
+    /// The whole terminal row the terminal or row id named is part of, every
+    /// tab of it (`--row`).
+    Row,
+}
+
+/// `dux terminals rm <t>`, or `dux terminals rm --row <t>`.
 ///
 /// # Errors
 ///
-/// Fails when the dux cannot be reached or refuses, or `query` names no single terminal.
+/// Fails when the dux cannot be reached or refuses, or `query` names no single terminal, or
+/// for `--row` no terminal row.
 pub fn terminals_rm(
     client: &Client,
     query: &str,
+    what: TerminalsRm,
     if_attached: IfAttached,
 ) -> Result<Planned, CliError> {
     let document = WorkspaceDocument::read(client)?;
+    if what == TerminalsRm::Row {
+        let row = find_terminal_row(&document.terminals, query)?;
+        let owner = row.tabs.first().map_or_else(String::new, |first| {
+            format!(" ({})", owner_words(&first.owner, &document))
+        });
+        let tabs: Vec<&str> = row.tabs.iter().map(|tab| tab.label.as_str()).collect();
+        return Ok(Planned::new(
+            format!(
+                "Close terminal row {}{owner} and every tab of it: {}",
+                row.name(),
+                tabs.join(", ")
+            ),
+            Method::Delete,
+            format!("/api/v1/terminal-rows/{}", segment(&row.id)),
+            None,
+        )
+        .forced(if_attached));
+    }
     let terminal = output::select(
         "terminal",
         query,
@@ -4690,5 +4810,134 @@ mod pull_request_tests {
             assert_eq!(failed.exit, Exit::Failed, "{}", failed.message);
             assert!(failed.message.contains(FINISHED), "{}", failed.message);
         }
+    }
+}
+
+#[cfg(test)]
+mod terminal_row_tests {
+    use super::*;
+    use crate::client::connect::{Target, connect};
+    use crate::client::test_server::{FakeDux, Reply, private_dir};
+
+    const BUILD: &str = r#"{"version":"v1","process":"p","api":1}"#;
+    /// A project row of two tabs, a standalone row of one, and an agent's own
+    /// terminal, as the server lists them.
+    const TERMINALS: &str = r#"[
+        {"id":"term-1","owner":{"kind":"project","project_id":"p1"},"label":"Terminal 1",
+         "row":{"id":"trow-1","tab_index":0,"tab_count":2}},
+        {"id":"term-2","owner":{"kind":"project","project_id":"p1"},"label":"Terminal 2",
+         "row":{"id":"trow-1","tab_index":1,"tab_count":2}},
+        {"id":"term-3","owner":{"kind":"standalone","cwd_label":"~"},"label":"Shell",
+         "row":{"id":"trow-2","tab_index":0,"tab_count":1}},
+        {"id":"term-4","owner":{"kind":"session","session_id":"s1"},"label":"Docked"}
+    ]"#;
+
+    fn dux_running(dir: &Path) -> (FakeDux, crate::lockfile::SingleInstanceLock, Client) {
+        let socket = dir.join("dux.sock");
+        let fake = FakeDux::unix(&socket, |seen| match seen.path.as_str() {
+            "/api/v1/build" => Reply::json(200, BUILD),
+            "/api/v1/projects" => {
+                Reply::json(200, r#"[{"id":"p1","name":"app","path":"/src/app"}]"#)
+            }
+            "/api/v1/sessions" => Reply::json(200, "[]"),
+            "/api/v1/terminals" => Reply::json(200, TERMINALS),
+            _ => Reply::json(404, "{}"),
+        });
+        let lock_path = dir.join("dux.lock");
+        let lock = crate::lockfile::SingleInstanceLock::acquire(&lock_path).unwrap();
+        std::fs::write(
+            &lock_path,
+            format!(
+                "{}\ncontrol-socket={}\n",
+                std::process::id(),
+                socket.display()
+            ),
+        )
+        .unwrap();
+        let client = connect(&Target::Local, &lock_path).unwrap();
+        (fake, lock, client)
+    }
+
+    #[test]
+    fn the_listing_shows_each_terminals_row_and_place_in_it() {
+        let dir = private_dir();
+        let (_fake, _lock, client) = dux_running(dir.path());
+
+        let table = terminals_ls(&client, Shape::Table).unwrap();
+        let line = |id: &str| {
+            table
+                .lines()
+                .find(|line| line.starts_with(id))
+                .unwrap_or_else(|| panic!("{id} is listed: {table}"))
+                .to_string()
+        };
+        assert!(table.lines().next().unwrap().contains("ROW"), "{table}");
+        assert!(line("term-1").contains("trow-1") && line("term-1").contains("1/2"));
+        assert!(line("term-2").contains("trow-1") && line("term-2").contains("2/2"));
+        assert!(line("term-3").contains("trow-2") && line("term-3").contains("1/1"));
+        assert!(!line("term-4").contains("trow"), "{table}");
+
+        let listed: Value = serde_json::from_str(&terminals_ls(&client, Shape::Json).unwrap())
+            .expect("a JSON listing");
+        assert_eq!(listed[1]["row"], "trow-1");
+        assert_eq!(listed[1]["tab"], 2);
+        assert_eq!(listed[1]["tabs"], 2);
+        assert_eq!(listed[3]["row"], Value::Null);
+    }
+
+    #[test]
+    fn a_tab_is_added_to_the_row_any_of_its_terminals_or_its_id_names() {
+        let dir = private_dir();
+        let (_fake, _lock, client) = dux_running(dir.path());
+
+        for query in ["trow-1", "term-2", "Terminal 2"] {
+            let planned = terminals_add(
+                &client,
+                TerminalFor::Row(query.to_string()),
+                IfAttached::Refuse,
+            )
+            .unwrap();
+            assert_eq!(
+                planned.path, "/api/v1/terminal-rows/trow-1/terminals",
+                "{query}"
+            );
+            assert!(
+                planned.question.contains("Terminal 1"),
+                "{}",
+                planned.question
+            );
+        }
+        let refused = terminals_add(
+            &client,
+            TerminalFor::Row("term-4".to_string()),
+            IfAttached::Refuse,
+        )
+        .expect_err("an agent's terminal is in no row");
+        assert!(
+            refused.message.contains("belongs to an agent"),
+            "{}",
+            refused.message
+        );
+    }
+
+    #[test]
+    fn a_whole_row_closes_only_when_asked_and_names_every_tab() {
+        let dir = private_dir();
+        let (_fake, _lock, client) = dux_running(dir.path());
+
+        let one =
+            terminals_rm(&client, "term-2", TerminalsRm::Terminal, IfAttached::Refuse).unwrap();
+        assert_eq!(one.path, "/api/v1/projects/p1/terminals/term-2");
+
+        let row = terminals_rm(&client, "term-2", TerminalsRm::Row, IfAttached::GoAhead).unwrap();
+        assert_eq!(
+            row.path,
+            "/api/v1/terminal-rows/trow-1?force_connected=true"
+        );
+        assert!(
+            row.question.contains("Terminal 1, Terminal 2"),
+            "the question names every tab it closes: {}",
+            row.question
+        );
     }
 }

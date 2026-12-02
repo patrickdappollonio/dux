@@ -84,6 +84,7 @@ pub(crate) fn test_engine_at(root: &std::path::Path) -> Engine {
         running_provider_pins: HashMap::new(),
         launched_drop_paste: HashMap::new(),
         companion_terminals: HashMap::new(),
+        terminal_rows: crate::model::TerminalRows::default(),
         agent_tabs: HashMap::new(),
         slot_tab_positions: HashMap::new(),
         slot_tab_created_ms: HashMap::new(),

@@ -295,13 +295,26 @@ async fn send(
 }
 
 async fn create_terminal(addr: SocketAddr, path: &str) -> String {
-    let (status, body) = send(addr, &Method::POST, path, None, As::Nobody).await;
+    create_terminal_as(addr, path, As::Nobody).await.0
+}
+
+/// A terminal made at `path` by `sender`, with the row it is a tab of when it
+/// is a project or standalone terminal.
+async fn create_terminal_as(
+    addr: SocketAddr,
+    path: &str,
+    sender: As<'_>,
+) -> (String, Option<String>) {
+    let (status, body) = send(addr, &Method::POST, path, None, sender).await;
     assert_eq!(status, 201, "{path}: {body}");
     let created: serde_json::Value = serde_json::from_str(&body).expect("a created terminal");
-    created["terminal_id"]
-        .as_str()
-        .expect("a terminal id")
-        .to_string()
+    (
+        created["terminal_id"]
+            .as_str()
+            .expect("a terminal id")
+            .to_string(),
+        created["row_id"].as_str().map(str::to_string),
+    )
 }
 
 fn assert_refused(what: &str, answer: &(u16, String)) {
@@ -351,6 +364,9 @@ const DECISIONS: &[(&str, Decision)] = &[
     ("delete_project_terminal", Decision::Gated),
     ("delete_standalone_terminal", Decision::Gated),
     ("reorder_terminals", Decision::Gated),
+    ("add_terminal_row_tab", Decision::Gated),
+    ("reorder_terminal_row_tabs", Decision::Gated),
+    ("delete_terminal_row", Decision::Gated),
     ("patch_session", Decision::Gated),
     ("delete_session", Decision::Gated),
     ("reconnect_session", Decision::Gated),
@@ -635,6 +651,10 @@ struct Terminals {
     docked_too: String,
     of_project: String,
     standalone: String,
+    /// The row `of_project` is a tab of.
+    project_row: String,
+    /// The row `standalone` is a tab of.
+    standalone_row: String,
 }
 
 /// One request to a gated handler.
@@ -758,6 +778,35 @@ fn requests_for_the_agent_and_its_parts(terminals: &Terminals) -> Vec<Ask> {
     ]
 }
 
+/// Requests that name a project or standalone terminal row as a whole.
+fn requests_for_the_terminal_rows(terminals: &Terminals) -> Vec<Ask> {
+    let Terminals {
+        standalone,
+        project_row,
+        standalone_row,
+        ..
+    } = terminals;
+    let none = serde_json::Value::Null;
+    vec![
+        post(
+            "add_terminal_row_tab",
+            format!("/api/v1/terminal-rows/{project_row}/terminals"),
+            none.clone(),
+        ),
+        post(
+            "reorder_terminal_row_tabs",
+            format!("/api/v1/terminal-rows/{standalone_row}/reorder"),
+            json!({ "terminal_ids": [standalone] }),
+        ),
+        ask(
+            "delete_terminal_row",
+            Method::DELETE,
+            format!("/api/v1/terminal-rows/{project_row}"),
+            none.clone(),
+        ),
+    ]
+}
+
 /// Requests that name the project the agent is in: removing it ends the agent,
 /// and its own git runs in the checkout the test agent has as its folder.
 fn requests_for_the_project() -> Vec<Ask> {
@@ -868,8 +917,10 @@ async fn every_gated_route_refuses_whoever_does_not_drive_the_row() {
     let (addr, tmp) = boot().await;
     let docked = create_terminal(addr, "/api/v1/sessions/s1/terminals").await;
     let docked_too = create_terminal(addr, "/api/v1/sessions/s1/terminals").await;
-    let of_project = create_terminal(addr, "/api/v1/projects/p1/terminals").await;
-    let standalone = create_terminal(addr, "/api/v1/terminals").await;
+    let (of_project, project_row) =
+        create_terminal_as(addr, "/api/v1/projects/p1/terminals", As::Nobody).await;
+    let (standalone, standalone_row) =
+        create_terminal_as(addr, "/api/v1/terminals", As::Nobody).await;
 
     let mut driver = Page::open(addr, FIREFOX).await;
     for path in [
@@ -890,9 +941,12 @@ async fn every_gated_route_refuses_whoever_does_not_drive_the_row() {
         docked_too,
         of_project,
         standalone,
+        project_row: project_row.expect("a project terminal is a row"),
+        standalone_row: standalone_row.expect("a standalone terminal is a row"),
     };
     let mut requests = requests_for_the_agent_and_its_parts(&terminals);
     requests.extend(requests_for_files(&terminals));
+    requests.extend(requests_for_the_terminal_rows(&terminals));
     requests.extend(requests_for_the_project());
 
     let walked: BTreeSet<String> = requests
@@ -934,6 +988,111 @@ async fn every_gated_route_refuses_whoever_does_not_drive_the_row() {
     assert_eq!(status, 200, "reads stay open: {body}");
     let session: serde_json::Value = serde_json::from_str(&body).expect("the agent");
     assert_eq!(session["auto_reopen_enabled"], false, "{session}");
+}
+
+/// A device driving one tab of a terminal row drives the row: a tab added to
+/// it, a tab nobody has opened, the row's order and the row itself are its
+/// alone; taking over through any tab moves the whole row; and closing the
+/// tab the row was opened with leaves the row driven by the same device.
+#[tokio::test]
+async fn one_device_drives_every_tab_of_a_terminal_row() {
+    let (addr, _tmp) = boot().await;
+    let (first, row) = create_terminal_as(addr, "/api/v1/projects/p1/terminals", As::Nobody).await;
+    let row = row.expect("a project terminal is a row");
+    let add = format!("/api/v1/terminal-rows/{row}/terminals");
+    let (unopened, _) = create_terminal_as(addr, &add, As::Nobody).await;
+
+    let mut firefox = Page::open(addr, FIREFOX).await;
+    let socket = firefox
+        .show(addr, &format!("/ws/projects/p1/terminals/{first}/pty"))
+        .await;
+    firefox.type_into(socket).await;
+    wait_until_driving(addr, &firefox.events, 1).await;
+    let firefox_page = firefox.id.clone();
+
+    let close = |id: &str| format!("/api/v1/projects/p1/terminals/{id}");
+    let reorder = format!("/api/v1/terminal-rows/{row}/reorder");
+    let order = json!({ "terminal_ids": [unopened, first] });
+    for (what, method, path, body) in [
+        ("adding a tab", Method::POST, add.clone(), None),
+        (
+            "closing a tab nobody opened",
+            Method::DELETE,
+            close(&unopened),
+            None,
+        ),
+        (
+            "reordering the tabs",
+            Method::POST,
+            reorder.clone(),
+            Some(&order),
+        ),
+        (
+            "closing the row",
+            Method::DELETE,
+            format!("/api/v1/terminal-rows/{row}"),
+            None,
+        ),
+    ] {
+        let answer = send(addr, &method, &path, body, As::Nobody).await;
+        assert_refused(&format!("{what} from a client with no connection"), &answer);
+    }
+    let (added, _) = create_terminal_as(addr, &add, As::Page(&firefox_page)).await;
+    let (status, body) = send(
+        addr,
+        &Method::POST,
+        &reorder,
+        Some(&json!({
+            "terminal_ids": [unopened, added, first]
+        })),
+        As::Page(&firefox_page),
+    )
+    .await;
+    assert_eq!(status, 200, "the driver reorders its row: {body}");
+
+    let mut safari = Page::open(addr, SAFARI).await;
+    let watching = safari
+        .show(addr, &format!("/ws/projects/p1/terminals/{added}/pty"))
+        .await;
+    safari.take_over(watching).await;
+    wait_until_driving(addr, &safari.events, 1).await;
+    let (status, body) = send(
+        addr,
+        &Method::DELETE,
+        &close(&unopened),
+        None,
+        As::Page(&firefox_page),
+    )
+    .await;
+    assert_eq!(status, 423, "the page that lost the row: {body}");
+    assert!(body.contains("Safari on iOS"), "{body}");
+
+    let safari_page = safari.id.clone();
+    let (status, body) = send(
+        addr,
+        &Method::DELETE,
+        &close(&first),
+        None,
+        As::Page(&safari_page),
+    )
+    .await;
+    assert_eq!(status, 204, "the driver closes the row's first tab: {body}");
+    let (status, body) = send(addr, &Method::POST, &add, None, As::Page(&firefox_page)).await;
+    assert_eq!(
+        status, 423,
+        "the row is still driven without its first tab: {body}"
+    );
+    assert!(body.contains("Safari on iOS"), "{body}");
+
+    let (status, body) = send(
+        addr,
+        &Method::DELETE,
+        &format!("/api/v1/terminal-rows/{row}"),
+        None,
+        As::Forcing,
+    )
+    .await;
+    assert_eq!(status, 204, "a forced close of the row: {body}");
 }
 
 /// The driver's own requests go through, one per way a change reaches the

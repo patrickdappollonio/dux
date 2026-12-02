@@ -633,6 +633,21 @@ pub fn closed_terminal_notice(label: &str) -> crate::status_text::StatusText {
     ]
 }
 
+/// The sentence a closed row of terminals is confirmed with: the row by the
+/// name it went by, how many shells ended with it, and that whatever ran in
+/// them is gone.
+pub fn closed_terminal_row_notice(name: &str, tabs: usize) -> crate::status_text::StatusText {
+    crate::status_text![
+        "Closed terminal ",
+        q(name),
+        format!(
+            " and every tab of its row, {}. Their shells have stopped, so anything that was \
+             running in them is gone.",
+            crate::text::count_of(tabs, "tab")
+        )
+    ]
+}
+
 /// Whether an exited agent tab's row should be closed along with the prune: any
 /// tab but the agent's LAST remaining one, that exited with status 0 and whose
 /// run did not end badly for any other reason. The one shared rule every

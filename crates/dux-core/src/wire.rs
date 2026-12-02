@@ -129,6 +129,12 @@ pub enum WireCommand {
         /// The terminal to close.
         terminal_id: String,
     },
+    /// Close a row of project or standalone terminals, every tab of it, and end
+    /// their shells.
+    DeleteTerminalRow {
+        /// The row to close.
+        row_id: String,
+    },
     /// Delete an agent session, optionally removing its worktree and branch.
     DeleteSession {
         /// The agent to delete.
@@ -659,6 +665,16 @@ pub enum WireCommand {
         /// The agent its row sits right after; absent for the top.
         #[serde(default)]
         after_agent: Option<String>,
+    },
+    /// Put the tabs of one row of project or standalone terminals in a new
+    /// order. `terminal_ids` must list exactly the row's tabs (the engine
+    /// validates strictly); the first is the one the row is named after. The
+    /// row keeps its place in the list. Runtime-only, like the terminals.
+    ReorderTerminalRowTabs {
+        /// The row whose tabs move.
+        row_id: String,
+        /// Every tab of the row, in the new order.
+        terminal_ids: Vec<String>,
     },
     /// Persist a new left-to-right order for one agent's provider tabs, the slot
     /// tab included. `tab_ids` must list exactly the agent's tabs (the engine
@@ -5933,6 +5949,13 @@ impl Engine {
                 terminal_id,
                 after_agent,
             },
+            WireCommand::ReorderTerminalRowTabs {
+                row_id,
+                terminal_ids,
+            } => Command::ReorderTerminalRowTabs {
+                row_id,
+                terminal_ids,
+            },
             WireCommand::ReorderAgentTabs {
                 session_id,
                 tab_ids,
@@ -6014,6 +6037,7 @@ impl Engine {
         };
         Ok(match command {
             WireCommand::DeleteTerminal { terminal_id } => Command::DeleteTerminal { terminal_id },
+            WireCommand::DeleteTerminalRow { row_id } => Command::DeleteTerminalRow { row_id },
             WireCommand::DeleteSession {
                 session_id,
                 delete_worktree,
@@ -6103,6 +6127,7 @@ impl Engine {
             | WireCommand::ReorderProjects { .. }
             | WireCommand::ReorderTerminals { .. }
             | WireCommand::PlaceTerminalInList { .. }
+            | WireCommand::ReorderTerminalRowTabs { .. }
             | WireCommand::ReorderAgentTabs { .. }
             | WireCommand::WatchChangedFiles { .. } => {
                 unreachable!(

@@ -6252,6 +6252,7 @@ mod tests {
             running_provider_pins: std::collections::HashMap::new(),
             launched_drop_paste: HashMap::default(),
             companion_terminals: std::collections::HashMap::new(),
+            terminal_rows: dux_core::model::TerminalRows::default(),
             agent_tabs: std::collections::HashMap::new(),
             slot_tab_positions: std::collections::HashMap::new(),
             slot_tab_created_ms: std::collections::HashMap::new(),
@@ -6702,6 +6703,7 @@ mod tests {
             running_provider_pins: std::collections::HashMap::new(),
             launched_drop_paste: HashMap::default(),
             companion_terminals: std::collections::HashMap::new(),
+            terminal_rows: dux_core::model::TerminalRows::default(),
             agent_tabs: std::collections::HashMap::new(),
             slot_tab_positions: std::collections::HashMap::new(),
             slot_tab_created_ms: std::collections::HashMap::new(),
@@ -10330,7 +10332,6 @@ mod tests {
                 client,
                 sort_order,
                 created_at,
-                list_after: None,
             },
         );
     }

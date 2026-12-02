@@ -252,6 +252,18 @@ pub(crate) enum EngineRequest {
         Option<OperationTicket>,
         oneshot::Sender<Result<(String, String), String>>,
     ),
+    /// Add a terminal as the last tab of a row of project or standalone
+    /// terminals, by row id, replying `(terminal_id, label)`. It opens where a
+    /// new row of that kind opens, with the same environment.
+    CreateTerminalRowTab(
+        String,
+        Option<OperationTicket>,
+        RowAsker,
+        oneshot::Sender<Result<(String, String), String>>,
+    ),
+    /// The id of the row a project or standalone terminal is a tab of, `None`
+    /// for an agent's terminal and an unknown id.
+    TerminalRowOf(String, oneshot::Sender<Option<String>>),
     /// Resolve the owner of a companion terminal, or `None` for an unknown id. Lets
     /// the nested PTY sockets and terminal REST routes enforce that a `:tid` belongs
     /// to its path owner before subscribing to or deleting it, which
@@ -1783,6 +1795,43 @@ impl EngineHandle {
         rx.await.map_err(|_| "engine reply dropped".to_string())?
     }
 
+    /// Add a terminal as the last tab of terminal row `row_id`, replying
+    /// `(terminal_id, label)`. Mirrors `create_terminal`, judged for the row's
+    /// driver as an agent's terminal is judged for the agent's.
+    pub(crate) async fn create_terminal_row_tab(
+        &self,
+        row_id: String,
+        ticket: Option<OperationTicket>,
+    ) -> Result<(String, String), String> {
+        let (tx, rx) = oneshot::channel();
+        self.req_tx
+            .send(EngineRequest::CreateTerminalRowTab(
+                row_id,
+                ticket,
+                RowAsker::current(),
+                tx,
+            ))
+            .await
+            .map_err(|_| "engine thread gone".to_string())?;
+        rx.await.map_err(|_| "engine reply dropped".to_string())?
+    }
+
+    /// The id of the row project or standalone terminal `terminal_id` is a tab
+    /// of, `None` for an agent's terminal, an unknown id, or an engine thread
+    /// that is gone.
+    pub async fn terminal_row_of(&self, terminal_id: String) -> Option<String> {
+        let (tx, rx) = oneshot::channel();
+        if self
+            .req_tx
+            .send(EngineRequest::TerminalRowOf(terminal_id, tx))
+            .await
+            .is_err()
+        {
+            return None;
+        }
+        rx.await.unwrap_or(None)
+    }
+
     /// Create an extra tab for `session_id` (provider `None` → project default),
     /// replying `(tab_id, provider)`. Direct-return, mirroring `create_terminal`.
     pub(crate) async fn create_agent_tab(
@@ -2816,6 +2865,7 @@ fn request_mutates_spine(req: &EngineRequest) -> bool {
         | EngineRequest::CreateTerminal(..)
         | EngineRequest::CreateProjectTerminal(..)
         | EngineRequest::CreateStandaloneTerminal(..)
+        | EngineRequest::CreateTerminalRowTab(..)
         | EngineRequest::CreateAgentTab(..)
         // Starting a dormant tab dispatches a launch and clears its recorded
         // failure, both of which the spine publishes.
@@ -2859,6 +2909,7 @@ fn request_mutates_spine(req: &EngineRequest) -> bool {
         // construction.
         | EngineRequest::TerminalOwnerOf(..)
         | EngineRequest::TerminalRoot(..)
+        | EngineRequest::TerminalRowOf(..)
         | EngineRequest::TabSession(..)
         | EngineRequest::SlotTabId(..)
         | EngineRequest::SessionWorktree(..)
@@ -4521,8 +4572,8 @@ fn overlay_session_input_owners(
 }
 
 /// The terminal half of the overlay: stamp onto every terminal the driver of
-/// its row, which is its agent's for an agent's terminal and its own for a
-/// project or standalone terminal.
+/// its row, which is its agent's for an agent's terminal and its terminal
+/// row's, the same for every tab, for a project or standalone terminal.
 ///
 /// THE COST, accepted deliberately: an ownership flip on a terminal now moves
 /// the spine fingerprint and fires `sessions.changed`, exactly as it already
@@ -4541,9 +4592,10 @@ fn overlay_terminal_input_owners(
             dux_core::viewmodel::TerminalOwnerView::Project { .. }
             | dux_core::viewmodel::TerminalOwnerView::Standalone { .. } => None,
         };
+        let terminal_row = terminal.row.as_ref().map(|row| row.id.as_str());
         // A terminal still standing alone answers for itself, as the
         // registry does.
-        let row = dux_core::pty_owners::RowKey::of(&terminal.id, agent);
+        let row = dux_core::pty_owners::RowKey::of(&terminal.id, agent, terminal_row);
         let alone = dux_core::pty_owners::RowKey::Terminal(terminal.id.clone());
         if let Some(record) = owners.get(&row).or_else(|| owners.get(&alone)) {
             terminal.input_owner = Some(record.conn_id.to_string());
@@ -4884,6 +4936,9 @@ fn request_row_change(req: &EngineRequest) -> Option<(RowChange, &RowAsker)> {
         EngineRequest::CreateTerminal(session_id, _, asker, _) => {
             Some((RowChange::Agent(session_id.clone()), asker))
         }
+        EngineRequest::CreateTerminalRowTab(row_id, _, asker, _) => {
+            Some((RowChange::TerminalRow(row_id.clone()), asker))
+        }
         // A new tab is started as it is made.
         EngineRequest::CreateAgentTab(session_id, _, _, asker, _) => {
             Some((RowChange::StartAgent(session_id.clone()), asker))
@@ -4927,6 +4982,7 @@ fn request_row_change(req: &EngineRequest) -> Option<(RowChange, &RowAsker)> {
         // Reads, and bookkeeping no row shows.
         | EngineRequest::TerminalOwnerOf(..)
         | EngineRequest::TerminalRoot(..)
+        | EngineRequest::TerminalRowOf(..)
         | EngineRequest::TabSession(..)
         | EngineRequest::SlotTabId(..)
         | EngineRequest::CreateAgentBranchPlan(..)
@@ -4987,6 +5043,7 @@ fn admit_request(engine: &mut Engine, req: EngineRequest) -> Option<EngineReques
     asker.refuse(sentence.clone());
     match req {
         EngineRequest::CreateTerminal(_, _, _, reply)
+        | EngineRequest::CreateTerminalRowTab(_, _, _, reply)
         | EngineRequest::CreateAgentTab(_, _, _, _, reply) => answer(reply, Err(sentence)),
         EngineRequest::StartAgentTab(_, _, _, reply) => answer(reply, Err(sentence)),
         EngineRequest::AdmitRowChange(_, _, reply) => answer(reply, Err(sentence)),
@@ -5319,6 +5376,15 @@ fn handle_request(
         }
         EngineRequest::TerminalOwnerOf(id, reply) => answer(reply, terminal_owner_of(engine, &id)),
         EngineRequest::TerminalRoot(id, reply) => answer(reply, terminal_root(engine, &id)),
+        EngineRequest::CreateTerminalRowTab(row_id, ticket, _, reply) => {
+            answer(
+                reply,
+                create_terminal_row_tab_request(engine, &row_id, ticket.as_ref()),
+            );
+        }
+        EngineRequest::TerminalRowOf(id, reply) => {
+            answer(reply, engine.terminal_row_id(&id).map(str::to_string));
+        }
         EngineRequest::CreateAgentTab(session_id, provider, ticket, _, reply) => {
             answer(
                 reply,
@@ -5517,6 +5583,27 @@ fn create_owned_terminal(
             engine.create_project_terminal(project_id, 24, 80)
         }
         dux_core::model::TerminalOwner::Standalone => engine.create_standalone_terminal(24, 80),
+    })
+}
+
+/// Add a tab to terminal row `row_id`, followed by `ticket` when the client
+/// follows it, admitted as a new terminal of the row's owner is.
+fn create_terminal_row_tab_request(
+    engine: &mut Engine,
+    row_id: &str,
+    ticket: Option<&OperationTicket>,
+) -> Result<(String, String), String> {
+    let Some(owner) = engine
+        .terminal_rows
+        .get(row_id)
+        .map(|row| row.owner.clone())
+    else {
+        return engine
+            .create_terminal_row_tab(row_id, 24, 80)
+            .map_err(|e| e.to_string());
+    };
+    create_terminal_operation(engine, &owner, ticket, |engine| {
+        engine.create_terminal_row_tab(row_id, 24, 80)
     })
 }
 
@@ -9194,6 +9281,7 @@ mod tests {
             foreground_cmd: None,
             sort_order: 1,
             list_after: None,
+            row: None,
             created_at: String::new(),
             updated_at: String::new(),
         }
@@ -10554,6 +10642,21 @@ mod tests {
             (
                 "TerminalRoot",
                 EngineRequest::TerminalRoot("t1".into(), dead_reply()),
+                false,
+            ),
+            (
+                "CreateTerminalRowTab",
+                EngineRequest::CreateTerminalRowTab(
+                    "trow-1".into(),
+                    None,
+                    RowAsker::default(),
+                    dead_reply(),
+                ),
+                true,
+            ),
+            (
+                "TerminalRowOf",
+                EngineRequest::TerminalRowOf("t1".into(), dead_reply()),
                 false,
             ),
             (

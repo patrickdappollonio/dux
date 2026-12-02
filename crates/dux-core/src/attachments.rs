@@ -750,10 +750,11 @@ impl Attachments {
                 return;
             };
             if ending == Ending::Deliberate {
-                let row = row_of(&attachment.target);
+                let owners = state.owners.clone();
+                let row = row_of(owners.as_deref(), &attachment.target);
                 state.presences.retain(|presence| {
                     !presence.left_by(attachment.tab(), attachment.page.as_ref())
-                        || row_of(&presence.target) != row
+                        || row_of(owners.as_deref(), &presence.target) != row
                 });
             } else if let (Some(viewed_at), Some(facts), Some(seat)) = (
                 attachment.viewed_at,
@@ -765,10 +766,11 @@ impl Attachments {
             {
                 // One record per tab and row: a later loss supersedes an
                 // earlier one, so a page lost twice is listed once.
-                let row = row_of(&attachment.target);
+                let owners = state.owners.clone();
+                let row = row_of(owners.as_deref(), &attachment.target);
                 state.presences.retain(|presence| {
                     !presence.left_by(attachment.tab(), attachment.page.as_ref())
-                        || row_of(&presence.target) != row
+                        || row_of(owners.as_deref(), &presence.target) != row
                 });
                 state.presences.push(Presence {
                     connection: attachment.tab().to_string(),
@@ -1026,7 +1028,7 @@ impl Attachments {
         });
         let seat = owners.next_conn_id();
         let pty = target.id.clone();
-        owners.join_row(&pty, row_of(&target));
+        owners.join_row(&pty, row_of(Some(&*owners), &target));
         let token = self
             .attach(connection, target, None, Some(seat))
             .expect("nothing reserves what a test loses");
@@ -1325,9 +1327,13 @@ struct InScope {
     blocker: Blocker,
 }
 
-/// The row `target` is part of.
-fn row_of(target: &Target) -> RowKey {
-    RowKey::of(&target.id, target.agent.as_deref())
+/// The row `target` is part of: the one its pty was placed in, which is how
+/// a project or standalone terminal is known to be a tab of its terminal row,
+/// else the one its agent names.
+fn row_of(owners: Option<&PtySizeOwners>, target: &Target) -> RowKey {
+    owners
+        .and_then(|owners| owners.placed_row(&target.id))
+        .unwrap_or_else(|| RowKey::of(&target.id, target.agent.as_deref(), None))
 }
 
 /// The blocker `facts` make of `target`, as one that is not driving it.
