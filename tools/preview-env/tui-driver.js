@@ -335,7 +335,8 @@ async function openStandaloneFolderPicker() {
 }
 
 /// Create a standalone agent in a plain folder. An empty name means the folder's
-/// own name, which is what the screenshots show.
+/// own name and the provider stays the default, which is what the screenshots
+/// show.
 async function createStandaloneAgent(absolutePath, label) {
   fs.mkdirSync(absolutePath, { recursive: true })
   await focusSidebar()
@@ -350,6 +351,10 @@ async function createStandaloneAgent(absolutePath, label) {
   }
   await browseTo(absolutePath)
   await waitFor("Name standalone agent", 20000)
+  sendKeys("Enter")
+  // The name is followed by the provider question, which opens on the global
+  // default; confirming it keeps the default.
+  await waitFor("New Standalone Agent Provider", 20000)
   sendKeys("Enter")
   await waitFor(`agent "${label}" running`, 60000)
   await sleep(600)
