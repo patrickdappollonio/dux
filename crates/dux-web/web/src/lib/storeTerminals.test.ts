@@ -292,6 +292,8 @@ async function loadStore() {
   return mod
 }
 
+type StoreModule = Awaited<ReturnType<typeof loadStore>>
+
 const tick = () => new Promise((r) => setTimeout(r, 0))
 
 function find(predicate: (url: string, init?: RequestInit) => boolean) {
@@ -360,6 +362,47 @@ describe("store companion-terminal lifecycle", () => {
         owner: { kind: "session", sessionId: "s1" },
       }),
     )
+  })
+
+  // The create has answered and the new terminal is on screen; then a workspace
+  // document the server made before the create arrives, without the terminal.
+  async function deliverDocumentMadeBeforeTheCreate(mod: Awaited<ReturnType<typeof loadStore>>) {
+    mod.eventsSocket.onEvent({
+      event: "workspace",
+      rev: 4,
+      workspace: { ...(spineBody as object), rev: 4 },
+    } as never)
+    for (let i = 0; i < 10; i++) await tick()
+  }
+
+  it.each([
+    ["an agent's terminal", (m: StoreModule) => m.createTerminal("s1"), { kind: "session", sessionId: "s1" }],
+    ["a project terminal", (m: StoreModule) => m.createProjectTerminal("p1"), { kind: "project", projectId: "p1" }],
+    ["a standalone terminal", (m: StoreModule) => m.createStandaloneTerminal(), { kind: "standalone" }],
+  ] as const)(
+    "%s just created stays on screen when a document made before it arrives after the create's answer",
+    async (_, create, owner) => {
+      liveTerminals = [{ id: "t1" }, { id: "t9" }]
+      const mod = await loadStore()
+      mod.selectTerminal("t1", { kind: "session", sessionId: "s1" })
+      create(mod)
+      await vi.waitFor(() =>
+        expect(mod.getSnapshot().selectedTarget).toMatchObject({ terminalId: "t9" }),
+      )
+      await deliverDocumentMadeBeforeTheCreate(mod)
+      expect(mod.getSnapshot().selectedTarget).toEqual({ kind: "terminal", terminalId: "t9", owner })
+    },
+  )
+
+  it("a project terminal whose shell ended before any document listed it is left like any ended terminal", async () => {
+    liveTerminals = [{ id: "t1" }]
+    const mod = await loadStore()
+    mod.createProjectTerminal("p1")
+    await vi.waitFor(() =>
+      expect(mod.getSnapshot().selectedTarget).toMatchObject({ terminalId: "t9" }),
+    )
+    await deliverDocumentMadeBeforeTheCreate(mod)
+    await vi.waitFor(() => expect(mod.getSnapshot().selectedTarget).toBeNull())
   })
 
   it("deleteTerminal resolves the owning session and DELETEs the nested endpoint", async () => {

@@ -2400,7 +2400,10 @@ function applyWorkspace(rawSpine: Spine, seq: number, pushed = false): void {
   )
   const prunedDormant = state.startedDormantTabs.filter((id) => !answeredTabIds.has(id))
   noteTerminalRows(spine.terminals)
-  for (const terminal of spine.terminals) addedTabsNotYetListed.delete(terminal.id)
+  for (const terminal of spine.terminals) createdTerminalsNotYetListed.delete(terminal.id)
+  for (const session of spine.sessions) {
+    for (const tab of session.tabs) addedAgentTabsNotYetListed.delete(tab.id)
+  }
   const pinMove = keepScreenThroughPinMove(spine)
   const bareOpenedSlot = selectedBareAddressOpensSlot()
   setState({
@@ -2758,12 +2761,17 @@ function pruneSelectionIfGone(
     // whose local retarget-to-session-slot never ran here; this is the shared-workspace
     // heal path). A gone extra tab falls back to the session-slot tab rather than
     // ejecting the user to the welcome screen.
-    if (!session) {
-      navigateAfterVanish(spine, previous, target.sessionId)
-    } else if (
+    const tabMissing =
+      session !== undefined &&
       !isFirstTab(session, target.tabId) &&
       !session.tabs.some((t) => t.id === target.tabId)
-    ) {
+    if (tabMissing && addedAgentTabsNotYetListed.has(target.tabId)) {
+      checkAddedAgentTabStillThere(target.sessionId, target.tabId)
+      return
+    }
+    if (!session) {
+      navigateAfterVanish(spine, previous, target.sessionId)
+    } else if (tabMissing) {
       // A rewrite, like every other vanish path: the user did not ask to leave
       // the tab, so pushing would leave the dead tab's entry underneath. The
       // `changes` flag is carried across because changed files are
@@ -2798,8 +2806,8 @@ function pruneSelectionIfGone(
   // in hand, so nothing here knows how each owner kind nests.
   const owner = target.owner
   const stillExists = ownerHasTerminal(spine.terminals, owner, target.terminalId)
-  if (!stillExists && addedTabsNotYetListed.has(target.terminalId)) {
-    checkAddedTabStillRuns(target.terminalId)
+  if (!stillExists && createdTerminalsNotYetListed.has(target.terminalId)) {
+    checkCreatedTerminalStillRuns(target.terminalId)
     return
   }
   const dockSession = owner.kind === "session" ? owner.sessionId : null
@@ -6198,6 +6206,7 @@ export function createTerminal(sessionId: string): void {
           return
         }
       }
+      createdTerminalsNotYetListed.add(id)
       selectTerminal(id, { kind: "session", sessionId })
     })
     .catch((e) =>
@@ -6214,6 +6223,7 @@ export function createProjectTerminal(projectId: string): void {
     .createForProject(projectId)
     .then((created) => {
       noteCreatedRow(created)
+      createdTerminalsNotYetListed.add(created.terminal_id)
       selectTerminal(created.terminal_id, { kind: "project", projectId })
     })
     .catch((e) =>
@@ -6231,6 +6241,7 @@ export function createStandaloneTerminal(): void {
     .createStandalone()
     .then((created) => {
       noteCreatedRow(created)
+      createdTerminalsNotYetListed.add(created.terminal_id)
       selectTerminal(created.terminal_id, { kind: "standalone" })
     })
     .catch((e) =>
@@ -6248,20 +6259,20 @@ function noteCreatedRow(created: { terminal_id: string; row_id?: string }): void
   if (created.row_id !== undefined) noteTerminalRow(created.terminal_id, created.row_id)
 }
 
-// Tabs this page added to a terminal row that no applied workspace document has
-// listed yet. A document made before such a tab existed can arrive after the
-// add's answer, so a document that leaves one out does not prove it ended.
-const addedTabsNotYetListed = new Set<string>()
+// Terminals this page created that no applied workspace document has listed
+// yet. A document made before such a terminal existed can arrive after the
+// create's answer, so a document that leaves one out does not prove it ended.
+const createdTerminalsNotYetListed = new Set<string>()
 
-// A document left out a tab this page just added. The server's live list says
-// whether it is still running; once it says the tab is gone, the selection is
-// pruned the way it is for any ended tab. When the list cannot answer, the tab
-// stays on screen and the next document asks again.
-function checkAddedTabStillRuns(terminalId: string): void {
+// A document left out a terminal this page just created. The server's live list
+// says whether it is still running; once it says the terminal is gone, the
+// selection is pruned the way it is for any ended terminal. When the list
+// cannot answer, the terminal stays on screen and the next document asks again.
+function checkCreatedTerminalStillRuns(terminalId: string): void {
   terminalsApi.list().then(
     (live) => {
       if (!Array.isArray(live) || live.some((t) => t.id === terminalId)) return
-      if (!addedTabsNotYetListed.delete(terminalId)) return
+      if (!createdTerminalsNotYetListed.delete(terminalId)) return
       const spine = state.spine
       const target = state.selectedTarget
       if (spine === null || target?.kind !== "terminal" || target.terminalId !== terminalId) return
@@ -6283,7 +6294,7 @@ export function addTerminalRowTab(rowId: string, owner: TerminalOwnerRef): void 
     .then((created) => {
       settled()
       noteTerminalRow(created.terminal_id, created.row_id ?? rowId)
-      addedTabsNotYetListed.add(created.terminal_id)
+      createdTerminalsNotYetListed.add(created.terminal_id)
       selectTerminal(created.terminal_id, owner)
     })
     .catch((e) => {
@@ -6431,6 +6442,34 @@ export function deleteTerminal(
 // tab id; focus it immediately (opening its PTY socket, which launches it fresh)
 // rather than waiting for the spine refetch, mirroring `createTerminal`. The "+"
 // is disabled while a create is in flight so a double-click can't spawn two tabs.
+// Agent tabs this page added that no applied workspace document has listed yet,
+// for the same reason as `createdTerminalsNotYetListed`.
+const addedAgentTabsNotYetListed = new Set<string>()
+
+// A document left out an agent tab this page just added. The server's live read
+// of the agent says whether the tab is still there; once it says the tab or the
+// agent is gone, the selection is pruned the way it is for any closed tab. When
+// the read cannot answer, the tab stays on screen and the next document asks again.
+function checkAddedAgentTabStillThere(sessionId: string, tabId: string): void {
+  sessionsApi.liveTabs(sessionId).then(
+    (live) => {
+      if (!Array.isArray(live?.tabs) || live.tabs.some((t) => t.id === tabId)) return
+      pruneAddedAgentTab(tabId)
+    },
+    (e: unknown) => {
+      if (e instanceof SessionsApiError && e.status === 404) pruneAddedAgentTab(tabId)
+    },
+  )
+}
+
+function pruneAddedAgentTab(tabId: string): void {
+  if (!addedAgentTabsNotYetListed.delete(tabId)) return
+  const spine = state.spine
+  const target = state.selectedTarget
+  if (spine === null || target?.kind !== "agent" || target.tabId !== tabId) return
+  pruneSelectionIfGone(spine, spine.sessions, spine.terminals, state.pendingTerminalOrder)
+}
+
 export function addTab(sessionId: string, provider?: string): void {
   if (state.createTabInFlight.includes(sessionId)) return
   setState({ createTabInFlight: [...state.createTabInFlight, sessionId] })
@@ -6442,6 +6481,7 @@ export function addTab(sessionId: string, provider?: string): void {
     .create(sessionId, provider)
     .then((created) => {
       clearInFlight()
+      addedAgentTabsNotYetListed.add(created.tab_id)
       // A newly-added tab launches immediately (never dormant), so just focus it;
       // the pane subscribes on mount.
       selectTab(sessionId, created.tab_id)

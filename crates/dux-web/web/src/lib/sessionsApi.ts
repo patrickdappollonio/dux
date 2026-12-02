@@ -271,6 +271,11 @@ export interface DeleteBranchAnswers {
 }
 
 export const sessionsApi = {
+  // The agent's tabs as they are now, read live rather than from the workspace
+  // document, which can still lack a tab whose create has already answered.
+  // An agent that is gone answers 404.
+  liveTabs: (id: string) =>
+    request<{ tabs: { id: string }[] }>("GET", `/api/v1/sessions/${encodeURIComponent(id)}`),
   // 201 with the created session once it surfaces, otherwise 202 with the
   // operation id to correlate the outcome on the events socket. Nothing reads
   // the deferred half today; the type says it exists so a reader cannot assume

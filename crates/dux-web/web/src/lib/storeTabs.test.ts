@@ -67,6 +67,9 @@ let spineBody: unknown = makeSpine()
 // The revision the fake server names when it answers a tab reorder.
 let reorderMinRev: number | null = 5
 let calls: [string, RequestInit | undefined][] = []
+// The tabs the server's live read of agent s1 holds right now. The workspace
+// document is a cache the server rebuilds a moment after a change, so the two can differ.
+let liveTabs: { id: string }[] = []
 
 const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
   const u = String(url)
@@ -168,6 +171,16 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       headers: { get: () => null },
     } as unknown as Response
   }
+  if (u === "/api/v1/sessions/s1" && (init?.method ?? "GET") === "GET") {
+    const body = { id: "s1", tabs: liveTabs, terminals: [] }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => body,
+      text: async () => JSON.stringify(body),
+      headers: { get: () => null },
+    } as unknown as Response
+  }
   throw new Error(`unexpected fetch: ${u}`)
 })
 
@@ -266,6 +279,7 @@ function writeUrl(url: string) {
 
 beforeEach(() => {
   reorderMinRev = 5
+  liveTabs = []
   calls = []
   sockets = []
   spineBody = makeSpine()
@@ -333,6 +347,39 @@ describe("store agent-tab lifecycle", () => {
     expect(post).toBeDefined()
     // The in-flight guard cleared once the create resolved.
     expect(mod.getSnapshot().createTabInFlight).not.toContain("s1")
+  })
+
+  // The create has answered and the new tab is on screen; then a workspace
+  // document the server made before the create arrives, without the tab.
+  async function addTabThenDeliverAnOlderDocument(mod: Awaited<ReturnType<typeof loadStore>>) {
+    mod.selectTab("s1", "b2")
+    mod.addTab("s1")
+    await vi.waitFor(() =>
+      expect(mod.getSnapshot().selectedTarget).toMatchObject({ tabId: "b9" }),
+    )
+    mod.eventsSocket.onEvent({
+      event: "workspace",
+      rev: 4,
+      workspace: { ...(spineBody as object), rev: 4 },
+    } as never)
+    for (let i = 0; i < 10; i++) await tick()
+  }
+
+  it("a tab just added stays on screen when a document made before it arrives after the add's answer", async () => {
+    liveTabs = [{ id: "s1" }, { id: "b2" }, { id: "b9" }]
+    const mod = await loadStore()
+    await addTabThenDeliverAnOlderDocument(mod)
+    expect(mod.getSnapshot().selectedTarget).toEqual({ kind: "agent", sessionId: "s1", tabId: "b9" })
+  })
+
+  it("a tab just added that was closed before any document listed it is left like any closed tab", async () => {
+    liveTabs = [{ id: "s1" }, { id: "b2" }]
+    const mod = await loadStore()
+    await addTabThenDeliverAnOlderDocument(mod)
+    await vi.waitFor(() =>
+      expect(mod.getSnapshot().selectedTarget).toMatchObject({ sessionId: "s1" }),
+    )
+    expect(mod.getSnapshot().selectedTarget).not.toMatchObject({ tabId: "b9" })
   })
 
   it("addTab called twice synchronously (a double-click) fires only ONE POST", async () => {
