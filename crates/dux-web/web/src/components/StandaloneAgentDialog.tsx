@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useRef, useState } from "react"
 import { FolderOpen } from "lucide-react"
 
-import { AgentNameInput } from "@/components/AgentNameFields"
+import { AgentNameInput, RandomizeNameCheckbox } from "@/components/AgentNameFields"
 import { FolderBrowseList } from "@/components/FolderBrowseList"
 import { Modal, type ModalButtonAction, useModalLifetime } from "@/components/modal"
 import { ProjectShortcutList } from "@/components/ProjectShortcutList"
@@ -12,6 +12,8 @@ import { FormGroup } from "@/components/ui/form-group"
 import { InlineCode } from "@/components/ui/inline-code"
 import {
   agentFolderName,
+  draftAfterRandomizeOff,
+  generatedNameAfterEdit,
   INVALID_AGENT_NAME,
   isValidAgentName,
   sanitizeAgentName,
@@ -59,9 +61,10 @@ interface StepParts {
 }
 
 /** The name step: dux creates the agent's folder, named after it. A taken name
- * is refused here, and again atomically by the server's create. The box starts
- * with a generated name only while random names are on by default, as every
- * new-agent name does. */
+ * is refused here, and again atomically by the server's create. The pet-name box
+ * starts ticked, with a generated name, only while random names are on by
+ * default, as every new-agent name does; ticking and unticking it is for this
+ * one agent. */
 function useNewFolderStep(
   onUseExisting: () => void,
   provider: string | undefined,
@@ -69,8 +72,11 @@ function useNewFolderStep(
 ): StepParts {
   const randomizeByDefault = useDux().bootstrap?.randomize_agent_names_by_default ?? false
   // Read once, at opening, as the New agent dialog reads it.
-  const [randomize] = useState(randomizeByDefault)
+  const [randomize, setRandomize] = useState(randomizeByDefault)
   const [name, setName] = useState("")
+  // The name the box put in the field, so unticking clears it only while the
+  // user has not changed it.
+  const [generatedName, setGeneratedName] = useState<string | null>(null)
   const [generating, setGenerating] = useState(randomize)
   const [rootLabel, setRootLabel] = useState<string | null>(null)
   // The latest answer about whether the create would refuse a name for its
@@ -87,13 +93,23 @@ function useNewFolderStep(
       browseApi
         .agentName()
         .then((reply) => {
-          if (live) setName(sanitizeAgentName(reply.name))
+          if (!live) return
+          const generated = sanitizeAgentName(reply.name)
+          setName(generated)
+          setGeneratedName(generated)
         })
         .catch(() => {})
         .finally(() => {
           if (live) setGenerating(false)
         })
     }
+    return () => {
+      live = false
+    }
+  }, [randomize])
+
+  useEffect(() => {
+    let live = true
     sessionsApi
       .newAgentFolder("")
       .then((reply) => {
@@ -103,7 +119,26 @@ function useNewFolderStep(
     return () => {
       live = false
     }
-  }, [randomize])
+  }, [])
+
+  function toggleRandomize() {
+    if (!randomize) {
+      setGenerating(true)
+      setRandomize(true)
+      return
+    }
+    // Unticking abandons a request in flight: its cleanup drops the reply.
+    setName(draftAfterRandomizeOff(name, generatedName))
+    setGeneratedName(null)
+    setGenerating(false)
+    setRandomize(false)
+  }
+
+  function editName(raw: string) {
+    const next = sanitizeAgentName(raw)
+    setName(next)
+    setGeneratedName(generatedNameAfterEdit(next, generatedName))
+  }
 
   const valid = name !== "" && isValidAgentName(name)
   useEffect(() => {
@@ -173,13 +208,14 @@ function useNewFolderStep(
             <AgentNameInput
               field={field}
               value={name}
-              onChange={(raw) => setName(sanitizeAgentName(raw))}
+              onChange={editName}
               onSubmit={handleCreate}
               generating={generating}
               autoFocus={false}
             />
           )}
         </FormGroup>
+        <RandomizeNameCheckbox checked={randomize} onToggle={toggleRandomize} />
         <ProviderSelect labelled provider={provider ?? ""} onChange={onProvider} />
         {/* 40px under a finger and on a phone; on a computer its neighbours, the
           * field and the footer's rule, are clear of it by the body's gap. */}
