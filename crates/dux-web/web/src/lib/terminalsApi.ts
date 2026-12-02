@@ -77,10 +77,13 @@ export const terminalsApi = {
       "POST",
       `/api/v1/terminal-rows/${encodeURIComponent(rowId)}/terminals`,
     ),
+  // Answers the lowest workspace revision certain to show the new order.
   reorderRow: (rowId: string, terminalIds: string[]) =>
-    request<void>("POST", `/api/v1/terminal-rows/${encodeURIComponent(rowId)}/reorder`, {
-      terminal_ids: terminalIds,
-    }),
+    request<{ min_workspace_rev?: number } | undefined>(
+      "POST",
+      `/api/v1/terminal-rows/${encodeURIComponent(rowId)}/reorder`,
+      { terminal_ids: terminalIds },
+    ),
   removeRow: (rowId: string, accepted: readonly string[] | null = null) =>
     request<void>(
       "DELETE",

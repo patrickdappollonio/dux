@@ -420,18 +420,27 @@ impl App {
     fn say_who_drives(&mut self, name: &str, card: PtyTakeoverCard) {
         let key = self.bindings.label_for(Action::FocusAgent);
         let who = match card {
-            PtyTakeoverCard::Elsewhere { device } => format!(
-                "{name} is active on {}",
-                device.as_deref().unwrap_or(UNNAMED_DEVICE)
-            ),
+            PtyTakeoverCard::Elsewhere { device } => dux_core::status_text![
+                q(name),
+                format!(
+                    " is active on {}",
+                    device.as_deref().unwrap_or(UNNAMED_DEVICE)
+                )
+            ],
             PtyTakeoverCard::Free => {
-                format!("Nobody is driving {name}, this window included")
+                dux_core::status_text!["Nobody is driving ", q(name), ", this window included"]
             }
         };
-        self.set_info(format!(
-            "{who}, so nothing changed. Press {key} on its card in the center pane to take \
-             it over first."
-        ));
+        self.set_status_text(
+            super::StatusTone::Info,
+            dux_core::status_text![
+                who,
+                format!(
+                    ", so nothing changed. Press {key} on its card in the center pane to take \
+                     it over first."
+                )
+            ],
+        );
     }
 
     /// The agent rows this surface drives, read from the registry again only
@@ -567,12 +576,16 @@ impl App {
     fn drop_work_the_card_came_up_over(&mut self) -> bool {
         let mut dropped = false;
         if let Some(drag) = &self.tab_drag
-            && self.row_card_of(&drag.row_id).is_some()
+            && self.strip_drag_row_covered(&drag.row_id)
         {
-            let (session_id, promoted) = (drag.row_id.clone(), drag.promoted);
+            let (row_id, promoted) = (drag.row_id.clone(), drag.promoted);
             self.tab_drag = None;
             if promoted {
-                self.refuse_row_change_of(&session_id);
+                if self.engine.terminal_rows.get(&row_id).is_some() {
+                    self.refuse_terminal_row_change_of(&row_id);
+                } else {
+                    self.refuse_row_change_of(&row_id);
+                }
             }
             dropped = true;
         }
@@ -595,6 +608,21 @@ impl App {
             self.mark_frame_dirty();
         }
         dropped
+    }
+
+    /// Whether the card is over the row a strip drag belongs to: an agent by
+    /// its session id, or a terminal row by its engine id, whose tabs share
+    /// one driver, so its first tab answers for it.
+    fn strip_drag_row_covered(&self, row_id: &str) -> bool {
+        let Some(first) = self
+            .engine
+            .terminal_rows
+            .get(row_id)
+            .and_then(|row| row.tabs.first())
+        else {
+            return self.row_card_of(row_id).is_some();
+        };
+        self.pty_ownership_conn_id().is_some() && self.pty_takeover_card(first).is_some()
     }
 
     /// End a divider drag without saving it, the split share back to what it

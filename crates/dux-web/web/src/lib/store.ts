@@ -139,6 +139,7 @@ import {
   rowKeyOfPart,
   rowWatchedFor,
   subscribePaneCovers,
+  terminalRowKeyOf,
   type RowBlock,
 } from "./paneCover"
 import { isRowDriven } from "./rowDriven"
@@ -2419,7 +2420,11 @@ function applyWorkspace(rawSpine: Spine, seq: number, pushed = false): void {
       spine,
       state.pendingTerminalPlacement,
     ),
-    pendingRowTabOrder: reconcilePendingRowTabOrder(spine, state.pendingRowTabOrder),
+    pendingRowTabOrder: reconcilePendingRowTabOrder(spine, state.pendingRowTabOrder, {
+      seq,
+      pushed,
+      rev: rawSpine.rev,
+    }),
     pendingTabOrder: reconcilePendingTabOrder(spine, state.pendingTabOrder, {
       seq,
       pushed,
@@ -2624,21 +2629,36 @@ function reconcilePendingTerminalPlacement(
   return kept.length === entries.length ? pending : Object.fromEntries(kept)
 }
 
-// Drop each terminal row's drag overlay once the spine shows it, the row is gone,
-// or, after the answer, the spine shows neither it nor the order the drag began
-// from, which only another device's later reorder can do.
+// Drop each terminal row's drag overlay once the spine shows it, the row is
+// gone, or the request was answered and this document was made after that
+// answer, by the rule an agent's tab strip follows (`madeAfterAnswer`).
 function reconcilePendingRowTabOrder(
   spine: Spine,
   pending: Record<string, PendingRowTabOrder>,
+  doc: { seq: number; pushed: boolean; rev: number | undefined },
 ): Record<string, PendingRowTabOrder> {
   const entries = Object.entries(pending)
   if (entries.length === 0) return pending
   const kept = entries.filter(([rowId, entry]) => {
     const ids = terminalRowTabs(spine.terminals, rowId).map((t) => t.id)
     if (ids.length === 0 || overlayShown(ids, entry.ids)) return false
-    return !entry.answered || overlayShown(ids, entry.base)
+    return entry.answered === null || !madeAfterAnswer(entry.answered, doc)
   })
   return kept.length === entries.length ? pending : Object.fromEntries(kept)
+}
+
+// Whether a document was made after a reorder's answer, so whatever order it
+// shows is newer than the one dragged. A fetch is newer when it started after
+// the answer; a pushed document when its revision reaches the one the answer
+// named, since a push made before the reorder can still arrive after the
+// answer.
+function madeAfterAnswer(
+  answered: { seq: number; minRev: number | null },
+  doc: { seq: number; pushed: boolean; rev: number | undefined },
+): boolean {
+  return doc.pushed
+    ? doc.rev !== undefined && answered.minRev !== null && doc.rev >= answered.minRev
+    : doc.seq > answered.seq
 }
 
 // Drop each tab-strip overlay once it has done its job: the spine's strip shows
@@ -2664,12 +2684,7 @@ function reconcilePendingTabOrder(
     ) {
       return false
     }
-    const answered = entry.answered
-    if (answered === null) return true
-    const newer = doc.pushed
-      ? doc.rev !== undefined && answered.minRev !== null && doc.rev >= answered.minRev
-      : doc.seq > answered.seq
-    return !newer
+    return entry.answered === null || !madeAfterAnswer(entry.answered, doc)
   })
   if (entries.length === Object.keys(pending).length) return pending
   return Object.fromEntries(entries)
@@ -6249,27 +6264,34 @@ export function addTerminalRowTab(rowId: string, owner: TerminalOwnerRef): void 
     })
 }
 
-// A terminal row's tabs in the order just dragged, with the workspace's order
-// when the drag started and whether the server has answered.
-export interface PendingRowTabOrder {
-  ids: string[]
-  base: string[]
-  answered: boolean
-}
+// A terminal row's tabs in the order just dragged, and, once the server has
+// answered, when: the document sequence then and the revision the answer named.
+export type PendingRowTabOrder = PendingTabOrder
 
 // Put a terminal row's tabs in the order just dragged. The order shows at once
 // and until the workspace catches up with it (`reconcilePendingRowTabOrder`); a
 // refusal puts the row back and says why.
 export function reorderTerminalRow(rowId: string, orderedIds: string[]): void {
-  const base = terminalRowTabs(state.spine?.terminals ?? [], rowId).map((t) => t.id)
-  const entry: PendingRowTabOrder = { ids: orderedIds, base, answered: false }
+  const entry: PendingRowTabOrder = { ids: orderedIds, answered: null }
   setState({ pendingRowTabOrder: { ...state.pendingRowTabOrder, [rowId]: entry } })
   terminalsApi.reorderRow(rowId, orderedIds).then(
-    () => {
+    (reordered) => {
       // Only this request's own overlay: a later drag is waiting on its own answer.
       if (state.pendingRowTabOrder[rowId] !== entry) return
+      const minRev = reordered?.min_workspace_rev ?? null
+      // A document at or past the named revision may have arrived before this
+      // answer; it is newer than the drag, so it shows now rather than at the
+      // next document.
+      if (minRev !== null && appliedWorkspaceRev !== null && appliedWorkspaceRev >= minRev) {
+        const { [rowId]: _dropped, ...rest } = state.pendingRowTabOrder
+        setState({ pendingRowTabOrder: rest })
+        return
+      }
       setState({
-        pendingRowTabOrder: { ...state.pendingRowTabOrder, [rowId]: { ...entry, answered: true } },
+        pendingRowTabOrder: {
+          ...state.pendingRowTabOrder,
+          [rowId]: { ids: orderedIds, answered: { seq: loadWorkspaceSeq, minRev } },
+        },
       })
     },
     (e) => {
@@ -10918,10 +10940,7 @@ export async function stopAllRunning(
   for (const id of terminals) {
     const owner = findTerminalOwner(id)
     const session = owner?.kind === "session" ? owner.sessionId : null
-    const key =
-      session !== null
-        ? agentRowKey(session)
-        : rowKeyOfPart({ kind: "terminal", id, owner: { kind: "project" } })
+    const key = session !== null ? agentRowKey(session) : terminalRowKeyOf(id)
     const row = rows.get(key) ?? { agent: null, session, terminals: [] }
     row.terminals.push(id)
     rows.set(key, row)

@@ -86,11 +86,26 @@ let liveTerminals: { id: string }[] = []
 // When set, adding a tab to a terminal row is refused with this sentence, as
 // the server refuses a row at its tab limit.
 let rowAddRefusal: string | null = null
+// The workspace revision a row reorder's answer names, and, when set, what the
+// answer waits for before it is sent.
+let rowReorderRev = 5
+let rowReorderGate: Promise<void> | null = null
 
 const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
   const u = String(url)
   calls.push([u, init])
   if (u.startsWith("/api/v1/terminal-rows/")) {
+    if (u.endsWith("/reorder")) {
+      if (rowReorderGate !== null) await rowReorderGate
+      const answer = JSON.stringify({ min_workspace_rev: rowReorderRev })
+      return {
+        ok: true,
+        status: 200,
+        json: async () => JSON.parse(answer),
+        text: async () => answer,
+        headers: { get: () => null },
+      } as unknown as Response
+    }
     if (u.endsWith("/terminals") && rowAddRefusal !== null) {
       return {
         ok: false,
@@ -230,6 +245,8 @@ beforeEach(() => {
   warned.mockClear()
   errored.mockClear()
   rowAddRefusal = null
+  rowReorderRev = 5
+  rowReorderGate = null
   reorderFail = false
   liveTerminals = []
   spineBody = {
@@ -1245,6 +1262,72 @@ describe("store terminal rows", () => {
     withRow([tab("st2", 0, 3), tab("st3", 1, 3), tab("st1", 2, 3)])
     push(5)
     await vi.waitFor(() => expect(shown()).toEqual(["st2", "st3", "st1"]))
+  })
+
+  it("a reorder of the row from another device that arrives before this page's answer shows once the answer comes", async () => {
+    withRow([tab("st1", 0, 3), tab("st2", 1, 3), tab("st3", 2, 3)])
+    const mod = await loadStore()
+    const { terminalRowTabs } = await import("./terminals")
+    const shown = () =>
+      terminalRowTabs(
+        mod.getSnapshot().spine!.terminals,
+        "trow-1",
+        mod.getSnapshot().pendingRowTabOrder,
+      ).map((t) => t.id)
+    let answer = () => {}
+    rowReorderGate = new Promise((resolve) => {
+      answer = resolve
+    })
+    mod.reorderTerminalRow("trow-1", ["st3", "st1", "st2"])
+    await vi.waitFor(() =>
+      expect(find((u) => u === "/api/v1/terminal-rows/trow-1/reorder")).toBeDefined(),
+    )
+
+    // Another device reorders the row after this page did, and its document
+    // gets here before this page's answer: the drag stays on screen, because
+    // until the answer this page cannot tell which came first.
+    withRow([tab("st2", 0, 3), tab("st3", 1, 3), tab("st1", 2, 3)])
+    mod.eventsSocket.onEvent({
+      event: "workspace",
+      rev: 5,
+      workspace: { ...(spineBody as object), rev: 5 },
+    } as never)
+    await tick()
+    expect(shown()).toEqual(["st3", "st1", "st2"])
+
+    answer()
+    await vi.waitFor(() => expect(shown()).toEqual(["st2", "st3", "st1"]))
+  })
+
+  it("after a strip drag is answered, another device putting the tabs back in their old order shows", async () => {
+    withRow([tab("st1", 0, 3), tab("st2", 1, 3), tab("st3", 2, 3)])
+    const mod = await loadStore()
+    const { terminalRowTabs } = await import("./terminals")
+    const shown = () =>
+      terminalRowTabs(
+        mod.getSnapshot().spine!.terminals,
+        "trow-1",
+        mod.getSnapshot().pendingRowTabOrder,
+      ).map((t) => t.id)
+    const push = (rev: number) =>
+      mod.eventsSocket.onEvent({
+        event: "workspace",
+        rev,
+        workspace: { ...(spineBody as object), rev },
+      } as never)
+    mod.reorderTerminalRow("trow-1", ["st3", "st1", "st2"])
+    await vi.waitFor(() =>
+      expect(find((u) => u === "/api/v1/terminal-rows/trow-1/reorder")).toBeDefined(),
+    )
+    await tick()
+
+    push(4)
+    await tick()
+    expect(shown()).toEqual(["st3", "st1", "st2"])
+
+    // The other device's order is the one this page's drag started from.
+    push(6)
+    await vi.waitFor(() => expect(shown()).toEqual(["st1", "st2", "st3"]))
   })
 
   it("a tab just added is the row's selected tab before the workspace lists it, and the one the row opens on later", async () => {

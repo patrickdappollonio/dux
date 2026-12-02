@@ -6284,6 +6284,9 @@ impl App {
         if matches!(ctx, HintContext::Files) {
             self.name_the_folder_key(&mut hints);
         }
+        if matches!(ctx, HintContext::LeftTerminal) {
+            self.name_the_row_delete_key(&mut hints);
+        }
         if matches!(ctx, HintContext::Center) && self.current_pr_info().is_some() {
             let key = self.bindings.label_for(Action::OpenCurrentPullRequest);
             let at = usize::from(!key.is_empty());
@@ -9955,7 +9958,19 @@ impl App {
         else {
             return;
         };
-        let (title, what) = if whole_row.is_some() {
+        // A row's tabs are read as they are now, so a tab that closed while
+        // the dialog is up is not counted, and a row down to one tab reads as
+        // that one terminal.
+        let row_tabs = whole_row
+            .as_ref()
+            .map(|row| self.open_terminal_row_tabs(&row.row_id));
+        let several = row_tabs.as_ref().map_or(0, Vec::len) > 1;
+        let label = row_tabs
+            .as_ref()
+            .and_then(|tabs| tabs.first())
+            .and_then(|first| self.engine.companion_terminals.get(first))
+            .map_or_else(|| terminal_label.clone(), |first| first.label.clone());
+        let (title, what) = if several {
             (
                 "Delete Terminal Row",
                 " Are you sure you want to delete the terminal row ",
@@ -9967,21 +9982,21 @@ impl App {
             Line::from(""),
             Line::from(vec![
                 Span::raw(what),
-                name_chip(terminal_label, &self.theme),
+                name_chip(&label, &self.theme),
                 Span::raw("?"),
             ]),
         ];
-        if let Some(row) = whole_row {
+        if let Some(tabs) = row_tabs.as_ref().filter(|_| several) {
             lines.push(Line::from(format!(
                 " All {} of its tabs will close.",
-                row.tabs
+                tabs.len()
             )));
         }
         // Only warn about killing a process when an app is actually
         // running in the foreground. Closing an idle terminal merely
         // ends the bare shell, which is not worth a warning.
         if foreground_cmd.is_some() {
-            let warning = if whole_row.is_some() {
+            let warning = if several {
                 " What is running in them will be killed."
             } else {
                 " The running process will be killed."
@@ -14841,8 +14856,8 @@ impl App {
             .tabs
             .iter()
             .any(|tab| self.engine.terminal_is_working(tab));
-        // A project or standalone terminal is a row of its own and counts its
-        // own browsers; an agent's terminal is part of the agent's row, whose
+        // A project or standalone terminal row counts every browser with any
+        // of its tabs open; an agent's terminal is part of the agent's row, whose
         // count is on the agent.
         let own_row = matches!(
             self.engine.pty_row(&row.id),
@@ -14859,7 +14874,7 @@ impl App {
                 TerminalOwnerKind::Owned
             },
             remote: own_row
-                .then(|| remote_viewers_segment(self.pty_browser_count(&row.id)))
+                .then(|| remote_viewers_segment(self.terminal_row_browser_count(&row.id)))
                 .flatten(),
             tabs: row.tabs.len(),
             elapsed_ms: self.start_time.elapsed().as_millis(),

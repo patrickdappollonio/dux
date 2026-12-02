@@ -310,3 +310,64 @@ async fn closing_a_terminal_row_closes_every_tab_of_it_and_no_other_row() {
     .await;
     assert_eq!(status, 404, "a closed row cannot close again: {body}");
 }
+
+/// The answer to a row reorder names the first workspace revision sure to
+/// show the new order, as an agent's tab reorder does, so a page can stop
+/// holding its own order there and show whatever came after it.
+#[tokio::test]
+async fn a_row_reorder_names_the_first_workspace_revision_that_shows_it() {
+    let (addr, _tmp) = boot().await;
+    let (first, _) = created(addr, "/api/v1/projects/p1/terminals").await;
+    let row = first["row_id"].as_str().expect("a row id").to_string();
+    let first = id_of(&first);
+    let (second, _) = created(addr, &format!("/api/v1/terminal-rows/{row}/terminals")).await;
+    let second = id_of(&second);
+
+    let (status, _, body) = send(
+        addr,
+        Method::POST,
+        &format!("/api/v1/terminal-rows/{row}/reorder"),
+        Some(json!({ "terminal_ids": [second, first] })),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let answer: Value = serde_json::from_str(&body).expect("a JSON answer");
+    let min_rev = answer["min_workspace_rev"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("the answer names a revision: {body}"));
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let workspace = loop {
+        let workspace: Value = reqwest::get(format!("http://{addr}/api/v1/workspace"))
+            .await
+            .expect("GET workspace")
+            .json()
+            .await
+            .expect("a JSON document");
+        let rev = workspace["rev"]
+            .as_u64()
+            .expect("the document carries a rev");
+        if rev >= min_rev {
+            break workspace;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the workspace never reached revision {min_rev}; it is at {rev}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    };
+    let tab_index = |id: &str| {
+        workspace["terminals"]
+            .as_array()
+            .expect("the document lists its terminals")
+            .iter()
+            .find(|terminal| terminal["id"] == id)
+            .and_then(|terminal| terminal["row"]["tab_index"].as_u64())
+            .unwrap_or_else(|| panic!("{id} has no place in a row: {workspace}"))
+    };
+    assert_eq!(
+        (tab_index(&second), tab_index(&first)),
+        (0, 1),
+        "a document at or past the named revision shows the new order"
+    );
+}

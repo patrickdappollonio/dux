@@ -387,6 +387,15 @@ async fn add_terminal_row_tab(
     }
 }
 
+/// 200 body for a row reorder: the lowest workspace revision certain to show
+/// the new order, read as for an agent's tab reorder. A pushed document made
+/// before the reorder can arrive after this answer, so the browser keeps its
+/// own order until a document at or past this revision replaces it.
+#[derive(Serialize)]
+struct ReorderedRowTabs {
+    min_workspace_rev: u64,
+}
+
 /// `POST /api/v1/terminal-rows/:row/reorder`: put the row's tabs in the order
 /// `terminal_ids` gives, which must be every tab of the row. The row keeps its
 /// place in the list. Runtime-only, so no persistence.
@@ -410,7 +419,21 @@ async fn reorder_terminal_row_tabs(
         )
         .await
     {
-        Ok(_) => StatusCode::OK.into_response(),
+        Ok(_) => {
+            // Read once the engine has applied the reorder: the document
+            // published by then may or may not show it, and every later one
+            // does.
+            let published = state
+                .engine
+                .workspace_docs()
+                .borrow()
+                .as_ref()
+                .map_or(0, |doc| doc.rev);
+            Json(ReorderedRowTabs {
+                min_workspace_rev: published.saturating_add(1),
+            })
+            .into_response()
+        }
         Err(e) => refusal(e, StatusCode::BAD_REQUEST),
     }
 }

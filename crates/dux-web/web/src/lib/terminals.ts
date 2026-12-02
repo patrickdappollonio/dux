@@ -51,6 +51,11 @@ export function terminalRowOf(terminalId: string): string | null {
   return rowOfTerminal.get(terminalId) ?? null
 }
 
+// Forget every terminal's row, as a page that has never read a workspace.
+export function forgetTerminalRows(): void {
+  rowOfTerminal.clear()
+}
+
 // Whether `owner` owns a terminal with `terminalId`. This is the membership test
 // the router and the deep-link restores run: a terminal must still exist UNDER
 // the owner its address names, so merely existing is not enough.

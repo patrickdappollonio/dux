@@ -5300,11 +5300,12 @@ pub(crate) struct DrawnTabStrip {
     pub(crate) focused: String,
 }
 
-/// Closing a whole terminal row: its id in the engine and how many tabs close.
+/// Closing a whole terminal row: its id in the engine. The dialog reads the
+/// row's tabs as they are each time it is drawn, so a tab closing while it is
+/// up changes what it says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WholeTerminalRow {
     pub(crate) row_id: String,
-    pub(crate) tabs: usize,
 }
 
 /// Which of an agent's two strips: its provider tabs, or its terminal dock.
@@ -6411,6 +6412,10 @@ impl App {
         }
         // Browser requests observe this tick's worker results and render in the same frame.
         self.service_companion();
+        // A browser may have closed the terminal or row a close dialog is for.
+        if self.close_dialog_whose_terminal_went() {
+            self.mark_frame_dirty();
+        }
         // The server log's reader runs on a thread of its own, so nothing on this
         // surface marks the frame when a line arrives: look.
         self.sync_server_log_viewer();
@@ -7356,6 +7361,24 @@ impl App {
             .set(Instant::now(), None, StatusTone::Warning, message);
         self.status.pin();
         generation
+    }
+
+    /// Put `text` on the status line in `tone`, keeping the names it was built
+    /// with as names, where [`Self::set_info`] and [`Self::set_error`] keep
+    /// only the words.
+    pub(crate) fn set_status_text(
+        &mut self,
+        tone: StatusTone,
+        text: dux_core::status_text::StatusText,
+    ) {
+        self.status.set_scoped(
+            Instant::now(),
+            None,
+            tone,
+            text,
+            dux_core::statusline::StatusScope::All,
+            dux_core::statusline::Stickiness::Dismisses,
+        );
     }
 
     pub(crate) fn set_error(&mut self, message: impl Into<String>) {
@@ -8440,6 +8463,11 @@ impl App {
                 Some((first.clone(), row.to_string()))
             })
             .collect();
+        // A row that closed has no tab left to show.
+        let engine = &self.engine;
+        self.terminal_row_shown.retain(|row, _| {
+            engine.terminal_rows.get(row).is_some() || engine.companion_terminals.contains_key(row)
+        });
         self.left_list.built = true;
         self.ensure_selectable_left_item();
     }
@@ -9449,6 +9477,20 @@ impl App {
         self.engine
             .attachments
             .browsers_attached(&scope, std::time::Instant::now())
+    }
+
+    /// How many browsers have any tab of the project or standalone terminal
+    /// row `first_tab` is a tab of open, counted like
+    /// [`Self::remote_browser_count`]. A terminal the engine put in no row
+    /// counts its own browsers.
+    pub(crate) fn terminal_row_browser_count(&self, first_tab: &str) -> usize {
+        let Some(row_id) = self.engine.terminal_row_id(first_tab) else {
+            return self.pty_browser_count(first_tab);
+        };
+        self.engine.attachments.browsers_attached(
+            &self.engine.terminal_row_scope(row_id),
+            std::time::Instant::now(),
+        )
     }
 
     pub(crate) fn running_companion_terminal_count(&self) -> usize {

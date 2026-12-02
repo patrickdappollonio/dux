@@ -196,6 +196,11 @@ pub(crate) enum BackgroundServing {
 impl App {
     pub(crate) fn drain_events(&mut self) {
         self.in_row_pass(Self::drain_event_sources);
+        // A terminal that exited, or a row a worker closed, takes its close
+        // dialog with it.
+        if self.close_dialog_whose_terminal_went() {
+            self.mark_frame_dirty();
+        }
     }
 
     fn drain_event_sources(&mut self) {
@@ -450,6 +455,9 @@ impl App {
         if exited_terminal_ids.is_empty() {
             return;
         }
+        // The list first, so a row whose first tab exited is found by the tab
+        // that is first now, as closing a tab from a dialog finds it.
+        self.rebuild_left_items();
         if let Some(active_id) = self.active_terminal_id.clone()
             && exited_terminal_ids.contains(&active_id.as_str())
         {
@@ -463,7 +471,6 @@ impl App {
                 self.set_info("Terminal exited. Press the terminal key to launch a new one.");
             }
         }
-        self.rebuild_left_items();
         self.reconcile_center_target();
     }
 

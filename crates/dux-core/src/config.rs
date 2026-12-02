@@ -2052,7 +2052,9 @@ pub struct UiConfig {
     pub show_changes_pane: bool,
     /// Always show the agent tab strip, and with it the terminal dock's strip,
     /// even when a session has only one tab. Default false shows them only once
-    /// the agent has two or more tabs or two or more terminals. Changing it from the TUI's command palette or the web's
+    /// the agent has two or more tabs or two or more terminals. In the terminal
+    /// UI it also covers a project or standalone terminal row's strip, which
+    /// otherwise shows only once the row has two or more tabs. Changing it from the TUI's command palette or the web's
     /// Preferences dialog persists the new value here immediately; it is a
     /// shared preference, not a per-session override.
     pub always_show_tab_strip: bool,

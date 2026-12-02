@@ -3,12 +3,20 @@
 //! uses, and the same keys, palette commands and drag acting on them.
 
 use super::reorder::{MoveDir, move_in_order};
-use super::{App, ConfirmFocus, PromptState, WholeTerminalRow};
+use super::{App, ConfirmFocus, PromptState, StatusTone, WholeTerminalRow};
+use crate::keybindings::Action;
 use dux_core::model::TerminalOwner;
+use dux_core::status_text::StatusText;
 
 /// What making a tab of a terminal row the first tab says.
-const ROW_MAKE_FIRST_REFUSAL: &str = "A terminal row has no first tab that starts it: every tab \
-     is a shell of its own. To put a tab first, move it with move-tab-left.";
+fn row_make_first_refusal() -> StatusText {
+    dux_core::status_text![
+        "A terminal row has no first tab that starts it: every tab is a shell of its own. \
+         To put a tab first, move it with ",
+        n("move-tab-left"),
+        "."
+    ]
+}
 
 impl App {
     /// The tabs, in order, of the project or standalone terminal row
@@ -27,6 +35,43 @@ impl App {
             Some(terminal) if terminal.owner.is_list_row() => vec![terminal_id.to_string()],
             _ => Vec::new(),
         }
+    }
+
+    /// The tabs of terminal row `row_id` that are still open, in order; none
+    /// for a row that has closed.
+    pub(crate) fn open_terminal_row_tabs(&self, row_id: &str) -> Vec<String> {
+        self.engine
+            .terminal_rows
+            .get(row_id)
+            .map_or_else(Vec::new, |row| {
+                row.tabs
+                    .iter()
+                    .filter(|tab| self.engine.companion_terminals.contains_key(tab.as_str()))
+                    .cloned()
+                    .collect()
+            })
+    }
+
+    /// Close the dialog that would close a terminal, or a whole terminal row,
+    /// once that terminal or every tab of that row is gone, the way pressing
+    /// Cancel closes it. True when it closed.
+    pub(crate) fn close_dialog_whose_terminal_went(&mut self) -> bool {
+        let PromptState::ConfirmDeleteTerminal {
+            terminal_id,
+            whole_row,
+            ..
+        } = &self.prompt
+        else {
+            return false;
+        };
+        let gone = match whole_row {
+            Some(row) => self.open_terminal_row_tabs(&row.row_id).is_empty(),
+            None => !self.engine.companion_terminals.contains_key(terminal_id),
+        };
+        if gone {
+            self.cancel_prompt();
+        }
+        gone
     }
 
     /// The id this window remembers a terminal row by: the engine's row id,
@@ -72,17 +117,28 @@ impl App {
     /// shell as the last tab of the selected terminal row and show it.
     pub(crate) fn add_terminal_row_tab(&mut self) {
         let Some(first) = self.selected_row_first_tab() else {
-            self.set_error(
-                "Select a project or standalone terminal row in the agents list, then run \
-                 add-terminal-tab again to open another shell in it. An agent opens another \
-                 terminal with new-terminal-for-agent.",
+            self.set_status_text(
+                StatusTone::Error,
+                dux_core::status_text![
+                    "Select a project or standalone terminal row in the agents list, then run ",
+                    n("add-terminal-tab"),
+                    " again to open another shell in it. An agent opens another terminal with ",
+                    n("new-terminal-for-agent"),
+                    "."
+                ],
             );
             return;
         };
         let Some(row_id) = self.engine.terminal_row_id(&first).map(str::to_string) else {
-            self.set_error(
-                "This terminal takes no other tabs. Open a new terminal with \
-                 new-standalone-terminal or new-terminal-for-project instead.",
+            self.set_status_text(
+                StatusTone::Error,
+                dux_core::status_text![
+                    "This terminal takes no other tabs. Open a new terminal with ",
+                    n("new-standalone-terminal"),
+                    " or ",
+                    n("new-terminal-for-project"),
+                    " instead."
+                ],
             );
             return;
         };
@@ -122,9 +178,13 @@ impl App {
     /// of one tab asks exactly as closing that terminal does.
     pub(crate) fn confirm_close_terminal_row(&mut self) {
         let Some(first) = self.selected_row_first_tab() else {
-            self.set_error(
-                "Select a project or standalone terminal row in the agents list, then run \
-                 close-terminal-row again to close it.",
+            self.set_status_text(
+                StatusTone::Error,
+                dux_core::status_text![
+                    "Select a project or standalone terminal row in the agents list, then run ",
+                    n("close-terminal-row"),
+                    " again to close it."
+                ],
             );
             return;
         };
@@ -147,17 +207,26 @@ impl App {
             foreground_cmd,
             focus: ConfirmFocus::Cancel,
             attached: Vec::new(),
-            whole_row: Some(WholeTerminalRow {
-                row_id,
-                tabs: tabs.len(),
-            }),
+            whole_row: Some(WholeTerminalRow { row_id }),
         };
+    }
+
+    /// On a terminal row of several tabs the delete key closes the whole row,
+    /// so its footer hint says so.
+    pub(crate) fn name_the_row_delete_key(&self, hints: &mut [(String, &'static str)]) {
+        if self.selected_terminal_row_tabs().len() < 2 {
+            return;
+        }
+        let key = self.bindings.label_for(Action::DeleteSession);
+        if let Some(hint) = hints.iter_mut().find(|(label, _)| *label == key) {
+            hint.1 = "Close row";
+        }
     }
 
     /// Make the shown tab of a terminal row the first: refused, the row's
     /// tabs are all alike.
     pub(crate) fn refuse_make_row_tab_first(&mut self) {
-        self.set_error(ROW_MAKE_FIRST_REFUSAL);
+        self.set_status_text(StatusTone::Error, row_make_first_refusal());
     }
 
     /// Move the shown tab of the selected terminal row one place toward the
@@ -214,11 +283,14 @@ impl App {
             .map(|terminal| terminal.label.clone());
         let place = after.iter().position(|id| id == moved_id).map(|i| i + 1);
         match (label, place) {
-            (Some(label), Some(place)) => self.set_info(dux_core::status_text![
-                "Moved ",
-                q(label),
-                format!(" to place {place} of {} in its terminal row.", after.len())
-            ]),
+            (Some(label), Some(place)) => self.set_status_text(
+                StatusTone::Info,
+                dux_core::status_text![
+                    "Moved ",
+                    q(label),
+                    format!(" to place {place} of {} in its terminal row.", after.len())
+                ],
+            ),
             _ => self.set_info("Reordered the terminal row's tabs."),
         }
     }
@@ -380,7 +452,7 @@ mod tests {
     }
 
     #[test]
-    fn new_terminal_tab_adds_a_shell_to_the_selected_row_and_nowhere_else() {
+    fn add_terminal_tab_adds_a_shell_to_the_selected_row_and_nowhere_else() {
         let (mut app, row) = app_with_a_terminal_row(1);
         let (other, _) = app
             .engine
@@ -419,7 +491,7 @@ mod tests {
     }
 
     #[test]
-    fn new_terminal_tab_with_an_agent_selected_says_what_to_select() {
+    fn add_terminal_tab_with_an_agent_selected_says_what_to_select() {
         let (mut app, _) = app_with_a_terminal_row(1);
         let agent = app
             .left_items()
@@ -477,6 +549,17 @@ mod tests {
             "{}",
             status(&app)
         );
+    }
+
+    #[test]
+    fn a_closed_row_is_forgotten() {
+        let (mut app, row) = app_with_a_terminal_row(2);
+        app.handle_key(key(KeyCode::Right, KeyModifiers::CONTROL))
+            .unwrap();
+        assert!(app.terminal_row_shown.contains_key(&row));
+        app.execute_command("close-terminal-row").unwrap();
+        app.resolve_confirm_delete_terminal(ConfirmAnswer::Confirm);
+        assert!(!app.terminal_row_shown.contains_key(&row));
     }
 
     #[test]
@@ -613,10 +696,243 @@ mod tests {
             assert_eq!(tabs(&app, &row), ids, "no tab was added");
             let message = status(&app);
             assert!(message.contains("so nothing changed"), "{message}");
+            assert_eq!(named(&app), vec![app.engine.terminal_row_name(&row)]);
 
             app.execute_command("move-tab-right").unwrap();
             assert_eq!(tabs(&app, &row), ids, "no tab moved");
         }
+    }
+
+    /// Ends the shell of `terminal_id` the way Ctrl-D at its prompt does, and
+    /// waits until this window has seen it go.
+    fn exit_shell(app: &mut App, terminal_id: &str) {
+        app.engine.companion_terminals[terminal_id]
+            .client
+            .write_bytes(&[0x04])
+            .expect("write to the shell");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        while app.engine.companion_terminals.contains_key(terminal_id) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the shell never exited"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            app.drain_events();
+        }
+    }
+
+    /// A browser tab, from a browser of its own called `connection`, with
+    /// terminal `terminal_id` open.
+    fn watch_terminal(app: &App, connection: &str, terminal_id: &str) {
+        use dux_core::attachments::{ConnectionFacts, Surface, Target, TargetKind};
+        app.engine.attachments.register(
+            connection,
+            ConnectionFacts {
+                surface: Surface::Browser,
+                device: Some("Firefox".to_string()),
+                address: Some("10.0.0.7".parse().unwrap()),
+                verified: false,
+                events: true,
+                browser: None,
+            },
+            None,
+        );
+        app.engine
+            .attachments
+            .attach(
+                connection,
+                Target {
+                    kind: TargetKind::Terminal,
+                    id: terminal_id.to_string(),
+                    agent: None,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+    }
+
+    /// The names the newest status line sentence carries as names.
+    fn named(app: &App) -> Vec<String> {
+        app.status
+            .snapshot()
+            .into_iter()
+            .next()
+            .and_then(|status| status.segments)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|segment| match segment {
+                dux_core::prose::ProseSegment::Name { name, .. } => Some(name),
+                dux_core::prose::ProseSegment::Text(_) => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_rows_browser_count_counts_every_browser_with_any_of_its_tabs_open() {
+        let (mut app, row) = app_with_a_terminal_row(2);
+        let ids = tabs(&app, &row);
+        watch_terminal(&app, "laptop", &ids[0]);
+        watch_terminal(&app, "phone", &ids[1]);
+        let screen = draw(&mut app);
+        assert!(screen.contains("2 browsers"), "{screen}");
+    }
+
+    #[test]
+    fn the_close_row_dialog_follows_the_rows_tabs_and_closes_with_the_row() {
+        let (mut app, row) = app_with_a_terminal_row(3);
+        let ids = tabs(&app, &row);
+        app.focus = FocusPane::Left;
+        app.execute_command("close-terminal-row").unwrap();
+        assert!(draw(&mut app).contains("All 3 of its tabs will close"));
+
+        exit_shell(&mut app, &ids[0]);
+        let screen = draw(&mut app);
+        assert!(screen.contains("All 2 of its tabs will close"), "{screen}");
+
+        exit_shell(&mut app, &ids[1]);
+        let screen = draw(&mut app);
+        assert!(!screen.contains("of its tabs will close"), "{screen}");
+        assert!(screen.contains("Delete Terminal"), "{screen}");
+        assert!(!screen.contains("Delete Terminal Row"), "{screen}");
+
+        exit_shell(&mut app, &ids[2]);
+        draw(&mut app);
+        assert!(
+            matches!(app.prompt, PromptState::None),
+            "the dialog closes with the row"
+        );
+    }
+
+    #[test]
+    fn the_close_terminal_dialog_closes_when_its_terminal_exits() {
+        let (mut app, row) = app_with_a_terminal_row(2);
+        let ids = tabs(&app, &row);
+        app.execute_command("close-tab").unwrap();
+        assert!(matches!(
+            app.prompt,
+            PromptState::ConfirmDeleteTerminal { .. }
+        ));
+        exit_shell(&mut app, &ids[0]);
+        draw(&mut app);
+        assert!(matches!(app.prompt, PromptState::None));
+        assert_eq!(
+            tabs(&app, &row),
+            vec![ids[1].clone()],
+            "nothing else closed"
+        );
+    }
+
+    #[test]
+    fn the_shown_first_tab_exiting_lands_on_the_tab_beside_it() {
+        let (mut app, row) = app_with_a_terminal_row(3);
+        let ids = tabs(&app, &row);
+        draw(&mut app);
+        exit_shell(&mut app, &ids[0]);
+        assert_eq!(app.selected_terminal_row(), Some(ids[1].clone()));
+        assert_eq!(app.active_terminal_id, Some(ids[1].clone()));
+        assert_eq!(
+            app.terminal_row_shown.get(&row),
+            Some(&ids[1]),
+            "the row remembers the tab it landed on"
+        );
+        assert_eq!(terminal_items(&app).len(), 1);
+    }
+
+    #[test]
+    fn the_last_tab_exiting_leaves_the_row() {
+        let (mut app, _) = app_with_a_terminal_row(1);
+        let shown = app.selected_terminal_row().expect("the row's tab");
+        draw(&mut app);
+        exit_shell(&mut app, &shown);
+        assert_eq!(terminal_items(&app), Vec::<usize>::new());
+        assert_eq!(app.selected_terminal_row(), None);
+        assert_ne!(app.active_terminal_id, Some(shown));
+    }
+
+    #[test]
+    fn the_delete_hint_on_a_row_of_several_tabs_says_it_closes_the_row() {
+        let (mut app, _) = app_with_a_terminal_row(2);
+        app.focus = FocusPane::Left;
+        let hints = app.footer_hints_for(crate::keybindings::HintContext::LeftTerminal);
+        let key = app
+            .bindings
+            .label_for(crate::keybindings::Action::DeleteSession);
+        let said = hints.iter().find(|(k, _)| *k == key).map(|(_, d)| *d);
+        assert_eq!(said, Some("Close row"), "{hints:?}");
+
+        let (mut app, _) = app_with_a_terminal_row(1);
+        app.focus = FocusPane::Left;
+        let hints = app.footer_hints_for(crate::keybindings::HintContext::LeftTerminal);
+        let said = hints.iter().find(|(k, _)| *k == key).map(|(_, d)| *d);
+        assert_eq!(said, Some("Delete"), "a row of one tab is one terminal");
+    }
+
+    #[test]
+    fn the_rows_sentences_carry_command_and_row_names_as_names() {
+        let (mut app, _) = app_with_a_terminal_row(1);
+        let agent = app
+            .left_items()
+            .iter()
+            .position(|item| matches!(item, LeftItem::Session(_)))
+            .expect("the agent's row");
+        app.select_left_agent_item(agent);
+        app.execute_command("add-terminal-tab").unwrap();
+        assert_eq!(
+            named(&app),
+            vec!["add-terminal-tab", "new-terminal-for-agent"]
+        );
+        app.execute_command("close-terminal-row").unwrap();
+        assert_eq!(named(&app), vec!["close-terminal-row"]);
+
+        let (mut app, _) = app_with_a_terminal_row(2);
+        app.execute_command("make-first-tab").unwrap();
+        assert_eq!(named(&app), vec!["move-tab-left"]);
+    }
+
+    /// A browser takes the row over while this window has a pill picked up:
+    /// the drag is dropped then, as an agent's strip drag is.
+    #[test]
+    fn a_strip_drag_is_dropped_when_the_card_comes_up_over_the_row() {
+        let (mut app, _recorded, seat) =
+            crate::app::pty_ownership::tests::app_with_a_live_pty_running("sleep 5");
+        app.engine.config.terminal.command = "cat".to_string();
+        app.engine.config.terminal.args = Vec::new();
+        let (first, _) = app
+            .engine
+            .create_standalone_terminal(24, 80)
+            .expect("standalone");
+        let row = app.engine.terminal_row_id(&first).unwrap().to_string();
+        app.engine
+            .create_terminal_row_tab(&row, 24, 80)
+            .expect("a second tab");
+        app.rebuild_left_items();
+        app.reselect_left_terminal(&first);
+        app.focus = FocusPane::Center;
+        seat.owners.join_row(&first, app.engine.pty_row(&first));
+        seat.owners
+            .claim(&first, seat.conn_id)
+            .expect("this window drives the row");
+        let _ = crate::app::pty_ownership::tests::render_rows(&mut app, 160, 40);
+        assert!(!app.card_covers_center(), "this window drives");
+        let ids = tabs(&app, &row);
+        let rect = pill(&app, &ids[0]);
+        app.handle_mouse(at(MouseEventKind::Down(MouseButton::Left), rect));
+        assert!(app.tab_drag.is_some(), "the pill was picked up");
+
+        let browser = seat.owners.next_conn_id();
+        seat.owners.claim_for_resize(
+            &first,
+            browser,
+            dux_core::pty_owners::ResizeIntent::TakeOver {
+                expected_owner: None,
+            },
+            Some("Firefox"),
+            |_| {},
+        );
+        let _ = crate::app::pty_ownership::tests::render_rows(&mut app, 160, 40);
+        assert!(app.card_covers_center(), "the browser drives now");
+        assert!(app.tab_drag.is_none(), "the drag was dropped");
     }
 
     fn pill(app: &App, id: &str) -> Rect {

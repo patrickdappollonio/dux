@@ -155,6 +155,8 @@ in-app help overlay shows your current bindings.
 - **Terminal rows:** a project or standalone terminal row with several shells shows them in
   the same strip, and the same keys and commands act on them (see
   [terminal rows with several tabs](/docs/ordering-the-sidebar#terminal-rows-with-several-tabs)).
+  In the terminal UI that strip shows once the row has a second tab, or from the first
+  tab while **Always show tab strip** is on.
 
 This is the terminal UI strip: the third pill is highlighted because it is the tab on
 screen.
