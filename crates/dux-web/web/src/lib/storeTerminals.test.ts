@@ -1174,4 +1174,134 @@ describe("store terminal rows", () => {
     mod.selectSession(null)
     expect(mod.terminalRowLanding("st1")).toBe("st2")
   })
+
+  it("a list drag past a row of several tabs settles once the workspace shows the row's tabs together", async () => {
+    const row = (id: string, index: number, sort_order: number) => ({
+      ...tab(id, index, 2),
+      sort_order,
+    })
+    const lone = (sort_order: number) => ({
+      id: "st3",
+      label: "Terminal 3",
+      owner: standalone,
+      row: { id: "trow-2", tab_index: 0, tab_count: 1 },
+      sort_order,
+    })
+    withRow([lone(0), row("st1", 0, 1), row("st2", 1, 1)])
+    const mod = await loadStore()
+    const { overlaidListInputs } = await import("./flatList")
+    const shown = () => {
+      const s = mod.getSnapshot()
+      return overlaidListInputs({
+        sessions: [],
+        terminals: s.spine!.terminals,
+        pendingAgentOrder: null,
+        pendingTerminalOrder: s.pendingTerminalOrder,
+      }).terminals.map((t) => t.id)
+    }
+    // The list moved the row above the lone terminal; the list sends the
+    // row's first tab in its new place and the row's other tab after the rest.
+    await mod.reorderTerminals(["st1", "st3", "st2"])
+    // The server keeps a row's tabs together, at its first tab's place.
+    withRow([row("st1", 0, 0), row("st2", 1, 0), lone(1)])
+    mod.eventsSocket.onEvent({ event: "sessions.changed" })
+    await vi.waitFor(() => expect(mod.getSnapshot().pendingTerminalOrder).toBeNull())
+
+    // Another device then moves the lone terminal back to the top.
+    withRow([lone(0), row("st1", 0, 1), row("st2", 1, 1)])
+    mod.eventsSocket.onEvent({ event: "sessions.changed" })
+    await vi.waitFor(() => expect(shown()).toEqual(["st3", "st1", "st2"]))
+  })
+
+  it("after a strip drag is answered, a later reorder of the row from another device shows", async () => {
+    withRow([tab("st1", 0, 3), tab("st2", 1, 3), tab("st3", 2, 3)])
+    const mod = await loadStore()
+    const { terminalRowTabs } = await import("./terminals")
+    const shown = () =>
+      terminalRowTabs(
+        mod.getSnapshot().spine!.terminals,
+        "trow-1",
+        mod.getSnapshot().pendingRowTabOrder,
+      ).map((t) => t.id)
+    const push = (rev: number) =>
+      mod.eventsSocket.onEvent({
+        event: "workspace",
+        rev,
+        workspace: { ...(spineBody as object), rev },
+      } as never)
+    mod.reorderTerminalRow("trow-1", ["st3", "st1", "st2"])
+    await vi.waitFor(() =>
+      expect(find((u) => u === "/api/v1/terminal-rows/trow-1/reorder")).toBeDefined(),
+    )
+    await tick()
+
+    // A document made before the reorder reached the server, delivered after
+    // its answer: the drag stays on screen.
+    push(4)
+    await tick()
+    expect(shown()).toEqual(["st3", "st1", "st2"])
+
+    // Another device's order, which this page's own never showed before.
+    withRow([tab("st2", 0, 3), tab("st3", 1, 3), tab("st1", 2, 3)])
+    push(5)
+    await vi.waitFor(() => expect(shown()).toEqual(["st2", "st3", "st1"]))
+  })
+
+  it("a tab just added is the row's selected tab before the workspace lists it, and the one the row opens on later", async () => {
+    withRow([tab("st1", 0, 1)])
+    const mod = await loadStore()
+    const { selectedRowKey } = await import("@/hooks/use-reveal-selected-row")
+    mod.selectTerminal("st1", { kind: "standalone" })
+    mod.addTerminalRowTab("trow-1", { kind: "standalone" })
+    await vi.waitFor(() =>
+      expect(mod.getSnapshot().selectedTarget).toMatchObject({ terminalId: "st9" }),
+    )
+    const s = mod.getSnapshot()
+    expect(selectedRowKey(s.selectedTarget, s.spine!.terminals)).toBe("terminal-row:trow-1")
+
+    mod.selectSession(null)
+    withRow([tab("st1", 0, 2), tab("st9", 1, 2)])
+    mod.eventsSocket.onEvent({ event: "sessions.changed" })
+    await vi.waitFor(() => expect(mod.getSnapshot().spine?.terminals).toHaveLength(2))
+    expect(mod.terminalRowLanding("st1")).toBe("st9")
+  })
+
+  it("leaves a row another device drives running as one row, said once", async () => {
+    spineBody = {
+      projects: [{ id: "p1", name: "Repo" }],
+      sessions: [],
+      terminals: [
+        { ...tab("pt1", 0, 2), owner: { kind: "project", project_id: "p1" } },
+        { ...tab("pt2", 1, 2), owner: { kind: "project", project_id: "p1" } },
+      ],
+      sidebar: { groups: [] },
+    }
+    const mod = await loadStore()
+    const { registerPaneCover, rowKeyOfTerminalRow } = await import("./paneCover")
+    const unregister = registerPaneCover("pt1", "card", {
+      row: rowKeyOfTerminalRow("trow-1"),
+      driver: "nobody",
+    })
+    const { proseText } = await import("./prose")
+    const plan = mod.stopAllPlan(mod.getSnapshot())
+    expect(plan.terminals).toEqual([])
+    expect(proseText(mod.leftRunningProse(plan.left))).toBe(
+      "Left running, because nobody drives it, this device included: terminal Terminal 1. " +
+        "Take it over on this device first to stop it.",
+    )
+    unregister()
+
+    // This page did not know; the server refuses each tab the same way.
+    drivenUrls.set("/api/v1/projects/p1/terminals/pt1", DRIVEN_ROW)
+    drivenUrls.set("/api/v1/projects/p1/terminals/pt2", DRIVEN_ROW)
+    await mod.stopAllRunning()
+    expect(warned).toHaveBeenCalledOnce()
+    expect(proseText(warned.mock.calls[0][0])).toBe(
+      `Nothing was stopped. Left running: terminal Terminal 1. ${DRIVEN_ROW}`,
+    )
+    expect(calls.filter(([, init]) => init?.method === "DELETE")).toHaveLength(1)
+  })
 })
+
+const DRIVEN_ROW =
+  "This terminal is being driven from Firefox on Linux right now, and only the device driving it can change it, so dux did not make the change. Take it over on this device first, then try again."

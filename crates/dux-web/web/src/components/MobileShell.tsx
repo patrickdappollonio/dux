@@ -202,6 +202,7 @@ function AgentlessTerminalScreen({
             tabs={row.tabs}
             activeTerminal={terminalId}
             maxTabs={duxState.bootstrap?.agent_tabs_max}
+            unlisted={row.unlisted}
           />
         )}
       </TheaterChrome>

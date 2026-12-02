@@ -1,21 +1,14 @@
-import { Plus, SquareTerminal, X } from "lucide-react"
+import { Plus } from "lucide-react"
 
 import { ExplainedWhenDisabled } from "@/components/ExplainedWhenDisabled"
-import { MenuReasonsHead } from "@/components/MenuReason"
-import { useMenuReason } from "@/hooks/use-menu-reason"
 import { SimpleTooltip } from "@/components/SimpleTooltip"
 import { SortableStrip } from "@/components/SortableStrip"
 import {
   TAB_STRIP_BUTTON_DISABLED_TAP_AREA,
-  TabPill,
   TabStrip,
   TabStripButton,
 } from "@/components/TabStrip"
-import { WorkingGlyph } from "@/components/WorkingGlyph"
-import {
-  DropdownMenuContent,
-  DropdownMenuItem,
-} from "@/components/ui/dropdown-menu"
+import { TerminalTabPill } from "@/components/TerminalTabPill"
 import {
   addToAgentBlockHint,
   agentChangeBlockReason,
@@ -23,7 +16,6 @@ import {
   useAgentChangeBlockById,
 } from "@/hooks/use-agent-active-elsewhere"
 import { useKeepCueClocks } from "@/hooks/use-keep-cue-clocks"
-import { usePillSort } from "@/hooks/use-pill-sort"
 import type { ComputerLayout, LayoutAction } from "@/lib/layoutModel"
 import { layoutControls } from "@/components/stackLayoutControls"
 import {
@@ -88,14 +80,15 @@ export function DockStrip({
         disabled={block !== null}
       >
         {terminals.map((terminal) => (
-          <DockPill
+          <TerminalTabPill
             key={terminal.id}
-            sessionId={sessionId}
             terminal={terminal}
             label={terminalTitle(terminal, terminals)}
             active={terminal.id === activeTerminal}
+            onSelect={() => selectTerminal(terminal.id, { kind: "session", sessionId })}
+            onClose={() => openDeleteTerminal(terminal.id)}
+            changeReason={block === null ? null : agentChangeBlockReason(block, device)}
             withMenu={terminal.id !== unlisted}
-            block={block}
           />
         ))}
       </SortableStrip>
@@ -152,70 +145,5 @@ function DockControls({
         </div>
       ) : null}
     </>
-  )
-}
-
-function DockPill({
-  sessionId,
-  terminal,
-  label,
-  active,
-  withMenu,
-  block,
-}: {
-  sessionId: string
-  terminal: TerminalView
-  label: string
-  active: boolean
-  withMenu: boolean
-  /** Why nothing here may change the agent, or null when it may. */
-  block: RowBlock | null
-}) {
-  const sort = usePillSort(terminal.id)
-  const select = () => selectTerminal(terminal.id, { kind: "session", sessionId })
-  const device = useRowDriverLabel({ sessionId })
-  const changeReason = useMenuReason(
-    block === null ? null : agentChangeBlockReason(block, device),
-  )
-  return (
-    <TabPill
-      data-cue-key={terminal.id}
-      active={active}
-      sort={sort}
-      onSelect={select}
-      // The tab strip's glyph on the terminal row's ladder: typing stands the
-      // cue down, and a terminal never needs you.
-      icon={
-        <WorkingGlyph
-          icon={SquareTerminal}
-          working={terminal.working && !terminal.typing}
-          className="size-3.5"
-        />
-      }
-      label={label}
-      menu={
-        withMenu
-          ? {
-              label: "Terminal actions",
-              content: (
-                <DropdownMenuContent align="start" onClick={(e) => e.stopPropagation()}>
-                  {/* This terminal's own actions only: the input rows and the editor
-                      live in the pane's top menu. Neutral, like every destructive
-                      item; the confirm is the danger signal. */}
-                  <MenuReasonsHead reasons={[changeReason]} />
-                  <DropdownMenuItem
-                    disabled={block !== null}
-                    aria-describedby={changeReason.describedBy}
-                    onClick={() => openDeleteTerminal(terminal.id)}
-                  >
-                    <X />
-                    Close terminal…
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              ),
-            }
-          : undefined
-      }
-    />
   )
 }

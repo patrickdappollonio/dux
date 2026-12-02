@@ -2,6 +2,7 @@ import { assertNever } from "@/lib/assertNever"
 import type { EditorRoot } from "@/lib/editorRoot"
 import { useOpenerVerdict } from "@/lib/openerPage"
 import { sessionLabel, workspaceProjectId } from "@/lib/agentWorkspace"
+import { foldTerminalRows } from "@/lib/flatTerminals"
 import {
   agentRowKey,
   rowBlockFor,
@@ -161,7 +162,9 @@ export function useProjectDrivenElsewhere(projectId: string | null): DrivenElsew
       name: sessionLabel(session),
       device: rowDriverLabel(state, { sessionId: session.id }),
     }))
-  const terminals = (state.spine?.terminals ?? [])
+  // One entry per terminal row, named after its first tab: another device
+  // drives the whole row, never one tab of it.
+  const terminals = foldTerminalRows(state.spine?.terminals ?? [])
     .filter((t) => t.owner.kind === "project" && t.owner.project_id === projectId)
     .map((t) => ({ t, row: rowKeyOfPart({ kind: "terminal", id: t.id, owner: { kind: "project" } }) }))
     .filter(

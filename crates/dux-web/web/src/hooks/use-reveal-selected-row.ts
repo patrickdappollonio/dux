@@ -2,6 +2,7 @@ import * as React from "react"
 
 import { hasMoreAbove, hasMoreBelow } from "@/hooks/use-scroll-edges"
 import type { SelectedTarget } from "@/lib/store"
+import { terminalRowOf } from "@/lib/terminals"
 import type { TerminalView } from "@/lib/types"
 
 // The attribute a sidebar row carries, set to its row key, so the reveal can
@@ -30,7 +31,11 @@ export function selectedRowKey(
   if (target === null) return null
   if (target.kind === "agent") return agentRowKey(target.sessionId)
   const terminal = terminals.find((t) => t.id === target.terminalId)
-  return terminalRowKey(terminal ?? { id: target.terminalId })
+  if (terminal !== undefined) return terminalRowKey(terminal)
+  // A tab just added is selected before the workspace lists it; the row record
+  // already knows its row.
+  const rowId = terminalRowOf(target.terminalId)
+  return rowId === null ? `terminal:${target.terminalId}` : `terminal-row:${rowId}`
 }
 
 // A row that is not laid out (inside a hidden list, such as the rail while the

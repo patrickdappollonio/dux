@@ -20,12 +20,12 @@ export function terminalsForOwner(
 export function terminalRowTabs(
   terminals: readonly TerminalView[],
   rowId: string,
-  pending: Readonly<Record<string, readonly string[]>> = {},
+  pending: Readonly<Record<string, { ids: readonly string[] }>> = {},
 ): TerminalView[] {
   const tabs = terminals
     .filter((t) => t.row?.id === rowId)
     .sort((a, b) => (a.row?.tab_index ?? 0) - (b.row?.tab_index ?? 0))
-  const order = pending[rowId]
+  const order = pending[rowId]?.ids
   if (order === undefined) return tabs
   const at = new Map(order.map((id, i) => [id, i]))
   return tabs

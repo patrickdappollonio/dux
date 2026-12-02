@@ -708,6 +708,22 @@ describe("TerminalArea terminal rows", () => {
     expect(paneProps.at(-1)).toMatchObject({ kind: "terminal", id: "st-2" })
   })
 
+  it("shows a tab just added as the selected pill before the workspace lists it", async () => {
+    const { noteTerminalRow } = await import("@/lib/terminals")
+    noteTerminalRow("st-9", "trow-1")
+    mockState = {
+      ...rowState(20),
+      selectedTarget: { kind: "terminal", terminalId: "st-9", owner: { kind: "standalone" } },
+    }
+    render(<TerminalArea />)
+    const strip = within(screen.getByTestId("terminal-row-strip"))
+    const pills = strip.getAllByRole("tab")
+    expect(pills).toHaveLength(3)
+    expect(pills.map((p) => p.getAttribute("aria-selected"))).toEqual(["false", "false", "true"])
+    // Its close confirm has nothing to show until the workspace lists it.
+    expect(strip.getAllByLabelText("Terminal actions")).toHaveLength(2)
+  })
+
   it("turns the + off at the tab limit an agent has", () => {
     mockState = rowState(2)
     render(<TerminalArea />)

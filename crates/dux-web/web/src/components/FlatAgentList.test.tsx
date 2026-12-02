@@ -303,6 +303,16 @@ describe("FlatAgentList terminal rows", () => {
     expect(openDeleteTerminalMock).toHaveBeenCalledWith("a")
   })
 
+  it("finds the row by what runs in any of its tabs, not only the first", () => {
+    const state = withRow()
+    state.spine!.terminals[2] = { ...state.spine!.terminals[2], foreground_cmd: "htop" }
+    ;(state as unknown as { agentSearch: string }).agentSearch = "htop"
+    mockState = state
+    const { container } = render(<FlatAgentList handlers={handlers} />)
+    const rows = [...container.querySelectorAll('[data-sidebar-row^="terminal"]')]
+    expect(rows.map((row) => row.getAttribute("data-sidebar-row"))).toEqual(["terminal-row:trow-1"])
+  })
+
   it("moves the whole row when it is dropped elsewhere in the list", () => {
     mockState = withRow()
     render(<FlatAgentList handlers={handlers} />)

@@ -1,16 +1,13 @@
-import { Plus, SquareTerminal, X } from "lucide-react"
+import { Plus } from "lucide-react"
 
 import { ExplainedWhenDisabled } from "@/components/ExplainedWhenDisabled"
-import { MenuReasonsHead } from "@/components/MenuReason"
 import { SortableStrip } from "@/components/SortableStrip"
 import {
   TAB_STRIP_BUTTON_DISABLED_TAP_AREA,
-  TabPill,
   TabStrip,
   TabStripButton,
 } from "@/components/TabStrip"
-import { WorkingGlyph } from "@/components/WorkingGlyph"
-import { DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu"
+import { TerminalTabPill } from "@/components/TerminalTabPill"
 import {
   addToTerminalRowBlockHint,
   agentChangeBlock,
@@ -18,11 +15,9 @@ import {
   useRowDriverLabel,
 } from "@/hooks/use-agent-active-elsewhere"
 import { useKeepCueClocks } from "@/hooks/use-keep-cue-clocks"
-import { useMenuReason } from "@/hooks/use-menu-reason"
-import { usePillSort } from "@/hooks/use-pill-sort"
 import { ADDING_TAB_HINT, tabLimitHint } from "@/lib/agentTabs"
 import { DEFAULT_AGENT_TABS_MAX } from "@/lib/bootstrapApi"
-import { rowKeyOfTerminalRow, useRowWatch, type RowBlock } from "@/lib/paneCover"
+import { rowKeyOfTerminalRow, useRowWatch } from "@/lib/paneCover"
 import {
   addTerminalRowTab,
   openDeleteTerminal,
@@ -43,12 +38,15 @@ export function TerminalRowStrip({
   tabs,
   activeTerminal,
   maxTabs,
+  unlisted = null,
 }: {
   rowId: string
   owner: TerminalOwnerRef
   tabs: TerminalView[]
   activeTerminal: string
   maxTabs?: number
+  /** A tab just added that the workspace does not list yet, last in `tabs`. */
+  unlisted?: string | null
 }) {
   const state = useDux()
   const ids = tabs.map((t) => t.id)
@@ -99,85 +97,19 @@ export function TerminalRowStrip({
         disabled={block !== null}
       >
         {tabs.map((terminal) => (
-          <RowTabPill
+          <TerminalTabPill
             key={terminal.id}
             terminal={terminal}
-            owner={owner}
             label={terminalTitle(terminal, tabs)}
             active={terminal.id === activeTerminal}
-            block={block}
-            device={device}
+            onSelect={() => selectTerminal(terminal.id, owner)}
+            onClose={() => openDeleteTerminal(terminal.id)}
+            changeReason={block === null ? null : changeBlockReason(block, "terminal", device)}
+            withMenu={terminal.id !== unlisted}
+            closeOnMiddleClick
           />
         ))}
       </SortableStrip>
     </TabStrip>
-  )
-}
-
-function RowTabPill({
-  terminal,
-  owner,
-  label,
-  active,
-  block,
-  device,
-}: {
-  terminal: TerminalView
-  owner: TerminalOwnerRef
-  label: string
-  active: boolean
-  /** Why nothing here may change the row, or null when it may. */
-  block: RowBlock | null
-  device: string | null
-}) {
-  const sort = usePillSort(terminal.id)
-  const changeReason = useMenuReason(
-    block === null ? null : changeBlockReason(block, "terminal", device),
-  )
-  return (
-    <TabPill
-      data-cue-key={terminal.id}
-      active={active}
-      sort={sort}
-      onSelect={() => selectTerminal(terminal.id, owner)}
-      // The press is cancelled so the browser starts no autoscroll or paste; the
-      // target check keeps a middle click in the ⋯ menu's portal out of it.
-      onMouseDown={(e) => {
-        if (e.button === 1) e.preventDefault()
-      }}
-      onAuxClick={(e) => {
-        if (e.button !== 1 || !e.currentTarget.contains(e.target as Node)) return
-        if (block !== null) return
-        openDeleteTerminal(terminal.id)
-      }}
-      // The dock strip's glyph: typing stands the cue down, and a terminal never
-      // needs you.
-      icon={
-        <WorkingGlyph
-          icon={SquareTerminal}
-          working={terminal.working && !terminal.typing}
-          className="size-3.5"
-        />
-      }
-      label={label}
-      menu={{
-        label: "Terminal actions",
-        content: (
-          <DropdownMenuContent align="start" onClick={(e) => e.stopPropagation()}>
-            {/* Neutral, like every destructive item; the confirm is the danger
-                signal. */}
-            <MenuReasonsHead reasons={[changeReason]} />
-            <DropdownMenuItem
-              disabled={block !== null}
-              aria-describedby={changeReason.describedBy}
-              onClick={() => openDeleteTerminal(terminal.id)}
-            >
-              <X />
-              Close terminal…
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        ),
-      }}
-    />
   )
 }

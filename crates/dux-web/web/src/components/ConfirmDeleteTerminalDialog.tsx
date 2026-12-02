@@ -107,8 +107,11 @@ export function ConfirmDeleteTerminalRowDialog() {
   )
   const running = tabs.flatMap((t) => {
     const foreground = terminalForeground(t)
-    return foreground === null ? [] : [{ tab: t.label, foreground }]
+    return foreground === null ? [] : [{ id: t.id, tab: t.label, foreground }]
   })
+  // Read on every render, so a tab opened or closed while this is up shows; a
+  // row down to one tab reads as the close of one terminal.
+  const one = tabs.length === 1
 
   async function handleConfirm() {
     if (!deleteTerminalRowTarget) return
@@ -125,14 +128,20 @@ export function ConfirmDeleteTerminalRowDialog() {
       onClose={closeDeleteTerminalRow}
       row={named === undefined ? null : { terminalId: named.id }}
       title={
-        <>
-          Close all {tabs.length} tabs of <InlineCode>{named?.label ?? ""}</InlineCode>?
-        </>
+        one ? (
+          <>
+            Close <InlineCode>{named?.label ?? ""}</InlineCode>?
+          </>
+        ) : (
+          <>
+            Close all {tabs.length} tabs of <InlineCode>{named?.label ?? ""}</InlineCode>?
+          </>
+        )
       }
       cancelLabel="Cancel"
       safeRef={cancelRef}
       confirm={guardedConfirmAction({
-        verb: `Close ${tabs.length} tabs`,
+        verb: one ? "Close terminal" : `Close ${tabs.length} tabs`,
         blockers,
         pending,
         onConfirm: () => void handleConfirm(),
@@ -140,8 +149,8 @@ export function ConfirmDeleteTerminalRowDialog() {
     >
       {running.length > 0 || blockers?.length ? (
         <>
-          {running.map(({ tab, foreground }) => (
-            <p key={tab} className="text-sm text-destructive">
+          {running.map(({ id, tab, foreground }) => (
+            <p key={id} className="text-sm text-destructive">
               <InlineCode>{foreground}</InlineCode> is running in{" "}
               <InlineCode>{tab}</InlineCode> and will be killed.
             </p>

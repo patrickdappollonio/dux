@@ -202,6 +202,7 @@ import {
   noteTerminalRow,
   noteTerminalRows,
   ownerHasTerminal,
+  terminalRowOf,
   spineListsTerminal,
   terminalRowTabs,
 } from "./terminals"
@@ -864,8 +865,8 @@ export interface DuxState {
   // `placeTerminalsInList`).
   pendingTerminalPlacement: Record<string, string | null>
   // Each terminal row's tabs in the order just dragged, by row id, until the
-  // workspace shows that order or the server refuses it.
-  pendingRowTabOrder: Record<string, string[]>
+  // workspace has caught up with it (see `reorderTerminalRow`).
+  pendingRowTabOrder: Record<string, PendingRowTabOrder>
   // Optimistic overlay for an agent's tab strip, keyed by session id: the complete
   // list of its tab ids in the just-dragged order, cleared once the spine confirms
   // it (see `reorderTabs`).
@@ -2575,7 +2576,8 @@ function reconcilePendingAgentOrder(
 // authoritative flat order is that collection sorted by the global `sort_order`
 // (which a reorder restamps to the dragged order). The overlay clears once that
 // server order shows what we optimistically applied, over the terminals both
-// still name.
+// still name. The server puts a terminal row's tabs together wherever any of
+// them comes first, so the overlay is compared with each row gathered that way.
 function reconcilePendingTerminalOrder(
   spine: Spine,
   pending: string[] | null,
@@ -2585,7 +2587,25 @@ function reconcilePendingTerminalOrder(
     .slice()
     .sort((a, b) => a.sort_order - b.sort_order)
     .map((t) => t.id)
-  return overlayShown(serverIds, pending) ? null : pending
+  return overlayShown(serverIds, rowTabsTogether(pending, spine.terminals)) ? null : pending
+}
+
+// `order` with each terminal row's tabs gathered at the place of the first of
+// them, in the row's order as `terminals` gives it.
+function rowTabsTogether(order: readonly string[], terminals: readonly TerminalView[]): string[] {
+  const rowOf = new Map(terminals.map((t) => [t.id, t.row?.id]))
+  const placed = new Set<string>()
+  const out: string[] = []
+  for (const id of order) {
+    const rowId = rowOf.get(id)
+    if (rowId === undefined) {
+      out.push(id)
+    } else if (!placed.has(rowId)) {
+      placed.add(rowId)
+      out.push(...terminalRowTabs(terminals, rowId).map((t) => t.id))
+    }
+  }
+  return out
 }
 
 // Drop each list-place overlay once the spine shows the terminal there, or the
@@ -2604,17 +2624,19 @@ function reconcilePendingTerminalPlacement(
   return kept.length === entries.length ? pending : Object.fromEntries(kept)
 }
 
-// Drop each terminal row's drag overlay once the spine shows its order or the
-// row is gone. Kept as the same object when nothing changed.
+// Drop each terminal row's drag overlay once the spine shows it, the row is gone,
+// or, after the answer, the spine shows neither it nor the order the drag began
+// from, which only another device's later reorder can do.
 function reconcilePendingRowTabOrder(
   spine: Spine,
-  pending: Record<string, string[]>,
-): Record<string, string[]> {
+  pending: Record<string, PendingRowTabOrder>,
+): Record<string, PendingRowTabOrder> {
   const entries = Object.entries(pending)
   if (entries.length === 0) return pending
-  const kept = entries.filter(([rowId, order]) => {
-    const tabs = terminalRowTabs(spine.terminals, rowId)
-    return tabs.length > 0 && !overlayShown(tabs.map((t) => t.id), order)
+  const kept = entries.filter(([rowId, entry]) => {
+    const ids = terminalRowTabs(spine.terminals, rowId).map((t) => t.id)
+    if (ids.length === 0 || overlayShown(ids, entry.ids)) return false
+    return !entry.answered || overlayShown(ids, entry.base)
   })
   return kept.length === entries.length ? pending : Object.fromEntries(kept)
 }
@@ -5897,8 +5919,9 @@ export function selectTerminal(
   // "is this owner a session" is the entire question. Any other owner leaves it
   // null, which is exactly the state a project terminal already puts it in.
   const sessionId = ownerSessionId(owner)
-  const rowId = state.spine?.terminals.find((t) => t.id === terminalId)?.row?.id
-  if (rowId !== undefined) lastShownRowTab.set(rowId, terminalId)
+  // The row record, not the workspace, which does not list a tab just added.
+  const rowId = terminalRowOf(terminalId)
+  if (rowId !== null) lastShownRowTab.set(rowId, terminalId)
   setState(
     withTheaterLayout({
       selectedTarget: { kind: "terminal", terminalId, owner },
@@ -6226,17 +6249,37 @@ export function addTerminalRowTab(rowId: string, owner: TerminalOwnerRef): void 
     })
 }
 
+// A terminal row's tabs in the order just dragged, with the workspace's order
+// when the drag started and whether the server has answered.
+export interface PendingRowTabOrder {
+  ids: string[]
+  base: string[]
+  answered: boolean
+}
+
 // Put a terminal row's tabs in the order just dragged. The order shows at once
-// and until the workspace shows it; a refusal puts the row back and says why.
+// and until the workspace catches up with it (`reconcilePendingRowTabOrder`); a
+// refusal puts the row back and says why.
 export function reorderTerminalRow(rowId: string, orderedIds: string[]): void {
-  setState({ pendingRowTabOrder: { ...state.pendingRowTabOrder, [rowId]: orderedIds } })
-  terminalsApi.reorderRow(rowId, orderedIds).catch((e) => {
-    if (state.pendingRowTabOrder[rowId] === orderedIds) {
-      const { [rowId]: _dropped, ...rest } = state.pendingRowTabOrder
-      setState({ pendingRowTabOrder: rest })
-    }
-    notifyError(e instanceof Error ? e.message : "Could not reorder the terminal row's tabs.")
-  })
+  const base = terminalRowTabs(state.spine?.terminals ?? [], rowId).map((t) => t.id)
+  const entry: PendingRowTabOrder = { ids: orderedIds, base, answered: false }
+  setState({ pendingRowTabOrder: { ...state.pendingRowTabOrder, [rowId]: entry } })
+  terminalsApi.reorderRow(rowId, orderedIds).then(
+    () => {
+      // Only this request's own overlay: a later drag is waiting on its own answer.
+      if (state.pendingRowTabOrder[rowId] !== entry) return
+      setState({
+        pendingRowTabOrder: { ...state.pendingRowTabOrder, [rowId]: { ...entry, answered: true } },
+      })
+    },
+    (e) => {
+      if (state.pendingRowTabOrder[rowId] === entry) {
+        const { [rowId]: _dropped, ...rest } = state.pendingRowTabOrder
+        setState({ pendingRowTabOrder: rest })
+      }
+      notifyError(e instanceof Error ? e.message : "Could not reorder the terminal row's tabs.")
+    },
+  )
 }
 
 // Open the confirmation for closing a terminal row, every tab of it.
@@ -10717,6 +10760,8 @@ export function stopAllPlan(s: DuxState): {
     }
   }
   const stopped: string[] = []
+  // A terminal row is left once, by its name, whichever of its tabs runs.
+  const rowsLeft = new Set<string>()
   for (const t of terminals) {
     if (t.owner.kind === "session") {
       if (!blockedAgents.has(t.owner.session_id)) stopped.push(t.id)
@@ -10725,11 +10770,12 @@ export function stopAllPlan(s: DuxState): {
     const block = partChangeBlock(s, { terminalId: t.id })
     if (block === null) {
       stopped.push(t.id)
-    } else {
+    } else if (t.row === undefined || !rowsLeft.has(t.row.id)) {
+      if (t.row !== undefined) rowsLeft.add(t.row.id)
       left.push({
         kind: "terminal",
         id: t.id,
-        name: t.label,
+        name: terminalRowName(terminals, t),
         terminals: 0,
         device: block === "other" ? rowDriverLabel(s, { terminalId: t.id }) : null,
         block,
@@ -10737,6 +10783,13 @@ export function stopAllPlan(s: DuxState): {
     }
   }
   return { agents, terminals: stopped, left }
+}
+
+/** The name a terminal's row goes by, its first tab's label, or the terminal's
+ * own label when it is no row's tab. */
+function terminalRowName(terminals: readonly TerminalView[], terminal: TerminalView): string {
+  if (terminal.row === undefined) return terminal.label
+  return terminalRowTabs(terminals, terminal.row.id)[0]?.label ?? terminal.label
 }
 
 /** What "Force stop everything" leaves running, and why: one sentence per
@@ -10856,16 +10909,19 @@ export async function stopAllRunning(
   // loop and no owner kind can be missed.
   const terminals = only?.terminals ?? plan?.terminals ?? []
   // One row of the agents list at a time: an agent with its own terminals, or
-  // a terminal that is a row of its own. A row another device drives refuses
-  // every stop in it the same way, so its first refusal ends that row's stops
-  // and the rows refused are said once, together, below.
+  // a project or standalone terminal row, every tab of it. A row another device
+  // drives refuses every stop in it the same way, so its first refusal ends that
+  // row's stops and the rows refused are said once, together, below.
   type StopRow = { agent: string | null; session: string | null; terminals: string[] }
   const rows = new Map<string, StopRow>()
   for (const id of agents) rows.set(agentRowKey(id), { agent: id, session: id, terminals: [] })
   for (const id of terminals) {
     const owner = findTerminalOwner(id)
     const session = owner?.kind === "session" ? owner.sessionId : null
-    const key = session !== null ? agentRowKey(session) : `terminal:${id}`
+    const key =
+      session !== null
+        ? agentRowKey(session)
+        : rowKeyOfPart({ kind: "terminal", id, owner: { kind: "project" } })
     const row = rows.get(key) ?? { agent: null, session, terminals: [] }
     row.terminals.push(id)
     rows.set(key, row)
@@ -10916,18 +10972,19 @@ export async function stopAllRunning(
       })
       return
     }
-    for (const id of rest) {
-      const t = state.spine?.terminals.find((x) => x.id === id)
-      left.push({
-        kind: "terminal",
-        id,
-        name: t?.label ?? id,
-        terminals: 0,
-        device: null,
-        block: "other",
-        said,
-      })
-    }
+    // A terminal row: what is left of it is said once, by the row's name.
+    const terminals = state.spine?.terminals ?? []
+    const id = rest[0]
+    const t = terminals.find((x) => x.id === id)
+    left.push({
+      kind: "terminal",
+      id,
+      name: t === undefined ? id : terminalRowName(terminals, t),
+      terminals: 0,
+      device: null,
+      block: "other",
+      said,
+    })
   }
   await Promise.all(
     [...rows.values()].map(async (row) => {

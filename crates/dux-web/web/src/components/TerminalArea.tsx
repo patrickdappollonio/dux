@@ -117,6 +117,7 @@ function TerminalRowLane({
       tabs={row.tabs}
       activeTerminal={target.terminalId}
       maxTabs={bootstrap?.agent_tabs_max}
+      unlisted={row.unlisted}
     />
   )
 }

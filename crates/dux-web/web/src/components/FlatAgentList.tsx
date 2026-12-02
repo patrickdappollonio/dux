@@ -124,7 +124,7 @@ import {
   terminalRowLanding,
   useDux,
 } from "@/lib/store"
-import { terminalForeground, terminalTitle } from "@/lib/terminals"
+import { terminalForeground, terminalRowTabs, terminalTitle } from "@/lib/terminals"
 import type { DuxState, SelectedTarget, TerminalOwnerRef } from "@/lib/store"
 import { matchOwner } from "@/lib/terminalOwner"
 import type { SessionView } from "@/lib/types"
@@ -192,6 +192,17 @@ function RowLineTwo({ children }: { children: ReactNode }) {
     <span className="flex items-baseline gap-1.5 text-xs text-muted-foreground">
       {children}
     </span>
+  )
+}
+
+// Line two's tab count, shared by both row kinds, shown only for several tabs.
+function RowTabCount({ count }: { count: number }) {
+  if (count <= 1) return null
+  return (
+    <>
+      <Dot className="text-muted-foreground" />
+      <span className="shrink-0">{count} tabs</span>
+    </>
   )
 }
 
@@ -391,12 +402,7 @@ function AgentFlatRow({
                     carries the drift note on hover. The branch stays searchable
                     (lib/agentSearch.ts still matches on it); a branch-only query
                     simply highlights nothing visible. */}
-                {tabCount > 1 ? (
-                  <>
-                    <Dot className="text-muted-foreground" />
-                    <span className="shrink-0">{tabCount} tabs</span>
-                  </>
-                ) : null}
+                <RowTabCount count={tabCount} />
               </RowLineTwo>
             </span>
           </button>
@@ -547,12 +553,7 @@ function TerminalFlatRow({
             )}
             <Dot className="text-muted-foreground" />
             <RowStateWord key={word.label} ref={wordRef} word={word} working={working} />
-            {tabCount > 1 ? (
-              <>
-                <Dot className="text-muted-foreground" />
-                <span className="shrink-0">{tabCount} tabs</span>
-              </>
-            ) : null}
+            <RowTabCount count={tabCount} />
           </RowLineTwo>
         </span>
       </button>
@@ -816,10 +817,13 @@ function flatAgentListModel(dux: DuxState) {
       (entry) => [entry.terminal.id, entry],
     ),
   )
+  // A terminal row matches when any of its tabs does.
   const rowMatches = (row: FlatRow) => {
     if (row.kind === "agent") return sessionMatches(row.session, projectName, query)
     const entry = decorated.get(row.terminal.id)!
-    return matchesTerminalQuery(entry.terminal, entry.ownerLabel, entry.projectName, query)
+    const rowId = entry.terminal.row?.id
+    const tabs = rowId === undefined ? [entry.terminal] : terminalRowTabs(terminals, rowId)
+    return tabs.some((t) => matchesTerminalQuery(t, entry.ownerLabel, entry.projectName, query))
   }
   const visibleMain = main.filter(rowMatches)
   const visibleQuiet = inactive.filter((session) =>
