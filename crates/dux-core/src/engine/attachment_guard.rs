@@ -144,8 +144,7 @@ impl Engine {
     pub fn pty_scope(pty_id: &str) -> Scope {
         Scope {
             ptys: [pty_id.to_string()].into(),
-            agents: std::collections::BTreeSet::default(),
-            terminal_rows: std::collections::BTreeSet::default(),
+            ..Scope::default()
         }
     }
 
@@ -157,8 +156,8 @@ impl Engine {
                 .terminal_rows
                 .get(row_id)
                 .map_or_else(Default::default, |row| row.tabs.iter().cloned().collect()),
-            agents: std::collections::BTreeSet::default(),
             terminal_rows: [row_id.to_string()].into(),
+            ..Scope::default()
         }
     }
 
@@ -337,8 +336,7 @@ impl Engine {
                 .into_iter()
                 .map(|(tab, _)| tab.as_str().to_string())
                 .collect(),
-            agents: std::collections::BTreeSet::default(),
-            terminal_rows: std::collections::BTreeSet::default(),
+            ..Scope::default()
         }
     }
 

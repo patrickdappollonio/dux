@@ -2,7 +2,6 @@ use crate::app::background_server::ReloadListenerChanges;
 use crate::numeric::u128_to_usize_wrapping;
 use crate::numeric::usize_to_i64;
 use std::cell::Cell;
-use std::collections::BTreeSet;
 use std::collections::{HashMap, HashSet};
 use std::io::{Write as _, stdout};
 use std::os::fd::{AsFd, BorrowedFd};
@@ -9444,9 +9443,7 @@ impl App {
     }
 
     /// How many browsers have this agent open: any of its provider tabs or its
-    /// companion terminals, the way the row's liveness ORs across tabs, because
-    /// the agent's row is the only place that fact is shown at all (the terminal
-    /// rows carry no count of their own).
+    /// companion terminals, the way the row's liveness ORs across tabs.
     ///
     /// Browsers, not sockets: one browser watching two of the agent's terminals,
     /// or the same one in two of its tabs, is one browser, read from the
@@ -9457,9 +9454,8 @@ impl App {
     /// a browser, and without a serve there are none.
     pub(crate) fn remote_browser_count(&self, session_id: &str) -> usize {
         let scope = dux_core::attachments::Scope {
-            ptys: BTreeSet::default(),
             agents: [session_id.to_string()].into(),
-            terminal_rows: BTreeSet::default(),
+            ..Default::default()
         };
         self.engine
             .attachments
@@ -9471,8 +9467,7 @@ impl App {
     pub(crate) fn pty_browser_count(&self, pty_id: &str) -> usize {
         let scope = dux_core::attachments::Scope {
             ptys: [pty_id.to_string()].into(),
-            agents: BTreeSet::default(),
-            terminal_rows: BTreeSet::default(),
+            ..Default::default()
         };
         self.engine
             .attachments
