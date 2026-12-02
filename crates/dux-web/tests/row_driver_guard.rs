@@ -2011,3 +2011,50 @@ async fn a_lost_driver_of_a_terminal_row_stays_in_the_way_after_its_tab_exits() 
     }
     assert_eq!(browsers_on(addr, &second).await, 1, "nothing closed");
 }
+
+/// A driving page is reloaded while looked at: as the page goes, it closes its
+/// terminal socket and its events socket, in either order, and the reloaded
+/// page comes back under a new page id with the agent open. Its delete is not
+/// held up by the page it was before the reload.
+#[tokio::test]
+async fn a_reloaded_page_is_not_in_its_own_way() {
+    for events_first in [false, true] {
+        let (addr, _tmp) = boot().await;
+        let mut before = Page::open(addr, FIREFOX).await;
+        let socket = before.show(addr, "/ws/sessions/s1/pty").await;
+        before.type_into(socket).await;
+        wait_until_driving(addr, &before.events, 1).await;
+        look_at(&mut before.sockets[socket]).await;
+        let mut terminal = before.sockets.remove(socket);
+        let mut events = before.events_socket.take().expect("an events socket");
+        // A page going away sends its close frames and does not wait for the
+        // server's answers.
+        let close = Message::Close(None);
+        if events_first {
+            events
+                .send(close.clone())
+                .await
+                .expect("close the events socket");
+        }
+        terminal
+            .send(close.clone())
+            .await
+            .expect("close the terminal socket");
+        if !events_first {
+            events.send(close).await.expect("close the events socket");
+        }
+        drop((terminal, events));
+        wait_for("the page before the reload let go of the row", || async {
+            !s1_is_driven(addr).await
+        })
+        .await;
+
+        let mut reloaded = Page::open(addr, FIREFOX).await;
+        reloaded.show(addr, "/ws/sessions/s1/pty").await;
+        let (status, body) = delete_s1(addr, As::Page(&reloaded.id)).await;
+        assert_eq!(
+            status, 204,
+            "the reloaded page's delete (events socket closed first: {events_first}): {body}"
+        );
+    }
+}
