@@ -623,7 +623,7 @@ impl Action {
             }
             Action::ReconnectAgent => "Restart the CLI for the selected agent.",
             Action::DeleteSession => {
-                "Delete the selected session and worktree; with an agent's terminal dock or a terminal row's shown tab focused, close that terminal instead, and on a terminal row in the agents list, close the whole row."
+                "Delete the selected session and worktree; with an agent's terminal dock or a terminal's shown tab focused, close that terminal instead, and on a terminal in the agents list, close all its tabs."
             }
             Action::CloseTerminal => {
                 "Close the selected terminal. A row under its old name, delete_terminal, is read as this one."
@@ -688,10 +688,10 @@ impl Action {
                 "Open a standalone terminal in your home directory, belonging to no project or agent."
             }
             Action::NewTerminalRowTab => {
-                "Open another shell as a new tab of the selected project or standalone terminal row."
+                "Open another shell as a new tab of the selected project or standalone terminal."
             }
             Action::CloseTerminalRow => {
-                "Close every tab of the selected project or standalone terminal row, after one confirmation."
+                "Close every tab of the selected project or standalone terminal, after one confirmation."
             }
             Action::NewStandaloneAgent => {
                 "Start an agent that belongs to no project: give it a name and dux creates a folder for it, or run it in a folder you already have. It gets no branch and no worktree."

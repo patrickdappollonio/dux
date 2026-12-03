@@ -676,7 +676,7 @@ pub(crate) const BINDING_DEFS: &[BindingDef] = &[
         scopes: &[BindingScope::Left, BindingScope::Center],
         help: Some(HelpEntry {
             section: "Projects pane",
-            description: "Delete selected session/worktree (close the terminal with the dock or a terminal row focused)",
+            description: "Delete selected session/worktree (close the terminal with the dock or a terminal focused)",
         }),
         hint_contexts: &[
             (HintContext::LeftSession, "Delete"),

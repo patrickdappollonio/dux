@@ -120,7 +120,7 @@ impl App {
             self.set_status_text(
                 StatusTone::Error,
                 dux_core::status_text![
-                    "Select a project or standalone terminal row in the agents list, then run ",
+                    "Select a project or standalone terminal in the agents list, then run ",
                     n("add-terminal-tab"),
                     " again to open another shell in it. An agent opens another terminal with ",
                     n("new-terminal-for-agent"),
@@ -181,7 +181,7 @@ impl App {
             self.set_status_text(
                 StatusTone::Error,
                 dux_core::status_text![
-                    "Select a project or standalone terminal row in the agents list, then run ",
+                    "Select a project or standalone terminal in the agents list, then run ",
                     n("close-terminal-row"),
                     " again to close it."
                 ],

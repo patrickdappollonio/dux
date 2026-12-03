@@ -498,14 +498,14 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
     PaletteCommand {
         action: Action::NewTerminalRowTab,
         name: "add-terminal-tab",
-        description: "Add another shell to the selected project or standalone terminal row, as its last tab",
+        description: "Add another shell to the selected project or standalone terminal, as its last tab",
         // Per-row: the web adds a tab with the `+` on the row's strip, and the
         // command line with `dux terminals add --row`, so no app-menu entry.
     },
     PaletteCommand {
         action: Action::CloseTerminalRow,
         name: "close-terminal-row",
-        description: "Close every tab of the selected project or standalone terminal row",
+        description: "Close every tab of the selected project or standalone terminal",
         // Per-row: the web closes a whole row from the row's own Close, and the
         // command line with `dux terminals rm --row`, so no app-menu entry.
     },
