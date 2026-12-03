@@ -175,8 +175,8 @@ describe("EditorTabsStrip", () => {
   it("strip container is horizontally scrollable", () => {
     seed("s1", [tab({ id: "t1" })], "t1")
     const { container } = render(<EditorTabsStrip root={agentRoot("s1")} />)
-    const strip = container.firstElementChild as HTMLElement
-    expect(strip.className).toContain("overflow-x-auto")
+    const tablist = container.querySelector('[role="tablist"]') as HTMLElement
+    expect(tablist.parentElement?.className).toContain("overflow-x-auto")
   })
 
   it("phone pills are 36px tall, the tab strips' shared touch-floor deviation", () => {
@@ -252,9 +252,11 @@ describe("keyboard focus on the strip", () => {
       keyboard.mockRestore()
     }
     expect(scroll).toHaveBeenCalledTimes(1)
-    const strip = screen.getByRole("tablist").parentElement!
+    const strip = screen.getByRole("tablist").closest("[data-toast-clear]")!
+    const scroller = screen.getByRole("tablist").parentElement!
     expect(strip.className).toContain("py-1.25")
-    expect(strip.className).toContain("scroll-px-2")
+    expect(scroller.className).toContain("scroll-px-2")
+    expect(scroller.className).toContain("px-0.75")
   })
 })
 

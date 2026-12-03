@@ -22,6 +22,15 @@ function strip(onSelect = vi.fn(), pillProps: Record<string, unknown> = {}) {
   )
 }
 
+describe("TabStrip", () => {
+  it("keeps the trailing controls out of the element that scrolls the tabs", () => {
+    strip()
+    const scroller = screen.getByRole("tablist").parentElement as HTMLElement
+    expect(scroller.className).toContain("overflow-x-auto")
+    expect(scroller.contains(screen.getByRole("button", { name: "Add" }))).toBe(false)
+  })
+})
+
 describe("TabPill", () => {
   it("selects on Enter or Space on the pill, and leaves a control inside it its own keys", () => {
     const onSelect = vi.fn()

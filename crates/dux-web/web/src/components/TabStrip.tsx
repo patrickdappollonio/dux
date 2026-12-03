@@ -21,10 +21,11 @@ import { cn } from "@/lib/utils"
 const InStrip = createContext(false)
 
 /**
- * The strip's scroller. The pills sit in its tab list, which holds nothing else
- * (a `SortableStrip` renders no element), because the arrow keys walk the
- * list's children; the trailing controls sit after the list, outside it, so a
- * screen reader does not count them among the tabs.
+ * The strip. The pills sit in its tab list, which holds nothing else (a
+ * `SortableStrip` renders no element), because the arrow keys walk the list's
+ * children; the trailing controls sit after the scrolling list, outside it, so a
+ * screen reader does not count them among the tabs and a long list never pushes
+ * them out of view.
  */
 export function TabStrip({
   label,
@@ -58,17 +59,22 @@ export function TabStrip({
       data-toast-clear
       onFocus={(e) => scrollFocusedTabIntoView(e.target)}
       className={cn(
-        "flex items-center gap-1 overflow-x-auto border-b bg-muted/30 px-2 py-1.25 scroll-px-2 max-md:py-0.75 md:pointer-coarse:gap-2",
+        "flex items-center gap-1 border-b bg-muted/30 px-2 py-1.25 max-md:py-0.75 md:pointer-coarse:gap-2",
         besidePaneDivider && "md:pointer-coarse:pr-4.5",
       )}
     >
-      <div
-        role="tablist"
-        aria-label={label}
-        aria-orientation="horizontal"
-        className="flex shrink-0 items-center gap-1 md:pointer-coarse:gap-2"
-      >
-        <InStrip.Provider value={true}>{children}</InStrip.Provider>
+      {/* Only the tabs scroll, so the trailing controls stay at the strip's right
+          end at any width. The scroller's 3px padding and matching negative margin
+          leave a focus ring room inside its clip without moving anything. */}
+      <div className="-mx-0.75 -my-0.75 min-w-0 overflow-x-auto px-0.75 py-0.75 scroll-px-2">
+        <div
+          role="tablist"
+          aria-label={label}
+          aria-orientation="horizontal"
+          className="flex w-max items-center gap-1 md:pointer-coarse:gap-2"
+        >
+          <InStrip.Provider value={true}>{children}</InStrip.Provider>
+        </div>
       </div>
       {trailing}
     </div>

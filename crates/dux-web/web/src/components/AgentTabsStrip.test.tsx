@@ -515,7 +515,7 @@ describe("AgentTabsStrip phone height", () => {
   // 2px taller than the 41px it was.
   it("pads the strip 3px a side, the ring's reach, so the scroller never cuts it", () => {
     render(<AgentTabsStrip session={session()} activeTabId="s1" maxTabs={20} />)
-    const strip = screen.getByRole("tablist").parentElement
+    const strip = screen.getByRole("tablist").closest("[data-toast-clear]")
     expect(strip?.className).toContain("max-md:py-0.75")
     expect(strip?.className).not.toContain("max-md:py-0.5")
   })
@@ -564,7 +564,7 @@ describe("AgentTabsStrip on a touch tablet", () => {
     for (const pill of screen.getAllByRole("tab")) {
       expect(pill.className).toContain("md:pointer-coarse:min-h-9")
     }
-    const strip = screen.getByRole("tablist").parentElement
+    const strip = screen.getByRole("tablist").closest("[data-toast-clear]")
     expect(strip?.className).toContain("md:pointer-coarse:gap-2")
   })
 
@@ -629,7 +629,7 @@ describe("AgentTabsStrip on a touch tablet", () => {
     expect(group.className).toContain("md:pointer-coarse:gap-4")
     // And the + clear of the last pill's ⋯.
     expect(group.className).toContain("md:pointer-coarse:ml-0.5")
-    const strip = screen.getByRole("tablist").parentElement!
+    const strip = screen.getByRole("tablist").closest("[data-toast-clear]")!
     expect(strip.className).toContain("md:pointer-coarse:pr-4.5")
   })
 })
@@ -804,9 +804,11 @@ describe("keyboard focus on the strip", () => {
       keyboard.mockRestore()
     }
     expect(scroll).toHaveBeenCalledTimes(1)
-    const strip = screen.getByRole("tablist").parentElement!
+    const strip = screen.getByRole("tablist").closest("[data-toast-clear]")!
+    const scroller = screen.getByRole("tablist").parentElement!
     expect(strip.className).toContain("py-1.25")
-    expect(strip.className).toContain("scroll-px-2")
+    expect(scroller.className).toContain("scroll-px-2")
+    expect(scroller.className).toContain("px-0.75")
   })
 })
 

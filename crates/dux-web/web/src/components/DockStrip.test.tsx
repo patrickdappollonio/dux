@@ -367,7 +367,8 @@ describe("keyboard focus on the strip", () => {
     }
     expect(scroll).toHaveBeenCalledTimes(1)
     expect(screen.getByTestId("dock-strip").className).toContain("py-1.25")
-    expect(screen.getByTestId("dock-strip").className).toContain("scroll-px-2")
+    expect(screen.getByRole("tablist").parentElement!.className).toContain("scroll-px-2")
+    expect(screen.getByRole("tablist").parentElement!.className).toContain("px-0.75")
   })
 })
 

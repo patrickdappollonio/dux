@@ -122,6 +122,7 @@ once the workspace is seeded.
 | `computer-terminal-row-tab-middle-click-close` | computer | On a computer, a real middle-button click on a tab of a terminal row with several tabs opens the Close terminal confirmation, and after Cancel the tabs are still there in the same order. |
 | `computer-terminal-row-close-all` | computer | On a computer, Close… in the menu of a terminal row with three tabs asks to close all three, says how many, opens with Cancel focused, and Cancel leaves the row and its tabs. |
 | `phone-terminal-row-strip` | phone | On a phone, a terminal row with two tabs shows its strip under the header, and tapping the other pill selects that tab and moves the address to it. |
+| `phone-strip-plus-pinned` | phone | On a phone, a terminal row with three tabs and an agent with three tabs keep the + in view at the strip's right end without scrolling, and the last tab, scrolled into view, ends before the +. |
 
 The last column is each check's own `protects` sentence, word for word:
 `run.sh --list` prints those sentences, and the runner (and `--list`) refuses
