@@ -28,7 +28,7 @@ module.exports = {
     // the controls rather than from it: whichever of the chevron and the open
     // menu ends furthest right.
     const strip = await page.evaluate(() => {
-      const el = document.querySelector('[aria-label="New agent tab"]').closest("div").parentElement
+      const el = document.querySelector('[aria-label="New agent tab"]').closest("[data-toast-clear]")
       const b = el.getBoundingClientRect()
       return { x: b.x - 6, y: b.y - 8, bottom: b.bottom + 8 }
     })

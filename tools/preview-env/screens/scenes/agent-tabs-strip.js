@@ -30,7 +30,7 @@ module.exports = {
     // The strip's own container gives the vertical band; its right edge is all
     // trailing space, so the crop ends just past the provider chevron.
     const strip = await page.evaluate(() => {
-      const el = document.querySelector('[aria-label="New agent tab"]').closest("div").parentElement
+      const el = document.querySelector('[aria-label="New agent tab"]').closest("[data-toast-clear]")
       const b = el.getBoundingClientRect()
       return { x: b.x, y: b.y, height: b.height }
     })
