@@ -1194,7 +1194,7 @@ pub(crate) struct App {
     /// The live agent-list filter, mirroring the web sidebar/hub search box.
     /// `Some` means filter mode is active: a one-line search input renders at the
     /// top of the left pane and printable keys type into this query, live-filtering
-    /// the flat list via `dux_core::agent_search::matches_session`. `None` means the
+    /// the flat list via `dux_core::agent_search::match_agent`. `None` means the
     /// full, unfiltered list is shown. This is a DISPLAY filter only: it never
     /// mutates `engine.sessions`, never persists, and composes with the sort mode.
     pub(crate) agent_filter: Option<TextInput>,
@@ -5539,18 +5539,26 @@ pub(crate) fn build_left_items(
     sort_mode: AgentSortMode,
     facts: &dux_core::flat_list::AgentRowFacts<'_>,
     terminal_visible: &dyn Fn(usize) -> bool,
+    search_match: &dyn Fn(usize) -> dux_core::agent_search::AgentMatch,
 ) -> Vec<LeftItem> {
     // The ORDERING (partition, bucket sort, the tail rule and the Active-mode
     // inactive-tail recency rule) is the core-owned `flat_list::order_rows`
     // (cross-language twin of the web's `flatList.ts`); this surface only wraps
     // the ordered rows into `LeftItem`s and inserts the collapsible toggle.
-    let order = dux_core::flat_list::order_rows(
+    let mut order = dux_core::flat_list::order_rows(
         sessions,
         terminals,
         sort_mode.to_flat_sort_mode(),
         facts,
         terminal_visible,
     );
+    // A stable sort: agents found only through a pull request's repository
+    // move after the rest, and each group keeps the order above.
+    order.main.sort_by_key(|row| match row {
+        dux_core::flat_list::FlatRow::Agent(index) => search_match(*index),
+        dux_core::flat_list::FlatRow::Terminal(_) => dux_core::agent_search::AgentMatch::Direct,
+    });
+    order.inactive.sort_by_key(|index| search_match(*index));
 
     let mut items: Vec<LeftItem> = order
         .main
@@ -8394,7 +8402,6 @@ impl App {
             } else {
                 InactiveTail::Expanded
             };
-        let mode = AgentSortMode::from_config_str(&self.engine.config.ui.agent_sort);
         // Precompute the "hot" bit (working || needs-attention) per session so the
         // predicate can borrow this Vec while `build_left_items` borrows
         // `self.engine.sessions` (avoids borrowing `self.engine` twice).
@@ -8407,11 +8414,8 @@ impl App {
                     || self.engine.session_needs_attention(&s.id)
             })
             .collect();
-        // Precompute the display-filter visibility mask so its closure can borrow a
-        // plain `Vec<bool>` while `build_left_items` borrows `self.engine.sessions`
-        // (mirroring the hot mask above, and avoiding a second `self.engine` borrow).
-        // An absent or whitespace-only query makes everything visible.
-        let visible: Vec<bool> = self.agent_visibility_mask();
+        // Precomputed like the hot bits, so the closures below borrow a plain Vec.
+        let matches = self.agent_search_matches();
         let has_terminal: Vec<bool> = self
             .engine
             .sessions
@@ -8439,13 +8443,14 @@ impl App {
             &self.engine.sessions,
             &terminal_facts,
             effective_collapsed,
-            mode,
+            AgentSortMode::from_config_str(&self.engine.config.ui.agent_sort),
             &dux_core::flat_list::AgentRowFacts {
                 is_hot: &|i| hot[i],
-                is_visible: &|i| visible[i],
+                is_visible: &|i| matches[i].is_some(),
                 has_running_terminal: &|i| has_terminal[i],
             },
             &|t| terminal_visible[t],
+            &|i| matches[i].unwrap_or(dux_core::agent_search::AgentMatch::Direct),
         );
         self.left_terminals = terminal_ids;
         self.left_rows = self
@@ -8528,34 +8533,53 @@ impl App {
             .collect()
     }
 
-    /// Build the per-session visibility mask for the current agent-list filter.
-    /// Each entry is `true` when the session at that index passes the live query
-    /// (via the shared core matcher `dux_core::agent_search::matches_session`), so a
-    /// filtered row is excluded from both the active and inactive buckets. When
-    /// filter mode is off, or the query is empty/whitespace, every session is
-    /// visible. Fields mirror the web sidebar search exactly: display name,
-    /// project name, branch (provider names are deliberately not searched).
-    fn agent_visibility_mask(&self) -> Vec<bool> {
+    /// How each session, by index, matches the live agent-list filter through
+    /// the shared core rule `dux_core::agent_search::match_agent`; `None` hides
+    /// it. With filter mode off or an empty query every session matches.
+    fn agent_search_matches(&self) -> Vec<Option<dux_core::agent_search::AgentMatch>> {
+        use dux_core::agent_search::{
+            AgentMatch, AgentSearchFields, SearchPullRequest, SearchRepository,
+        };
+        let everything = || vec![Some(AgentMatch::Direct); self.engine.sessions.len()];
         let query = match &self.agent_filter {
             Some(input) => input.text.as_str(),
-            None => return vec![true; self.engine.sessions.len()],
+            None => return everything(),
         };
         if dux_core::agent_search::normalize_query(query).is_empty() {
-            return vec![true; self.engine.sessions.len()];
+            return everything();
         }
         self.engine
             .sessions
             .iter()
             .map(|session| {
-                // The row's second line shows a project for a managed agent
-                // and a FOLDER for a standalone one, so the search matches
-                // whichever the row actually shows. Typing part of a path finds
-                // a standalone agent, exactly as terminal searching works.
                 let location = agent_search_location(&self.engine, session);
-                dux_core::agent_search::matches_session(
-                    session.title.as_deref(),
-                    session.branch_name(),
-                    location.as_deref(),
+                // Every row the agent has, the hidden ones included.
+                let pull_requests: Vec<SearchPullRequest<'_>> = self
+                    .engine
+                    .agent_prs
+                    .get(&session.id)
+                    .map_or(&[][..], Vec::as_slice)
+                    .iter()
+                    .map(|pr| SearchPullRequest {
+                        repository: SearchRepository {
+                            host: &pr.host,
+                            owner_repo: &pr.owner_repo,
+                        },
+                        number: pr.number,
+                    })
+                    .collect();
+                let own_repo = self.engine.pr_own_repos.get(&session.id);
+                dux_core::agent_search::match_agent(
+                    &AgentSearchFields {
+                        title: session.title.as_deref(),
+                        branch_name: session.branch_name(),
+                        location: location.as_deref(),
+                        own_repo: own_repo.map(|own| SearchRepository {
+                            host: &own.host,
+                            owner_repo: &own.owner_repo,
+                        }),
+                        pull_requests: &pull_requests,
+                    },
                     query,
                 )
             })
@@ -8566,16 +8590,16 @@ impl App {
     /// under the active search filter. This is what the "Inactive (N)" toggle
     /// must show: the number of rows actually revealed when the tail is expanded
     /// under the current filter, not the raw count of every inactive session.
-    /// It intersects the inactive-status predicate with `agent_visibility_mask`,
+    /// It intersects the inactive-status predicate with `agent_search_matches`,
     /// consistent with how the pane title's filtered "Agents (M/N)" count works.
     pub(crate) fn visible_inactive_count(&self) -> usize {
-        let mask = self.agent_visibility_mask();
+        let matches = self.agent_search_matches();
         self.engine
             .sessions
             .iter()
             .enumerate()
             .filter(|(index, session)| {
-                mask.get(*index).copied().unwrap_or(false)
+                matches.get(*index).is_some_and(Option::is_some)
                     && dux_core::flat_list::in_inactive_tail(
                         session,
                         dux_core::flat_list::OwnTerminals::from(
@@ -11596,6 +11620,7 @@ mod tests {
                 has_running_terminal: &|_| false,
             },
             &|_| true,
+            &|_| dux_core::agent_search::AgentMatch::Direct,
         )
     }
 
@@ -12094,6 +12119,65 @@ mod tests {
         // hides when no quiet row matches).
         assert!(!app.left_items().contains(&LeftItem::Session(1)));
         assert!(!app.left_items().contains(&LeftItem::InactiveToggle));
+    }
+
+    /// The filter finds agents by pull request and repository through the
+    /// shared rule, and lists an agent found only through a pull request's
+    /// repository after the agents whose own repository matched.
+    #[test]
+    fn the_filter_finds_pull_requests_and_lists_repository_owners_first() {
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        app.engine.sessions[0].status = SessionStatus::Active;
+        let mut second = app.engine.sessions[0].clone();
+        second.id = "session-second".to_string();
+        second.title = Some("second".to_string());
+        app.engine.sessions.push(second);
+        app.rebuild_left_items();
+        let agents = |app: &App| -> Vec<String> {
+            app.left_rows
+                .iter()
+                .filter_map(|row| match row {
+                    LeftRow::Agent(id) => Some(id.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let usual = agents(&app);
+        let (with_pr, owner) = (usual[0].clone(), usual[1].clone());
+        let remote = |owner_repo: &str| dux_core::git::GitHubRemote {
+            host: "github.com".to_string(),
+            owner_repo: owner_repo.to_string(),
+        };
+        app.engine
+            .pr_own_repos
+            .insert(with_pr.clone(), remote("acme/web"));
+        app.engine
+            .pr_own_repos
+            .insert(owner.clone(), remote("acme/infra"));
+        app.engine.agent_prs.insert(
+            with_pr.clone(),
+            vec![crate::app::test_support::found_pr(
+                "acme/infra",
+                4190,
+                dux_core::model::PrState::Open,
+                "ingress",
+            )],
+        );
+
+        app.agent_filter = Some(TextInput::with_text("infra".to_string()));
+        app.rebuild_left_items();
+        assert_eq!(agents(&app), vec![owner.clone(), with_pr.clone()]);
+
+        app.agent_filter = Some(TextInput::with_text("#419".to_string()));
+        app.rebuild_left_items();
+        assert_eq!(agents(&app), vec![with_pr.clone()]);
+
+        app.agent_filter = Some(TextInput::with_text(
+            "https://github.com/acme/infra/pull/4190/files".to_string(),
+        ));
+        app.rebuild_left_items();
+        assert_eq!(agents(&app), vec![with_pr]);
     }
 
     /// Collapsing the tail WHILE a matching query holds it open is an explicit

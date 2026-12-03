@@ -10639,6 +10639,14 @@ mod tests {
              {final_status:?}"
         );
         assert!(engine.spine().sessions[0].prs[0].own_repo);
+        assert_eq!(
+            engine.spine().sessions[0]
+                .own_repository
+                .as_ref()
+                .map(|own| own.owner_repo.as_str()),
+            Some("Forker/hello-world"),
+            "the list's search needs the repository the lookup learned"
+        );
         assert!(!engine.pending_pr_attach_ops.contains_key(&op_id));
         assert_eq!(engine.attached_pr("s1").map(|p| p.number), Some(12));
         assert_eq!(engine.shown_pr("s1").map(|p| p.number), Some(12));

@@ -710,6 +710,10 @@ pub struct SessionView {
     /// The pull requests the user hid, in automatic order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub prs_hidden: Vec<PrView>,
+    /// The agent's own repository, once a pull-request lookup has read it;
+    /// the list's search matches it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub own_repository: Option<RepositoryView>,
     /// The open or draft pull request that would keep the branch's old name
     /// if the agent's branch were renamed, as the rename dialog warns about.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1112,6 +1116,15 @@ pub struct DropPasteView {
     /// [`crate::config::ProviderCommandConfig::command_file_name`] for why it is
     /// the file name and not the whole string.
     pub command_name: String,
+}
+
+/// A repository on a GitHub host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RepositoryView {
+    /// The GitHub host it lives on.
+    pub host: String,
+    /// The repository, as `owner/name`.
+    pub owner_repo: String,
 }
 
 /// A pull request projected for web clients.
@@ -1733,6 +1746,10 @@ impl Engine {
             pr: prs.first().cloned(),
             prs,
             prs_hidden,
+            own_repository: self.pr_own_repos.get(&s.id).map(|own| RepositoryView {
+                host: own.host.clone(),
+                owner_repo: own.owner_repo.clone(),
+            }),
             rename_warning_pr: self.rename_open_pull_request(&s.id),
             pr_sort: self.pr_sort_mode(&s.id).stored_text(),
             pr_revision: self.pr_revision.get(&s.id).copied().unwrap_or_default(),

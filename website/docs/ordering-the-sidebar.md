@@ -45,6 +45,29 @@ picked out.
 
 ![The same sidebar filtered by the word retry: only the two agents matching it remain.](/screens/tui-sidebar-search.png)
 
+The search also finds an agent by its pull requests and by its repository, in the browser,
+on a phone and in the terminal UI alike:
+
+- **A number** such as `418` finds every agent with a pull request whose number starts with
+  those digits, so the list narrows as you type. Plain digits still match names, branches and
+  locations too. Put `#` in front (`#418`) to match pull request numbers only.
+- **A pull request address** pasted from the browser, such as
+  `https://github.com/acme/infra/pull/418` (a trailing `/files`, query string or comment
+  anchor is fine), or the short form `acme/infra#418`, finds the agent with exactly that
+  pull request.
+- **A repository**: part of `owner/repo` (`infra`, `acme/`, `acme/infra`), or a repository
+  address pasted from the browser, finds the agents working in that repository and the
+  agents with a pull request from it.
+
+Every pull request an agent has counts, including the ones hidden on the agent. When a
+repository matches, the agents working in it come first and the agents that only have a pull
+request from it come after them.
+
+dux learns an agent's repository the first time it checks the agent's pull requests, a few
+seconds after start, and only for a repository on a GitHub host dux may ask about. With the
+GitHub integration off, pull requests and repositories are not searched. A standalone agent
+has neither.
+
 The `✷` star means the same thing wherever you see it: this one lives in your own folder,
 not in a working copy dux manages. A
 [standalone agent](/docs/creating-agents#running-a-standalone-agent) wears

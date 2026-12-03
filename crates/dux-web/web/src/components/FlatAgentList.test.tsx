@@ -516,6 +516,40 @@ describe("FlatAgentList quiet-tail search auto-expand", () => {
   })
 })
 
+// The list applies the shared search rule's order: an agent whose own repository
+// matched comes before one found only through a (hidden) pull request from it.
+describe("FlatAgentList search by repository", () => {
+  it("lists the repository's own agent before one found through a hidden pull request", () => {
+    const state = makeState("name")
+    const prFrom = (owner_repo: string, number: number) => ({
+      number,
+      state: "open" as const,
+      title: "",
+      url: "",
+      overridden: false,
+      host: "github.com",
+      owner_repo,
+    })
+    state.spine!.sessions = [
+      makeSession({ id: "alpha", title: "Alpha", prs_hidden: [prFrom("acme/infra", 4190)] }),
+      makeSession({
+        id: "zeta",
+        title: "Zeta",
+        own_repository: { host: "github.com", owner_repo: "acme/infra" },
+      }),
+      makeSession({ id: "mike", title: "Mike" }),
+    ]
+    ;(state as unknown as { agentSearch: string }).agentSearch = "infra"
+    mockState = state
+    render(<FlatAgentList handlers={handlers} />)
+    expect(screen.queryByText("Mike")).toBeNull()
+    const zetaFirst =
+      screen.getByText("Zeta").compareDocumentPosition(screen.getByText("Alpha")) &
+      Node.DOCUMENT_POSITION_FOLLOWING
+    expect(zetaFirst).toBeTruthy()
+  })
+})
+
 // The agent row never prints the agent's branch, not even when the branch has
 // drifted away from the agent's name. The branch's one home is the top bar's
 // branch chip (see InsetHeader): a long branch inline made the row noisy on a

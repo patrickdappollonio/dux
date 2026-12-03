@@ -5,7 +5,8 @@
 //! Mirrors the web's `crates/dux-web/web/src/lib/agentSearch.ts` exactly, and the
 //! tests below share vectors with it. A query matches case-insensitively as a
 //! substring against a small set of fields per row kind; an empty or whitespace
-//! query matches everything.
+//! query matches everything. An agent is also found by its pull requests and
+//! repositories: see [`match_agent`].
 
 /// Normalize a raw query: trimmed and lowercased. An empty result means "match
 /// everything".
@@ -43,6 +44,184 @@ pub fn matches_session(
         return true;
     }
     haystack_has(&q, &[title, branch_name, location])
+}
+
+/// A repository as the search compares it: a GitHub host and `owner/repo`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SearchRepository<'a> {
+    /// The host, such as `github.com`.
+    pub host: &'a str,
+    /// The repository as `owner/repo`.
+    pub owner_repo: &'a str,
+}
+
+/// One of an agent's pull requests, shown or hidden.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SearchPullRequest<'a> {
+    /// The repository it lives in.
+    pub repository: SearchRepository<'a>,
+    /// Its number.
+    pub number: u64,
+}
+
+/// Everything an agent row is searched by.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AgentSearchFields<'a> {
+    /// The display name.
+    pub title: Option<&'a str>,
+    /// The branch; `None` for a standalone agent.
+    pub branch_name: Option<&'a str>,
+    /// What the row's second line shows, as for [`matches_session`].
+    pub location: Option<&'a str>,
+    /// The agent's own repository, once dux has read it.
+    pub own_repo: Option<SearchRepository<'a>>,
+    /// Every pull request the agent has, hidden ones included.
+    pub pull_requests: &'a [SearchPullRequest<'a>],
+}
+
+/// How an agent matched a search. Sorting a list by it keeps the usual order
+/// within each kind and puts [`Self::OnlyByPullRequestRepository`] last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AgentMatch {
+    /// By its name, branch, location, own repository or a pull request itself.
+    Direct,
+    /// Only because one of its pull requests is from a matching repository.
+    OnlyByPullRequestRepository,
+}
+
+/// Match an agent row against a raw query, or `None` when it does not match.
+///
+/// Beyond [`matches_session`]'s fields: `#418` matches pull request numbers
+/// that start with `418` and nothing else, and plain digits match them too. A
+/// pull request address (`https://host/owner/repo/pull/418…`) or `owner/repo#418`
+/// matches that one pull request. A repository address (`https://host/owner/repo…`,
+/// or without the scheme when the host has a dot) matches that repository
+/// exactly; any other text matches as part of `owner/repo`.
+pub fn match_agent(fields: &AgentSearchFields<'_>, query: &str) -> Option<AgentMatch> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Some(AgentMatch::Direct);
+    }
+    if let Some(digits) = trimmed.strip_prefix('#').filter(|d| is_digits(d)) {
+        return number_starts_with(fields.pull_requests, digits).then_some(AgentMatch::Direct);
+    }
+    let lowered = normalize_query(trimmed);
+    let address = parse_address(trimmed);
+    let own_repo_hit = fields.own_repo.is_some_and(|own| {
+        lower_contains(own.owner_repo, &lowered)
+            || matches!(&address, Some(Address::Repository(wanted)) if wanted.names(own))
+    });
+    let direct = matches_session(fields.title, fields.branch_name, fields.location, trimmed)
+        || own_repo_hit
+        || (is_digits(trimmed) && number_starts_with(fields.pull_requests, trimmed))
+        || fields.pull_requests.iter().any(|pr| match &address {
+            Some(Address::PullRequest { repository, number }) => {
+                pr.number.to_string() == *number && repository.names(pr.repository)
+            }
+            _ => false,
+        });
+    if direct {
+        return Some(AgentMatch::Direct);
+    }
+    let through_pull_request = fields.pull_requests.iter().any(|pr| {
+        lower_contains(pr.repository.owner_repo, &lowered)
+            || matches!(&address, Some(Address::Repository(wanted)) if wanted.names(pr.repository))
+    });
+    through_pull_request.then_some(AgentMatch::OnlyByPullRequestRepository)
+}
+
+fn is_digits(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(|c| c.is_ascii_digit())
+}
+
+fn lower_contains(field: &str, lowered_query: &str) -> bool {
+    field.to_lowercase().contains(lowered_query)
+}
+
+fn number_starts_with(pull_requests: &[SearchPullRequest<'_>], digits: &str) -> bool {
+    pull_requests
+        .iter()
+        .any(|pr| pr.number.to_string().starts_with(digits))
+}
+
+/// A repository a query names; `host` is `None` when the text gave none.
+#[derive(Debug, PartialEq, Eq)]
+struct WantedRepository {
+    host: Option<String>,
+    owner_repo: String,
+}
+
+impl WantedRepository {
+    fn names(&self, repository: SearchRepository<'_>) -> bool {
+        self.owner_repo.to_lowercase() == strip_dot_git(repository.owner_repo).to_lowercase()
+            && self
+                .host
+                .as_deref()
+                .is_none_or(|host| host == repository.host.to_lowercase())
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Address {
+    PullRequest {
+        repository: WantedRepository,
+        /// The digits as typed, compared as text so no length overflows.
+        number: String,
+    },
+    Repository(WantedRepository),
+}
+
+fn strip_dot_git(name: &str) -> &str {
+    name.strip_suffix(".git").unwrap_or(name)
+}
+
+/// Read a pasted address or `owner/repo#N`; anything else is plain text.
+fn parse_address(trimmed: &str) -> Option<Address> {
+    if trimmed.chars().any(char::is_whitespace) {
+        return None;
+    }
+    if let Some((repo, number)) = trimmed.split_once('#')
+        && is_digits(number)
+        && let Some((owner, name)) = repo.split_once('/')
+        && !owner.is_empty()
+        && !name.is_empty()
+        && !name.contains('/')
+    {
+        return Some(Address::PullRequest {
+            repository: WantedRepository {
+                host: None,
+                owner_repo: strip_dot_git(repo).to_string(),
+            },
+            number: number.to_string(),
+        });
+    }
+    let scheme = ["https://", "http://"].into_iter().find(|scheme| {
+        trimmed
+            .get(..scheme.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+    });
+    let rest = trimmed
+        .get(scheme.map_or(0, str::len)..)
+        .unwrap_or_default();
+    let path = rest.split(['?', '#']).next().unwrap_or_default();
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    let [host, owner, name, tail @ ..] = segments.as_slice() else {
+        return None;
+    };
+    if scheme.is_none() && !host.contains('.') {
+        return None;
+    }
+    let repository = WantedRepository {
+        host: Some(host.to_lowercase()),
+        owner_repo: format!("{owner}/{}", strip_dot_git(name)),
+    };
+    Some(match tail {
+        ["pull", number, ..] if is_digits(number) => Address::PullRequest {
+            repository,
+            number: (*number).to_string(),
+        },
+        _ => Address::Repository(repository),
+    })
 }
 
 /// The CHAR range (start inclusive, end exclusive, never bytes) of the first
@@ -207,6 +386,98 @@ mod tests {
             Some("proj"),
             "codex"
         ));
+    }
+
+    /// Shared with `lib/agentSearch.test.ts`: both surfaces find the same
+    /// agents for a query and list them in the same order.
+    #[test]
+    fn the_shared_agent_search_fixture_holds() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/agent_search_cross_language.json");
+        let source = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        let parsed: serde_json::Value = serde_json::from_str(&source).expect("valid JSON");
+        let text = |value: &serde_json::Value| value.as_str().map(str::to_string);
+        let repository = |value: &serde_json::Value| {
+            (
+                value["host"].as_str().expect("a host").to_string(),
+                value["owner_repo"]
+                    .as_str()
+                    .expect("a repository")
+                    .to_string(),
+            )
+        };
+        let agents: Vec<_> = parsed["agents"]
+            .as_array()
+            .expect("an agents array")
+            .iter()
+            .map(|agent| {
+                let prs: Vec<_> = agent["prs"]
+                    .as_array()
+                    .expect("a prs array")
+                    .iter()
+                    .map(|pr| (repository(pr), pr["number"].as_u64().expect("a number")))
+                    .collect();
+                (
+                    text(&agent["id"]).expect("an id"),
+                    text(&agent["title"]),
+                    text(&agent["branch"]),
+                    text(&agent["location"]),
+                    (!agent["own_repo"].is_null()).then(|| repository(&agent["own_repo"])),
+                    prs,
+                )
+            })
+            .collect();
+        let cases = parsed["cases"].as_array().expect("a cases array");
+        assert!(!cases.is_empty(), "the fixture has lost its cases");
+        let ids = |value: &serde_json::Value| -> Vec<String> {
+            value
+                .as_array()
+                .expect("an id list")
+                .iter()
+                .map(|id| id.as_str().expect("an id").to_string())
+                .collect()
+        };
+        for case in cases {
+            let query = case["query"].as_str().expect("a query");
+            let mut found: Vec<(AgentMatch, String)> = agents
+                .iter()
+                .filter_map(|(id, title, branch, location, own, prs)| {
+                    let pull_requests: Vec<SearchPullRequest<'_>> = prs
+                        .iter()
+                        .map(|((host, owner_repo), number)| SearchPullRequest {
+                            repository: SearchRepository { host, owner_repo },
+                            number: *number,
+                        })
+                        .collect();
+                    let fields = AgentSearchFields {
+                        title: title.as_deref(),
+                        branch_name: branch.as_deref(),
+                        location: location.as_deref(),
+                        own_repo: own
+                            .as_ref()
+                            .map(|(host, owner_repo)| SearchRepository { host, owner_repo }),
+                        pull_requests: &pull_requests,
+                    };
+                    match_agent(&fields, query).map(|how| (how, id.clone()))
+                })
+                .collect();
+            found.sort_by_key(|(how, _)| *how);
+            let split = |kind: AgentMatch| -> Vec<String> {
+                found
+                    .iter()
+                    .filter(|(how, _)| *how == kind)
+                    .map(|(_, id)| id.clone())
+                    .collect()
+            };
+            let what = case["what"].as_str().unwrap_or(query);
+            assert_eq!(split(AgentMatch::Direct), ids(&case["first"]), "{what}");
+            assert_eq!(
+                split(AgentMatch::OnlyByPullRequestRepository),
+                ids(&case["after"]),
+                "{what}"
+            );
+        }
     }
 
     #[test]

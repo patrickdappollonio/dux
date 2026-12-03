@@ -62,11 +62,13 @@ import { InlineCode } from "@/components/ui/inline-code"
 import { ScrollList, ScrollListRows } from "@/components/ui/scroll-list"
 import { agentRowVisual } from "@/lib/agentRow"
 import {
+  AGENT_MATCH_RANK,
+  type AgentMatch,
   agentSearchLocation,
   matchCharRange,
-  matchesSessionQuery,
   matchesTerminalQuery,
   normalizeQuery,
+  sessionSearchMatch,
 } from "@/lib/agentSearch"
 import { changesCountFor } from "@/lib/agentVitals"
 import {
@@ -755,15 +757,25 @@ function SortControl() {
   )
 }
 
-// Whether a search query leaves this agent on screen. Each agent is matched
-// against its own searchable location, so typing part of a project name or a
+// How a search query matches this agent, or null when it hides it. Each agent is
+// matched against its own searchable location, so typing part of a project name or a
 // standalone agent's folder finds it.
-function sessionMatches(
+function sessionMatch(
   session: SessionView,
   projectName: (id: string) => string,
   query: string,
-): boolean {
-  return matchesSessionQuery(session, agentSearchLocation(session, projectName), query)
+): AgentMatch | null {
+  return sessionSearchMatch(session, agentSearchLocation(session, projectName), query)
+}
+
+// A stable sort: agents found only through a pull request's repository move after the
+// rest, and each group keeps its usual order.
+function byMatchRank<T>(rows: T[], match: (row: T) => AgentMatch | null): T[] {
+  return rows
+    .map((row) => ({ row, how: match(row) }))
+    .filter((hit) => hit.how !== null)
+    .sort((a, b) => AGENT_MATCH_RANK[a.how!] - AGENT_MATCH_RANK[b.how!])
+    .map((hit) => hit.row)
 }
 
 // Which of the list's two blank screens is on, and what the onboarding one's
@@ -818,16 +830,18 @@ function flatAgentListModel(dux: DuxState) {
     ),
   )
   // A terminal row matches when any of its tabs does.
-  const rowMatches = (row: FlatRow) => {
-    if (row.kind === "agent") return sessionMatches(row.session, projectName, query)
+  const rowMatch = (row: FlatRow): AgentMatch | null => {
+    if (row.kind === "agent") return sessionMatch(row.session, projectName, query)
     const entry = decorated.get(row.terminal.id)!
     const rowId = entry.terminal.row?.id
     const tabs = rowId === undefined ? [entry.terminal] : terminalRowTabs(terminals, rowId)
     return tabs.some((t) => matchesTerminalQuery(t, entry.ownerLabel, entry.projectName, query))
+      ? "direct"
+      : null
   }
-  const visibleMain = main.filter(rowMatches)
-  const visibleQuiet = inactive.filter((session) =>
-    sessionMatches(session, projectName, query),
+  const visibleMain = byMatchRank(main, rowMatch)
+  const visibleQuiet = byMatchRank(inactive, (session) =>
+    sessionMatch(session, projectName, query),
   )
   const agentCount = sessions.length
   const terminalCount = listTerminals.filter(isListTerminal).length

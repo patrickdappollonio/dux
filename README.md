@@ -135,7 +135,7 @@ Already have a Git worktree you want dux to use? In the browser, **Worktrees…*
 
 In the terminal UI, the interface has three panes:
 
-- **Left:** one flat list of your agents and your project and standalone terminals, most-active first by default, with search and a project chooser
+- **Left:** one flat list of your agents and your project and standalone terminals, most-active first by default, with a search that also finds agents by pull request or repository, and a project chooser
 - **Center:** the agent's live terminal (or a file diff), with its companion terminals docked underneath. Focus it and type: your keystrokes go straight to the agent or the terminal you focused, right there in the window, while dux's own shortcuts keep working around it. When the agent and its terminals share the pane, the part without focus is drawn grey and faded
 - **Right:** changed files, staging, and diffs
 

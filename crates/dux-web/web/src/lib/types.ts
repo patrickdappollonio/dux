@@ -246,6 +246,9 @@ export interface SessionView {
   prs?: PrView[]
   /** The pull requests the user hid. Absent when none. */
   prs_hidden?: PrView[]
+  /** The agent's own repository, once dux has read it from the agent's remote. Absent
+   * until then, and always for a standalone agent. */
+  own_repository?: { host: string; owner_repo: string }
   /** The open or draft pull request that would keep the branch's old name if
    * the branch were renamed. Absent when none. */
   rename_warning_pr?: number

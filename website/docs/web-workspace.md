@@ -18,7 +18,7 @@ On a desktop-width screen it is three panes.
 **The collapsible left sidebar** lists your agents and your project and standalone terminals in one list, titled **Agents & Terminals**, with the dormant agents tucked into a collapsible Inactive tail. Toggle it with `Ctrl-b` (`Cmd-b` on a Mac). It carries:
 
 - A sort control (Active first by default, or by recently updated, recently created, name, or a manual drag order). Drag rows to arrange them by hand.
-- A search box that filters the list.
+- A search box that filters the list, and also finds an agent by a pull request number or address or by its repository (see [the search](/docs/ordering-the-sidebar)).
 - The launcher at the bottom: **New agent…**, with a **▾** beside it that lists every other way to create something, grouped into agents, terminals and projects. See [Agents from the browser](/docs/web-agents#creating-an-agent).
 
 **The center pane** is the focused agent's live terminal, with its own terminals docked underneath it (see [Companion terminals](#companion-terminals)), or a welcome screen when nothing is selected.

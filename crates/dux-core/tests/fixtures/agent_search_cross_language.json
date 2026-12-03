@@ -1,0 +1,178 @@
+{
+  "note": "Which agents an agent-list search finds and in what order. Agents are listed in their usual list order; `first` names the matches that keep that order at the top, `after` the ones found only through a pull request from a matching repository, which follow in their usual order. `prs` holds every pull request an agent has, shown or hidden. Read by `the_shared_agent_search_fixture_holds` in crates/dux-core/src/agent_search.rs and by lib/agentSearch.test.ts.",
+  "agents": [
+    {
+      "id": "infra-own",
+      "title": "Ingress rework",
+      "branch": "ingress-418",
+      "location": "infra",
+      "own_repo": { "host": "github.com", "owner_repo": "acme/infra" },
+      "prs": [{ "host": "github.com", "owner_repo": "acme/infra", "number": 418 }]
+    },
+    {
+      "id": "web-with-infra-pr",
+      "title": "Web app",
+      "branch": "feature/login",
+      "location": "web",
+      "own_repo": { "host": "github.com", "owner_repo": "acme/web" },
+      "prs": [
+        { "host": "github.com", "owner_repo": "acme/web", "number": 12 },
+        { "host": "github.com", "owner_repo": "acme/infra", "number": 4190 }
+      ]
+    },
+    {
+      "id": "infra-second",
+      "title": "Infra cleanup",
+      "branch": "cleanup",
+      "location": "infra",
+      "own_repo": { "host": "github.com", "owner_repo": "Acme/Infra" },
+      "prs": []
+    },
+    {
+      "id": "enterprise",
+      "title": "Billing",
+      "branch": "main-418-fix",
+      "location": "billing",
+      "own_repo": { "host": "git.corp.example", "owner_repo": "acme/infra" },
+      "prs": [{ "host": "git.corp.example", "owner_repo": "acme/infra", "number": 418 }]
+    },
+    {
+      "id": "not-synced",
+      "title": "Infra docs",
+      "branch": "docs",
+      "location": "website",
+      "own_repo": null,
+      "prs": []
+    },
+    {
+      "id": "standalone",
+      "title": "Notes",
+      "branch": null,
+      "location": "~/work/scratch",
+      "own_repo": null,
+      "prs": []
+    }
+  ],
+  "cases": [
+    {
+      "what": "an empty query finds everything in its usual order",
+      "query": "  ",
+      "first": ["infra-own", "web-with-infra-pr", "infra-second", "enterprise", "not-synced", "standalone"],
+      "after": []
+    },
+    {
+      "what": "a name still matches as before",
+      "query": "LOGIN",
+      "first": ["web-with-infra-pr"],
+      "after": []
+    },
+    {
+      "what": "a folder still matches as before",
+      "query": "scratch",
+      "first": ["standalone"],
+      "after": []
+    },
+    {
+      "what": "digits find pull requests whose number starts with them, and names and branches that hold them",
+      "query": "418",
+      "first": ["infra-own", "enterprise"],
+      "after": []
+    },
+    {
+      "what": "a shorter prefix narrows less while typing",
+      "query": "41",
+      "first": ["infra-own", "web-with-infra-pr", "enterprise"],
+      "after": []
+    },
+    {
+      "what": "a leading # matches pull request numbers only, never a branch that holds the digits",
+      "query": "#419",
+      "first": ["web-with-infra-pr"],
+      "after": []
+    },
+    {
+      "what": "a # number matches by prefix",
+      "query": "#1",
+      "first": ["web-with-infra-pr"],
+      "after": []
+    },
+    {
+      "what": "a pasted pull request address names one pull request on one host",
+      "query": "https://github.com/acme/infra/pull/418",
+      "first": ["infra-own"],
+      "after": []
+    },
+    {
+      "what": "a pull request address keeps its number under a trailing route, a query string and an anchor",
+      "query": "https://github.com/ACME/Infra/pull/4190/files?w=1#issuecomment-55",
+      "first": ["web-with-infra-pr"],
+      "after": []
+    },
+    {
+      "what": "a pull request number in an address is exact, not a prefix",
+      "query": "https://github.com/acme/infra/pull/41",
+      "first": [],
+      "after": []
+    },
+    {
+      "what": "a pull request address on another host finds the agent there",
+      "query": "https://git.corp.example/acme/infra/pull/418",
+      "first": ["enterprise"],
+      "after": []
+    },
+    {
+      "what": "the short form names no host, so it matches the pull request on any host",
+      "query": "acme/infra#418",
+      "first": ["infra-own", "enterprise"],
+      "after": []
+    },
+    {
+      "what": "part of a repository name finds its agents and name matches first, and agents with only a pull request from it after",
+      "query": "infra",
+      "first": ["infra-own", "infra-second", "enterprise", "not-synced"],
+      "after": ["web-with-infra-pr"]
+    },
+    {
+      "what": "an owner with its slash matches every repository of that owner",
+      "query": "acme/",
+      "first": ["infra-own", "web-with-infra-pr", "infra-second", "enterprise"],
+      "after": []
+    },
+    {
+      "what": "a whole repository name matches without regard to case",
+      "query": "ACME/INFRA",
+      "first": ["infra-own", "infra-second", "enterprise"],
+      "after": ["web-with-infra-pr"]
+    },
+    {
+      "what": "a pasted repository address matches that repository on that host only",
+      "query": "https://github.com/acme/infra/issues?q=is%3Aopen",
+      "first": ["infra-own", "infra-second"],
+      "after": ["web-with-infra-pr"]
+    },
+    {
+      "what": "a repository address without a scheme is read the same way",
+      "query": "github.com/acme/infra",
+      "first": ["infra-own", "infra-second"],
+      "after": ["web-with-infra-pr"]
+    },
+    {
+      "what": "a repository address with .git names the same repository",
+      "query": "https://git.corp.example/acme/infra.git",
+      "first": ["enterprise"],
+      "after": []
+    },
+    {
+      "what": "text found in both a repository and a location matches each agent once, in its usual order",
+      "query": "web",
+      "first": ["web-with-infra-pr", "not-synced"],
+      "after": []
+    },
+    {
+      "what": "nothing matches unrelated text",
+      "query": "zzz",
+      "first": [],
+      "after": []
+    }
+  ]
+}

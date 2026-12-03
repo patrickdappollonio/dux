@@ -1,11 +1,18 @@
+import { readFileSync } from "node:fs"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
 
 import {
+  AGENT_MATCH_RANK,
+  type AgentSearchFields,
   agentSearchLocation,
+  matchAgent,
   matchCharRange,
   matchesSessionQuery,
   matchesTerminalQuery,
   normalizeQuery,
+  sessionSearchMatch,
 } from "@/lib/agentSearch"
 import type { SessionView, TerminalView } from "@/lib/types"
 
@@ -192,5 +199,61 @@ describe("matchCharRange", () => {
       start: 2,
       end: 4,
     })
+  })
+})
+
+// The other half of `the_shared_agent_search_fixture_holds` in dux-core's
+// `agent_search.rs`: the terminal UI and the browser find and order agents alike.
+const fixture = JSON.parse(
+  readFileSync(
+    join(
+      dirname(fileURLToPath(import.meta.url)),
+      "../../../../dux-core/tests/fixtures/agent_search_cross_language.json",
+    ),
+    "utf8",
+  ),
+) as {
+  agents: (AgentSearchFields & { id: string })[]
+  cases: { what: string; query: string; first: string[]; after: string[] }[]
+}
+
+describe("the shared agent search fixture", () => {
+  it("has cases", () => {
+    expect(fixture.cases.length).toBeGreaterThan(0)
+  })
+  for (const c of fixture.cases) {
+    it(c.what, () => {
+      const found = fixture.agents
+        .map((agent) => ({ id: agent.id, how: matchAgent(agent, c.query) }))
+        .filter((hit) => hit.how !== null)
+        .sort((a, b) => AGENT_MATCH_RANK[a.how!] - AGENT_MATCH_RANK[b.how!])
+      expect(found.filter((hit) => hit.how === "direct").map((hit) => hit.id)).toEqual(c.first)
+      expect(
+        found.filter((hit) => hit.how === "pull_request_repository").map((hit) => hit.id),
+      ).toEqual(c.after)
+    })
+  }
+})
+
+// The browser reads an agent's pull requests from the shown and the hidden lists, and its
+// repository from `own_repository`.
+describe("sessionSearchMatch", () => {
+  const pr = (owner_repo: string, number: number) =>
+    ({ number, state: "open", title: "", url: "", overridden: false, host: "github.com", owner_repo }) as const
+  it("finds an agent by a hidden pull request and by its own repository", () => {
+    const withHidden = makeSession({
+      id: "h1",
+      prs: [pr("acme/web", 12)],
+      prs_hidden: [pr("acme/infra", 4190)],
+    })
+    expect(sessionSearchMatch(withHidden, "web", "#419")).toBe("direct")
+    expect(sessionSearchMatch(withHidden, "web", "infra")).toBe("pull_request_repository")
+    const owner = makeSession({
+      id: "o1",
+      own_repository: { host: "github.com", owner_repo: "acme/infra" },
+    })
+    expect(sessionSearchMatch(owner, "proj", "acme/infra")).toBe("direct")
+    expect(sessionSearchMatch(owner, "proj", "https://github.com/acme/infra")).toBe("direct")
+    expect(sessionSearchMatch(owner, "proj", "#1")).toBeNull()
   })
 })
