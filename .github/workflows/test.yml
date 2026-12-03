@@ -101,5 +101,66 @@ jobs:
         run: |
           git config --global user.name "dux ci"
           git config --global user.email "ci@getdux.app"
+      # macOS has one machine-wide table of pseudo-terminals; when it fills,
+      # openpty fails with "Device not configured". The sampler records the
+      # slots in use and which processes hold a master, so a failure shows
+      # whether this test binary or another process filled the table.
       - name: Run tests
-        run: cargo test
+        run: |
+          diag="$RUNNER_TEMP/pty-diag"
+          mkdir -p "$diag"
+          limit=$(sysctl -n kern.tty.ptmx_max 2>/dev/null || echo unknown)
+          echo "pty limit (kern.tty.ptmx_max): $limit"
+          if sudo -n true 2>/dev/null; then lsof_cmd="sudo -n lsof"; else lsof_cmd="lsof"; fi
+
+          # Each slot in use has one /dev/ttysNNN node; lsof names the holders.
+          sample() {
+            set +e
+            while :; do
+              n=$(find /dev -maxdepth 1 -name 'ttys[0-9]*' 2>/dev/null | wc -l | tr -d ' ')
+              h=$($lsof_cmd +c 0 -nP /dev/ptmx 2>/dev/null | awk 'NR>1{c[$1]++} END{for(k in c) printf "%s=%d ",k,c[k]}')
+              echo "$(date +%H:%M:%S) $n $h" >> "$diag/samples.txt"
+              sleep 1
+            done
+          }
+
+          # Prints the peak always, and the detail only when the tests failed or
+          # the peak reached half the limit. Never fails the step.
+          summary() (
+            set +e
+            peak=$(sort -k2,2n "$diag/samples.txt" 2>/dev/null | tail -n 1)
+            peak_n=$(echo "$peak" | awk '{print $2+0}')
+            echo "pty slots in use at peak: $peak_n of $limit"
+            echo "peak sample (time, slots, master fds per command): $peak"
+            near=no
+            case "$limit" in ''|*[!0-9]*) ;; *) [ $((peak_n * 2)) -ge "$limit" ] && near=yes ;; esac
+            if [ "$status" = 0 ] && [ "$near" = no ]; then
+              echo "kernel log not read: tests passed and the peak is under half the limit"
+              return 0
+            fi
+            echo "last 30 samples:"
+            tail -n 30 "$diag/samples.txt"
+            log show --last 20m --style compact \
+              --predicate 'sender == "kernel" AND eventMessage CONTAINS "ptmx"' \
+              > "$diag/kernel.txt" 2>&1 &
+            log_pid=$!
+            (sleep 120; kill "$log_pid") > /dev/null 2>&1 &
+            watchdog=$!
+            wait "$log_pid"
+            log_status=$?
+            pkill -P "$watchdog" > /dev/null 2>&1
+            kill "$watchdog" > /dev/null 2>&1
+            echo "kernel log lines mentioning ptmx in the last 20 minutes (log exit $log_status):"
+            grep -c ptmx "$diag/kernel.txt"
+            grep ptmx "$diag/kernel.txt" | tail -n 5
+          )
+
+          sample > /dev/null 2>&1 &
+          sampler=$!
+          status=0
+          cargo test || status=$?
+          pkill -P "$sampler" > /dev/null 2>&1 || true
+          kill "$sampler" > /dev/null 2>&1 || true
+          wait "$sampler" > /dev/null 2>&1 || true
+          summary || true
+          exit "$status"
