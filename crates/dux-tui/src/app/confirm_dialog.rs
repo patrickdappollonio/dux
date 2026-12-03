@@ -1247,6 +1247,70 @@ mod tests {
         );
     }
 
+    /// The row inside the modal's border that holds `needle`, from the border's
+    /// inner column to the right border.
+    fn row_holding(buf: &Buffer, modal: Rect, needle: &str) -> String {
+        (modal.y + 1..modal.bottom() - 1)
+            .map(|y| row_text(buf, y, modal.x + 1, modal.right() - 1))
+            .find(|row| row.contains(needle))
+            .unwrap_or_else(|| panic!("no row holds {needle:?}:\n{}", screen(buf)))
+    }
+
+    /// The reload-failed dialog's lead line is one column too wide for its body,
+    /// so its last word wraps; that row starts one column in, as the line does,
+    /// and not against the border.
+    #[test]
+    fn a_wrapped_line_of_the_error_dialog_keeps_its_left_padding() {
+        let mut app = test_app(default_bindings());
+        let buf = render_at(
+            &mut app,
+            PromptState::ConfigReloadFailed {
+                error: "bad".to_string(),
+                recover_old_config: false,
+                focus: ConfigReloadFailedFocus::Close,
+                scroll: 0,
+            },
+            (100, 30),
+        );
+        let modal = app.overlay_layout.frame.get().expect("modal");
+        let row = row_holding(&buf, modal, "kept.");
+        assert!(
+            row.starts_with(" kept."),
+            "the wrapped word keeps the body's padding: {row:?}"
+        );
+    }
+
+    /// A Project info value too long for its row wraps onto a row that starts one
+    /// column in, as the first row does.
+    #[test]
+    fn a_wrapped_value_of_project_info_keeps_its_left_padding() {
+        let mut app = test_app(default_bindings());
+        let buf = render_at(
+            &mut app,
+            PromptState::ProjectInfo(crate::app::ProjectInfoPrompt {
+                project_name: "demo".to_string(),
+                rows: vec![crate::app::ProjectInfoRow {
+                    label: "Path",
+                    value: "z".repeat(120),
+                    is_name: false,
+                }],
+                return_to: None,
+            }),
+            (100, 30),
+        );
+        let modal = app.overlay_layout.frame.get().expect("modal");
+        let rows: Vec<String> = (modal.y + 1..modal.bottom() - 1)
+            .map(|y| row_text(&buf, y, modal.x + 1, modal.right() - 1))
+            .filter(|row| row.contains('z'))
+            .collect();
+        assert!(rows.len() >= 2, "the value wrapped: {rows:?}");
+        assert!(
+            rows[1].starts_with(" z"),
+            "the wrapped row keeps the body's padding: {:?}",
+            rows[1]
+        );
+    }
+
     /// Scrolled to the end, closed and opened again in one batch of input with
     /// no frame drawn between: the reopened dialog starts at the top.
     #[test]

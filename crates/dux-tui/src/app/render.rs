@@ -427,10 +427,11 @@ fn clone_form_areas(inner: Rect, checkbox_height: u16) -> [Rect; 10] {
         .areas(inner)
 }
 
-/// The name-new-agent dialog's box that copies the checkout's uncommitted
-/// changes into the new worktree.
 /// The pet name box's label, in every dialog that names a new agent.
 const PET_NAME_LABEL: &str = "Use randomized pet name";
+
+/// The name-new-agent dialog's box that copies the checkout's uncommitted
+/// changes into the new worktree.
 const NAME_NEW_AGENT_COPY_LABEL: &str = "Copy uncommitted changes from the project checkout";
 
 /// The name-new-agent dialog's review-copy box.
@@ -9587,7 +9588,7 @@ impl App {
             };
             body_lines.push(Line::from(vec![label, value]));
         }
-        let body_lines = wrap_styled_lines(&body_lines, usize::from(inner_width));
+        let body_lines = wrap_indented_lines(&body_lines, usize::from(inner_width));
         let body_height = usize_to_u16_wrapping(body_lines.len());
         let area = self.centered_modal_exact(dialog_width, 2 + body_height + 3, frame.area());
         self.clear_overlay_area(frame, area);
@@ -11361,7 +11362,7 @@ impl App {
             return;
         };
         let checkbox_state = CheckboxState::of(*focus, CloneProjectFocus::RandomizedNameCheckbox);
-        let checkbox_label = "Use randomized pet name";
+        let checkbox_label = PET_NAME_LABEL;
         let dialog_width = 80.min(frame.area().width.max(1));
         let inner_width = dialog_width.saturating_sub(2);
         let checkbox = Checkbox::new(checkbox_label)
@@ -15436,7 +15437,7 @@ impl App {
         // scroll clamp and the marker are measured in. A wrapping paragraph draws
         // more rows than it has lines and never reports how many, the trap the
         // help page hit, where the bottom of the page was unreachable.
-        let wrapped = wrap_styled_lines(body_lines, usize::from(inner_width));
+        let wrapped = wrap_indented_lines(body_lines, usize::from(inner_width));
         let total_rows = u16::try_from(wrapped.len()).unwrap_or(u16::MAX);
 
         // Cap the message pane so the dialog still fits the terminal WITH its
