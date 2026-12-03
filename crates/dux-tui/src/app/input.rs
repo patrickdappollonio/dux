@@ -160,25 +160,22 @@ pub(super) fn configure_project_text_input_mut(prompt: &mut PromptState) -> Opti
     }
 }
 
-/// Flip a "Use randomized pet name" box. Ticking it fills `input` with a fresh
-/// pet name; unticking it clears the name only if the box put it there, so a
-/// name the user typed stays.
-fn flip_randomized_name(
-    input: &mut TextInput,
-    randomize_name: &mut bool,
-    randomized_name: &mut Option<String>,
-) {
-    *randomize_name = !*randomize_name;
-    if *randomize_name {
+/// Flip a "Use randomized pet name" box, whose state is `ticked`. Ticking it
+/// fills `input` with a fresh pet name, kept in `generated`; unticking it
+/// clears the name only if it is still that one, so a name the user typed
+/// stays.
+fn flip_randomized_name(input: &mut TextInput, ticked: &mut bool, generated: &mut Option<String>) {
+    *ticked = !*ticked;
+    if *ticked {
         let name = crate::git::docker_style_name();
         input.set_text(name.clone());
-        *randomized_name = Some(name);
+        *generated = Some(name);
         return;
     }
-    if randomized_name.as_deref() == Some(input.text.as_str()) {
+    if generated.as_deref() == Some(input.text.as_str()) {
         input.clear();
     }
-    *randomized_name = None;
+    *generated = None;
 }
 
 /// The most lines the input debugger keeps; older ones scroll away for good.

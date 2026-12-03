@@ -44,4 +44,4 @@ pub(crate) use scroll_marker::{MARKER_GLYPHS, scroll_marker_rect};
 #[cfg(test)]
 pub(crate) use scroll_view::scroll_indicator_color;
 pub(crate) use scroll_view::{ScrollViewRender, render_scroll_indicator, render_scroll_view};
-pub(crate) use wrap_lines::wrap_styled_lines;
+pub(crate) use wrap_lines::{wrap_indented_lines, wrap_styled_lines};

@@ -87,6 +87,68 @@ pub(crate) fn wrap_styled_lines(lines: &[Line<'_>], width: usize) -> Vec<Line<'s
     out
 }
 
+/// Wrap a dialog body's `lines` to `width` as [`wrap_styled_lines`] does, except
+/// that every row a line wraps onto starts with that line's leading
+/// whitespace, so a body indented one column off the frame stays indented on
+/// every row and a name chip that wraps to a new row is not drawn against the
+/// border. A line that fits comes back verbatim.
+pub(crate) fn wrap_indented_lines(lines: &[Line<'_>], width: usize) -> Vec<Line<'static>> {
+    let mut out: Vec<Line<'static>> = Vec::with_capacity(lines.len());
+    for line in lines {
+        let (indent, rest) = split_indent(line);
+        let indent_width = display_width(&indent.content);
+        if indent_width == 0 || indent_width >= width {
+            out.extend(wrap_styled_lines(std::slice::from_ref(line), width));
+            continue;
+        }
+        let line_width: usize = line.spans.iter().map(|s| display_width(&s.content)).sum();
+        if line_width <= width {
+            out.push(owned_line(line));
+            continue;
+        }
+        out.extend(
+            wrap_styled_lines(&[rest], width - indent_width)
+                .into_iter()
+                .map(|mut row| {
+                    row.spans.insert(0, indent.clone());
+                    row
+                }),
+        );
+    }
+    out
+}
+
+/// A line's leading whitespace, as one span in the style of the span it came
+/// from, and the line without it. Whitespace inside a name chip is the chip's
+/// own padding, so the indent stops at a chip.
+fn split_indent(line: &Line<'_>) -> (Span<'static>, Line<'static>) {
+    let mut indent = String::new();
+    let mut indent_style = Style::default();
+    let mut rest: Vec<Span<'static>> = Vec::with_capacity(line.spans.len());
+    let mut in_indent = true;
+    for span in &line.spans {
+        if in_indent && !is_name_chip(span.style) {
+            let content = span.content.as_ref();
+            let body = content.trim_start_matches(|ch: char| breaks_a_row(ch));
+            if indent.is_empty() {
+                indent_style = span.style;
+            }
+            indent.push_str(&content[..content.len() - body.len()]);
+            if body.is_empty() {
+                continue;
+            }
+            in_indent = false;
+            rest.push(Span::styled(body.to_string(), span.style));
+            continue;
+        }
+        in_indent = false;
+        rest.push(Span::styled(span.content.to_string(), span.style));
+    }
+    let mut rest = Line::from(rest).style(line.style);
+    rest.alignment = line.alignment;
+    (Span::styled(indent, indent_style), rest)
+}
+
 /// Whether a row may break at `ch`. Whitespace does, except the no-break
 /// space, which glues its neighbours exactly as ratatui's own wrapper treats
 /// it.

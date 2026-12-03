@@ -511,6 +511,13 @@ mod tests {
     }
 
     /// Build one fixture case's sentence the way the terminal UI does.
+    fn build_close_terminal(args: &Value) -> Prose {
+        crate::terminal_prose::close_terminal_prose(
+            args["label"].as_str().expect("label"),
+            crate::numeric::u64_to_usize(args["tabs"].as_u64().expect("tabs")),
+        )
+    }
+
     fn build(sentence: &str, args: &Value) -> Prose {
         let s = |key: &str| args[key].as_str().expect(key).to_string();
         match sentence {
@@ -586,10 +593,7 @@ mod tests {
             delete_box if DELETE_AGENT_BOX_SENTENCES.contains(&delete_box) => {
                 build_delete_agent_box(delete_box, args)
             }
-            "close_terminal_confirm" => crate::terminal_prose::close_terminal_prose(
-                &s("label"),
-                crate::numeric::u64_to_usize(args["tabs"].as_u64().expect("tabs")),
-            ),
+            "close_terminal_confirm" => build_close_terminal(args),
             "attached_lead" => crate::attached_prose::attached_lead_prose(),
             "attached_entry" => {
                 use crate::attachments::{Surface, TargetKind};

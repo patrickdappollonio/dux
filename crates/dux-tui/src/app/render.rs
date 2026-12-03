@@ -14,7 +14,7 @@ use super::components::{
     Button, ButtonKind, ButtonPressedTarget, CardBlockPlan, CardContent, Checkbox, CheckboxState,
     Hint, Modal, PaneCardBlock, button_state_for, button_width_for, labelled_name, modal_hint_line,
     name_chip, plan_pane_card, prose_lines, prose_spans, render_centered_lines,
-    render_scroll_marker, shared_button_width, wrap_styled_lines,
+    render_scroll_marker, shared_button_width, wrap_indented_lines, wrap_styled_lines,
 };
 use super::components::{
     HintTone, fitted_hint_spans, hint_line, hint_line_after, pane_hint_line, pane_hint_line_after,
@@ -1707,7 +1707,7 @@ pub(super) fn indented_body_lines(text: &str, inner_width: u16) -> Vec<String> {
 /// by the `Paragraph`, so a name chip in it stays whole on one row with both
 /// pads. A body that already fits is painted exactly as it was built.
 fn render_wrapped_body(lines: &[Line<'_>], area: Rect, buf: &mut ratatui::buffer::Buffer) {
-    Paragraph::new(wrap_styled_lines(lines, usize::from(area.width))).render(area, buf);
+    Paragraph::new(wrap_indented_lines(lines, usize::from(area.width))).render(area, buf);
 }
 
 /// A dialog body pre-wrapped to `inner_width`, with its row count.
@@ -1717,7 +1717,7 @@ fn render_wrapped_body(lines: &[Line<'_>], area: Rect, buf: &mut ratatui::buffer
 /// estimate disagrees with where whole words and whole chips end: a height that
 /// is one row short clips the last line of a body that does not scroll.
 fn exact_body(lines: &[Line<'_>], inner_width: u16) -> (Vec<Line<'static>>, u16) {
-    let wrapped = wrap_styled_lines(lines, usize::from(inner_width));
+    let wrapped = wrap_indented_lines(lines, usize::from(inner_width));
     let height = u16::try_from(wrapped.len()).unwrap_or(u16::MAX);
     (wrapped, height)
 }
@@ -12270,43 +12270,69 @@ impl App {
                     height: checkbox_area.height - 1,
                     ..checkbox_area
                 },
-                *randomize_name,
+                CheckMark::from(*randomize_name),
                 checkbox_state,
             ),
         });
 
-        // The way on to the folder browser, with a misclick-safe blank row
-        // above it.
-        let mut use_existing = None;
-        if new_folder && action_area.height >= 4 {
-            let label = "Use an existing folder or project\u{2026}";
-            let width = button_width_for(label).min(action_area.width);
-            let button = Rect {
-                x: action_area.x + (action_area.width.saturating_sub(width)) / 2,
-                y: action_area.y + 1,
-                width,
-                height: 3,
-            };
-            Button::new(label)
-                .kind(ButtonKind::Confirm)
-                .state(button_state_for(
-                    ButtonPressedTarget::StandaloneUseExistingFolder,
-                    self.pressed_button,
-                    if button_focused {
-                        ButtonState::Focused
-                    } else {
-                        ButtonState::Normal
-                    },
-                ))
-                .render(frame, button, &self.theme);
-            use_existing = Some(button);
-        }
+        let button_state = if button_focused {
+            ButtonState::Focused
+        } else {
+            ButtonState::Normal
+        };
+        let use_existing = (new_folder && action_area.height >= 4)
+            .then(|| self.render_use_existing_folder_button(frame, action_area, button_state));
 
+        Paragraph::new(self.standalone_name_hints(folder, *focus, hint_area.width))
+            .render(hint_area, frame.buffer_mut());
+        self.overlay_layout.active = OverlayMouseLayout::NameStandaloneAgent {
+            input: input_inner,
+            checkbox,
+            use_existing,
+        };
+    }
+
+    /// The standalone name step's way on to the folder browser, centred in
+    /// `area` with a misclick-safe blank row above it. Returns its rect.
+    fn render_use_existing_folder_button(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        state: ButtonState,
+    ) -> Rect {
+        let label = "Use an existing folder or project\u{2026}";
+        let width = button_width_for(label).min(area.width);
+        let button = Rect {
+            x: area.x + (area.width.saturating_sub(width)) / 2,
+            y: area.y + 1,
+            width,
+            height: 3,
+        };
+        Button::new(label)
+            .kind(ButtonKind::Confirm)
+            .state(button_state_for(
+                ButtonPressedTarget::StandaloneUseExistingFolder,
+                self.pressed_button,
+                state,
+            ))
+            .render(frame, button, &self.theme);
+        button
+    }
+
+    /// The standalone name step's hint row: what the confirm key does from
+    /// `focus`, the move-focus key when there is more than the field, and how
+    /// to cancel.
+    fn standalone_name_hints(
+        &self,
+        folder: &crate::app::StandaloneFolder,
+        focus: crate::app::NameStandaloneAgentFocus,
+        width: u16,
+    ) -> Line<'static> {
         let confirm_key = self.bindings.label_for(Action::Confirm);
         let close_key = self.bindings.label_for(Action::CloseOverlay);
         let mut hints = vec![Hint::key(
             confirm_key,
-            if button_focused {
+            if focus == crate::app::NameStandaloneAgentFocus::UseExistingFolder {
                 // Short enough that the move-focus hint, the only way back to
                 // the field, fits at the modal's width.
                 "choose a folder"
@@ -12314,7 +12340,7 @@ impl App {
                 "create agent"
             },
         )];
-        if new_folder {
+        if *folder == crate::app::StandaloneFolder::New {
             hints.push(Hint::maybe_key(
                 self.bindings
                     .label_for_text_field_dialog(Action::ToggleSelection),
@@ -12322,13 +12348,7 @@ impl App {
             ));
         }
         hints.push(Hint::key(close_key, "cancel").pinned());
-        Paragraph::new(modal_hint_line(&self.theme, &hints, hint_area.width))
-            .render(hint_area, frame.buffer_mut());
-        self.overlay_layout.active = OverlayMouseLayout::NameStandaloneAgent {
-            input: input_inner,
-            checkbox,
-            use_existing,
-        };
+        modal_hint_line(&self.theme, &hints, width)
     }
 
     fn render_configure_prompt(&mut self, frame: &mut Frame<'_>) {
@@ -13889,14 +13909,14 @@ impl App {
         &self,
         frame: &mut Frame<'_>,
         area: Rect,
-        checked: bool,
+        mark: CheckMark,
         state: CheckboxState,
     ) -> Rect {
         let (rect, _) = self.render_overlay_checkbox(
             frame,
             area,
             PET_NAME_LABEL,
-            CheckMark::from(checked),
+            mark,
             state,
             Some(Line::from(Span::styled(
                 format!(
@@ -13938,7 +13958,7 @@ impl App {
         let randomized_name_checkbox_rect = self.render_pet_name_checkbox(
             frame,
             randomize_checkbox_area,
-            *randomize_name,
+            CheckMark::from(*randomize_name),
             CheckboxState::of(*focus, NameNewAgentFocus::RandomizedNameCheckbox),
         );
 
@@ -24117,8 +24137,8 @@ mod tests {
         // the overlay still confirms the delete but shows no kill warning.
         let idle = overlay_text(None);
         assert!(
-            idle.contains("want to delete"),
-            "idle overlay should still confirm the delete: {idle:?}"
+            idle.contains("Close") && idle.contains("Terminal 1"),
+            "idle overlay should still ask before closing: {idle:?}"
         );
         assert!(
             !idle.contains("will be killed"),

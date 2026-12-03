@@ -774,6 +774,58 @@ mod tests {
             .collect()
     }
 
+    /// A question too long for one row wraps with the row's name at the start
+    /// of the next row, and that row starts one column in, as the first does,
+    /// so the name is not drawn against the dialog's border.
+    #[test]
+    fn a_wrapped_question_keeps_its_left_padding_on_the_next_row() {
+        let (mut app, row) = app_with_a_terminal_row(3);
+        let first = tabs(&app, &row)[0].clone();
+        app.engine
+            .companion_terminals
+            .get_mut(&first)
+            .expect("the first tab")
+            .label = "a-terminal-with-a-name-long-enough-to-wrap".to_string();
+        app.execute_command("close-terminal-row").unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(140, 44)).expect("terminal");
+        terminal.draw(|frame| app.render(frame)).expect("render");
+        let buffer = terminal.backend().buffer();
+        let rows: Vec<Vec<&str>> = (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect()
+            })
+            .collect();
+        let (y, question_at) = rows
+            .iter()
+            .enumerate()
+            .find_map(|(y, row)| {
+                let text = row.concat();
+                text.find("Close all 3 tabs of")
+                    .map(|byte| (y, text[..byte].chars().count()))
+            })
+            .expect("the question is drawn");
+        let border = question_at - 2;
+        assert_eq!(rows[y][border], "│", "the dialog's left border");
+        let next = u16::try_from(y + 1).unwrap();
+        let first = u16::try_from(y).unwrap();
+        let pad = u16::try_from(border + 1).unwrap();
+        assert!(
+            rows[y + 1]
+                .concat()
+                .contains("a-terminal-with-a-name-long-enough-to-wrap"),
+            "the name wrapped to the next row: {}",
+            rows[y + 1].concat()
+        );
+        assert_eq!(
+            buffer[(pad, next)].style(),
+            buffer[(pad, first)].style(),
+            "the next row starts with the same padding as the first: {}",
+            rows[y + 1].concat()
+        );
+    }
+
     #[test]
     fn a_rows_browser_count_counts_every_browser_with_any_of_its_tabs_open() {
         let (mut app, row) = app_with_a_terminal_row(2);

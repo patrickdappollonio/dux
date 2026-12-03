@@ -41,7 +41,7 @@ use ratatui::text::Line;
 use super::components::ButtonState;
 use super::components::{
     BUTTON_HEIGHT, Button, ButtonKind, ButtonPressedTarget, ScrollViewRender, button_row,
-    button_state_for, render_scroll_view, shared_button_width, wrap_styled_lines,
+    button_state_for, render_scroll_view, shared_button_width, wrap_indented_lines,
 };
 use super::modal::{ModalFamily, modal_spec};
 use super::{App, PromptState};
@@ -270,7 +270,7 @@ impl App {
         dialog: &ConfirmDialog<'_>,
     ) -> ConfirmLayout {
         let screen = frame.area();
-        let wrapped = wrap_styled_lines(&dialog.body, usize::from(confirm_inner_width(screen)));
+        let wrapped = wrap_indented_lines(&dialog.body, usize::from(confirm_inner_width(screen)));
         let total = u16::try_from(wrapped.len()).unwrap_or(u16::MAX);
 
         let controls_gap = u16::from(dialog.controls_height > 0);
