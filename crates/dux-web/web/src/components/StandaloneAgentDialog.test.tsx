@@ -400,6 +400,40 @@ describe("StandaloneAgentDialog name step", () => {
     expect(createButton().disabled).toBe(true)
   })
 
+  const randomizeBox = () => screen.getByRole("checkbox", { name: "Use randomized pet name" })
+
+  it("shows the pet-name box checked when random names are on by default, and unchecked when off", async () => {
+    seed(SHORTCUTS)
+    const on = render(<StandaloneAgentDialog />)
+    await settle()
+    expect(randomizeBox().getAttribute("aria-checked")).toBe("true")
+    on.unmount()
+    seed(SHORTCUTS, 2, false)
+    render(<StandaloneAgentDialog />)
+    await settle()
+    expect(randomizeBox().getAttribute("aria-checked")).toBe("false")
+  })
+
+  it("fills a fresh pet name when the box is ticked, and clears it again when unticked", async () => {
+    seed(SHORTCUTS, 2, false)
+    render(<StandaloneAgentDialog />)
+    await settle()
+    fireEvent.click(randomizeBox())
+    await settle()
+    expect(nameField().value).toBe("brave-otter")
+    fireEvent.click(randomizeBox())
+    expect(nameField().value).toBe("")
+  })
+
+  it("leaves a name the user typed when the box is unticked", async () => {
+    seed(SHORTCUTS)
+    render(<StandaloneAgentDialog />)
+    await settle()
+    fireEvent.change(nameField(), { target: { value: "my-notes" } })
+    fireEvent.click(randomizeBox())
+    expect(nameField().value).toBe("my-notes")
+  })
+
   it("follows the typed name in the folder it names", async () => {
     seed(SHORTCUTS)
     render(<StandaloneAgentDialog />)
