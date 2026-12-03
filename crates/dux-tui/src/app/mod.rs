@@ -372,6 +372,16 @@ pub(crate) enum InactiveTail {
     /// They are listed.
     Expanded,
 }
+
+/// Whether the live search shows the agent list in its usual order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ListSearchOrder {
+    /// Every row is where it would be without the search's ranking.
+    Usual,
+    /// The search moved some agents after others they usually come before.
+    Rearranged,
+}
+
 /// What the status line showed when the command palette last opened.
 #[derive(Default)]
 pub(crate) enum PaletteOpenedOver {
@@ -854,6 +864,11 @@ pub(crate) struct App {
     /// `dismissedQuery`.
     pub(crate) inactive_search_dismissed: Option<String>,
     pub(crate) left_items_cache: Vec<LeftItem>,
+    /// Whether the live search shows the list in its usual order, as
+    /// `rebuild_left_items` last built it. Reordering is refused while it is
+    /// rearranged, because a move would be worked out against an order that is
+    /// not on screen.
+    pub(crate) left_search_order: ListSearchOrder,
     pub(crate) mouse_layout: MouseLayoutState,
     pub(crate) overlay_layout: OverlayMouseLayoutState,
     pub(crate) mouse_drag: Option<DraggedDivider>,
@@ -5540,7 +5555,7 @@ pub(crate) fn build_left_items(
     facts: &dux_core::flat_list::AgentRowFacts<'_>,
     terminal_visible: &dyn Fn(usize) -> bool,
     search_match: &dyn Fn(usize) -> dux_core::agent_search::AgentMatch,
-) -> Vec<LeftItem> {
+) -> (Vec<LeftItem>, ListSearchOrder) {
     // The ORDERING (partition, bucket sort, the tail rule and the Active-mode
     // inactive-tail recency rule) is the core-owned `flat_list::order_rows`
     // (cross-language twin of the web's `flatList.ts`); this surface only wraps
@@ -5552,13 +5567,14 @@ pub(crate) fn build_left_items(
         facts,
         terminal_visible,
     );
-    // A stable sort: agents found only through a pull request's repository
-    // move after the rest, and each group keeps the order above.
-    order.main.sort_by_key(|row| match row {
+    // Agents found only through a pull request's repository move after the
+    // rest, and each group keeps the order above.
+    let main_moved = dux_core::agent_search::rank_by_match(&mut order.main, |row| match row {
         dux_core::flat_list::FlatRow::Agent(index) => search_match(*index),
         dux_core::flat_list::FlatRow::Terminal(_) => dux_core::agent_search::AgentMatch::Direct,
     });
-    order.inactive.sort_by_key(|index| search_match(*index));
+    let tail_moved =
+        dux_core::agent_search::rank_by_match(&mut order.inactive, |index| search_match(*index));
 
     let mut items: Vec<LeftItem> = order
         .main
@@ -5574,7 +5590,12 @@ pub(crate) fn build_left_items(
             items.extend(order.inactive.into_iter().map(LeftItem::Session));
         }
     }
-    items
+    let search_order = if main_moved || tail_moved {
+        ListSearchOrder::Rearranged
+    } else {
+        ListSearchOrder::Usual
+    };
+    (items, search_order)
 }
 
 mod attachment_presence;
@@ -6010,6 +6031,7 @@ impl App {
             refusal_blink: None,
             inactive_search_dismissed: None,
             left_items_cache: Vec::new(),
+            left_search_order: ListSearchOrder::Usual,
             mouse_layout: MouseLayoutState::default(),
             overlay_layout: OverlayMouseLayoutState::default(),
             mouse_drag: None,
@@ -8439,7 +8461,7 @@ impl App {
             })
             .collect();
         let was_on = self.left_cursor_row();
-        self.left_items_cache = build_left_items(
+        (self.left_items_cache, self.left_search_order) = build_left_items(
             &self.engine.sessions,
             &terminal_facts,
             effective_collapsed,
@@ -11622,6 +11644,7 @@ mod tests {
             &|_| true,
             &|_| dux_core::agent_search::AgentMatch::Direct,
         )
+        .0
     }
 
     #[test]

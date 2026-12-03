@@ -61,7 +61,9 @@ on a phone and in the terminal UI alike:
 
 Every pull request an agent has counts, including the ones hidden on the agent. When a
 repository matches, the agents working in it come first and the agents that only have a pull
-request from it come after them.
+request from it come after them. While a search has moved agents out of their usual order
+like this, dragging or moving a row changes nothing and dux tells you why: clear the search
+first, then reorder the list.
 
 dux learns an agent's repository the first time it checks the agent's pull requests, a few
 seconds after start, and only for a repository on a GitHub host dux may ask about. With the

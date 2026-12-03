@@ -12,6 +12,7 @@ import {
   matchesSessionQuery,
   matchesTerminalQuery,
   normalizeQuery,
+  REORDER_REFUSED_DURING_SEARCH,
   sessionSearchMatch,
 } from "@/lib/agentSearch"
 import type { SessionView, TerminalView } from "@/lib/types"
@@ -214,12 +215,16 @@ const fixture = JSON.parse(
   ),
 ) as {
   agents: (AgentSearchFields & { id: string })[]
+  reorder_refused: string
   cases: { what: string; query: string; first: string[]; after: string[] }[]
 }
 
 describe("the shared agent search fixture", () => {
   it("has cases", () => {
     expect(fixture.cases.length).toBeGreaterThan(0)
+  })
+  it("holds the sentence a refused reorder shows", () => {
+    expect(REORDER_REFUSED_DURING_SEARCH).toBe(fixture.reorder_refused)
   })
   for (const c of fixture.cases) {
     it(c.what, () => {

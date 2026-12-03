@@ -5287,8 +5287,9 @@ impl Engine {
         *self.pr_revision.entry(session_id.to_string()).or_default() += 1;
     }
 
-    /// Forget every agent's pull requests in memory, as switching the GitHub
-    /// integration off does. The rows stay in the session database.
+    /// Forget every agent's pull requests and own repository in memory, as
+    /// switching the GitHub integration off does. The rows stay in the session
+    /// database; the next pull-request sync reads each repository again.
     pub fn clear_agent_prs(&mut self) {
         // What memory held is gone with it, so the store is the truth again.
         self.pr_unsaved.clear();
@@ -5296,6 +5297,9 @@ impl Engine {
             if !rows.is_empty() {
                 *self.pr_revision.entry(id).or_default() += 1;
             }
+        }
+        for id in self.pr_own_repos.drain().map(|(id, _)| id) {
+            *self.pr_revision.entry(id).or_default() += 1;
         }
     }
 
@@ -13121,6 +13125,28 @@ mod tests {
             .unwrap()
             .into_iter()
             .find(|row| row.number == number)
+    }
+
+    /// Switching the GitHub integration off forgets each agent's repository
+    /// with its pull requests, so the browser stops showing it and the search
+    /// stops finding the agent by it.
+    #[test]
+    fn clearing_pull_requests_forgets_each_agents_own_repository() {
+        let (mut engine, _tmp) = engine_with_prs(&[]);
+        assert!(engine.spine().sessions[0].own_repository.is_some());
+        engine.clear_agent_prs();
+        assert!(engine.pr_own_repos.is_empty());
+        assert!(engine.spine().sessions[0].own_repository.is_none());
+    }
+
+    /// Deleting an agent drops the repository dux read for it.
+    #[test]
+    fn deleting_an_agent_forgets_its_own_repository() {
+        let (mut engine, _tmp) = engine_with_prs(&[]);
+        engine
+            .finish_delete_session_memory("s1")
+            .expect("s1 exists");
+        assert!(engine.pr_own_repos.is_empty());
     }
 
     fn shown_numbers(engine: &Engine) -> Vec<u64> {

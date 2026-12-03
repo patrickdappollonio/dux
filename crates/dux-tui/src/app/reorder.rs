@@ -6,7 +6,7 @@
 //! manual, persist the agents' order, place each terminal after its agent, and
 //! keep the selection on the moved row.
 
-use super::{AgentSortMode, App, LeftRow};
+use super::{AgentSortMode, App, LeftRow, ListSearchOrder};
 use dux_core::engine::Command;
 use dux_core::flat_list::FlatRow;
 
@@ -125,7 +125,20 @@ impl App {
         self.move_list_row(&LeftRow::Terminal(terminal_id), dir, "terminal");
     }
 
+    /// Refuse a reorder while the search shows some agents out of their usual
+    /// order, and say why. Reports whether it refused.
+    pub(crate) fn refuse_reorder_during_search(&mut self) -> bool {
+        if self.left_search_order == ListSearchOrder::Usual {
+            return false;
+        }
+        self.set_info(dux_core::agent_search::REORDER_REFUSED_DURING_SEARCH);
+        true
+    }
+
     fn move_list_row(&mut self, row: &LeftRow, dir: MoveDir, kind: &str) {
+        if self.refuse_reorder_during_search() {
+            return;
+        }
         let order = self.list_drag_baseline();
         if order.len() < 2 {
             self.set_info("Only one row in the list; nothing to reorder.");

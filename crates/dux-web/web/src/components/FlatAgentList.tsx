@@ -68,6 +68,7 @@ import {
   matchCharRange,
   matchesTerminalQuery,
   normalizeQuery,
+  REORDER_REFUSED_DURING_SEARCH,
   sessionSearchMatch,
 } from "@/lib/agentSearch"
 import { changesCountFor } from "@/lib/agentVitals"
@@ -108,6 +109,7 @@ import {
   REVEAL_ROW,
 } from "@/lib/hoverReveal"
 import { launcherVerb } from "@/lib/launcherVerb"
+import { notifyInfo } from "@/lib/notify"
 import { partitionProjects } from "@/lib/projects"
 import {
   sessionLabel,
@@ -768,14 +770,22 @@ function sessionMatch(
   return sessionSearchMatch(session, agentSearchLocation(session, projectName), query)
 }
 
-// A stable sort: agents found only through a pull request's repository move after the
-// rest, and each group keeps its usual order.
-function byMatchRank<T>(rows: T[], match: (row: T) => AgentMatch | null): T[] {
-  return rows
-    .map((row) => ({ row, how: match(row) }))
-    .filter((hit) => hit.how !== null)
-    .sort((a, b) => AGENT_MATCH_RANK[a.how!] - AGENT_MATCH_RANK[b.how!])
-    .map((hit) => hit.row)
+// The rows a search finds, with agents found only through a pull request's repository
+// moved after the rest; each group keeps its usual order. `moved` says whether that put
+// any row out of its usual order.
+function byMatchRank<T>(
+  rows: T[],
+  match: (row: T) => AgentMatch | null,
+): { rows: T[]; moved: boolean } {
+  const hits = rows
+    .map((row) => ({ row, rank: match(row) }))
+    .filter((hit) => hit.rank !== null)
+    .map((hit) => ({ row: hit.row, rank: AGENT_MATCH_RANK[hit.rank!] }))
+  const moved = hits.some((hit, i) => i > 0 && hits[i - 1].rank > hit.rank)
+  return {
+    rows: hits.sort((a, b) => a.rank - b.rank).map((hit) => hit.row),
+    moved,
+  }
 }
 
 // Which of the list's two blank screens is on, and what the onboarding one's
@@ -839,10 +849,12 @@ function flatAgentListModel(dux: DuxState) {
       ? "direct"
       : null
   }
-  const visibleMain = byMatchRank(main, rowMatch)
-  const visibleQuiet = byMatchRank(inactive, (session) =>
+  const rankedMain = byMatchRank(main, rowMatch)
+  const rankedQuiet = byMatchRank(inactive, (session) =>
     sessionMatch(session, projectName, query),
   )
+  const visibleMain = rankedMain.rows
+  const visibleQuiet = rankedQuiet.rows
   const agentCount = sessions.length
   const terminalCount = listTerminals.filter(isListTerminal).length
   const { nothing, nothingMatches, emptyVerbIsAddProject } = flatListEmptyState({
@@ -865,6 +877,7 @@ function flatAgentListModel(dux: DuxState) {
     visibleQuiet,
     hasRows: agentCount + terminalCount > 0,
     query,
+    searchMovedRows: rankedMain.moved || rankedQuiet.moved,
     manual: agentSort === "manual",
     emptyVerbIsAddProject,
     nothing,
@@ -891,6 +904,7 @@ export function FlatAgentList({ handlers }: { handlers: FlatSelectHandlers }) {
     visibleQuiet,
     hasRows,
     query,
+    searchMovedRows,
     manual,
     emptyVerbIsAddProject,
     nothing,
@@ -951,9 +965,15 @@ export function FlatAgentList({ handlers }: { handlers: FlatSelectHandlers }) {
   // agents; a terminal is placed after the agent row above where it landed, or
   // first. A drag is an explicit request for manual control, so a drop out of a
   // computed sort flips the sort to manual and the dropped position sticks.
+  // While the search shows rows out of their usual order, a drop is refused: the move
+  // is worked out on the usual order, so it would not land where the person aimed it.
   function handleDragEnd(event: DragEndEvent) {
     const { active, over } = event
     if (!over) return
+    if (searchMovedRows) {
+      notifyInfo(REORDER_REFUSED_DURING_SEARCH)
+      return
+    }
     const plan = planListDrop(
       listDragBaseline(sessions, listTerminals, agentSort),
       String(active.id),

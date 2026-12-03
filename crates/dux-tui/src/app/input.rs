@@ -13326,6 +13326,9 @@ impl App {
         {
             return;
         }
+        if self.refuse_reorder_during_search() {
+            return;
+        }
         let baseline = self.list_drag_baseline();
         let next = super::reorder::move_to_target(&baseline, &drag.source_id, &target_id);
         self.apply_list_order(&baseline, &next, &drag.source_id);
@@ -14612,6 +14615,99 @@ mod tests {
         let order: Vec<&str> = app.engine.sessions.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(order, vec!["s2", "s3", "s1", "s4"]);
         assert_eq!(app.selected_session().map(|s| s.id.as_str()), Some("s3"));
+    }
+
+    /// The drag test list with agent-list filter `query`: s1 works in
+    /// `acme/web` and has a pull request from `acme/infra`, s2 works in
+    /// `acme/infra`, so `infra` finds s2 first and s1 after it.
+    fn filtered_by_repository(sort: &str, query: &str) -> App {
+        let mut app = drag_test_app();
+        app.engine.config.ui.agent_sort = sort.to_string();
+        let remote = |owner_repo: &str| dux_core::git::GitHubRemote {
+            host: "github.com".to_string(),
+            owner_repo: owner_repo.to_string(),
+        };
+        app.engine
+            .pr_own_repos
+            .insert("s1".to_string(), remote("acme/web"));
+        app.engine
+            .pr_own_repos
+            .insert("s2".to_string(), remote("acme/infra"));
+        app.engine.agent_prs.insert(
+            "s1".to_string(),
+            vec![crate::app::test_support::found_pr(
+                "acme/infra",
+                4190,
+                dux_core::model::PrState::Open,
+                "ingress",
+            )],
+        );
+        app.agent_filter = Some(TextInput::with_text(query.to_string()));
+        app.rebuild_left_items();
+        app
+    }
+
+    fn stored_order(app: &App) -> Vec<&str> {
+        app.engine.sessions.iter().map(|s| s.id.as_str()).collect()
+    }
+
+    #[test]
+    fn a_palette_move_is_refused_while_the_search_has_reordered_the_list() {
+        // Stored s1, s2, s3; the search shows s2 above s1.
+        let mut app = filtered_by_repository("manual", "infra");
+        select_agent_row(&mut app, "s2");
+
+        app.move_selected_agent(crate::app::reorder::MoveDir::Down);
+
+        assert_eq!(stored_order(&app), vec!["s1", "s2", "s3", "s4"]);
+        assert_eq!(app.engine.config.ui.agent_sort, "manual");
+        assert_eq!(
+            app.status.message(),
+            dux_core::agent_search::REORDER_REFUSED_DURING_SEARCH
+        );
+    }
+
+    #[test]
+    fn a_drop_is_refused_while_the_search_has_reordered_the_list() {
+        let mut app = filtered_by_repository("active", "infra");
+        install_mouse_layout(&mut app);
+        let x = app.mouse_layout.left_list.x;
+
+        // Drag the first row shown (s2) onto the second (s1).
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            x,
+            left_row_y(&app, 0),
+        ));
+        app.handle_mouse(mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            x,
+            left_row_y(&app, 1),
+        ));
+        app.handle_mouse(mouse(
+            MouseEventKind::Up(MouseButton::Left),
+            x,
+            left_row_y(&app, 1),
+        ));
+
+        assert_eq!(stored_order(&app), vec!["s1", "s2", "s3", "s4"]);
+        assert_eq!(app.engine.config.ui.agent_sort, "active");
+        assert_eq!(
+            app.status.message(),
+            dux_core::agent_search::REORDER_REFUSED_DURING_SEARCH
+        );
+    }
+
+    #[test]
+    fn a_palette_move_works_when_the_search_kept_the_usual_order() {
+        // Shown as s3, s2, s1 without a search; `infra` leaves s2 above s1.
+        let mut app = filtered_by_repository("name_desc", "infra");
+        select_agent_row(&mut app, "s2");
+
+        app.move_selected_agent(crate::app::reorder::MoveDir::Down);
+
+        assert_eq!(app.engine.config.ui.agent_sort, "manual");
+        assert_eq!(stored_order(&app), vec!["s3", "s1", "s2", "s4"]);
     }
 
     #[test]

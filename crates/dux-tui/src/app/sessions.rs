@@ -6504,6 +6504,7 @@ mod tests {
             refusal_blink: None,
             inactive_search_dismissed: None,
             left_items_cache: Vec::new(),
+            left_search_order: crate::app::ListSearchOrder::Usual,
             mouse_layout: MouseLayoutState::default(),
             overlay_layout: OverlayMouseLayoutState::default(),
             mouse_drag: None,

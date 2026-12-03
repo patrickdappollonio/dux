@@ -1,5 +1,6 @@
 {
-  "note": "Which agents an agent-list search finds and in what order. Agents are listed in their usual list order; `first` names the matches that keep that order at the top, `after` the ones found only through a pull request from a matching repository, which follow in their usual order. `prs` holds every pull request an agent has, shown or hidden. Read by `the_shared_agent_search_fixture_holds` in crates/dux-core/src/agent_search.rs and by lib/agentSearch.test.ts.",
+  "note": "Which agents an agent-list search finds and in what order. Agents are listed in their usual list order; `first` names the matches that keep that order at the top, `after` the ones found only through a pull request from a matching repository, which follow in their usual order. `prs` holds every pull request an agent has, shown or hidden. `reorder_refused` is what both surfaces say when they refuse to reorder the list while a search shows agents out of their usual order. Read by `the_shared_agent_search_fixture_holds` in crates/dux-core/src/agent_search.rs and by lib/agentSearch.test.ts.",
+  "reorder_refused": "Nothing was reordered, because this search lists some agents out of their usual order. Clear the search, then reorder the list.",
   "agents": [
     {
       "id": "infra-own",
@@ -51,13 +52,21 @@
       "location": "~/work/scratch",
       "own_repo": null,
       "prs": []
+    },
+    {
+      "id": "dotless-host",
+      "title": "Tools",
+      "branch": "tools-main",
+      "location": "tools",
+      "own_repo": { "host": "ghe", "owner_repo": "corp/tools" },
+      "prs": []
     }
   ],
   "cases": [
     {
       "what": "an empty query finds everything in its usual order",
       "query": "  ",
-      "first": ["infra-own", "web-with-infra-pr", "infra-second", "enterprise", "not-synced", "standalone"],
+      "first": ["infra-own", "web-with-infra-pr", "infra-second", "enterprise", "not-synced", "standalone", "dotless-host"],
       "after": []
     },
     {
@@ -124,6 +133,36 @@
       "what": "the short form names no host, so it matches the pull request on any host",
       "query": "acme/infra#418",
       "first": ["infra-own", "enterprise"],
+      "after": []
+    },
+    {
+      "what": "the short form's number is exact, not a prefix",
+      "query": "acme/infra#41",
+      "first": [],
+      "after": []
+    },
+    {
+      "what": "a query with a space matches as plain text",
+      "query": "Web app",
+      "first": ["web-with-infra-pr"],
+      "after": []
+    },
+    {
+      "what": "an address followed by more words is plain text, not an address",
+      "query": "github.com/acme/infra ingress",
+      "first": [],
+      "after": []
+    },
+    {
+      "what": "an address without a scheme whose host has no dot is plain text, not an address",
+      "query": "ghe/corp/tools",
+      "first": [],
+      "after": []
+    },
+    {
+      "what": "a path that looks like an address without a scheme still matches as plain text",
+      "query": "~/work/scratch",
+      "first": ["standalone"],
       "after": []
     },
     {

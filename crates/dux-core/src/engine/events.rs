@@ -2890,6 +2890,7 @@ impl Engine {
         // The attached one goes with the rest; leaving it would ghost-gate the
         // detach palette entry for a later session reusing the id.
         self.agent_prs.remove(&session.id);
+        self.pr_own_repos.remove(&session.id);
         self.branch_histories.remove(&session.id);
         self.pr_revision.remove(&session.id);
         self.pr_last_checked.remove(&session.id);

@@ -62,6 +62,11 @@ const openEditorMock = vi.fn()
 const terminalRowLandingMock = vi.fn((id: string) => id)
 const openDeleteTerminalMock = vi.fn()
 const openDeleteTerminalRowMock = vi.fn()
+const notifyInfoMock = vi.fn()
+vi.mock("@/lib/notify", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/notify")>()
+  return { ...actual, notifyInfo: (...args: unknown[]) => notifyInfoMock(...args) }
+})
 let mockState: DuxState
 vi.mock("@/lib/store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/store")>()
@@ -116,6 +121,7 @@ function installStubs() {
 }
 installStubs()
 const { FlatAgentList } = await import("./FlatAgentList")
+const { REORDER_REFUSED_DURING_SEARCH } = await import("@/lib/agentSearch")
 const { resetQuietTailManualChoiceForTests } = await import("@/lib/quietTailChoice")
 
 function makeSession(
@@ -227,6 +233,7 @@ beforeEach(() => {
   reorderTerminalsMock.mockClear()
   placeTerminalsInListMock.mockClear()
   setAgentSortMock.mockClear()
+  notifyInfoMock.mockClear()
   openNewAgentPickerMock.mockClear()
   openAddProjectMock.mockClear()
   createStandaloneTerminalMock.mockClear()
@@ -519,7 +526,8 @@ describe("FlatAgentList quiet-tail search auto-expand", () => {
 // The list applies the shared search rule's order: an agent whose own repository
 // matched comes before one found only through a (hidden) pull request from it.
 describe("FlatAgentList search by repository", () => {
-  it("lists the repository's own agent before one found through a hidden pull request", () => {
+  // Alpha has a hidden pull request from acme/infra; Zeta works in acme/infra.
+  function searching(query: string): DuxState {
     const state = makeState("name")
     const prFrom = (owner_repo: string, number: number) => ({
       number,
@@ -539,8 +547,31 @@ describe("FlatAgentList search by repository", () => {
       }),
       makeSession({ id: "mike", title: "Mike" }),
     ]
-    ;(state as unknown as { agentSearch: string }).agentSearch = "infra"
-    mockState = state
+    ;(state as unknown as { agentSearch: string }).agentSearch = query
+    return state
+  }
+
+  it("refuses a drop while the search shows agents out of their usual order", () => {
+    mockState = searching("infra")
+    render(<FlatAgentList handlers={handlers} />)
+    drop(listDragEnd(), "agent:zeta", "agent:alpha")
+    expect(reorderAgentsMock).not.toHaveBeenCalled()
+    expect(reorderTerminalsMock).not.toHaveBeenCalled()
+    expect(setAgentSortMock).not.toHaveBeenCalled()
+    expect(notifyInfoMock).toHaveBeenCalledWith(REORDER_REFUSED_DURING_SEARCH)
+  })
+
+  it("takes a drop while the search keeps the usual order", async () => {
+    // Alpha and Zeta both match by name, so neither moves.
+    mockState = searching("a")
+    render(<FlatAgentList handlers={handlers} />)
+    drop(listDragEnd(), "agent:zeta", "agent:alpha")
+    await vi.waitFor(() => expect(setAgentSortMock).toHaveBeenCalledWith("manual"))
+    expect(notifyInfoMock).not.toHaveBeenCalled()
+  })
+
+  it("lists the repository's own agent before one found through a hidden pull request", () => {
+    mockState = searching("infra")
     render(<FlatAgentList handlers={handlers} />)
     expect(screen.queryByText("Mike")).toBeNull()
     const zetaFirst =

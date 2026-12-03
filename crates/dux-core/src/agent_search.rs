@@ -89,6 +89,21 @@ pub enum AgentMatch {
     OnlyByPullRequestRepository,
 }
 
+/// What both surfaces say when they refuse to reorder the list because the
+/// search shows some agents out of their usual order: a move made there would
+/// save an order the person never saw. The browser's copy is in
+/// `lib/agentSearch.ts`, and the shared fixture holds both to these words.
+pub const REORDER_REFUSED_DURING_SEARCH: &str = "Nothing was reordered, because this search \
+     lists some agents out of their usual order. Clear the search, then reorder the list.";
+
+/// Sort `rows` by how they matched, keeping the usual order within each kind,
+/// and say whether that moved any row.
+pub fn rank_by_match<T>(rows: &mut [T], how: impl Fn(&T) -> AgentMatch) -> bool {
+    let moved = rows.windows(2).any(|pair| how(&pair[0]) > how(&pair[1]));
+    rows.sort_by_key(how);
+    moved
+}
+
 /// Match an agent row against a raw query, or `None` when it does not match.
 ///
 /// Beyond [`matches_session`]'s fields: `#418` matches pull request numbers
@@ -428,6 +443,10 @@ mod tests {
                 )
             })
             .collect();
+        assert_eq!(
+            parsed["reorder_refused"].as_str(),
+            Some(REORDER_REFUSED_DURING_SEARCH)
+        );
         let cases = parsed["cases"].as_array().expect("a cases array");
         assert!(!cases.is_empty(), "the fixture has lost its cases");
         let ids = |value: &serde_json::Value| -> Vec<String> {

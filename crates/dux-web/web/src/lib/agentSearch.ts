@@ -42,6 +42,14 @@ export const AGENT_MATCH_RANK: Record<AgentMatch, number> = {
   pull_request_repository: 1,
 }
 
+// What both surfaces say when they refuse to reorder the list because the search shows
+// some agents out of their usual order: a move made there would save an order the person
+// never saw. The same words as `REORDER_REFUSED_DURING_SEARCH` in dux-core's
+// `agent_search.rs`; the shared fixture holds both to them.
+export const REORDER_REFUSED_DURING_SEARCH =
+  "Nothing was reordered, because this search lists some agents out of their usual order. " +
+  "Clear the search, then reorder the list."
+
 const isDigits = (text: string) => /^[0-9]+$/.test(text)
 
 const numberStartsWith = (prs: SearchPullRequest[], digits: string) =>
