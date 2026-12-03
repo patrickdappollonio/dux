@@ -4222,7 +4222,7 @@ mod tests {
         "clone-project",
         "close-tab",
         "close-terminal",
-        "close-terminal-row",
+        "close-terminal-tabs",
         "configure-global-env",
         "configure-project-env",
         "configure-startup-command",

@@ -8,6 +8,7 @@ const {
   expectVisible,
   expectVisibleText,
   goto,
+  sleep,
   takeOver,
 } = require("../lib.js")
 
@@ -18,6 +19,23 @@ module.exports = {
     const by = await agents()
     await goto(page, `#/agent/${by["refactor-cache"].id}`)
     await takeOver(page)
+    // The caption says the first tab is the active one, but the agent opens on
+    // whichever tab was active last, so choose it and check it took.
+    await page.evaluate(() => {
+      const strip = document.querySelector('[aria-label="New agent tab"]').closest("[data-toast-clear]")
+      strip.querySelector('[role="tab"]').click()
+    })
+    await sleep(700)
+    const pills = await page.evaluate(() => {
+      const strip = document.querySelector('[aria-label="New agent tab"]').closest("[data-toast-clear]")
+      return [...strip.querySelectorAll('[role="tab"]')].map((el) => ({
+        text: (el.textContent || "").trim(),
+        selected: el.getAttribute("aria-selected") === "true",
+      }))
+    })
+    if (!pills[0]?.selected || pills.slice(1).some((p) => p.selected)) {
+      throw new Error(`the first tab is not the only active one: ${JSON.stringify(pills)}`)
+    }
     await clearToasts(page)
     // The three pills the caption counts, the plus button beside them, and a
     // terminal underneath with something on it.

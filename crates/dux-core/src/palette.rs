@@ -504,7 +504,7 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
     },
     PaletteCommand {
         action: Action::CloseTerminalRow,
-        name: "close-terminal-row",
+        name: "close-terminal-tabs",
         description: "Close every tab of the selected project or standalone terminal",
         // Per-row: the web closes a whole row from the row's own Close, and the
         // command line with `dux terminals rm --row`, so no app-menu entry.

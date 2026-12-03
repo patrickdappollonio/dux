@@ -164,7 +164,7 @@ impl App {
                 .get(&terminal)
                 .map_or_else(|| "This terminal".to_string(), |t| t.label.clone());
             self.set_info(format!(
-                "{label} is a terminal of its own row, with no agent to share the center pane \
+                "{label} is a terminal of its own, with no agent to share the center pane \
                  with."
             ));
             return;

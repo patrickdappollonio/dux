@@ -3868,6 +3868,23 @@ mod tests {
         assert!(result.unwrap_err().contains("nonexistent_action"));
     }
 
+    /// The two terminal-tab actions are bound under the names a user types.
+    #[test]
+    fn the_terminal_tab_actions_bind_under_their_typed_names() {
+        for name in ["add_terminal_tab", "close_terminal_tabs"] {
+            let mut keys = KeysConfig::default();
+            keys.bindings
+                .insert(name.to_string(), vec!["ctrl-k".to_string()]);
+            assert!(validate_keys(&keys).is_ok(), "{name} is a known action");
+        }
+        for name in ["new_terminal_row_tab", "close_terminal_row"] {
+            let mut keys = KeysConfig::default();
+            keys.bindings
+                .insert(name.to_string(), vec!["ctrl-k".to_string()]);
+            assert!(validate_keys(&keys).is_err(), "{name} is no longer a name");
+        }
+    }
+
     #[test]
     fn render_config_omits_legacy_projects() {
         let mut config = Config::default();

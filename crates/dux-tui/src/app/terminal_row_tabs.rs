@@ -173,7 +173,7 @@ impl App {
         }
     }
 
-    /// `close-terminal-row`, and the delete key on a terminal row of the list:
+    /// `close-terminal-tabs`, and the delete key on a terminal row of the list:
     /// ask once before closing every tab of the selected terminal row. A row
     /// of one tab asks exactly as closing that terminal does.
     pub(crate) fn confirm_close_terminal_row(&mut self) {
@@ -182,7 +182,7 @@ impl App {
                 StatusTone::Error,
                 dux_core::status_text![
                     "Select a project or standalone terminal in the agents list, then run ",
-                    n("close-terminal-row"),
+                    n("close-terminal-tabs"),
                     " again to close it."
                 ],
             );
@@ -538,7 +538,7 @@ mod tests {
     #[test]
     fn closing_the_whole_row_asks_once_and_says_how_many_tabs_close() {
         let (mut app, row) = app_with_a_terminal_row(3);
-        app.execute_command("close-terminal-row").unwrap();
+        app.execute_command("close-terminal-tabs").unwrap();
         let screen = draw(&mut app);
         assert!(screen.contains("Close Terminal Tabs"), "{screen}");
         assert!(screen.contains("Close all 3 tabs of"), "{screen}");
@@ -548,7 +548,7 @@ mod tests {
         app.resolve_confirm_delete_terminal(ConfirmAnswer::Cancel);
         assert_eq!(tabs(&app, &row).len(), 3, "Cancel closes nothing");
 
-        app.execute_command("close-terminal-row").unwrap();
+        app.execute_command("close-terminal-tabs").unwrap();
         app.resolve_confirm_delete_terminal(ConfirmAnswer::Confirm);
         assert!(app.engine.terminal_rows.get(&row).is_none());
         assert_eq!(terminal_items(&app), Vec::<usize>::new());
@@ -565,7 +565,7 @@ mod tests {
         app.handle_key(key(KeyCode::Right, KeyModifiers::CONTROL))
             .unwrap();
         assert!(app.terminal_row_shown.contains_key(&row));
-        app.execute_command("close-terminal-row").unwrap();
+        app.execute_command("close-terminal-tabs").unwrap();
         app.resolve_confirm_delete_terminal(ConfirmAnswer::Confirm);
         assert!(!app.terminal_row_shown.contains_key(&row));
     }
@@ -583,7 +583,7 @@ mod tests {
     #[test]
     fn a_row_of_one_tab_closes_with_the_plain_terminal_dialog() {
         let (mut app, _) = app_with_a_terminal_row(1);
-        app.execute_command("close-terminal-row").unwrap();
+        app.execute_command("close-terminal-tabs").unwrap();
         assert!(matches!(
             app.prompt,
             PromptState::ConfirmDeleteTerminal { .. }
@@ -790,7 +790,7 @@ mod tests {
             .get_mut(&first)
             .expect("the first tab")
             .label = "a-terminal-with-a-name-long-enough-to-wrap".to_string();
-        app.execute_command("close-terminal-row").unwrap();
+        app.execute_command("close-terminal-tabs").unwrap();
         let mut terminal = Terminal::new(TestBackend::new(140, 44)).expect("terminal");
         terminal.draw(|frame| app.render(frame)).expect("render");
         let buffer = terminal.backend().buffer();
@@ -845,7 +845,7 @@ mod tests {
         let (mut app, row) = app_with_a_terminal_row(3);
         let ids = tabs(&app, &row);
         app.focus = FocusPane::Left;
-        app.execute_command("close-terminal-row").unwrap();
+        app.execute_command("close-terminal-tabs").unwrap();
         assert!(draw(&mut app).contains("Close all 3 tabs of"));
 
         exit_shell(&mut app, &ids[0]);
@@ -896,7 +896,7 @@ mod tests {
             .expect("the third tab")
             .foreground_cmd = Some("top".to_string());
         app.focus = FocusPane::Left;
-        app.execute_command("close-terminal-row").unwrap();
+        app.execute_command("close-terminal-tabs").unwrap();
         let screen = squash(&draw(&mut app));
         assert!(screen.contains(&vim), "{screen}");
         assert!(screen.contains(&top), "{screen}");
@@ -1081,8 +1081,8 @@ mod tests {
             named(&app),
             vec!["add-terminal-tab", "new-terminal-for-agent"]
         );
-        app.execute_command("close-terminal-row").unwrap();
-        assert_eq!(named(&app), vec!["close-terminal-row"]);
+        app.execute_command("close-terminal-tabs").unwrap();
+        assert_eq!(named(&app), vec!["close-terminal-tabs"]);
 
         let (mut app, _) = app_with_a_terminal_row(2);
         app.execute_command("make-first-tab").unwrap();

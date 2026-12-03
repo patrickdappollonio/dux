@@ -7812,7 +7812,7 @@ impl App {
                 self.close_terminal_from_palette();
                 Ok(())
             }
-            "close-terminal-row" => {
+            "close-terminal-tabs" => {
                 self.confirm_close_terminal_row();
                 Ok(())
             }
