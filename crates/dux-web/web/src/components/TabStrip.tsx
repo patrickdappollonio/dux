@@ -2,6 +2,9 @@ import {
   createContext,
   useCallback,
   useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
   type ComponentProps,
   type KeyboardEvent,
   type ReactNode,
@@ -48,6 +51,21 @@ export function TabStrip({
   children: ReactNode
   "data-testid"?: string
 }) {
+  const scrollerRef = useRef<HTMLDivElement>(null)
+  // How tall the scroller's own scrollbar is while one takes space (a classic
+  // scrollbar, shown only when the tabs overflow), else 0. It grows the scroller
+  // and so the strip; the trailing controls rise by the same amount so they stay
+  // level with the pills, as they were when the scrollbar sat under the whole strip.
+  const [barHeight, setBarHeight] = useState(0)
+  useLayoutEffect(() => {
+    const scroller = scrollerRef.current
+    if (!scroller || typeof ResizeObserver === "undefined") return
+    const measure = () => setBarHeight(scroller.offsetHeight - scroller.clientHeight)
+    const observer = new ResizeObserver(measure)
+    observer.observe(scroller, { box: "border-box" })
+    measure()
+    return () => observer.disconnect()
+  }, [])
   return (
     // A phone pads 3px a side, a focus ring's reach, since the scroller clips past
     // it. A tablet gets 8px between pills so a control's tap margin clears the next
@@ -66,7 +84,10 @@ export function TabStrip({
       {/* Only the tabs scroll, so the trailing controls stay at the strip's right
           end at any width. The scroller's 3px padding and matching negative margin
           leave a focus ring room inside its clip without moving anything. */}
-      <div className="-mx-0.75 -my-0.75 min-w-0 overflow-x-auto px-0.75 py-0.75 scroll-px-2">
+      <div
+        ref={scrollerRef}
+        className="-mx-0.75 -my-0.75 min-w-0 overflow-x-auto px-0.75 py-0.75 scroll-px-2"
+      >
         <div
           role="tablist"
           aria-label={label}
@@ -76,7 +97,16 @@ export function TabStrip({
           <InStrip.Provider value={true}>{children}</InStrip.Provider>
         </div>
       </div>
-      {trailing}
+      {/* The box takes the free space, so a control with `ml-auto` still reaches
+          the strip's far end. */}
+      {trailing ? (
+        <div
+          className="flex flex-1 items-center gap-1 md:pointer-coarse:gap-2"
+          style={{ marginBottom: barHeight }}
+        >
+          {trailing}
+        </div>
+      ) : null}
     </div>
   )
 }
