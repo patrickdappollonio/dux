@@ -1,7 +1,7 @@
 // A standalone terminal row grows with the strip's + to three tabs, and the
 // list keeps one row for it that says "3 tabs". The tabs the check adds are put
 // away afterwards, and that undo is registered before the first one is made.
-const { closeAddedTabsAfter, standaloneRow, stripWith } = require("../terminalRows.js")
+const { closeAddedTabsAfter, pressPlus, standaloneRow, stripWith } = require("../terminalRows.js")
 
 // The list's terminal rows as text. An idle terminal's row is named "Terminal",
 // which no agent's is, and an agent row may say "3 tabs" too.
@@ -27,7 +27,7 @@ module.exports = {
     const rowsBefore = (await listRows(dev.page)).length
 
     for (const want of [2, 3]) {
-      await H.press(dev, { name: "^New terminal tab$", selector: "button" })
+      await pressPlus(H, dev)
       await stripWith(H, dev.page, want, `the strip to show ${want} tabs after the + was pressed`)
     }
 

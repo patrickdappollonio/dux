@@ -1,7 +1,7 @@
 // On a computer, an overflowing strip keeps its + level with its tab pills when
 // the browser's scrollbar takes space: the scrollbar grows the box the tabs
 // scroll in, and the + must not drop by half of it.
-const { closeAddedTabsAfter, standaloneRow, stripWith } = require("../terminalRows.js")
+const { closeAddedTabsAfter, pressPlus, standaloneRow, stripWith } = require("../terminalRows.js")
 
 // How far the scrollbar's thickness is made up for. The preview's browser hides
 // its scrollbars, so the check gives the scroller a border of the thickness a
@@ -42,7 +42,7 @@ module.exports = {
     await H.drive(dev)
     await stripWith(H, dev.page, 1, "the row's strip to show its one tab")
     for (let tabs = 2; tabs <= 15; tabs++) {
-      await H.press(dev, { name: "^New terminal tab$", selector: "button" })
+      await pressPlus(H, dev)
       await stripWith(H, dev.page, tabs, `the strip to show ${tabs} tabs`)
     }
     // The border is measured after a frame, once the strip has laid out again.
