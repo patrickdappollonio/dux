@@ -41,7 +41,7 @@ Only a real drag counts: tapping near a divider, or starting a drag the browser 
 Drag the sidebar narrow enough and it snaps to its icon rail, which you reopen by clicking the same edge.
 
 - **What it shows.** The rail is for what is alive: your active agents and your project and standalone terminals, in the list's order, one icon each. Agents in the Inactive tail sit it out until you wake them.
-- **Peek.** Rest your mouse on a rail icon and the whole sidebar slides out over the page, Inactive tail and all, without nudging your terminal an inch. Pick something and it tucks itself away again.
+- **Peek.** Rest your mouse on a rail icon and the whole sidebar slides out over the page, Inactive tail and all, without nudging your terminal an inch. It tucks itself away again when you pick something or move the mouse off it.
 - **Touch.** On a touchscreen a tap still just picks the icon.
 
 ### The header and the cog
@@ -276,7 +276,7 @@ The pill's `⋯` menu holds, in order, each group under its own heading (the way
 
 **Settings** is there because theater took the cog off screen with the rest of the chrome. The pane's `⋯` in the terminal header, where the cog is still a couple of buttons away, does not repeat it.
 
-**The pill carries no tab status.** What the other tabs are doing is in the agents list and the tab strip, and one copy of that is enough. Theater on a phone hides both, so a tab you cannot see that needs you will be waiting when you come back out: that is the trade this mode makes for a screen with nothing on it but the terminal.
+**The pill carries no status for each tab.** What the other tabs are doing is in the agents list and the tab strip, and one copy of that is enough. Theater on a phone hides both, so a tab you cannot see that needs you will be waiting when you come back out: that is the trade this mode makes for a screen with nothing on it but the terminal.
 
 **Moving the pill.** It does not have to stay in that corner. Its leading edge is a grip.
 
@@ -544,9 +544,9 @@ and you can go ahead anyway from the dialog. Closing or stopping one of the agen
 guarded the same way. A project or standalone terminal is refused
 only over a device that has that terminal, or another tab of it, open.
 
-Nothing closes a standalone terminal for you. Removing a project closes that project's
-terminals and deleting an agent closes that agent's; neither touches a standalone one. It
-ends when you close it, or when dux shuts down.
+Removing a project closes that project's terminals and deleting an agent closes that
+agent's; neither touches a standalone one. It ends when its shell exits, when you close it, or
+when dux shuts down.
 
 ## Messages
 

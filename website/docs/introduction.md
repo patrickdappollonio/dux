@@ -122,7 +122,7 @@ would normally name the project.
 
 > [!IMPORTANT]
 > The agent's process, if it was still running, keeps running in a directory that no longer
-> exists. Nothing it does from then on reaches your files.
+> exists.
 >
 > The `recreate-working-copy` command checks the agent's branch out again at the same path,
 > which is what lets an agent whose CLI keeps its history per directory resume the same

@@ -94,7 +94,7 @@ The header names what the editor is rooted at (**Editor for** the agent, or the 
 
 Drag the divider to resize the explorer pane, or collapse it with the toggle at the left end of the header. Your width (in pixels) and collapsed state are remembered in the browser, so the editor reopens the way you left it in the overlay and in its own tab alike.
 
-Save with the button or with `Ctrl+S` / `Cmd+S`. A toast confirms the write, and creating, renaming, moving and deleting each confirm with a toast naming what happened, or say plainly when something went wrong.
+Save with the button or with `Ctrl+S` / `Cmd+S`. A toast confirms the write, and renaming, moving and deleting each confirm with a toast naming what happened. A new file or folder needs none, since it shows up as a row in the tree and a new file opens in a tab. All four say plainly when something went wrong.
 
 ### The status bar
 
@@ -153,7 +153,7 @@ The tree keeps up with files you did not create yourself, which is most of them 
 - whenever you come back to the window or to dux's browser tab
 - whenever you switch editor tabs
 
-**Search files…** is refreshed on the same occasions, so anything the tree has just shown you can also be found by name. For anything else, and for a file git never mentions, **Refresh files** in the explorer's `⋯` menu fetches the listing again on the spot.
+**Search files…** is refreshed on the same occasions, so a file the tree has just shown you can usually be found by name too, within the limits below. For anything else, and for a file git never mentions, **Refresh files** in the explorer's `⋯` menu fetches the listing again on the spot.
 
 Each row carries a monochrome file-type icon on the left, so it never competes with the
 git-status marker on the right: folders differ open, closed and empty, and files get an
@@ -164,7 +164,8 @@ The **Search files…** box does a fast, case-insensitive match on file **paths*
 
 - It is capped at 50,000 files by default, configurable via `[server] search_index_max_files`. A new value applies when the config is reloaded.
 - `0` disables the cap.
-- The tree itself has no such cap.
+- The tree itself has no such cap, so past it the tree can show a file that search cannot find.
+- It leaves out `.git/objects` and `.git/logs`, and an editor opened from a terminal also skips hidden folders. The tree still lists them.
 
 ## Editing and saving
 
@@ -287,7 +288,7 @@ disk version, or cancel. Cancelling keeps your text exactly as typed.
 
 > [!IMPORTANT]
 > While another device is driving the agent (or the terminal the editor is rooted at),
-> the editor is read-only: a line at its top says why, saving, creating, renaming, moving,
+> the editor is read-only: a line at its top says why (it says the same while this device is not driving it, with its take-over card up, and while it connects or reconnects), saving, creating, renaming, moving,
 > deleting and uploading are greyed out, and what you typed stays in the tab, unsaved. Take
 > the agent over and save again. A change that is sent anyway is refused by dux with a
 > message naming the device that is driving. Opening and reading files always works.
@@ -433,7 +434,7 @@ A picture opens fitted to the pane. The zoom buttons in its corner switch to **F
 (full width, scroll down to read a tall screenshot), **100%** (actual pixels), or step the zoom
 in and out. Ctrl+scroll (Cmd+scroll on a Mac) and a pinch zoom around the spot you point
 at, dragging pans a picture bigger than the pane, and a double-click or double-tap flips
-between Fit and 100% at that spot. SVG previews zoom the same way, and every file opens
+goes from Fit to 100% at that spot, and from any other zoom back to Fit. SVG previews zoom the same way, and every file opens
 fitted again.
 
 ## Diffs against HEAD
@@ -468,4 +469,4 @@ phone it is in the header's `⋯` menu instead.
 > It spawns that editor **on the server** (the machine dux runs on), so it only makes sense
 > when you are sitting at that machine. dux shows it only for local-access URLs (loopback,
 > `0.0.0.0`, or a private LAN address); when you reached dux over a remote URL it is not
-> there at all.
+> there at all. At a private LAN address the editor opens on the machine running dux, which may not be yours.

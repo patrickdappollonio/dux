@@ -94,7 +94,7 @@ of the mobile hub). Its big half, **New agent…**, opens the project picker des
 below. The small **▾** beside it opens a menu of every other way to start, each entry
 with a sentence saying what it does:
 
-- **Agents:** an agent from a pull request, one from an existing worktree, or a
+- **Agents:** an agent from a pull request (when `gh` is available), one from an existing worktree, or a
   standalone agent in a folder you already have.
 - **Terminals:** a terminal in an agent's copy of the code, or a standalone one in your
   home folder (that one opens right away).
@@ -433,7 +433,7 @@ it only passed through between two of dux's checks, so the dialog can offer all 
 
 - **"Also delete the branch …"** names the branch the worktree is on now.
 - **"Also delete the other branches this agent was on: …"** names every other branch the
-  worktree has been on that still exists. It appears only when there is at least one.
+  worktree has been on that still exists, except the project's own. It appears only when there is at least one.
 
 Ticking the worktree box also shows how many files in the worktree are not committed, such
 as "3 files in … aren't committed and will be deleted". Modified, staged, deleted, renamed

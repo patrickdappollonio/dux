@@ -39,7 +39,7 @@ Worktrees live under a `worktrees/` subdirectory of dux's data directory:
 The folder is the agent's name flattened into one plain folder name: every character other
 than letters, digits (in any language), `-` and `_` becomes `-`. An agent named
 `dependabot/cargo/tray-icon-0.26.1` gets the folder `dependabot-cargo-tray-icon-0-26-1`,
-while its branch keeps the real name. A name with letters outside English gets a short code
+while its branch keeps the real name. A name with any character outside ASCII gets a short code
 made from the full name on the end of its folder, so two names that look alike never share
 one. A very long name gets a shortened folder name ending in the same kind of code, so it
 fits on disk and two long names still get folders of their own. Two names that flatten to the same folder can't both
@@ -649,7 +649,7 @@ for a different reason or under a different name, dux asks again instead of goin
 With `github_integration` on, dux shows a PR status pill on each agent. These refresh it
 right away:
 
-- bringing the agent to the foreground,
+- bringing the agent to the foreground (an inactive agent whose pull requests are all finished is skipped),
 - creating the agent,
 - renaming its branch, and
 - the agent exiting.
@@ -678,7 +678,7 @@ How the two settings behave:
   below `pr_poll_interval_seconds` behaves as that interval.
 - **Turning the active poll off** (`0`) turns the inactive poll off as well.
 - **Coming back from Inactive,** because you reconnected to it or started it again, checks
-  the agent right away rather than waiting out the slow clock. The event-driven refreshes
+  the agent right away rather than waiting out the slow clock. The other event-driven refreshes
   above ignore which section an agent is in.
 
 Every branch the agent's worktree has been on is tracked, not only the current one, and a
@@ -1044,8 +1044,8 @@ deleting the agent may do with the folder.
 
 > [!WARNING]
 > **A folder dux created** goes with the agent unless you keep it. The delete dialog
-> offers **Also delete its folder**, ticked, naming the folder, and says how many files
-> it holds: they are deleted with it. Untick it to keep the folder. Outside the dialogs it
+> offers **Also delete its folder**, ticked, naming the folder and, when it holds
+> files, saying how many: they are deleted with it. Untick it to keep the folder. Outside the dialogs it
 > goes too: `dux agents rm` deletes it unless you add `--keep-folder`, and a factory reset
 > deletes it. dux deletes it only once the agent and everything it started there have
 > stopped, and only while the folder at that path is still the one it created. If something

@@ -411,14 +411,14 @@ Three of those rows need more than a cell.
 **`max_failed_logins_per_minute`** is counted in separate groups, so a flood from a less
 trusted group never slows a more trusted one:
 
-- the internet and unverified proxies;
-- devices on your network;
+- the addresses dux verified on your network or the internet, together;
+- each route of requests dux cannot verify, such as proxies, apart from the verified ones;
 - a browser on this machine using one of its own non-loopback addresses.
 
-Your tailnet devices and this machine on `localhost` are slowed one address at a time while
-dux can tell who they are. Otherwise sign-ins on `localhost` share one count of their own,
-direct tailnet devices share the network's, and `tailscale serve` visitors share the
-internet's. Visitors through a `tailscale serve` TCP forward look exactly like this machine
+Your tailnet devices and this machine on `localhost` have no group limit: they are slowed one
+address at a time while dux can tell who they are. Otherwise sign-ins on `localhost` share one
+count of their own, direct tailnet devices share one for direct connections dux cannot verify,
+and `tailscale serve` visitors share the forwards' count. Visitors through a `tailscale serve` TCP forward look exactly like this machine
 and share its count.
 
 **`cookie_secure`** decides whether the sign-in cookie is marked Secure.
@@ -782,7 +782,7 @@ favicon = "blue"         # recolors the duck favicon for this instance
 ```
 
 `title` drives both the browser tab title and the brand wordmark. The tab title names where
-the tab is first and ends with the instance name, so `fix-login — dux (prod)` for an agent and
+the tab is first and ends with the instance name, so `fix-login — dux (prod)` for an agent's first tab and
 `main.rs · fix-login · Editor — dux (prod)` for a file in the editor, with a `●` in front of
 the file name while it has unsaved changes. The most specific part leads because browsers cut
 long tab titles off at the end. `favicon` is empty by

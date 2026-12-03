@@ -100,16 +100,16 @@ dux confirms with `Sent macro "<name>".` in the status line.
 
 ## Sending a macro in the web UI
 
-Every terminal pane, agent or companion terminal, has a **Macros** button: in the pane's
-header on a computer, and in the action flap hanging off the top bar on a phone. A macro
+Every terminal pane, agent or companion terminal, has a **Macros…** button in the pane's
+header on a computer, and a macro icon in the action flap hanging off the top bar on a phone. A macro
 always goes to the pane the button belongs to, even when other terminals are open on the
 page.
 
-1. Click **Macros** for a picker of the macros matching that pane's surface.
+1. Click **Macros…** for a picker of the macros matching that pane's surface.
 2. Type to filter.
 3. Click a macro or press Enter to send it.
 
-To change a macro instead of sending it, click **Edit macros** at the bottom of the picker:
+To change a macro instead of sending it, click **Edit macros…** at the bottom of the picker:
 it opens the editor on the whole list, which is also where new macros come from.
 
 The text simply appears at the prompt; there is no confirmation toast. If the pane's message
@@ -119,11 +119,11 @@ send.
 ![The macro picker open in the browser above an agent's terminal, listing the macros for that pane, a search field, and an Edit macros link at the bottom.](/screens/macro-popover.png)
 
 If a pane has no macros for its surface, the popover says so and points you at the
-editor. With no macros at all, it links straight to **Edit macros**.
+editor. With no macros at all, it links straight to **Edit macros…**.
 
 > [!IMPORTANT]
 > The ownership rule applies here too: a macro never takes a terminal over for you. The
-> **Macros** button tells you why it cannot send:
+> **Macros…** button tells you why it cannot send:
 >
 > - **A take-over card covers the terminal** (another device is driving it, or nothing is
 >   driving it yet): the button is greyed out and its hint reads "Take over to send macros".
@@ -179,7 +179,7 @@ hand-edits survive: dux preserves your formatting and ordering.
 
 ## Managing macros in the web UI
 
-Open the cog menu and pick **Configuration → Edit macros…**, or click **Edit macros** at the
+Open the cog menu and pick **Configuration → Edit macros…**, or click **Edit macros…** at the
 bottom of any pane's macro picker.
 
 On a computer, the list sits on the left and the selected macro's editor on the right. On a

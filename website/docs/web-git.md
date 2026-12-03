@@ -341,7 +341,7 @@ Everything else is noticed within a couple of seconds while any agent or termina
 > [!IMPORTANT]
 > A change dux did not make is never invisible, it is just up to ten seconds late. **Refresh changes** in the header menu skips that wait and says what it found. The terminal UI has the same action as its `refresh-changes` command.
 
-If a git operation collides with a lock, dux keeps retrying, so a single blip usually clears itself. If it does not, you get a "Couldn't load changes" card with a Refresh button, and a warning toast once the failures persist, which says dux cannot list the changed files right now and points you to `dux.log` for the details. The toast goes away by itself as soon as git answers again, with no message in its place: the list filling back in is the news. A commit you make in the browser is an ordinary commit, visible everywhere.
+If dux cannot read the changes, for example because another program holds one of git's locks, it keeps polling, so a blip clears itself. A failed read gives you a "Couldn't load changes" card with a Refresh button, and the card goes away by itself once a later read succeeds. Three failed reads in a row add a warning toast, which says dux cannot list the changed files right now and points you to `dux.log` for the details. The toast goes away by itself as soon as git answers again, with no message in its place: the list filling back in is the news. A commit you make in the browser is an ordinary commit, visible everywhere.
 
 dux also keeps checking which branch each agent is on, so a branch the agent switches to shows up in its row and header. If it cannot read the branch at all for a while (the folder stopped being a repository, or git will not run), a warning names the agent's folder and says the branch shown may be out of date. The details are in `dux.log`. That warning, too, goes away quietly once git answers again.
 
@@ -356,7 +356,7 @@ The strip goes away on its own once a branch is checked out again, within the br
 An agent works inside a git worktree, and it can remove that worktree from inside it: merging its branch and then deleting the branch takes the directory with it. dux cannot stop that, so it says so instead. The Changes pane goes quiet with a sentence naming the directory that is gone, and the agent's row in the sidebar says **working copy missing** where it would normally name the project.
 
 > [!IMPORTANT]
-> The agent's process, if it was still running, keeps running in a directory that no longer exists. Nothing it does from then on reaches your files.
+> The agent's process, if it was still running, keeps running in a directory that no longer exists.
 >
 > Recreating puts the directory back, **not its contents**: the code changes that were in the old directory are gone.
 
