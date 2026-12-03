@@ -680,7 +680,7 @@ pub(crate) const BINDING_DEFS: &[BindingDef] = &[
         }),
         hint_contexts: &[
             (HintContext::LeftSession, "Delete"),
-            (HintContext::LeftTerminal, "Delete"),
+            (HintContext::LeftTerminal, "Close"),
             (HintContext::Center, "Delete"),
         ],
     },

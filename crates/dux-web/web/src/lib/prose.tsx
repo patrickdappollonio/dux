@@ -195,3 +195,12 @@ export function addExistingOfferProse(
 ): Prose {
   return prose`${chip(folder)} is already a checkout of ${chip(repository)}. dux will add it as a project and create the agent from pull request ${chip(`#${number}`)}.`
 }
+
+// The question before closing a terminal, or every tab of a row of terminals,
+// named by its first tab. The terminal UI builds the same segments
+// (`dux_core::terminal_prose`), and the shared fixture pins the words.
+
+/** "Close <label>?" for one terminal, "Close all <tabs> tabs of <label>?" for several. */
+export function closeTerminalProse(label: string, tabs: number): Prose {
+  return tabs > 1 ? prose`Close all ${tabs} tabs of ${chip(label)}?` : prose`Close ${chip(label)}?`
+}

@@ -9983,28 +9983,19 @@ impl App {
             .and_then(|tabs| tabs.first())
             .and_then(|first| self.engine.companion_terminals.get(first))
             .map_or_else(|| terminal_label.clone(), |first| first.label.clone());
-        let (title, what) = if several {
-            (
-                "Delete Terminal Row",
-                " Are you sure you want to delete the terminal row ",
-            )
+        let tab_count = if several {
+            row_tabs.as_ref().map_or(1, Vec::len)
         } else {
-            ("Delete Terminal", " Are you sure you want to delete ")
+            1
         };
-        let mut lines = vec![
-            Line::from(""),
-            Line::from(vec![
-                Span::raw(what),
-                name_chip(&label, &self.theme),
-                Span::raw("?"),
-            ]),
-        ];
-        if let Some(tabs) = row_tabs.as_ref().filter(|_| several) {
-            lines.push(Line::from(format!(
-                " All {} of its tabs will close.",
-                tabs.len()
-            )));
-        }
+        let (title, act_verb) = if several {
+            ("Close Terminal Tabs", format!("Close {tab_count} tabs"))
+        } else {
+            ("Close Terminal", "Close terminal".to_string())
+        };
+        let mut lines = self.prose_body(&dux_core::terminal_prose::close_terminal_prose(
+            &label, tab_count,
+        ));
         // Only warn about killing a process when an app is actually
         // running in the foreground. Closing an idle terminal merely
         // ends the bare shell, which is not worth a warning. The terminals
@@ -10035,7 +10026,7 @@ impl App {
             )));
         }
         lines.extend(self.attached_section(attached, confirm_inner_width(frame.area())));
-        let confirm_label = guarded_confirm_label("Delete", attached);
+        let confirm_label = guarded_confirm_label(&act_verb, attached);
         let (cancel, act) = confirm_focus_buttons(
             *focus,
             ButtonPressedTarget::ConfirmDeleteTerminalCancel,

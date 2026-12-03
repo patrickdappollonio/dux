@@ -586,6 +586,10 @@ mod tests {
             delete_box if DELETE_AGENT_BOX_SENTENCES.contains(&delete_box) => {
                 build_delete_agent_box(delete_box, args)
             }
+            "close_terminal_confirm" => crate::terminal_prose::close_terminal_prose(
+                &s("label"),
+                crate::numeric::u64_to_usize(args["tabs"].as_u64().expect("tabs")),
+            ),
             "attached_lead" => crate::attached_prose::attached_lead_prose(),
             "attached_entry" => {
                 use crate::attachments::{Surface, TargetKind};

@@ -56,6 +56,7 @@ import {
   addExistingOfferProse,
   cloneOfferIncompleteProse,
   cloneOfferProse,
+  closeTerminalProse,
 } from "./prose"
 import {
   recreateConfirmProse,
@@ -265,6 +266,8 @@ describe("the sentences both surfaces print", () => {
         )
       case "delete_protected_branches":
         return protectedBranchesProse(args.branches as string[])
+      case "close_terminal_confirm":
+        return closeTerminalProse(args.label as string, args.tabs as number)
       case "attached_lead":
         return attachedLeadProse()
       case "attached_entry":

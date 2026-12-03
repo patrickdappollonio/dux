@@ -219,7 +219,7 @@ impl App {
         }
         let key = self.bindings.label_for(Action::DeleteSession);
         if let Some(hint) = hints.iter_mut().find(|(label, _)| *label == key) {
-            hint.1 = "Close row";
+            hint.1 = "Close tabs";
         }
     }
 
@@ -511,7 +511,7 @@ mod tests {
         let ids = tabs(&app, &row);
         app.execute_command("close-tab").unwrap();
         let screen = draw(&mut app);
-        assert!(screen.contains("Delete Terminal"), "{screen}");
+        assert!(screen.contains("Close Terminal"), "{screen}");
         app.resolve_confirm_delete_terminal(ConfirmAnswer::Confirm);
         assert_eq!(tabs(&app, &row), vec![ids[1].clone(), ids[2].clone()]);
         assert_eq!(terminal_items(&app).len(), 1);
@@ -536,7 +536,11 @@ mod tests {
         let (mut app, row) = app_with_a_terminal_row(3);
         app.execute_command("close-terminal-row").unwrap();
         let screen = draw(&mut app);
-        assert!(screen.contains("All 3 of its tabs will close"), "{screen}");
+        assert!(screen.contains("Close Terminal Tabs"), "{screen}");
+        assert!(screen.contains("Close all 3 tabs of"), "{screen}");
+        assert!(screen.contains("Close 3 tabs"), "{screen}");
+        assert!(!screen.contains("erminal row"), "{screen}");
+        assert!(!screen.contains("Terminal Row"), "{screen}");
         app.resolve_confirm_delete_terminal(ConfirmAnswer::Cancel);
         assert_eq!(tabs(&app, &row).len(), 3, "Cancel closes nothing");
 
@@ -569,7 +573,7 @@ mod tests {
         app.handle_key(key(KeyCode::Char('d'), KeyModifiers::CONTROL))
             .unwrap();
         let screen = draw(&mut app);
-        assert!(screen.contains("All 2 of its tabs will close"), "{screen}");
+        assert!(screen.contains("Close all 2 tabs of"), "{screen}");
     }
 
     #[test]
@@ -581,7 +585,9 @@ mod tests {
             PromptState::ConfirmDeleteTerminal { .. }
         ));
         let screen = draw(&mut app);
-        assert!(!screen.contains("of its tabs will close"), "{screen}");
+        assert!(!screen.contains("tabs of"), "{screen}");
+        assert!(screen.contains("Close Terminal"), "{screen}");
+        assert!(screen.contains("Close terminal"), "{screen}");
     }
 
     #[test]
@@ -784,17 +790,18 @@ mod tests {
         let ids = tabs(&app, &row);
         app.focus = FocusPane::Left;
         app.execute_command("close-terminal-row").unwrap();
-        assert!(draw(&mut app).contains("All 3 of its tabs will close"));
+        assert!(draw(&mut app).contains("Close all 3 tabs of"));
 
         exit_shell(&mut app, &ids[0]);
         let screen = draw(&mut app);
-        assert!(screen.contains("All 2 of its tabs will close"), "{screen}");
+        assert!(screen.contains("Close all 2 tabs of"), "{screen}");
+        assert!(screen.contains("Close 2 tabs"), "{screen}");
 
         exit_shell(&mut app, &ids[1]);
         let screen = draw(&mut app);
-        assert!(!screen.contains("of its tabs will close"), "{screen}");
-        assert!(screen.contains("Delete Terminal"), "{screen}");
-        assert!(!screen.contains("Delete Terminal Row"), "{screen}");
+        assert!(!screen.contains("tabs of"), "{screen}");
+        assert!(screen.contains("Close Terminal"), "{screen}");
+        assert!(!screen.contains("Close Terminal Tabs"), "{screen}");
 
         exit_shell(&mut app, &ids[2]);
         draw(&mut app);
@@ -820,7 +827,7 @@ mod tests {
 
         exit_shell(&mut app, &ids[1]);
         let screen = draw(&mut app);
-        assert!(screen.contains("All 2 of its tabs will close"), "{screen}");
+        assert!(screen.contains("Close all 2 tabs of"), "{screen}");
         assert!(!screen.contains(warning), "{screen}");
 
         app.engine
@@ -939,13 +946,13 @@ mod tests {
             .bindings
             .label_for(crate::keybindings::Action::DeleteSession);
         let said = hints.iter().find(|(k, _)| *k == key).map(|(_, d)| *d);
-        assert_eq!(said, Some("Close row"), "{hints:?}");
+        assert_eq!(said, Some("Close tabs"), "{hints:?}");
 
         let (mut app, _) = app_with_a_terminal_row(1);
         app.focus = FocusPane::Left;
         let hints = app.footer_hints_for(crate::keybindings::HintContext::LeftTerminal);
         let said = hints.iter().find(|(k, _)| *k == key).map(|(_, d)| *d);
-        assert_eq!(said, Some("Delete"), "a row of one tab is one terminal");
+        assert_eq!(said, Some("Close"), "a row of one tab is one terminal");
     }
 
     #[test]

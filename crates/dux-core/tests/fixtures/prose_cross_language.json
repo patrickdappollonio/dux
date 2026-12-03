@@ -1967,6 +1967,38 @@
       "segments": [
         "dux could not count the files in the folder. Everything in it will be deleted with it."
       ]
+    },
+    {
+      "what": "closing one terminal",
+      "sentence": "close_terminal_confirm",
+      "args": {
+        "label": "Terminal 1",
+        "tabs": 1
+      },
+      "segments": [
+        "Close ",
+        {
+          "name": "Terminal 1",
+          "quoted": false
+        },
+        "?"
+      ]
+    },
+    {
+      "what": "closing every tab of a row of three",
+      "sentence": "close_terminal_confirm",
+      "args": {
+        "label": "Terminal 1",
+        "tabs": 3
+      },
+      "segments": [
+        "Close all 3 tabs of ",
+        {
+          "name": "Terminal 1",
+          "quoted": false
+        },
+        "?"
+      ]
     }
   ]
 }

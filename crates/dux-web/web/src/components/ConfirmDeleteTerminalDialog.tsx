@@ -10,6 +10,7 @@ import {
   deleteTerminalRow,
   useDux,
 } from "@/lib/store"
+import { closeTerminalProse, renderProse } from "@/lib/prose"
 import { ownerRefFromWire, ownerSessionId } from "@/lib/terminalOwner"
 import { terminalForeground, terminalRowTabs } from "@/lib/terminals"
 import type { TerminalView } from "@/lib/types"
@@ -72,11 +73,7 @@ export function ConfirmDeleteTerminalDialog() {
       vanished={terminal === undefined}
       onClose={closeDeleteTerminal}
       row={row}
-      title={
-        <>
-          Close <InlineCode>{title}</InlineCode>?
-        </>
-      }
+      title={<>{renderProse(closeTerminalProse(title, 1))}</>}
       cancelLabel="Cancel"
       safeRef={cancelRef}
       confirm={guardedConfirmAction({
@@ -127,17 +124,7 @@ export function ConfirmDeleteTerminalRowDialog() {
       vanished={named === undefined}
       onClose={closeDeleteTerminalRow}
       row={named === undefined ? null : { terminalId: named.id }}
-      title={
-        one ? (
-          <>
-            Close <InlineCode>{named?.label ?? ""}</InlineCode>?
-          </>
-        ) : (
-          <>
-            Close all {tabs.length} tabs of <InlineCode>{named?.label ?? ""}</InlineCode>?
-          </>
-        )
-      }
+      title={<>{renderProse(closeTerminalProse(named?.label ?? "", tabs.length))}</>}
       cancelLabel="Cancel"
       safeRef={cancelRef}
       confirm={guardedConfirmAction({
