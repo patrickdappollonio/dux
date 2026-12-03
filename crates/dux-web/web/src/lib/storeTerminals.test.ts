@@ -1155,7 +1155,7 @@ describe("store terminal rows", () => {
 
   it("says the server's sentence when the row is at its tab limit, and opens nothing", async () => {
     withRow([tab("st1", 0, 1)])
-    rowAddRefusal = "This terminal row already has 20 tabs, the most a row can hold."
+    rowAddRefusal = "This terminal already has 20 tabs, the most it can hold."
     const mod = await loadStore()
     mod.selectTerminal("st1", { kind: "standalone" })
     mod.addTerminalRowTab("trow-1", { kind: "standalone" })

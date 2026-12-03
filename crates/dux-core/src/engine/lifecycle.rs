@@ -639,14 +639,14 @@ pub fn closed_terminal_notice(label: &str) -> crate::status_text::StatusText {
 pub fn closed_terminal_row_notice(name: &str, tabs: usize) -> crate::status_text::StatusText {
     let others = match tabs.saturating_sub(1) {
         0 => return closed_terminal_notice(name),
-        1 => "the other tab".to_string(),
-        more => format!("the other {more} tabs"),
+        1 => "its other tab".to_string(),
+        more => format!("its other {more} tabs"),
     };
     crate::status_text![
         "Closed terminal ",
         q(name),
         format!(
-            " and {others} of its row. Their shells have stopped, so anything that was running \
+            " and {others}. Their shells have stopped, so anything that was running \
              in them is gone."
         )
     ]
@@ -5217,13 +5217,13 @@ mod tests {
         );
         assert_eq!(
             closed_terminal_row_notice("dev server", 2).message(),
-            "Closed terminal \"dev server\" and the other tab of its row. Their shells have \
+            "Closed terminal \"dev server\" and its other tab. Their shells have \
              stopped, so anything that was running in them is gone."
         );
         assert!(
             closed_terminal_row_notice("dev server", 3)
                 .message()
-                .starts_with("Closed terminal \"dev server\" and the other 2 tabs of its row.")
+                .starts_with("Closed terminal \"dev server\" and its other 2 tabs.")
         );
     }
 

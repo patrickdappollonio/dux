@@ -135,7 +135,7 @@ impl Engine {
     ) -> Result<(String, String)> {
         let Some(row) = self.terminal_rows.get(row_id) else {
             bail!(
-                "That terminal row is no longer open, so dux did not add a tab to it. Open a new terminal instead."
+                "That terminal is no longer open, so dux did not add a tab to it. Open a new terminal instead."
             );
         };
         if let Some(full) = self.terminal_row_full_refusal(row_id) {
@@ -164,7 +164,7 @@ impl Engine {
         let max = usize::from(self.agent_tabs_max());
         (row.tabs.len() >= max).then(|| {
             crate::status_text![
-                "The terminal row ",
+                "The terminal ",
                 q(self.terminal_row_name(row_id)),
                 format!(" already has the maximum of {max} tabs, so dux did not open another. Close one of its tabs first, or raise "),
                 n("agent_tabs_max"),

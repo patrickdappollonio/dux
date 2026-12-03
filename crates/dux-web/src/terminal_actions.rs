@@ -527,7 +527,7 @@ fn unknown_terminal() -> Response {
 }
 
 fn unknown_terminal_row() -> Response {
-    (StatusCode::NOT_FOUND, "unknown terminal row").into_response()
+    (StatusCode::NOT_FOUND, "unknown terminal").into_response()
 }
 
 fn unknown_project() -> Response {

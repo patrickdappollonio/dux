@@ -11,7 +11,7 @@ use dux_core::status_text::StatusText;
 /// What making a tab of a terminal row the first tab says.
 fn row_make_first_refusal() -> StatusText {
     dux_core::status_text![
-        "A terminal row has no first tab that starts it: every tab is a shell of its own. \
+        "A terminal has no first tab that starts it: every tab is a shell of its own. \
          To put a tab first, move it with ",
         n("move-tab-left"),
         "."
@@ -167,7 +167,7 @@ impl App {
             // center pane, a big and unmistakable change.
             Ok((terminal_id, _label)) => self.activate_new_terminal(&terminal_id),
             Err(err) => self.set_error(super::sessions::terminal_launch_failure(
-                "Could not open another tab in the terminal row",
+                "Could not open another tab in the terminal",
                 &err,
             )),
         }
@@ -237,7 +237,7 @@ impl App {
         };
         let order = self.terminal_row_tabs(&shown);
         if order.len() < 2 {
-            self.set_info("This terminal row has one tab; there is nothing to reorder.");
+            self.set_info("This terminal has one tab; there is nothing to reorder.");
             return;
         }
         let Some(index) = order.iter().position(|id| *id == shown) else {
@@ -271,7 +271,7 @@ impl App {
             return;
         };
         if let Err(err) = stored {
-            self.set_error(format!("Could not reorder the terminal row's tabs. {err}"));
+            self.set_error(format!("Could not reorder the terminal's tabs. {err}"));
             return;
         }
         // The row's first tab names it in the list, and it may have changed.
@@ -288,10 +288,10 @@ impl App {
                 dux_core::status_text![
                     "Moved ",
                     q(label),
-                    format!(" to place {place} of {} in its terminal row.", after.len())
+                    format!(" to place {place} of {} among its tabs.", after.len())
                 ],
             ),
-            _ => self.set_info("Reordered the terminal row's tabs."),
+            _ => self.set_info("Reordered the terminal's tabs."),
         }
     }
 }
@@ -553,7 +553,7 @@ mod tests {
         assert!(app.engine.terminal_rows.get(&row).is_none());
         assert_eq!(terminal_items(&app), Vec::<usize>::new());
         assert!(
-            status(&app).contains("the other 2 tabs"),
+            status(&app).contains("its other 2 tabs"),
             "{}",
             status(&app)
         );

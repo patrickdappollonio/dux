@@ -6299,7 +6299,7 @@ export function addTerminalRowTab(rowId: string, owner: TerminalOwnerRef): void 
     })
     .catch((e) => {
       settled()
-      notifyError(e instanceof Error ? e.message : "Could not add a tab to the terminal row.")
+      notifyError(e instanceof Error ? e.message : "Could not add a tab to the terminal.")
     })
 }
 
@@ -6338,7 +6338,7 @@ export function reorderTerminalRow(rowId: string, orderedIds: string[]): void {
         const { [rowId]: _dropped, ...rest } = state.pendingRowTabOrder
         setState({ pendingRowTabOrder: rest })
       }
-      notifyError(e instanceof Error ? e.message : "Could not reorder the terminal row's tabs.")
+      notifyError(e instanceof Error ? e.message : "Could not reorder the terminal's tabs.")
     },
   )
 }
@@ -6359,7 +6359,7 @@ export function deleteTerminalRow(
   accepted: readonly string[] | null = null,
 ): Promise<AttachedBlocker[] | null> {
   return guardedChange(terminalsApi.removeRow(rowId, accepted), (e) =>
-    notifyError(e instanceof Error ? e.message : "Could not close the terminal row."),
+    notifyError(e instanceof Error ? e.message : "Could not close the terminal."),
   )
 }
 

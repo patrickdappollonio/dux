@@ -921,7 +921,7 @@ fn config_schema() -> Vec<ConfigEntry> {
         ConfigEntry::Field {
             key: "always_show_tab_strip",
             comment: Some(CommentSource::Static(
-                "# Always show the agent tab strip, even when a session has only one tab.\n# It covers the strip of an agent's terminal dock too, on both surfaces: the\n# two show together. Default false shows them only once the agent has two or\n# more tabs or two or more terminals. In the terminal UI it also covers the\n# strip of a project or standalone terminal row, which otherwise shows only\n# once the row has two or more tabs.\n# Toggle at runtime from the TUI command palette, or the web UI's\n# Preferences dialog.",
+                "# Always show the agent tab strip, even when a session has only one tab.\n# It covers the strip of an agent's terminal dock too, on both surfaces: the\n# two show together. Default false shows them only once the agent has two or\n# more tabs or two or more terminals. In the terminal UI it also covers the\n# strip of a project or standalone terminal, which otherwise shows only\n# once it has two or more tabs.\n# Toggle at runtime from the TUI command palette, or the web UI's\n# Preferences dialog.",
             )),
             value_fn: |c| FieldValue::Bool(c.ui.always_show_tab_strip),
         },
