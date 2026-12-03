@@ -502,7 +502,11 @@ mod tests {
         let before = app.engine.companion_terminals.len();
         app.execute_command("add-terminal-tab").unwrap();
         assert_eq!(app.engine.companion_terminals.len(), before);
-        assert!(status(&app).contains("terminal row"), "{}", status(&app));
+        assert!(
+            status(&app).contains("Select a project or standalone terminal"),
+            "{}",
+            status(&app)
+        );
     }
 
     #[test]
@@ -863,39 +867,68 @@ mod tests {
         );
     }
 
+    /// The screen with each run of spaces cut to one, since a name chip is
+    /// drawn with a space of padding on each side.
+    fn squash(screen: &str) -> String {
+        screen
+            .split(' ')
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
     #[test]
-    fn the_close_row_dialog_warns_about_what_runs_in_the_rows_tabs_now() {
+    fn the_close_row_dialog_names_what_runs_in_each_tab_now() {
         let (mut app, row) = app_with_a_terminal_row(3);
         let ids = tabs(&app, &row);
-        let warning = "What is running in them will be killed.";
+        let label = |app: &App, id: &str| app.engine.companion_terminals[id].label.clone();
+        let (second, third) = (label(&app, &ids[1]), label(&app, &ids[2]));
+        let vim = format!("vim is running in {second} and will be killed.");
+        let top = format!("top is running in {third} and will be killed.");
         app.engine
             .companion_terminals
             .get_mut(&ids[1])
             .expect("the second tab")
             .foreground_cmd = Some("vim".to_string());
-        app.focus = FocusPane::Left;
-        app.execute_command("close-terminal-row").unwrap();
-        assert!(draw(&mut app).contains(warning));
-
-        exit_shell(&mut app, &ids[1]);
-        let screen = draw(&mut app);
-        assert!(screen.contains("Close all 2 tabs of"), "{screen}");
-        assert!(!screen.contains(warning), "{screen}");
-
         app.engine
             .companion_terminals
             .get_mut(&ids[2])
             .expect("the third tab")
             .foreground_cmd = Some("top".to_string());
-        let screen = draw(&mut app);
-        assert!(screen.contains(warning), "{screen}");
+        app.focus = FocusPane::Left;
+        app.execute_command("close-terminal-row").unwrap();
+        let screen = squash(&draw(&mut app));
+        assert!(screen.contains(&vim), "{screen}");
+        assert!(screen.contains(&top), "{screen}");
+        assert_eq!(screen.matches("will be killed").count(), 2, "{screen}");
+
+        // Draining the exit refreshes what the other shells run, so the
+        // third tab's program is set again once the second is gone.
+        exit_shell(&mut app, &ids[1]);
+        app.engine
+            .companion_terminals
+            .get_mut(&ids[2])
+            .expect("the third tab")
+            .foreground_cmd = Some("top".to_string());
+        let screen = squash(&draw(&mut app));
+        assert!(screen.contains("Close all 2 tabs of"), "{screen}");
+        assert!(!screen.contains(&vim), "{screen}");
+        assert!(screen.contains(&top), "{screen}");
+
+        app.engine
+            .companion_terminals
+            .get_mut(&ids[2])
+            .expect("the third tab")
+            .foreground_cmd = None;
+        let screen = squash(&draw(&mut app));
+        assert!(!screen.contains("will be killed"), "{screen}");
     }
 
     #[test]
-    fn the_close_terminal_dialog_warns_about_what_runs_in_it_now() {
+    fn the_close_terminal_dialog_names_what_runs_in_it_now() {
         let (mut app, row) = app_with_a_terminal_row(1);
         let id = tabs(&app, &row)[0].clone();
-        let warning = "The running process will be killed.";
+        let warning = "vim is running in this terminal and will be killed.";
         app.execute_command("close-tab").unwrap();
         assert!(matches!(
             app.prompt,
@@ -904,14 +937,14 @@ mod tests {
                 ..
             }
         ));
-        assert!(!draw(&mut app).contains(warning));
+        assert!(!squash(&draw(&mut app)).contains("will be killed"));
 
         app.engine
             .companion_terminals
             .get_mut(&id)
             .unwrap()
             .foreground_cmd = Some("vim".to_string());
-        let screen = draw(&mut app);
+        let screen = squash(&draw(&mut app));
         assert!(screen.contains(warning), "{screen}");
 
         app.engine
@@ -919,8 +952,35 @@ mod tests {
             .get_mut(&id)
             .unwrap()
             .foreground_cmd = None;
+        let screen = squash(&draw(&mut app));
+        assert!(!screen.contains("will be killed"), "{screen}");
+    }
+
+    #[test]
+    fn a_long_command_in_the_close_terminal_warning_wraps_inside_the_dialog() {
+        let (mut app, row) = app_with_a_terminal_row(1);
+        let id = tabs(&app, &row)[0].clone();
+        let command =
+            "a-command-with-a-name-long-enough-to-wrap-inside-the-dialog-body-of-this-warning";
+        app.engine
+            .companion_terminals
+            .get_mut(&id)
+            .unwrap()
+            .foreground_cmd = Some(command.to_string());
+        app.execute_command("close-tab").unwrap();
         let screen = draw(&mut app);
-        assert!(!screen.contains(warning), "{screen}");
+        let spilled = screen
+            .lines()
+            .find(|line| line.contains("will be killed."))
+            .unwrap_or_else(|| panic!("the warning is drawn:\n{screen}"));
+        assert!(
+            screen.contains("is running in this"),
+            "the warning's tail is not cut: {screen}"
+        );
+        assert!(
+            !spilled.contains(command),
+            "the long name did not fit on the warning's last row: {spilled}"
+        );
     }
 
     #[test]

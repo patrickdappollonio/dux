@@ -518,6 +518,13 @@ mod tests {
         )
     }
 
+    fn build_terminal_running(args: &Value) -> Prose {
+        crate::terminal_prose::terminal_running_prose(
+            args["command"].as_str().expect("command"),
+            args["tab"].as_str(),
+        )
+    }
+
     fn build(sentence: &str, args: &Value) -> Prose {
         let s = |key: &str| args[key].as_str().expect(key).to_string();
         match sentence {
@@ -594,6 +601,7 @@ mod tests {
                 build_delete_agent_box(delete_box, args)
             }
             "close_terminal_confirm" => build_close_terminal(args),
+            "terminal_running_confirm" => build_terminal_running(args),
             "attached_lead" => crate::attached_prose::attached_lead_prose(),
             "attached_entry" => {
                 use crate::attachments::{Surface, TargetKind};

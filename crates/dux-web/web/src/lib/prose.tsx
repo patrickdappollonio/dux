@@ -204,3 +204,10 @@ export function addExistingOfferProse(
 export function closeTerminalProse(label: string, tabs: number): Prose {
   return tabs > 1 ? prose`Close all ${tabs} tabs of ${chip(label)}?` : prose`Close ${chip(label)}?`
 }
+
+/** "<command> is running in <tab> and will be killed.", or "... in this terminal ..." with no tab. */
+export function terminalRunningProse(command: string, tab: string | null): Prose {
+  return tab === null
+    ? prose`${chip(command)} is running in this terminal and will be killed.`
+    : prose`${chip(command)} is running in ${chip(tab)} and will be killed.`
+}

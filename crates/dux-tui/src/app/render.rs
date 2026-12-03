@@ -10001,32 +10001,42 @@ impl App {
         // running in the foreground. Closing an idle terminal merely
         // ends the bare shell, which is not worth a warning. The terminals
         // are asked as they are now, like the count above.
-        let runs_something = match row_tabs.as_ref() {
+        let running: Vec<Prose> = match row_tabs.as_ref() {
             Some(tabs) => tabs
                 .iter()
                 .filter_map(|tab| self.engine.companion_terminals.get(tab))
-                .any(|tab| tab.foreground_cmd.is_some()),
-            None => self
-                .engine
-                .companion_terminals
-                .get(terminal_id)
-                .map_or(foreground_cmd.is_some(), |terminal| {
-                    terminal.foreground_cmd.is_some()
-                }),
+                .filter_map(|tab| {
+                    dux_core::terminal_title::terminal_foreground_display(
+                        tab.foreground_cmd.as_deref(),
+                    )
+                    .map(|command| {
+                        dux_core::terminal_prose::terminal_running_prose(&command, Some(&tab.label))
+                    })
+                })
+                .collect(),
+            None => dux_core::terminal_title::terminal_foreground_display(
+                self.engine
+                    .companion_terminals
+                    .get(terminal_id)
+                    .map_or(foreground_cmd.as_deref(), |terminal| {
+                        terminal.foreground_cmd.as_deref()
+                    }),
+            )
+            .map(|command| dux_core::terminal_prose::terminal_running_prose(&command, None))
+            .into_iter()
+            .collect(),
         };
-        if runs_something {
-            let warning = if several {
-                " What is running in them will be killed."
-            } else {
-                " The running process will be killed."
-            };
+        let inner_width = confirm_inner_width(frame.area());
+        for warning in &running {
             lines.push(Line::from(""));
-            lines.push(Line::from(Span::styled(
+            lines.extend(self.hanging_prose_lines(
                 warning,
                 Style::default().fg(self.theme.warning_fg),
-            )));
+                " ",
+                inner_width,
+            ));
         }
-        lines.extend(self.attached_section(attached, confirm_inner_width(frame.area())));
+        lines.extend(self.attached_section(attached, inner_width));
         let confirm_label = guarded_confirm_label(&act_verb, attached);
         let (cancel, act) = confirm_focus_buttons(
             *focus,
@@ -24130,7 +24140,7 @@ mod tests {
         // An app is in the foreground: the kill warning is shown.
         let running = overlay_text(Some("vim".to_string()));
         assert!(
-            running.contains("will be killed"),
+            running.contains("vim  is running in this terminal and will be killed."),
             "running-app overlay should warn about the kill: {running:?}"
         );
 

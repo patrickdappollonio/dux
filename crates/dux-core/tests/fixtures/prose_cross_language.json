@@ -1999,6 +1999,41 @@
         },
         "?"
       ]
+    },
+    {
+      "what": "a program running in the one terminal being closed",
+      "sentence": "terminal_running_confirm",
+      "args": {
+        "command": "vim",
+        "tab": null
+      },
+      "segments": [
+        {
+          "name": "vim",
+          "quoted": false
+        },
+        " is running in this terminal and will be killed."
+      ]
+    },
+    {
+      "what": "a program running in one tab of a row being closed",
+      "sentence": "terminal_running_confirm",
+      "args": {
+        "command": "top",
+        "tab": "Terminal 3"
+      },
+      "segments": [
+        {
+          "name": "top",
+          "quoted": false
+        },
+        " is running in ",
+        {
+          "name": "Terminal 3",
+          "quoted": false
+        },
+        " and will be killed."
+      ]
     }
   ]
 }

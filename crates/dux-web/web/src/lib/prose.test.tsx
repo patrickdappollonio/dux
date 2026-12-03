@@ -57,6 +57,7 @@ import {
   cloneOfferIncompleteProse,
   cloneOfferProse,
   closeTerminalProse,
+  terminalRunningProse,
 } from "./prose"
 import {
   recreateConfirmProse,
@@ -268,6 +269,8 @@ describe("the sentences both surfaces print", () => {
         return protectedBranchesProse(args.branches as string[])
       case "close_terminal_confirm":
         return closeTerminalProse(args.label as string, args.tabs as number)
+      case "terminal_running_confirm":
+        return terminalRunningProse(args.command as string, args.tab as string | null)
       case "attached_lead":
         return attachedLeadProse()
       case "attached_entry":

@@ -2,7 +2,6 @@ import { AttachedSection } from "@/components/AttachedSection"
 import { guardedConfirmAction } from "@/components/guardedConfirmAction"
 import { Modal } from "@/components/modal"
 import { useAttachedOverride } from "@/hooks/use-attached-override"
-import { InlineCode } from "@/components/ui/inline-code"
 import {
   closeDeleteTerminal,
   closeDeleteTerminalRow,
@@ -10,7 +9,7 @@ import {
   deleteTerminalRow,
   useDux,
 } from "@/lib/store"
-import { closeTerminalProse, renderProse } from "@/lib/prose"
+import { closeTerminalProse, renderProse, terminalRunningProse } from "@/lib/prose"
 import { ownerRefFromWire, ownerSessionId } from "@/lib/terminalOwner"
 import { terminalForeground, terminalRowTabs } from "@/lib/terminals"
 import type { TerminalView } from "@/lib/types"
@@ -59,8 +58,7 @@ export function ConfirmDeleteTerminalDialog() {
     <>
       {foreground ? (
         <p className="text-sm text-destructive">
-          <InlineCode>{foreground}</InlineCode> is running in this
-          terminal and will be killed.
+          {renderProse(terminalRunningProse(foreground, null))}
         </p>
       ) : null}
       {blockers?.length ? <AttachedSection blockers={blockers} /> : null}
@@ -138,8 +136,7 @@ export function ConfirmDeleteTerminalRowDialog() {
         <>
           {running.map(({ id, tab, foreground }) => (
             <p key={id} className="text-sm text-destructive">
-              <InlineCode>{foreground}</InlineCode> is running in{" "}
-              <InlineCode>{tab}</InlineCode> and will be killed.
+              {renderProse(terminalRunningProse(foreground, tab))}
             </p>
           ))}
           {blockers?.length ? <AttachedSection blockers={blockers} /> : null}
