@@ -86,7 +86,7 @@ among the agents until dux restarts.
 
 **Drag it, on either surface.** Grab a row with the mouse and drop it where you want,
 in the browser or in the terminal UI. Agents move freely across projects, because the
-order is one list rather than one list per project. A project or standalone terminal row
+order is one list rather than one list per project. A project or standalone terminal
 can be dropped between agent rows, since it is a row of the same list.
 
 In the terminal UI:
@@ -135,31 +135,31 @@ terminal UI with the `move-tab-left` and `move-tab-right` palette commands while
 has focus. The agent's first tab keeps its place as the tab that starts whatever order its
 strip is in, and nothing about the dock's order is kept across a restart.
 
-## Terminal rows with several tabs
+## Terminals with several tabs
 
-A project or standalone terminal row can hold more than one shell, each a tab of the row.
-The row stays one row of the list, named after its first tab, with the tab count on its
-second line the way an agent row counts its tabs. It says Running while any of its tabs
-runs something, and it keeps its place in the list whichever of its tabs close.
+A project or standalone terminal can hold more than one shell, each a tab of it. It stays
+one entry of the list, named after its first tab, with the tab count on its second line
+the way an agent row counts its tabs. It says Running while any of its tabs runs
+something, and it keeps its place in the list whichever of its tabs close.
 
-In the terminal UI, selecting the row shows its tabs in the same strip an agent's terminal
+In the terminal UI, selecting the terminal shows its tabs in the same strip an agent's terminal
 dock uses, and the same tab keys, switch-by-number keys and clicks move between them. The
-row remembers the tab you looked at last.
+terminal remembers the tab you looked at last.
 
-![The terminal UI with a standalone terminal row selected: the list row shows three tabs, and a strip of three numbered pills sits above the terminal.](/screens/tui-terminal-row-tabs.png)
+![The terminal UI with a standalone terminal selected: the list row shows three tabs, and a strip of three numbered pills sits above the terminal.](/screens/tui-terminal-row-tabs.png)
 
 - **Add a tab** with the `add-terminal-tab` palette command, or `new-agent-tab` while the
-  row is selected. It opens where the row's other tabs opened, and only in that row. A row
-  takes as many tabs as an agent may (`agent_tabs_max` under `[ui]`); a full row refuses
-  and says how to make room. `new-terminal-for-project` and `new-standalone-terminal` still
-  open a new row.
-- **Close one tab** with `close-tab` or the close key while the row is shown. It asks first
-  and leaves the row's other tabs running; closing the last tab closes the row.
-- **Close the whole row** with `close-terminal-row`, or the delete key on the row in the
-  list, the way deleting an agent row deletes the whole agent. It asks once and says how
+  terminal is selected. It opens where the terminal's other tabs opened, and only in that
+  terminal. A terminal takes as many tabs as an agent may (`agent_tabs_max` under `[ui]`);
+  a full terminal refuses and says how to make room. `new-terminal-for-project` and
+  `new-standalone-terminal` still open a new terminal.
+- **Close one tab** with `close-tab` or the close key while the terminal is shown. It asks first
+  and leaves its other tabs running; closing the last tab closes the terminal.
+- **Close the terminal with all its tabs** with `close-terminal-tabs`, or the delete key on
+  it in the list, the way deleting an agent row deletes the whole agent. It asks once and says how
   many tabs will close.
 - **Reorder the tabs** by dragging a pill, or with `move-tab-left` and `move-tab-right`.
 
-One device drives the whole row, whichever tab is showing: while another device drives it,
+One device drives the whole terminal, whichever tab is showing: while another device drives it,
 the take-over card covers every tab, and adding or moving a tab is refused with the name of
 the device driving it.

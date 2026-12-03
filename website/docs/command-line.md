@@ -182,8 +182,8 @@ name of any terminal in it. A row holds at most `[ui] agent_tabs_max` tabs, as a
 does; one more is refused, and closing the row's last tab closes the row.
 Its `BROWSERS` counts the same way, for the browsers with the terminal open. A browser
 with any of an agent's tabs or terminals open counts on every terminal of that agent,
-because the whole agent is one row, and one with any tab of a terminal row open counts on
-every tab of that row. Only the ones driving it, or that lost their
+because the whole agent is one row, and one with any tab of a terminal open counts on
+every tab of that terminal. Only the ones driving it, or that lost their
 connection while driving it, hold up closing it (see below).
 
 ## Changes ask first, and wait until they are done
@@ -253,8 +253,8 @@ device takes it over.
 
 ### An agent another device is driving
 
-One device at a time drives an agent together with its tabs and terminals, or a row of
-project or standalone terminals together with every tab of it (see [The workspace in the browser](/docs/web-workspace)). While one
+One device at a time drives an agent together with its tabs and terminals, or a project or
+standalone terminal together with every tab of it (see [The workspace in the browser](/docs/web-workspace)). While one
 does, a change to it from the command line is refused, naming the device:
 
 ```text

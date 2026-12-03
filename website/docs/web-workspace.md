@@ -69,7 +69,7 @@ The URL tracks what you are looking at, so you can bookmark a session or send a 
 - One of an agent's terminals is `#/agent/<sessionId>/terminal/<terminalId>`, or `#/agent/<sessionId>/tab/<tabId>/terminal/<terminalId>` with an extra tab on top of the agent. The link names the part you were typing into, and a link naming a terminal opens with that terminal on screen beside its agent. The layout (split or maximized) is not part of the link.
 - A project terminal is `#/project/<projectId>/terminal/<terminalId>`.
 - A standalone terminal is `#/terminal/<terminalId>`, with no owner in the address.
-- A project or standalone terminal with several tabs has no address of its own: each tab has the address above, and a link to one opens its row with that tab on screen.
+- A project or standalone terminal with several tabs has no address of its own: each tab has the address above, and a link to one opens that terminal with the tab on screen.
 - The phone's Changes screen is the same link with `/changes` on the end.
 
 ### Back and Forward
@@ -310,7 +310,7 @@ The pill goes with the terminal underneath it, so the header returns with **Back
 On a computer the top bar comes back the same way, with the **Theater** button in it, since a tablet without a keyboard gets that layout too and has no Escape key to leave with; the side panels stay away. The moment the card goes, theater picks up where it left off. A brief spinner during a quick reconnect is not a card and changes nothing.
 
 > [!TIP]
-> Theater is remembered per row of the agents list, in that browser, so the agent you like watching full-screen comes back full-screen and the others do not. Switching between an agent's tabs or terminals never takes you in or out of it; a project or standalone terminal's row keeps its own, whichever of its tabs is on screen. If another device takes over the terminal, theater ends and the memory goes with it, so you always come back to the full layout to decide what to do next.
+> Theater is remembered per row of the agents list, in that browser, so the agent you like watching full-screen comes back full-screen and the others do not. Switching between an agent's tabs or terminals never takes you in or out of it; a project or standalone terminal keeps its own, whichever of its tabs is on screen. If another device takes over the terminal, theater ends and the memory goes with it, so you always come back to the full layout to decide what to do next.
 
 ### One writer, many watchers
 
@@ -323,8 +323,8 @@ look at it picks it up.
 agent's tab has it for every tab and every companion terminal of that agent, and taking
 one over takes them all, so one device never drives the agent while another drives its
 dev server. A terminal you open on an agent somebody else is driving is theirs too: you
-watch it until you press **Take over**. A project or standalone terminal is driven as its
-own row, together with any other tabs of that row.
+watch it until you press **Take over**. A project or standalone terminal is driven on
+its own, together with its other tabs.
 
 When a confirmation tells you who else is in the way, it offers to go ahead only over
 devices that lost their connection while looking at it. For a device that is driving, it
@@ -367,7 +367,7 @@ card is never in the way.
 >   that is driving. It is the one way past, and it says so in its name.
 > - A change dux already let through finishes: a push that was running when another device
 >   took over is not cut short.
-> - dux sees what goes through dux. A program in a terminal, a shell in another row
+> - dux sees what goes through dux. A program in a terminal, a shell in another agent or terminal
 >   included, can still change the agent's files.
 > - While nobody is driving, the server refuses nothing; the browser still asks you to press
 >   **Take over** first.
@@ -487,7 +487,7 @@ There are three kinds of plain shell:
   - Its row shows the directory it opened in, shortened with `~` and marked with the `✷` standalone star, so the sidebar search finds it by path.
   - The other two show the `↳` arrow and their owner. The star always means the same thing: this one lives in your folder, not a working copy dux manages.
 
-A project or standalone terminal can hold more shells as tabs of its row. See [Tabs of a project or standalone terminal](#tabs-of-a-project-or-standalone-terminal) below.
+A project or standalone terminal can hold more shells as tabs. See [Tabs of a project or standalone terminal](#tabs-of-a-project-or-standalone-terminal) below.
 
 ![New terminal for an agent: a search box over every agent, grouped under its project with the standalone ones last, each row naming its state and the folder the terminal will open in.](/screens/new-terminal-for-agent.png)
 
@@ -495,19 +495,19 @@ A project or standalone terminal can hold more shells as tabs of its row. See [T
 
 ### Tabs of a project or standalone terminal
 
-A project or standalone terminal's row can hold several shells, as tabs, the way an agent holds its terminals. The list keeps one row for all of them, named after its first tab, with how many tabs it has on its second line once there are two or more. The row says **Running** while any of its tabs runs something.
+A project or standalone terminal can hold several shells, as tabs, the way an agent holds its terminals. The list keeps one row for all of them, named after its first tab, with how many tabs it has on its second line once there are two or more. The terminal says **Running** while any of its tabs runs something.
 
-Open the row and a strip above the terminal shows one pill per tab, the same pills an agent's terminal dock shows:
+Open the terminal and a strip above the terminal shows one pill per tab, the same pills an agent's terminal dock shows:
 
-![A standalone terminal row with three tabs: the strip above the terminal with a pill per tab and a + at its end, and the list showing one row for the terminal with its tab count.](/screens/web-terminal-row-tabs.png#full)
+![A standalone terminal with three tabs: the strip above the terminal with a pill per tab and a + at its end, and the list showing one row for the terminal with its tab count.](/screens/web-terminal-row-tabs.png#full)
 
-- **The +** at the strip's end opens another shell in this row, where a new terminal of its kind opens: the project's root, or your home directory. It is off once the row has as many tabs as an agent may (`agent_tabs_max`); the button says so. **New standalone terminal** and a project's **New terminal at the project root** still make a new row.
-- **Pick a tab** by clicking its pill. Its glyph pulses and bounces while something runs in it. Clicking the row in the list opens the tab you last had on screen in it on that browser.
-- **Drag a pill** along the strip, with the main mouse button, to reorder the tabs; the order lasts until dux restarts, and the row is named after whichever tab is first.
-- **Close a tab** from its pill's `⋯` with **Close terminal…**, or by middle-clicking its pill. Both ask first. The tab beside it takes its place on screen, and closing the last tab closes the row.
-- **Close the whole row** with **Close…**, from the row's `⋯` in the list or from the `⋯` of the terminal on screen (on a phone, the flap's `⋯`). When the row has two or more tabs, **Close…** closes all of them, whichever tab is on screen: it asks once and says how many tabs will close. To close just one tab, use its pill.
+- **The +** at the strip's end opens another shell in this terminal, where a new terminal of its kind opens: the project's root, or your home directory. It is off once the terminal has as many tabs as an agent may (`agent_tabs_max`); the button says so. **New standalone terminal** and a project's **New terminal at the project root** still make a new terminal.
+- **Pick a tab** by clicking its pill. Its glyph pulses and bounces while something runs in it. Clicking the terminal in the list opens the tab you last had on screen in it on that browser.
+- **Drag a pill** along the strip, with the main mouse button, to reorder the tabs; the order lasts until dux restarts, and the terminal is named after whichever tab is first.
+- **Close a tab** from its pill's `⋯` with **Close terminal…**, or by middle-clicking its pill. Both ask first. The tab beside it takes its place on screen, and closing the last tab closes the terminal.
+- **Close the terminal with all its tabs** with **Close…**, from its `⋯` in the list or from the `⋯` of the terminal on screen (on a phone, the flap's `⋯`). When the terminal has two or more tabs, **Close…** closes all of them, whichever tab is on screen: it asks once and says how many tabs will close. To close just one tab, use its pill.
 
-One device drives the whole row, every tab of it: taking over one tab takes them all, and while another device drives the row, the strip's +, its reordering and every close are off, as they are on an agent's strips. Picking another tab to watch still works.
+One device drives the whole terminal, every tab of it: taking over one tab takes them all, and while another device drives the terminal, the strip's +, its reordering and every close are off, as they are on an agent's strips. Picking another tab to watch still works.
 
 On a phone the strip sits under the header, and the action flap hangs from it.
 
@@ -530,7 +530,7 @@ When an agent has a terminal of its own, the center pane splits: the agent and i
 
 **An agent you stopped while its terminals keep running** opens on its terminal, maximized, and nothing starts it behind your back. A band in place of its tab strip says it is not running and carries **Start**, which starts its first tab and puts the layout back the way you had it. If its last run ended badly, the band says how, with its last output a click away. While the agent shares the screen with its dock, its card is a short one: a line and **Start**. On a phone, tapping it in the list opens it on its terminals, and the switch takes you to its card; a link to the agent itself opens on that card. Such an agent stays in the main list until its last terminal ends, and if you are looking at it when that happens it stays stopped, on its idle screen with **Start session**.
 
-Every terminal row's `⋯` menu also carries **Open editor here** and **Open editor in new
+Every project or standalone terminal's `⋯` menu also carries **Open editor here** and **Open editor in new
 tab**, rooted at the directory that terminal opened in. A terminal that belongs to an
 agent opens that agent's editor instead. See [The code editor](/docs/web-editor).
 
@@ -542,7 +542,7 @@ Closing a companion terminal is guarded the way stopping its agent is: while ano
 device has any of the agent's tabs or terminals open, dux refuses and names that device,
 and you can go ahead anyway from the dialog. Closing or stopping one of the agent's tabs is
 guarded the same way. A project or standalone terminal is refused
-only over a device that has that terminal, or another tab of its row, open.
+only over a device that has that terminal, or another tab of it, open.
 
 Nothing closes a standalone terminal for you. Removing a project closes that project's
 terminals and deleting an agent closes that agent's; neither touches a standalone one. It

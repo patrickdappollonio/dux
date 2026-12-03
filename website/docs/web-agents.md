@@ -518,7 +518,7 @@ An agent's tabs and terminals count as one thing here. Closing or stopping one o
 agent's tabs, or closing one of its terminals, is refused over anyone in the way of any of
 that agent's tabs or terminals, not only the one being closed, and the dialog names them
 with the same option to go ahead anyway. A project or standalone terminal counts with the
-other tabs of its row, and on its own when it is the row's only tab.
+other tabs, and on its own when it has only one.
 
 A device that only has the take-over card up sees nothing of the terminal and cannot type
 into it, so it is never in the way and never named: the device driving an agent deletes it
