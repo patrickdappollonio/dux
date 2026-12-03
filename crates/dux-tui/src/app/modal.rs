@@ -1348,6 +1348,8 @@ pub(super) mod tests {
                 PromptState::NameStandaloneAgent {
                     folder: crate::app::StandaloneFolder::Picked("/home/ada/my notes".to_string()),
                     input: TextInput::new(),
+                    randomize_name: false,
+                    randomized_name: None,
                     focus: crate::app::NameStandaloneAgentFocus::Input,
                 },
             ),

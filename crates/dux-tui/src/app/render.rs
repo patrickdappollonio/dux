@@ -429,6 +429,8 @@ fn clone_form_areas(inner: Rect, checkbox_height: u16) -> [Rect; 10] {
 
 /// The name-new-agent dialog's box that copies the checkout's uncommitted
 /// changes into the new worktree.
+/// The pet name box's label, in every dialog that names a new agent.
+const PET_NAME_LABEL: &str = "Use randomized pet name";
 const NAME_NEW_AGENT_COPY_LABEL: &str = "Copy uncommitted changes from the project checkout";
 
 /// The name-new-agent dialog's review-copy box.
@@ -12192,7 +12194,9 @@ impl App {
         let PromptState::NameStandaloneAgent {
             folder,
             input,
+            randomize_name,
             focus,
+            ..
         } = &self.prompt
         else {
             return;
@@ -12201,15 +12205,29 @@ impl App {
         // The modal is 64 wide; its border takes one column each side.
         let inner_width = 62;
         let (above, below) = self.standalone_name_lines(folder, input.text.trim(), inner_width);
-        let field_focused = *focus == crate::app::NameStandaloneAgentFocus::Input;
+        let button_focused = *focus == crate::app::NameStandaloneAgentFocus::UseExistingFolder;
+        let checkbox_state = CheckboxState::of(
+            *focus,
+            crate::app::NameStandaloneAgentFocus::RandomizedNameCheckbox,
+        );
         let above_height = u16::try_from(above.len()).unwrap_or(u16::MAX);
         let below_height = u16::try_from(below.len()).unwrap_or(u16::MAX);
-        // The labels, the field, the folder under it, the button with the
-        // blank row above it, the hint row, and the border.
+        // The pet name box with its hint and a blank row above it, as in the
+        // project's name dialog.
+        let checkbox_height = if new_folder {
+            Checkbox::new(PET_NAME_LABEL)
+                .height_at(inner_width)
+                .saturating_add(2)
+        } else {
+            0
+        };
+        // The labels, the field, the folder under it, the pet name box, the
+        // button with the blank row above it, the hint row, and the border.
         let action_height = if new_folder { 4 } else { 0 };
         let height = above_height
             .saturating_add(3)
             .saturating_add(below_height)
+            .saturating_add(checkbox_height)
             .saturating_add(action_height)
             .saturating_add(3);
         self.render_dim_overlay(frame);
@@ -12224,12 +12242,20 @@ impl App {
         let inner = outer.inner(area);
         outer.render(area, frame.buffer_mut());
 
-        let [label_area, input_area, below_area, action_area, hint_area] = Layout::default()
+        let [
+            label_area,
+            input_area,
+            below_area,
+            checkbox_area,
+            action_area,
+            hint_area,
+        ] = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Length(above_height),
                 Constraint::Length(3),
                 Constraint::Length(below_height),
+                Constraint::Length(checkbox_height),
                 Constraint::Length(action_height),
                 Constraint::Min(1),
             ])
@@ -12243,6 +12269,20 @@ impl App {
             input,
             FocusState::of(*focus, crate::app::NameStandaloneAgentFocus::Input),
         );
+
+        let checkbox = (checkbox_area.height > 0).then(|| OverlayCheckbox {
+            id: OverlayCheckboxId::NameStandaloneAgentRandomizedPetName,
+            rect: self.render_pet_name_checkbox(
+                frame,
+                Rect {
+                    y: checkbox_area.y + 1,
+                    height: checkbox_area.height - 1,
+                    ..checkbox_area
+                },
+                *randomize_name,
+                checkbox_state,
+            ),
+        });
 
         // The way on to the folder browser, with a misclick-safe blank row
         // above it.
@@ -12261,10 +12301,10 @@ impl App {
                 .state(button_state_for(
                     ButtonPressedTarget::StandaloneUseExistingFolder,
                     self.pressed_button,
-                    if field_focused {
-                        ButtonState::Normal
-                    } else {
+                    if button_focused {
                         ButtonState::Focused
+                    } else {
+                        ButtonState::Normal
                     },
                 ))
                 .render(frame, button, &self.theme);
@@ -12275,12 +12315,12 @@ impl App {
         let close_key = self.bindings.label_for(Action::CloseOverlay);
         let mut hints = vec![Hint::key(
             confirm_key,
-            if field_focused {
-                "create agent"
-            } else {
+            if button_focused {
                 // Short enough that the move-focus hint, the only way back to
                 // the field, fits at the modal's width.
                 "choose a folder"
+            } else {
+                "create agent"
             },
         )];
         if new_folder {
@@ -12295,6 +12335,7 @@ impl App {
             .render(hint_area, frame.buffer_mut());
         self.overlay_layout.active = OverlayMouseLayout::NameStandaloneAgent {
             input: input_inner,
+            checkbox,
             use_existing,
         };
     }
@@ -13811,7 +13852,7 @@ impl App {
         else {
             return NameNewAgentHeights::default();
         };
-        let randomize_checkbox = Checkbox::new("Use randomized pet name")
+        let randomize_checkbox = Checkbox::new(PET_NAME_LABEL)
             .checked(CheckMark::from(*randomize_name))
             .state(CheckboxState::of(
                 *focus,
@@ -13851,6 +13892,32 @@ impl App {
         }
     }
 
+    /// The "Use randomized pet name" box with its hint under it, as every
+    /// dialog that names a new agent draws it. Returns the rect it publishes.
+    fn render_pet_name_checkbox(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        checked: bool,
+        state: CheckboxState,
+    ) -> Rect {
+        let (rect, _) = self.render_overlay_checkbox(
+            frame,
+            area,
+            PET_NAME_LABEL,
+            CheckMark::from(checked),
+            state,
+            Some(Line::from(Span::styled(
+                format!(
+                    "{}Fills this prompt with a fresh pet-tool name",
+                    Checkbox::indent()
+                ),
+                Style::default().fg(self.theme.hint_desc_fg),
+            ))),
+        );
+        rect
+    }
+
     /// The name-new-agent dialog's boxes: the random name box, the copy box
     /// for a fresh project agent, and the review-copy question with its box.
     /// Returns the rects each publishes.
@@ -13877,19 +13944,11 @@ impl App {
             return (Rect::default(), None, None);
         };
         let show_copy_checkbox = matches!(request, CreateAgentRequest::NewProject { .. });
-        let (randomized_name_checkbox_rect, _) = self.render_overlay_checkbox(
+        let randomized_name_checkbox_rect = self.render_pet_name_checkbox(
             frame,
             randomize_checkbox_area,
-            "Use randomized pet name",
-            CheckMark::from(*randomize_name),
+            *randomize_name,
             CheckboxState::of(*focus, NameNewAgentFocus::RandomizedNameCheckbox),
-            Some(Line::from(Span::styled(
-                format!(
-                    "{}Fills this prompt with a fresh pet-tool name",
-                    Checkbox::indent()
-                ),
-                Style::default().fg(self.theme.hint_desc_fg),
-            ))),
         );
 
         let copy_checkbox_rect = if show_copy_checkbox {
@@ -28621,6 +28680,8 @@ mod tests {
         app.prompt = PromptState::NameStandaloneAgent {
             folder: crate::app::StandaloneFolder::Picked("/dux-tests/ada/notes".to_string()),
             input: TextInput::new(),
+            randomize_name: false,
+            randomized_name: None,
             focus: crate::app::NameStandaloneAgentFocus::Input,
         };
 
@@ -28655,12 +28716,15 @@ mod tests {
     fn the_new_standalone_agent_footer_names_the_move_focus_key_with_either_focus() {
         for focus in [
             crate::app::NameStandaloneAgentFocus::Input,
+            crate::app::NameStandaloneAgentFocus::RandomizedNameCheckbox,
             crate::app::NameStandaloneAgentFocus::UseExistingFolder,
         ] {
             let mut app = test_app(default_bindings());
             app.prompt = PromptState::NameStandaloneAgent {
                 folder: crate::app::StandaloneFolder::New,
                 input: TextInput::new(),
+                randomize_name: false,
+                randomized_name: None,
                 focus,
             };
             let screen = drawn_screen(&draw(&mut app));
@@ -28677,6 +28741,8 @@ mod tests {
         app.prompt = PromptState::NameStandaloneAgent {
             folder: crate::app::StandaloneFolder::Picked("/home/ada/notes".to_string()),
             input: TextInput::new(),
+            randomize_name: false,
+            randomized_name: None,
             focus: crate::app::NameStandaloneAgentFocus::Input,
         };
 
@@ -28706,6 +28772,8 @@ mod tests {
             app.prompt = PromptState::NameStandaloneAgent {
                 folder: crate::app::StandaloneFolder::Picked("/home/ada/notes".to_string()),
                 input,
+                randomize_name: false,
+                randomized_name: None,
                 focus: crate::app::NameStandaloneAgentFocus::Input,
             };
             draw(&mut app);

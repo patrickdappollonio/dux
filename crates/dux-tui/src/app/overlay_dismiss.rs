@@ -651,6 +651,8 @@ mod tests {
                 PromptState::NameStandaloneAgent {
                     folder: crate::app::StandaloneFolder::Picked("/home/ada/notes".to_string()),
                     input: TextInput::with_text("half-typed-name".to_string()),
+                    randomize_name: false,
+                    randomized_name: None,
                     focus: crate::app::NameStandaloneAgentFocus::Input,
                 },
             ),

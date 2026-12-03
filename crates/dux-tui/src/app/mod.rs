@@ -2024,6 +2024,9 @@ pub(crate) enum ChangeAgentProviderMode {
     NewStandaloneAgent {
         folder: StandaloneFolder,
         name: String,
+        /// The name the pet name box made, while the box was ticked, so a
+        /// return to the name step shows the box as it was.
+        randomized_name: Option<String>,
     },
 }
 
@@ -3573,6 +3576,8 @@ pub(crate) struct StandaloneCreate {
     pub(crate) op_id: String,
     pub(crate) folder: StandaloneFolder,
     pub(crate) name: String,
+    /// The name the pet name box made, while the box was ticked.
+    pub(crate) randomized_name: Option<String>,
 }
 
 /// A refused standalone create waiting to reopen its name step, with the
@@ -3594,11 +3599,12 @@ pub(crate) enum StandaloneFolder {
     Picked(String),
 }
 
-/// Which control has focus in the standalone name modal. The button exists
-/// only for [`StandaloneFolder::New`].
+/// Which control has focus in the standalone name modal. The pet name box
+/// and the button exist only for [`StandaloneFolder::New`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NameStandaloneAgentFocus {
     Input,
+    RandomizedNameCheckbox,
     UseExistingFolder,
 }
 
@@ -4129,6 +4135,10 @@ pub(crate) enum PromptState {
         /// Where the agent runs.
         folder: StandaloneFolder,
         input: TextInput,
+        /// The pet name box, shown only for [`StandaloneFolder::New`]: in a
+        /// picked folder an empty name means the folder's own.
+        randomize_name: bool,
+        randomized_name: Option<String>,
         focus: NameStandaloneAgentFocus,
     },
     /// Clone a repository as a new project and start an agent on it: the remote's
@@ -4915,6 +4925,7 @@ pub(crate) enum OverlayCheckboxId {
     NameNewAgentReviewCopy,
     CloneProjectRandomizedPetName,
     CloneProjectReviewCopy,
+    NameStandaloneAgentRandomizedPetName,
     ConfigReloadRecoverOldConfig,
     /// The recreate-working-copy dialog's "restart the tabs" box.
     RecreateRestartTabs,
@@ -5170,10 +5181,11 @@ pub(crate) enum OverlayMouseLayout {
     AttachPullRequestInput {
         input: Rect,
     },
-    /// The standalone-agent name modal's text field, and its button on to the
-    /// folder browser when it is naming a new folder.
+    /// The standalone-agent name modal's text field, and its pet name box and
+    /// its button on to the folder browser when it is naming a new folder.
     NameStandaloneAgent {
         input: Rect,
+        checkbox: Option<OverlayCheckbox>,
         use_existing: Option<Rect>,
     },
     /// The clone form's three single-line fields and its random-name checkbox.

@@ -326,9 +326,9 @@ async function browseTo(absolutePath) {
 /// folder dux creates, and the button under the name leads on to the picker.
 async function openStandaloneFolderPicker() {
   await waitFor("New standalone agent")
-  // The focus key moves from the name to the button, which the confirm key
-  // presses.
-  sendKeys("Tab")
+  // The focus key moves from the name past the pet name box to the button,
+  // which the confirm key presses.
+  sendKeys("Tab", "Tab")
   await waitFor("choose a folder")
   sendKeys("Enter")
   await waitFor("Standalone Agent In")

@@ -93,22 +93,26 @@ impl App {
         }
     }
 
-    /// Ask for a new standalone agent's name, pre-filled with a pet name when
-    /// the random pet-name default is on; dux creates its folder, and the
-    /// modal's button leads on to the folder browser instead.
+    /// Ask for a new standalone agent's name, with the pet name box ticked and
+    /// a pet name filled in when the random pet-name default is on; dux
+    /// creates its folder, and the modal's button leads on to the folder
+    /// browser instead.
     pub(crate) fn open_new_standalone_agent(&mut self) {
         let mut input = TextInput::new().with_char_map(crate::git::agent_name_char_map);
-        if self
+        let randomized_name = self
             .engine
             .config
             .defaults
             .enable_randomized_pet_name_by_default
-        {
-            input.insert_str(&crate::git::docker_style_name());
+            .then(crate::git::docker_style_name);
+        if let Some(name) = &randomized_name {
+            input.insert_str(name);
         }
         self.prompt = PromptState::NameStandaloneAgent {
             folder: crate::app::StandaloneFolder::New,
             input,
+            randomize_name: randomized_name.is_some(),
+            randomized_name,
             focus: crate::app::NameStandaloneAgentFocus::Input,
         };
     }
@@ -138,6 +142,8 @@ impl App {
         self.prompt = PromptState::NameStandaloneAgent {
             folder: crate::app::StandaloneFolder::Picked(path),
             input: TextInput::new().with_char_map(crate::git::agent_name_char_map),
+            randomize_name: false,
+            randomized_name: None,
             focus: crate::app::NameStandaloneAgentFocus::Input,
         };
     }
@@ -156,7 +162,7 @@ impl App {
                 Some(self.plan_standalone_agent(folder, &input.text, None))
             }
             PromptState::ChangeAgentProvider(ChangeAgentProviderPrompt {
-                mode: ChangeAgentProviderMode::NewStandaloneAgent { folder, name },
+                mode: ChangeAgentProviderMode::NewStandaloneAgent { folder, name, .. },
                 options,
                 selected,
                 ..
@@ -229,6 +235,7 @@ impl App {
         &mut self,
         folder: crate::app::StandaloneFolder,
         name: String,
+        randomized_name: Option<String>,
         request: &CreateAgentRequest,
     ) -> bool {
         let options = self.standalone_provider_options();
@@ -259,7 +266,11 @@ impl App {
             worktree_path: path,
             options,
             selected,
-            mode: ChangeAgentProviderMode::NewStandaloneAgent { folder, name },
+            mode: ChangeAgentProviderMode::NewStandaloneAgent {
+                folder,
+                name,
+                randomized_name,
+            },
         });
         self.set_prompt_hint(
             "Choose the provider the new standalone agent runs. The global default is selected.",
@@ -294,27 +305,47 @@ impl App {
             }
             None => return,
         };
-        let PromptState::NameStandaloneAgent { input, folder, .. } =
-            std::mem::replace(&mut self.prompt, PromptState::None)
+        let PromptState::NameStandaloneAgent {
+            input,
+            folder,
+            randomized_name,
+            ..
+        } = std::mem::replace(&mut self.prompt, PromptState::None)
         else {
             return;
         };
-        if !self.ask_standalone_agent_provider(folder.clone(), input.text.clone(), &request) {
-            self.dispatch_standalone_create(folder, input.text, request, busy_message);
+        if !self.ask_standalone_agent_provider(
+            folder.clone(),
+            input.text.clone(),
+            randomized_name.clone(),
+            &request,
+        ) {
+            self.dispatch_standalone_create(
+                folder,
+                input.text,
+                randomized_name,
+                request,
+                busy_message,
+            );
         }
     }
 
-    /// Back to the standalone name step for `folder`, with `name` typed.
+    /// Back to the standalone name step for `folder`, with `name` typed. The
+    /// pet name box is ticked again when it had made a name before, which is
+    /// when it was ticked.
     pub(crate) fn reopen_standalone_name(
         &mut self,
         folder: crate::app::StandaloneFolder,
         name: String,
+        randomized_name: Option<String>,
     ) {
         let mut input = TextInput::new().with_char_map(crate::git::agent_name_char_map);
         input.set_text(name);
         self.prompt = PromptState::NameStandaloneAgent {
             folder,
             input,
+            randomize_name: randomized_name.is_some(),
+            randomized_name,
             focus: crate::app::NameStandaloneAgentFocus::Input,
         };
     }
@@ -361,7 +392,11 @@ impl App {
         let Some(held) = self.standalone_refused.pop() else {
             return;
         };
-        self.reopen_standalone_name(held.draft.folder, held.draft.name);
+        self.reopen_standalone_name(
+            held.draft.folder,
+            held.draft.name,
+            held.draft.randomized_name,
+        );
         if let Some(reason) = held.reason
             && !self
                 .status
@@ -387,6 +422,7 @@ impl App {
         &mut self,
         folder: crate::app::StandaloneFolder,
         name: String,
+        randomized_name: Option<String>,
         request: CreateAgentRequest,
         busy_message: dux_core::status_text::StatusText,
     ) {
@@ -394,7 +430,7 @@ impl App {
             .engine
             .is_in_flight(&dux_core::engine::InFlightKey::CreateAgent);
         if let Err(err) = self.dispatch_create_agent_request(request, busy_message.into()) {
-            self.reopen_standalone_name(folder, name);
+            self.reopen_standalone_name(folder, name, randomized_name);
             self.set_error(format!("Could not create the standalone agent: {err:#}"));
             return;
         }
@@ -408,11 +444,12 @@ impl App {
                     op_id,
                     folder,
                     name,
+                    randomized_name,
                 });
             }
             // The engine refuses some creates with a status rather than an
             // error; that status is already on the line.
-            _ => self.reopen_standalone_name(folder, name),
+            _ => self.reopen_standalone_name(folder, name, randomized_name),
         }
     }
 
@@ -3386,17 +3423,28 @@ impl App {
             self.set_error("Select a provider first.");
             return Ok(());
         };
-        if let ChangeAgentProviderMode::NewStandaloneAgent { folder, name } = prompt.mode {
+        if let ChangeAgentProviderMode::NewStandaloneAgent {
+            folder,
+            name,
+            randomized_name,
+        } = prompt.mode
+        {
             let planned = self.planned_standalone_agent_create();
             self.prompt = PromptState::None;
             match planned {
                 Some(Ok((request, busy_message))) => {
-                    self.dispatch_standalone_create(folder, name, request, busy_message);
+                    self.dispatch_standalone_create(
+                        folder,
+                        name,
+                        randomized_name,
+                        request,
+                        busy_message,
+                    );
                 }
                 // Back to the name, so confirming it asks again with the
                 // providers as they are now.
                 Some(Err(err)) => {
-                    self.reopen_standalone_name(folder, name);
+                    self.reopen_standalone_name(folder, name, randomized_name);
                     self.set_error(format!("Could not create the standalone agent: {err:#}"));
                 }
                 None => {}

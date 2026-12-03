@@ -1455,6 +1455,8 @@ fn the_standalone_name_dialog_chips_the_default_name_and_the_folder() {
         PromptState::NameStandaloneAgent {
             folder: crate::app::StandaloneFolder::Picked("/srv/notes-ns".to_string()),
             input: TextInput::new(),
+            randomize_name: false,
+            randomized_name: None,
             focus: crate::app::NameStandaloneAgentFocus::Input,
         },
     );

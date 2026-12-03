@@ -160,6 +160,27 @@ pub(super) fn configure_project_text_input_mut(prompt: &mut PromptState) -> Opti
     }
 }
 
+/// Flip a "Use randomized pet name" box. Ticking it fills `input` with a fresh
+/// pet name; unticking it clears the name only if the box put it there, so a
+/// name the user typed stays.
+fn flip_randomized_name(
+    input: &mut TextInput,
+    randomize_name: &mut bool,
+    randomized_name: &mut Option<String>,
+) {
+    *randomize_name = !*randomize_name;
+    if *randomize_name {
+        let name = crate::git::docker_style_name();
+        input.set_text(name.clone());
+        *randomized_name = Some(name);
+        return;
+    }
+    if randomized_name.as_deref() == Some(input.text.as_str()) {
+        input.clear();
+    }
+    *randomized_name = None;
+}
+
 /// The most lines the input debugger keeps; older ones scroll away for good.
 pub(super) const DEBUG_INPUT_MAX_LINES: usize = 1_000;
 
@@ -6227,16 +6248,18 @@ impl App {
         Some(false)
     }
 
-    /// The standalone-agent name field, and for a new folder its button on to
-    /// the folder browser: the close key abandons, the confirm key creates from
-    /// the field or presses the button, the focus keys move between the two,
-    /// and everything else typed into the field is typing.
+    /// The standalone-agent name field, and for a new folder its pet name box
+    /// and its button on to the folder browser: the close key abandons, the
+    /// confirm key creates from the field or the box or presses the button,
+    /// Space flips the box, the focus keys move between the controls, and
+    /// everything else typed into the field is typing.
     fn handle_name_standalone_agent_prompt_key(&mut self, key: KeyEvent) -> Option<bool> {
         let PromptState::NameStandaloneAgent { focus, folder, .. } = &self.prompt else {
             return None;
         };
-        let field_focused = *focus == NameStandaloneAgentFocus::Input;
-        let has_button = *folder == StandaloneFolder::New;
+        let focus = *focus;
+        let field_focused = focus == NameStandaloneAgentFocus::Input;
+        let new_folder = *folder == StandaloneFolder::New;
         let field = if field_focused {
             crate::app::modal::TextFieldFocus::Field
         } else {
@@ -6247,25 +6270,34 @@ impl App {
         } else {
             self.bindings.lookup(&key, BindingScope::Dialog)
         };
-        match modal_key_step(action, key, field) {
-            ModalKeyStep::Close => self.prompt = PromptState::None,
-            ModalKeyStep::Confirm if field_focused => self.confirm_standalone_agent_name(),
-            ModalKeyStep::Confirm | ModalKeyStep::ActivateFocus if !field_focused => {
-                self.open_standalone_agent_browser();
+        match (modal_key_step(action, key, field), focus) {
+            (ModalKeyStep::Close, _) => self.prompt = PromptState::None,
+            (
+                ModalKeyStep::Confirm,
+                NameStandaloneAgentFocus::Input | NameStandaloneAgentFocus::RandomizedNameCheckbox,
+            ) => self.confirm_standalone_agent_name(),
+            (ModalKeyStep::ActivateFocus, NameStandaloneAgentFocus::RandomizedNameCheckbox) => {
+                self.toggle_name_standalone_agent_randomized_name();
             }
-            ModalKeyStep::Confirm | ModalKeyStep::ActivateFocus => {}
-            ModalKeyStep::MoveFocus(_) => {
-                if has_button
-                    && let PromptState::NameStandaloneAgent { focus, .. } = &mut self.prompt
-                {
-                    *focus = if field_focused {
-                        NameStandaloneAgentFocus::UseExistingFolder
-                    } else {
-                        NameStandaloneAgentFocus::Input
-                    };
+            (
+                ModalKeyStep::Confirm | ModalKeyStep::ActivateFocus,
+                NameStandaloneAgentFocus::UseExistingFolder,
+            ) => self.open_standalone_agent_browser(),
+            (ModalKeyStep::ActivateFocus, NameStandaloneAgentFocus::Input) => {}
+            (ModalKeyStep::MoveFocus(direction), _) => {
+                if let PromptState::NameStandaloneAgent { focus, .. } = &mut self.prompt {
+                    *focus = next_focus(
+                        &[
+                            (NameStandaloneAgentFocus::Input, true),
+                            (NameStandaloneAgentFocus::RandomizedNameCheckbox, new_folder),
+                            (NameStandaloneAgentFocus::UseExistingFolder, new_folder),
+                        ],
+                        *focus,
+                        direction,
+                    );
                 }
             }
-            ModalKeyStep::FallThroughToField => {
+            (ModalKeyStep::FallThroughToField, _) => {
                 if field_focused
                     && let PromptState::NameStandaloneAgent { input, .. } = &mut self.prompt
                 {
@@ -6729,17 +6761,7 @@ impl App {
         } = &mut self.prompt
         {
             *focus = CloneProjectFocus::RandomizedNameCheckbox;
-            *randomize_name = !*randomize_name;
-            if *randomize_name {
-                let name = crate::git::docker_style_name();
-                agent_name.set_text(name.clone());
-                *randomized_name = Some(name);
-            } else if randomized_name.as_deref() == Some(agent_name.text.as_str()) {
-                agent_name.clear();
-                *randomized_name = None;
-            } else {
-                *randomized_name = None;
-            }
+            flip_randomized_name(agent_name, randomize_name, randomized_name);
         }
     }
 
@@ -8375,9 +8397,14 @@ impl App {
             }
             OverlayMouseLayout::NameStandaloneAgent {
                 input,
+                checkbox,
                 use_existing,
             } => {
-                if use_existing.is_some_and(|button| contains_point(button, column, row)) {
+                if let Some(checkbox) = checkbox
+                    && contains_point(checkbox.rect, column, row)
+                {
+                    Some(PromptMouseTarget::Checkbox(checkbox.id))
+                } else if use_existing.is_some_and(|button| contains_point(button, column, row)) {
                     Some(PromptMouseTarget::NameStandaloneAgentUseExisting)
                 } else {
                     contains_point(input, column, row)
@@ -10923,17 +10950,23 @@ impl App {
         } = &mut self.prompt
         {
             *focus = NameNewAgentFocus::RandomizedNameCheckbox;
-            *randomize_name = !*randomize_name;
-            if *randomize_name {
-                let name = crate::git::docker_style_name();
-                input.set_text(name.clone());
-                *randomized_name = Some(name);
-            } else if randomized_name.as_deref() == Some(input.text.as_str()) {
-                input.clear();
-                *randomized_name = None;
-            } else {
-                *randomized_name = None;
-            }
+            flip_randomized_name(input, randomize_name, randomized_name);
+        }
+    }
+
+    /// Flip the standalone name step's pet name box, which only a new folder's
+    /// step has.
+    fn toggle_name_standalone_agent_randomized_name(&mut self) {
+        if let PromptState::NameStandaloneAgent {
+            folder: StandaloneFolder::New,
+            input,
+            randomize_name,
+            randomized_name,
+            focus,
+        } = &mut self.prompt
+        {
+            *focus = NameStandaloneAgentFocus::RandomizedNameCheckbox;
+            flip_randomized_name(input, randomize_name, randomized_name);
         }
     }
 
@@ -11061,6 +11094,9 @@ impl App {
             }
             OverlayCheckboxId::CloneProjectReviewCopy => {
                 self.toggle_pr_clone_review_copy();
+            }
+            OverlayCheckboxId::NameStandaloneAgentRandomizedPetName => {
+                self.toggle_name_standalone_agent_randomized_name();
             }
             OverlayCheckboxId::ConfigReloadRecoverOldConfig => {
                 if let PromptState::ConfigReloadFailed {
@@ -29694,8 +29730,10 @@ cyan = "#00ffff"
     /// From the name step, move to its button and press it: the folder browser
     /// for a folder the user already has.
     fn use_existing_folder(app: &mut App) {
-        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
-            .expect("the focus key must be handled");
+        for _ in 0..2 {
+            app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+                .expect("the focus key must be handled");
+        }
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .expect("the confirm key must be handled");
     }

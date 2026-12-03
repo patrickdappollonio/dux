@@ -992,6 +992,7 @@ fn new_standalone_agent_asks_for_a_name_and_names_the_folder_dux_creates() {
         folder,
         input,
         focus,
+        ..
     } = &app.prompt
     else {
         panic!("expected the name step, got {:?}", app.prompt);
@@ -1008,6 +1009,7 @@ fn new_standalone_agent_asks_for_a_name_and_names_the_folder_dux_creates() {
     }
     let text = screen(&mut app);
     assert!(text.contains("New standalone agent"), "{text}");
+    assert!(text.contains("[x] Use randomized pet name"), "{text}");
     assert!(text.contains("agents/talk-to-me"), "{text}");
     assert!(text.contains("creates the folder."), "{text}");
     assert!(text.contains("Use an existing folder or project"), "{text}");
@@ -1036,6 +1038,69 @@ fn new_standalone_agent_starts_with_no_name_when_pet_names_are_off() {
         panic!("expected the name step, got {:?}", app.prompt);
     };
     assert_eq!(input.text, "");
+    let text = screen(&mut app);
+    assert!(text.contains("[ ] Use randomized pet name"), "{text}");
+}
+
+/// The standalone name step's pet name box works as the project dialog's:
+/// ticking it fills a fresh pet name, unticking it clears a name it put there
+/// and keeps one the user typed, and neither changes the config setting.
+#[test]
+fn the_standalone_pet_name_box_fills_and_clears_only_its_own_name() {
+    let mut app = test_app(default_bindings());
+    app.engine
+        .config
+        .defaults
+        .enable_randomized_pet_name_by_default = false;
+    app.execute_command("new-standalone-agent").expect("opens");
+    let typed = |app: &App| match &app.prompt {
+        PromptState::NameStandaloneAgent { input, .. } => input.text.clone(),
+        other => panic!("expected the name step, got {other:?}"),
+    };
+
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char(' '));
+    let generated = typed(&app);
+    assert!(
+        dux_core::git::is_valid_agent_name(&generated),
+        "ticking fills a pet name: {generated:?}"
+    );
+    assert!(screen(&mut app).contains("[x] Use randomized pet name"));
+    press(&mut app, KeyCode::Char(' '));
+    assert_eq!(
+        typed(&app),
+        "",
+        "unticking clears the name the box put there"
+    );
+
+    press(&mut app, KeyCode::Char(' '));
+    if let PromptState::NameStandaloneAgent { input, .. } = &mut app.prompt {
+        input.set_text("mine".to_string());
+    }
+    press(&mut app, KeyCode::Char(' '));
+    assert_eq!(typed(&app), "mine", "unticking keeps a name the user typed");
+    assert!(
+        !app.engine
+            .config
+            .defaults
+            .enable_randomized_pet_name_by_default,
+        "the box never changes the setting"
+    );
+}
+
+/// Naming an agent for a folder the user picked has no pet name box: an empty
+/// name there means the folder's own.
+#[test]
+fn the_picked_folder_name_step_has_no_pet_name_box() {
+    let mut app = test_app(default_bindings());
+    app.engine
+        .config
+        .defaults
+        .enable_randomized_pet_name_by_default = true;
+    let picked = tempfile::tempdir().expect("a folder");
+    app.open_standalone_agent_name_prompt(picked.path().to_string_lossy().to_string());
+    let text = screen(&mut app);
+    assert!(!text.contains("Use randomized pet name"), "{text}");
 }
 
 /// An empty name keeps the step open and says why: the folder is named after
@@ -1060,6 +1125,7 @@ fn new_standalone_agent_refuses_an_empty_name_and_stays_open() {
 fn new_standalone_agent_leads_on_to_the_folder_browser() {
     let mut app = test_app(default_bindings());
     app.execute_command("new-standalone-agent").expect("opens");
+    press(&mut app, KeyCode::Tab);
     press(&mut app, KeyCode::Tab);
     let PromptState::NameStandaloneAgent { focus, .. } = &app.prompt else {
         panic!("expected the name step, got {:?}", app.prompt);
@@ -1104,6 +1170,8 @@ fn a_standalone_agent_runs_the_provider_chosen_after_its_name() {
         app.prompt = PromptState::NameStandaloneAgent {
             folder: folder.clone(),
             input: crate::app::text_input::TextInput::new(),
+            randomize_name: false,
+            randomized_name: None,
             focus: super::NameStandaloneAgentFocus::Input,
         };
         if let PromptState::NameStandaloneAgent { input, .. } = &mut app.prompt {
@@ -1146,6 +1214,8 @@ fn a_standalone_agent_left_on_an_unlisted_default_runs_that_default() {
     app.prompt = PromptState::NameStandaloneAgent {
         folder: super::StandaloneFolder::New,
         input: crate::app::text_input::TextInput::new(),
+        randomize_name: false,
+        randomized_name: None,
         focus: super::NameStandaloneAgentFocus::Input,
     };
     if let PromptState::NameStandaloneAgent { input, .. } = &mut app.prompt {
@@ -1164,6 +1234,8 @@ fn ask_provider_for_new_folder(app: &mut App, name: &str) {
     app.prompt = PromptState::NameStandaloneAgent {
         folder: super::StandaloneFolder::New,
         input: crate::app::text_input::TextInput::new(),
+        randomize_name: false,
+        randomized_name: None,
         focus: super::NameStandaloneAgentFocus::Input,
     };
     if let PromptState::NameStandaloneAgent { input, .. } = &mut app.prompt {
@@ -1218,6 +1290,33 @@ fn a_refused_provider_choice_keeps_the_typed_name() {
     );
 }
 
+/// Coming back to the name step after a refused provider choice keeps the
+/// pet name box as it was, so unticking it still clears the name it made.
+#[test]
+fn a_refused_provider_choice_keeps_the_pet_name_box() {
+    let mut app = test_app(default_bindings());
+    app.engine
+        .config
+        .defaults
+        .enable_randomized_pet_name_by_default = true;
+    app.execute_command("new-standalone-agent").expect("opens");
+    let PromptState::NameStandaloneAgent { input, .. } = &app.prompt else {
+        panic!("expected the name step, got {:?}", app.prompt);
+    };
+    let generated = input.text.clone();
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Down);
+    let chosen = planned_provider(&app);
+    app.engine.config.providers.commands.shift_remove(&chosen);
+    press(&mut app, KeyCode::Enter);
+
+    assert_name_step(&app, &generated);
+    assert!(screen(&mut app).contains("[x] Use randomized pet name"));
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char(' '));
+    assert_name_step(&app, "");
+}
+
 /// A name the engine refuses before anything is asked (here a picked folder
 /// given as a relative path) leaves the name step open with what was typed.
 #[test]
@@ -1226,6 +1325,8 @@ fn a_name_the_engine_refuses_stays_in_the_name_step() {
     app.prompt = PromptState::NameStandaloneAgent {
         folder: super::StandaloneFolder::Picked("notes".to_string()),
         input: crate::app::text_input::TextInput::new(),
+        randomize_name: false,
+        randomized_name: None,
         focus: super::NameStandaloneAgentFocus::Input,
     };
     if let PromptState::NameStandaloneAgent { input, .. } = &mut app.prompt {
@@ -1398,6 +1499,7 @@ fn every_refused_create_comes_back_to_its_name_step() {
             op_id: op_id.to_string(),
             folder: super::StandaloneFolder::New,
             name: name.to_string(),
+            randomized_name: None,
         });
         app.standalone_create_refused(op_id);
     };

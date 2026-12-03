@@ -123,8 +123,8 @@ A plain new agent starts by asking which project it belongs to. If the answer is
 the bottom of that project list has two ways out: **Add a new project…**, and **Add
 standalone agent…**, which swaps the list for the name box a
 [standalone agent](/docs/creating-agents#running-a-standalone-agent)
-starts from: give it a name and dux creates a folder for it, or go on from there to a
-folder you already have.
+starts from: give it a name, or tick its pet-name checkbox for a generated one, and dux
+creates a folder for it, or go on from there to a folder you already have.
 
 ![The New agent project picker: a search field over the projects, each with its agent count, and Add a new project and Add standalone agent side by side at the bottom.](/screens/new-agent-picker.png)
 

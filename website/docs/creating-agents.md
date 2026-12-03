@@ -63,8 +63,10 @@ can always name its agent, whatever it is called:
 - **Anything else is fine:** dots, `@`, `+`, slashes and letters outside English all work.
 
 Tick the pet-name checkbox in the naming prompt and dux generates a two-word pet name
-such as `brave-morse`, for both the agent and the branch. The checkbox starts unticked;
-to make pet names the default for every new agent, turn it on permanently:
+such as `brave-morse`, for both the agent and the branch. Untick it and dux clears the
+name it filled in, but keeps a name you typed. The checkbox starts unticked unless
+`enable_randomized_pet_name_by_default` is on, and ticking it only affects the agent you
+are naming. To make pet names the default for every new agent, turn the setting on:
 
 ```toml
 [defaults]
@@ -921,8 +923,10 @@ Every way in asks first for one thing, the agent's name:
 ### Starting with only a name
 
 The name box opens empty, or with a generated two-word name when
-`enable_randomized_pet_name_by_default` is on, as [Naming an agent](#naming-an-agent)
-describes; keep it or type your own. Under it dux says
+`enable_randomized_pet_name_by_default` is on; keep it or type your own. Under it is the
+same pet-name checkbox as in [Naming an agent](#naming-an-agent), on both surfaces: it
+starts ticked when that setting is on, ticking it fills in a fresh pet name, and
+unticking it clears a name it filled in but keeps one you typed. Under the name dux says
 where the agent will run, following what you type: a new folder named after the agent in
 your standalone agents folder, `agents` inside dux's own folder (beside `worktrees`)
 unless you set `standalone_agents_directory` under `[defaults]` in `config.toml`. Confirm,
@@ -1006,8 +1010,8 @@ A project that cannot be picked stays in the list, greyed out, and says why:
 ### Naming a standalone agent
 
 In a folder you picked, both surfaces then ask what to call the agent. The name is
-optional there, and backing out of that question creates nothing and leaves the folder
-untouched.
+optional there, so this question has no pet-name checkbox, and backing out of it creates
+nothing and leaves the folder untouched.
 
 - **Empty:** the agent is named after the folder, turned into a valid agent name (`My
   Notes! (2026)` becomes `My-Notes-2026`). A folder with nothing usable in its name gives
