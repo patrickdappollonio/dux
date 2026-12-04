@@ -46,20 +46,18 @@ export function SegmentedChoice<T extends string>({
       }}
       className={cn(
         tabsListVariants(),
-        "flex",
-        LIST_DETAIL_CONTROL_HEIGHT,
-        width === "full" ? "w-full shrink-0" : "w-fit",
+        "flex items-stretch min-h-8 max-md:min-h-10 pointer-coarse:min-h-10",
+        width === "full" ? "w-full shrink-0" : "w-fit max-w-full",
       )}
     >
-      {/* Each choice is the group's height less its 3px padding at both
-          edges, 34px under a finger; its invisible margin there reaches the
-          group's own edges, a 40px tap area. Across, the neighbours are the
-          other choices of this one control, which meet edge to edge. */}
+      {/* Each choice fills the group's height less its 3px padding at both
+          edges (at least 34px under a finger); its invisible margin reaches
+          the group's own edges for at least a 40px tap area. */}
       {options.map((option) => (
         <Radio.Root
           key={option.value}
           value={option.value}
-          className="relative inline-flex after:absolute after:inset-x-0 after:-inset-y-[3px] after:hidden max-md:after:block pointer-coarse:after:block h-full flex-1 cursor-default items-center justify-center gap-1.5 rounded-md border border-transparent px-2.5 text-sm font-medium whitespace-nowrap text-foreground/60 transition-all outline-none hover:text-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-1 focus-visible:outline-ring data-disabled:pointer-events-none data-disabled:opacity-50 data-checked:bg-background data-checked:text-foreground data-checked:shadow-sm dark:text-muted-foreground dark:hover:text-foreground dark:data-checked:border-input dark:data-checked:bg-input/30 dark:data-checked:text-foreground"
+          className="relative inline-flex after:absolute after:inset-x-0 after:-inset-y-[3px] after:hidden max-md:after:block pointer-coarse:after:block min-w-0 flex-1 self-stretch cursor-default items-center justify-center gap-1.5 rounded-md border border-transparent px-2.5 py-0.5 text-center text-sm leading-tight font-medium text-foreground/60 transition-all outline-none max-md:px-2 hover:text-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-1 focus-visible:outline-ring data-disabled:pointer-events-none data-disabled:opacity-50 data-checked:bg-background data-checked:text-foreground data-checked:shadow-sm dark:text-muted-foreground dark:hover:text-foreground dark:data-checked:border-input dark:data-checked:bg-input/30 dark:data-checked:text-foreground"
         >
           {option.label}
         </Radio.Root>

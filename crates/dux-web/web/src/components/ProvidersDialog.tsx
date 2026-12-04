@@ -758,7 +758,7 @@ function ProviderFields({
           >
             <SelectTrigger
               {...field}
-              className={cn("w-full sm:w-56", LIST_DETAIL_CONTROL_HEIGHT)}
+              className={cn(phone ? "w-full" : "w-56", LIST_DETAIL_CONTROL_HEIGHT)}
             >
               <SelectValue>{pasteModeLabel(item.webDragDropPaste)}</SelectValue>
             </SelectTrigger>

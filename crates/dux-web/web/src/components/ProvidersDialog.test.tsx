@@ -908,4 +908,39 @@ describe("ProvidersDialog conflict, driven refusal, close and phone layout", () 
     expect(screen.getByRole("listbox")).toBeTruthy()
     expect(document.activeElement).toBe(row("aider"))
   })
+
+  it("lets Scrolling choices wrap cleanly without overflow and sizes Dropped file paths from phone layout rather than sm:", async () => {
+    const { unmount } = render(<ProvidersDialog />)
+    await settle()
+
+    const desktopScroll = screen.getByRole("radiogroup", { name: "Scrolling" })
+    expect(desktopScroll.className).toContain("max-w-full")
+    for (const radio of within(desktopScroll).getAllByRole("radio")) {
+      expect(radio.className).not.toContain("whitespace-nowrap")
+      expect(radio.className).toContain("min-w-0")
+    }
+    const desktopPaste = screen.getByRole("combobox", { name: "Dropped file paths" })
+    expect(desktopPaste.className).toContain("w-56")
+    expect(desktopPaste.className).not.toContain("sm:w-56")
+    expect(desktopPaste.className).not.toContain("w-full")
+    unmount()
+
+    phone = true
+    render(<ProvidersDialog />)
+    await settle()
+    await click(row("aider"))
+    await settle()
+
+    const phoneScroll = screen.getByRole("radiogroup", { name: "Scrolling" })
+    expect(phoneScroll.className).toContain("w-full")
+    expect(phoneScroll.className).toContain("max-md:min-h-10")
+    for (const radio of within(phoneScroll).getAllByRole("radio")) {
+      expect(radio.className).not.toContain("whitespace-nowrap")
+      expect(radio.className).toContain("min-w-0")
+    }
+    const phonePaste = screen.getByRole("combobox", { name: "Dropped file paths" })
+    expect(phonePaste.className).toContain("w-full")
+    expect(phonePaste.className).not.toContain("sm:w-56")
+    expect(phonePaste.className).not.toContain("w-56")
+  })
 })
