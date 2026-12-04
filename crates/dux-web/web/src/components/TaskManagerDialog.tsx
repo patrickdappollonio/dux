@@ -41,7 +41,11 @@ import {
   type TaskRowKind,
 } from "@/lib/resourceRows"
 import { resourcesApi, type ResourceStatsView } from "@/lib/resourcesApi"
-import { providerMarkForSession, type ProviderMark } from "@/lib/providerMark"
+import {
+  providerMarkForSession,
+  providerMarkForTab,
+  type ProviderMark,
+} from "@/lib/providerMark"
 import { useRowWatch } from "@/lib/paneCover"
 import { renderProse } from "@/lib/prose"
 import {
@@ -110,11 +114,18 @@ function TaskManager({ open, onClosed }: { open: boolean; onClosed: () => void }
     [sessions, stats, projects, terminals],
   )
   // A row knows its agent only through `sessionId`; a row without one, or whose
-  // session this document no longer lists, keeps the robot.
+  // session this document no longer lists, keeps the robot. An extra tab's row
+  // draws that tab's own provider, which may differ from the agent's.
   function agentMark(row: TaskRow): ProviderMark | null {
     if (row.sessionId === null) return null
     const session = sessionsById.get(row.sessionId)
     if (session === undefined) return null
+    const extraTab = row.nested
+      ? (session.tabs ?? []).find((tab) => tab.id === row.targetId)
+      : undefined
+    if (extraTab !== undefined) {
+      return providerMarkForTab(state.bootstrap?.provider_drop_paste, extraTab)
+    }
     return providerMarkForSession(
       state.bootstrap?.provider_drop_paste,
       session,

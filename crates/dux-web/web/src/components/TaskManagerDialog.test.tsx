@@ -253,6 +253,30 @@ describe("TaskManagerDialog", () => {
     expect(row.querySelector('[data-provider-mark="robot"]')).toBeNull()
   })
 
+  it("draws an extra tab row's mark from that tab's own provider", async () => {
+    seed({
+      spine: {
+        sessions: [
+          session({
+            id: "s1",
+            tabs: [tab({ id: "s1" }), tab({ id: "t2", order: 1, provider: "codex" })],
+          }),
+        ],
+      },
+      bootstrap: {
+        provider_drop_paste: {
+          claude: { form: "bare", command_name: "claude" },
+          codex: { form: "bare", command_name: "codex" },
+        },
+      },
+    } as Partial<DuxState>)
+    render(<TaskManagerDialog />)
+
+    const row = await screen.findByTestId("task-row-tab:t2")
+    expect(row.querySelector('[data-provider-mark="codex"]')).toBeTruthy()
+    expect(row.querySelector('[data-provider-mark="claude"]')).toBeNull()
+  })
+
   it("dux_row_has_no_stop_control", async () => {
     seed({ spine: { sessions: [session({ id: "s1" })] } } as Partial<DuxState>)
     render(<TaskManagerDialog />)
