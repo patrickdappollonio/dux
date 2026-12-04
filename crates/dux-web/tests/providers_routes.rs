@@ -2027,3 +2027,177 @@ async fn config_providers_route_keeps_unset_optional_fields_null_while_form_rout
     assert_eq!(form_mytool["settings"]["resume_wait_timeout_ms"], json!(0));
     assert_eq!(form_mytool["settings"]["web_dragdrop_paste"], json!("bare"));
 }
+
+#[tokio::test]
+async fn put_providers_repairs_broken_default_provider_to_claude_alone_and_with_other_edits() {
+    // Case A: repairing broken default to `claude` alone (no other provider edits).
+    let h1 = harness_with("[defaults]\nprovider = \"ghost\"\n", |_, _| {}, |_| {});
+    let (_, initial1) = get_json(&h1.app, "/api/v1/providers").await;
+    assert_eq!(initial1["default_provider"], "claude");
+    let mut repair_alone = save_payload_from_get(&initial1);
+    repair_alone["default_provider"] = json!("claude");
+
+    let (status, reply1) = put_json(&h1.app, "/api/v1/providers", &repair_alone).await;
+    assert_eq!(status, StatusCode::OK, "{reply1}");
+    assert_ne!(
+        reply1["message"], "Provider settings unchanged.",
+        "saving claude over a broken default on disk must write the repair: {reply1}"
+    );
+    let raw1 = std::fs::read_to_string(&h1.paths.config_path).expect("read config.toml");
+    assert!(
+        raw1.contains("provider = \"claude\"") && !raw1.contains("\"ghost\""),
+        "config.toml must replace broken default with claude:\n{raw1}"
+    );
+    let reloaded1 = dux_core::config::load_config(&h1.paths).expect("reload repaired config");
+    assert_eq!(reloaded1.missing_default_provider.as_deref(), None);
+
+    // Case B: unrelated save leaves broken default untouched, then a provider save adding
+    // another provider with default_provider = "claude" repairs disk.
+    let h2 = harness_with("[defaults]\nprovider = \"ghost\"\n", |_, _| {}, |_| {});
+    let resp = h2
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/ui/toggle-copy-on-select")
+                .body(Body::empty())
+                .expect("toggle req"),
+        )
+        .await
+        .expect("toggle");
+    assert_eq!(resp.status(), StatusCode::OK);
+    // Allow lazy write (if any) to flush or inspect after eager write; wait briefly.
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    let after_unrelated =
+        std::fs::read_to_string(&h2.paths.config_path).expect("read after unrelated");
+    assert!(
+        after_unrelated.contains("\"ghost\""),
+        "an unrelated save must not overwrite a load-corrected default on disk:\n{after_unrelated}"
+    );
+
+    let (_, initial2) = get_json(&h2.app, "/api/v1/providers").await;
+    let mut repair_with_edit = save_payload_from_get(&initial2);
+    repair_with_edit["default_provider"] = json!("claude");
+    repair_with_edit["providers"]
+        .as_array_mut()
+        .expect("providers")
+        .push(json!({ "name": "extra", "settings": { "command": "true" } }));
+    let (status, reply2) = put_json(&h2.app, "/api/v1/providers", &repair_with_edit).await;
+    assert_eq!(status, StatusCode::OK, "{reply2}");
+    let raw2 = std::fs::read_to_string(&h2.paths.config_path).expect("read repaired config");
+    assert!(
+        raw2.contains("provider = \"claude\"") && !raw2.contains("\"ghost\""),
+        "provider save with another edit must also repair broken default on disk:\n{raw2}"
+    );
+}
+
+#[tokio::test]
+async fn put_providers_persists_reordered_providers_and_preserves_comments() {
+    let initial_toml = "\
+# alpha comment
+[providers.alpha]
+command = \"sh\"
+
+# beta comment
+[providers.beta]
+command = \"true\"
+";
+    let h = harness_with(initial_toml, |_, _| {}, |_| {});
+    let (_, initial) = get_json(&h.app, "/api/v1/providers").await;
+    let old_version = initial["version"].as_str().expect("version").to_string();
+
+    let mut reordered = save_payload_from_get(&initial);
+    let arr = reordered["providers"].as_array_mut().expect("providers");
+    let pos_alpha = arr
+        .iter()
+        .position(|p| p["name"] == "alpha")
+        .expect("alpha");
+    let pos_beta = arr.iter().position(|p| p["name"] == "beta").expect("beta");
+    arr.swap(pos_alpha, pos_beta);
+    let pos_claude = arr
+        .iter()
+        .position(|p| p["name"] == "claude")
+        .expect("claude");
+    let pos_codex = arr
+        .iter()
+        .position(|p| p["name"] == "codex")
+        .expect("codex");
+    arr.swap(pos_claude, pos_codex);
+
+    let (status, reply) = put_json(&h.app, "/api/v1/providers", &reordered).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_ne!(
+        reply["message"], "Provider settings unchanged.",
+        "reordering providers must not be ignored as unchanged: {reply}"
+    );
+    assert_ne!(
+        reply["version"].as_str(),
+        Some(old_version.as_str()),
+        "reordering must advance version token"
+    );
+
+    let (_, after) = get_json(&h.app, "/api/v1/providers").await;
+    let names: Vec<&str> = after["providers"]
+        .as_array()
+        .expect("providers")
+        .iter()
+        .filter_map(|p| p["name"].as_str())
+        .collect();
+    let idx = |name: &str| names.iter().position(|n| *n == name).expect(name);
+    assert!(
+        idx("beta") < idx("alpha") && idx("codex") < idx("claude"),
+        "GET /api/v1/providers must reflect the new order: {names:?}"
+    );
+
+    let raw = std::fs::read_to_string(&h.paths.config_path).expect("read config.toml");
+    assert!(
+        raw.contains("# alpha comment") && raw.contains("# beta comment"),
+        "comments must survive provider reorder:\n{raw}"
+    );
+    let reloaded = dux_core::config::load_config(&h.paths).expect("reload config");
+    let disk_names: Vec<&str> = reloaded
+        .providers
+        .commands
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let disk_idx = |name: &str| disk_names.iter().position(|n| *n == name).expect(name);
+    assert!(
+        disk_idx("beta") < disk_idx("alpha") && disk_idx("codex") < disk_idx("claude"),
+        "reloaded config.toml must preserve the new order: {disk_names:?}\n{raw}"
+    );
+}
+
+#[tokio::test]
+async fn put_providers_refuses_resume_wait_timeout_above_i64_max_without_corrupting_config() {
+    let h = harness_with("[providers.mytool]\ncommand = \"sh\"\n", |_, _| {}, |_| {});
+    let (_, initial) = get_json(&h.app, "/api/v1/providers").await;
+
+    for bad_timeout in [(i64::MAX as u64) + 1, u64::MAX] {
+        let mut payload = save_payload_from_get(&initial);
+        for entry in payload["providers"].as_array_mut().expect("providers") {
+            if entry["name"] == "mytool" {
+                entry["settings"]["resume_wait_timeout_ms"] = json!(bad_timeout);
+            }
+        }
+        let (status, body) = put_json(&h.app, "/api/v1/providers", &payload).await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "timeout {bad_timeout} above i64::MAX must be refused: {body}"
+        );
+        let msg = body.as_str().unwrap_or_default();
+        assert!(
+            msg.contains("mytool") && msg.ends_with('.'),
+            "refusal should be a full sentence naming the provider: {msg}"
+        );
+    }
+
+    let raw = std::fs::read_to_string(&h.paths.config_path).expect("read config.toml");
+    assert!(
+        !raw.contains("resume_wait_timeout_ms = -"),
+        "config.toml must not contain a negative timeout:\n{raw}"
+    );
+    dux_core::config::load_config(&h.paths).expect("config.toml must remain loadable");
+}

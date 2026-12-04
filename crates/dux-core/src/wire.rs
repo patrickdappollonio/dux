@@ -1223,7 +1223,11 @@ pub fn providers_version(config: &crate::config::Config) -> String {
         })
         .collect();
     let default = config.default_provider();
-    content_version(&(default.as_str(), entries))
+    content_version(&(
+        default.as_str(),
+        config.missing_default_provider.as_deref(),
+        entries,
+    ))
 }
 
 fn content_version(value: &impl Serialize) -> String {
@@ -2237,6 +2241,7 @@ impl SettingsDefaultsPatch {
         }
         if let Some(value) = self.default_provider {
             config.defaults.provider = value;
+            config.missing_default_provider.set(None);
         }
     }
 }

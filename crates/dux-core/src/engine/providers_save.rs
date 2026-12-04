@@ -68,6 +68,15 @@ fn build_provider_config(
         None
     };
 
+    if i64::try_from(settings.resume_wait_timeout_ms).is_err() {
+        anyhow::bail!(
+            "Provider \"{name}\" has a resume wait timeout of {} ms, which is too large \
+             to save in config.toml. Choose a timeout of at most {} ms and try again.",
+            settings.resume_wait_timeout_ms,
+            i64::MAX
+        );
+    }
+
     let resume_wait_timeout_ms = if let Some(prev) = existing
         && prev.resume_wait_timeout_ms.unwrap_or(0) == settings.resume_wait_timeout_ms
     {
@@ -465,6 +474,7 @@ fn build_provider_save_plan(
     let mut candidate = config.clone();
     candidate.providers.commands = new_commands;
     candidate.defaults.provider.clone_from(&next_default);
+    candidate.missing_default_provider.set(None);
     for project in &mut candidate.projects {
         if let Some(current) = project.default_provider.as_deref()
             && let Some(replacement) = provider_replacements.get(current)
@@ -529,7 +539,19 @@ impl Engine {
         }
 
         let plan = build_provider_save_plan(&self.config, entries, default_provider)?;
-        if plan.candidate == self.config && plan.deleted.is_empty() && plan.renames.is_empty() {
+        let same_order = plan
+            .candidate
+            .providers
+            .commands
+            .keys()
+            .eq(self.config.providers.commands.keys());
+        let repairing_default = self.config.missing_default_provider.as_deref().is_some();
+        if plan.candidate == self.config
+            && same_order
+            && plan.deleted.is_empty()
+            && plan.renames.is_empty()
+            && !repairing_default
+        {
             return Ok(WireStatus::new("info", "Provider settings unchanged."));
         }
 

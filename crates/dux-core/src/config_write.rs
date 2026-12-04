@@ -744,10 +744,12 @@ fn apply_patches_three_way(disk: &mut DocumentMut, base: Option<SaveBase<'_>>, o
     let original = disk.clone();
     let mut with_ours = original.clone();
     apply_patches(&mut with_ours, ours);
+    restore_unrepaired_default_provider(&mut with_ours, ours);
     match base {
         Some(base) => {
             let mut with_base = original.clone();
             apply_patches(&mut with_base, base.config);
+            restore_unrepaired_default_provider(&mut with_base, base.config);
             // What dux has seen of the file. One that cannot be read back
             // fails SAFE: every setting dux writes counts as seen, so a
             // setting missing from the file stays out rather than being
@@ -2745,7 +2747,8 @@ fn patch_providers(doc: &mut DocumentMut, providers: &ProvidersConfig) {
         }
         match config.resume_wait_timeout_ms {
             Some(timeout_ms) => {
-                tbl["resume_wait_timeout_ms"] = toml_edit::value(timeout_ms.cast_signed());
+                let bounded = i64::try_from(timeout_ms).unwrap_or(i64::MAX);
+                tbl["resume_wait_timeout_ms"] = toml_edit::value(bounded);
             }
             None => {
                 tbl.remove("resume_wait_timeout_ms");
@@ -2786,6 +2789,39 @@ fn patch_providers(doc: &mut DocumentMut, providers: &ProvidersConfig) {
                 tbl.remove("web_dragdrop_paste");
             }
         }
+    }
+
+    // Order keys and section positions to match `providers.commands` so
+    // three-way merges persist provider reordering.
+    let order: Vec<&str> = providers.commands.keys().map(String::as_str).collect();
+    let rank = |key: &str| order.iter().position(|k| *k == key).unwrap_or(order.len());
+    providers_table.sort_values_by(|a, _, b, _| rank(a.get()).cmp(&rank(b.get())));
+    let mut sections: Vec<(String, isize)> = providers_table
+        .iter()
+        .filter_map(|(key, item)| match item {
+            Item::Table(table) if !table.is_dotted() => {
+                table.position().map(|position| (key.to_string(), position))
+            }
+            _ => None,
+        })
+        .collect();
+    if sections.len() > 1 {
+        let mut positions: Vec<isize> = sections.iter().map(|(_, pos)| *pos).collect();
+        positions.sort_unstable();
+        sections.sort_by_key(|(key, _)| rank(key));
+        for ((key, _), position) in sections.iter().zip(positions) {
+            if let Some(Item::Table(table)) = providers_table.get_mut(key) {
+                table.set_position(Some(position));
+            }
+        }
+    }
+}
+
+/// Keep an unrepaired load-corrected default equal to the file's raw value
+/// during three-way diffing so unrelated saves leave disk untouched.
+fn restore_unrepaired_default_provider(doc: &mut DocumentMut, config: &Config) {
+    if let Some(raw_missing) = config.missing_default_provider.as_deref() {
+        ensure_table(doc, "defaults")["provider"] = toml_edit::value(raw_missing);
     }
 }
 
