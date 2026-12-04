@@ -463,10 +463,13 @@ mod tests {
         );
     }
 
-    /// The dux row is a share of the whole machine: three burning threads on a
-    /// box of `cores` cores read about `300 / cores`, far under the 300 a
-    /// percent-of-one-core figure would show, and the total row is the sum of the
-    /// rows in that same unit, unclamped.
+    /// The dux row is a share of the whole machine: with three threads burning,
+    /// the process uses more than one core, which `sysinfo` reports as over 100
+    /// percent of one core, and the row is that reading divided by the cores,
+    /// so it reads `cores` times less. Compared against the reading of the same
+    /// refresh, so whatever else the process runs meanwhile (the rest of the
+    /// test binary) moves both alike. The total row is the sum of the rows in
+    /// that same unit, unclamped.
     #[test]
     fn collector_reports_burning_threads_as_a_share_of_all_cores() {
         let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
@@ -479,6 +482,11 @@ mod tests {
         let _ = collector.sample(&Vec::new());
         std::thread::sleep(Duration::from_millis(400));
         let (rows, _) = collector.sample(&Vec::new());
+        let percent_of_one_core = collector
+            .sys
+            .process(sysinfo::Pid::from_u32(std::process::id()))
+            .expect("this process is listed")
+            .cpu_usage();
 
         for (stop, handle) in burners {
             stop.store(true, Ordering::Relaxed);
@@ -490,11 +498,15 @@ mod tests {
             .find(|r| r.label == "dux (this process)")
             .expect("the dux row is always present")
             .cpu_percent;
-        let one_core = machine_share(100.0, cores);
         assert!(
-            cpu > one_core && cpu < 100.0,
-            "three busy threads on {cores} cores should read between one core's share \
-             ({one_core}) and 100, got {cpu}"
+            percent_of_one_core > 100.0,
+            "three busy threads use more than one core, got {percent_of_one_core}"
+        );
+        let counted = collector.cores;
+        assert!(
+            (cpu * f32::from(u16::try_from(counted).unwrap()) - percent_of_one_core).abs() < 0.01,
+            "on {counted} cores the row must read {percent_of_one_core} divided by {counted}, \
+             got {cpu}"
         );
         let total = rows
             .iter()
