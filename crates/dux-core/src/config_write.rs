@@ -644,6 +644,9 @@ enum Level {
     FileRoot,
     /// Any table inside it.
     Nested,
+    /// The `[providers]` table, whose keys take the order memory gives them,
+    /// a new or renamed provider included.
+    Providers,
 }
 
 /// How an array of tables is folded: entry by entry, or as one value.
@@ -951,7 +954,7 @@ fn merge_changed_at(
         );
     }
     remove_gone_from_memory(target, disk, base, ours, level);
-    take_ours_order(target, disk, base, ours);
+    take_ours_order(target, disk, base, ours, level);
 }
 
 /// The sides of one key [`merge_changed_at`] merges: memory's, the file's,
@@ -1086,7 +1089,12 @@ fn merge_key_in_file(target: &mut Table, key: &str, sides: KeySides<'_>, level: 
                 raw: raw_table.as_ref(),
                 base,
             });
-            merge_changed(t, disk_table, child, ours_table);
+            let child_level = if level == Level::FileRoot && key == "providers" {
+                Level::Providers
+            } else {
+                Level::Nested
+            };
+            merge_changed_at(t, disk_table, child, ours_table, child_level);
         }
         // An array the base never had (memory and the file each started
         // one) is merged against an empty one, so the file's own entries
@@ -1203,7 +1211,13 @@ fn remove_gone_from_memory(
 /// Order is meaningful in some tables (`[macros]` above all), so a pure reorder
 /// in memory is a change: the keys `ours` shares with the file take ours' order
 /// in `target`, and anything added on disk keeps its place after them.
-fn take_ours_order(target: &mut Table, disk: &Table, base: Option<MergeBase<'_>>, ours: &Table) {
+fn take_ours_order(
+    target: &mut Table,
+    disk: &Table,
+    base: Option<MergeBase<'_>>,
+    ours: &Table,
+    level: Level,
+) {
     let reference: Vec<String> = match base {
         Some(base) => base.base.iter().map(|(key, _)| key.to_string()).collect(),
         None => disk.iter().map(|(key, _)| key.to_string()).collect(),
@@ -1216,19 +1230,24 @@ fn take_ours_order(target: &mut Table, disk: &Table, base: Option<MergeBase<'_>>
             .cloned()
             .collect()
     };
-    // A key new to ours that the patch placed ahead of the end (a provider
-    // added at the top, or renamed in place) is an order change too: unsorted,
-    // it would land after every key the file already has.
-    let appended: Vec<String> = shared(&reference)
-        .into_iter()
-        .chain(
-            ours_order
-                .iter()
-                .filter(|key| !reference.contains(key))
-                .cloned(),
-        )
-        .collect();
-    if shared(&reference) != shared(&ours_order) || appended != ours_order {
+    // In `[providers]` alone, a provider new to ours that the patch placed ahead
+    // of the end (added at the top, or renamed in place) is an order change
+    // too: unsorted, it would land after every provider the file already has.
+    // Elsewhere a new key goes at the end, so a hand-ordered table keeps its
+    // order and the comments on its keys.
+    let new_key_moved = level == Level::Providers && {
+        let appended: Vec<String> = shared(&reference)
+            .into_iter()
+            .chain(
+                ours_order
+                    .iter()
+                    .filter(|key| !reference.contains(key))
+                    .cloned(),
+            )
+            .collect();
+        appended != ours_order
+    };
+    if shared(&reference) != shared(&ours_order) || new_key_moved {
         let rank = |key: &str| {
             ours_order
                 .iter()
@@ -6098,6 +6117,31 @@ second_note = \"nowhere to go\"
             after.contains("right_width_pct"),
             "a setting the file never had: {after}"
         );
+    }
+
+    /// Adding a variable to a hand-ordered `[env]` (here one that sorts first)
+    /// leaves the user's order and the comments on their keys where they were.
+    #[test]
+    fn adding_an_env_variable_keeps_a_hand_ordered_env_table_and_its_comments() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.toml");
+        let body = "[env]\n# Prod keys\nZ_KEY = \"z\"\n# Middle\nM_KEY = \"m\"\n";
+        let base = base_and_file(&path, body);
+        let mut ours = base.clone();
+        ours.env.insert("A_KEY".to_string(), "a".to_string());
+        save_config_three_way(
+            &path,
+            Some(SaveBase::read(&base)),
+            &ours,
+            Durability::NoFsync,
+        )
+        .expect("save");
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            after.contains("# Prod keys\nZ_KEY = \"z\"\n# Middle\nM_KEY = \"m\"\n"),
+            "the hand order and its comments must stay:\n{after}"
+        );
+        assert!(after.contains("A_KEY = \"a\""), "{after}");
     }
 
     #[test]
