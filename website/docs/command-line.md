@@ -284,10 +284,7 @@ machine (it says another dux is running and names the command's process), and a 
 that needs the running dux is refused with exit 3, saying the edit is in progress.
 
 Providers, keys and themes are read-only here: change a provider's fields with
-`dux config set`, and keys and themes in the terminal UI or the file. `dux providers show`
-and `dux providers ls --format json` report effective normalized values for optional
-provider settings (`resume_args` as `[]`, `resume_wait_timeout_ms` as `0`, and
-`web_dragdrop_paste` as its resolved form) for both built-in and custom providers.
+`dux config set`, and keys and themes in the terminal UI or the file.
 
 The environment's values are usually secrets, so they are treated like it:
 

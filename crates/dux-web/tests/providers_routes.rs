@@ -1994,3 +1994,36 @@ async fn boot_with_multiple_missing_providers_preserves_every_warning_and_skips_
     );
     drop(events_ws);
 }
+
+#[tokio::test]
+async fn config_providers_route_keeps_unset_optional_fields_null_while_form_route_normalizes() {
+    let initial_toml = "[providers.mytool]\ncommand = \"my-cli\"\n";
+    let h = harness_with(initial_toml, |_, _| {}, |_| {});
+
+    let (status, cli_listing) = get_json(&h.app, "/api/v1/config/providers").await;
+    assert_eq!(status, StatusCode::OK);
+    let cli_mytool = cli_listing
+        .as_array()
+        .expect("array")
+        .iter()
+        .find(|p| p["name"] == "mytool")
+        .expect("mytool in /api/v1/config/providers");
+    assert_eq!(cli_mytool["settings"]["resume_args"], Value::Null);
+    assert_eq!(cli_mytool["settings"]["resume_wait_timeout_ms"], Value::Null);
+    assert_eq!(cli_mytool["settings"]["web_dragdrop_paste"], Value::Null);
+    let cli_claude = cli_listing
+        .as_array()
+        .expect("array")
+        .iter()
+        .find(|p| p["name"] == "claude")
+        .expect("claude in /api/v1/config/providers");
+    assert_eq!(cli_claude["settings"]["resume_wait_timeout_ms"], Value::Null);
+
+    // Meanwhile the browser form endpoint keeps its normalized effective values.
+    let (status, form_view) = get_json(&h.app, "/api/v1/providers").await;
+    assert_eq!(status, StatusCode::OK);
+    let form_mytool = find_provider(&form_view, "mytool");
+    assert_eq!(form_mytool["settings"]["resume_args"], json!([]));
+    assert_eq!(form_mytool["settings"]["resume_wait_timeout_ms"], json!(0));
+    assert_eq!(form_mytool["settings"]["web_dragdrop_paste"], json!("bare"));
+}

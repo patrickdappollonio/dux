@@ -233,7 +233,7 @@ pub fn providers(file: &ConfigFile) -> Vec<ProviderItem> {
                     "yours"
                 }
                 .to_string(),
-                settings: (!hidden).then(|| settings.normalized_for_display()),
+                settings: (!hidden).then(|| settings.clone()),
                 key: name.clone(),
             }
         })
@@ -444,7 +444,7 @@ mod tests {
     }
 
     #[test]
-    fn providers_listing_normalizes_optional_settings_for_builtins_and_custom() {
+    fn providers_listing_keeps_unset_optional_settings_as_none() {
         let (_tmp, paths) = paths_with(Some("[providers.mytool]\ncommand = \"my-cli\"\n"));
         let listed = providers(&read(&paths.config_path).unwrap());
         let mytool = listed
@@ -454,9 +454,9 @@ mod tests {
             .settings
             .as_ref()
             .unwrap();
-        assert_eq!(mytool.resume_args, Some(Vec::new()));
-        assert_eq!(mytool.resume_wait_timeout_ms, Some(0));
-        assert_eq!(mytool.web_dragdrop_paste.as_deref(), Some("bare"));
+        assert_eq!(mytool.resume_args, None);
+        assert_eq!(mytool.resume_wait_timeout_ms, None);
+        assert_eq!(mytool.web_dragdrop_paste, None);
         assert_eq!(mytool.install_hint, None);
         assert_eq!(mytool.forward_scroll, None);
 
@@ -467,8 +467,7 @@ mod tests {
             .settings
             .as_ref()
             .unwrap();
-        assert_eq!(claude.resume_wait_timeout_ms, Some(0));
-        assert_eq!(claude.web_dragdrop_paste.as_deref(), Some("bare"));
+        assert_eq!(claude.resume_wait_timeout_ms, None);
     }
 
     #[test]
