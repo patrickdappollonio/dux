@@ -240,13 +240,7 @@ fn find_provider<'a>(view: &'a Value, name: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("missing provider {name} in {view}"))
 }
 
-async fn serve_and_drive_s1(
-    app: axum::Router,
-    firefox_page: &str,
-) -> (
-    SocketAddr,
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
-) {
+async fn serve_app(app: axum::Router) -> SocketAddr {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind listener");
@@ -259,6 +253,58 @@ async fn serve_and_drive_s1(
         .await
         .expect("serve router");
     });
+    addr
+}
+
+async fn connect_events_ws(
+    addr: SocketAddr,
+) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>> {
+    let req = format!("ws://{addr}/ws/events")
+        .into_client_request()
+        .expect("events ws request");
+    let (ws, _) = tokio_tungstenite::connect_async(req)
+        .await
+        .expect("connect /ws/events");
+    ws
+}
+
+async fn collect_status_frames(
+    ws: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    window: Duration,
+) -> Vec<Value> {
+    let mut frames = Vec::new();
+    let deadline = tokio::time::Instant::now() + window;
+    while tokio::time::Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(remaining.min(Duration::from_millis(150)), ws.next()).await {
+            Ok(Some(Ok(Message::Text(text)))) => {
+                if let Ok(frame) = serde_json::from_str::<Value>(&text)
+                    && matches!(
+                        frame.get("event").and_then(Value::as_str),
+                        Some("status" | "status_cleared")
+                    )
+                {
+                    frames.push(frame);
+                }
+            }
+            Ok(Some(Ok(_))) => {}
+            Ok(Some(Err(_)) | None) => break,
+            Err(_) => {}
+        }
+    }
+    frames
+}
+
+async fn serve_and_drive_s1(
+    app: axum::Router,
+    firefox_page: &str,
+) -> (
+    SocketAddr,
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+) {
+    let addr = serve_app(app).await;
 
     let mut ws_req = format!("ws://{addr}/ws/sessions/s1/pty?page={firefox_page}")
         .into_client_request()
@@ -1273,4 +1319,192 @@ async fn put_providers_rename_respects_row_driver_guard_including_started_provid
         .expect("PUT rename from Firefox");
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
     drop(ws);
+}
+
+#[tokio::test]
+async fn reconnect_with_missing_provider_completes_operation_and_resolves_busy() {
+    let initial_toml = "[defaults]\nprovider = \"codex\"\n\n\
+                        [providers.codex]\ncommand = \"sh\"\nargs = [\"-c\", \"exec cat\"]\n";
+    let h = harness_with(
+        initial_toml,
+        |store, repo| {
+            seed_project(store, repo, "api", None);
+            seed_session(store, repo, "s1", "missing-reconnect", "echo", Vec::new());
+        },
+        |_| {},
+    );
+    let addr = serve_app(h.app.clone()).await;
+    let mut events_ws = connect_events_ws(addr).await;
+    // Drain boot replay before starting the reconnect.
+    let _ = collect_status_frames(&mut events_ws, Duration::from_millis(250)).await;
+
+    let client = reqwest::Client::new();
+    let accepted = client
+        .post(format!(
+            "http://{addr}/api/v1/sessions/s1/reconnect?operation=1"
+        ))
+        .json(&json!({}))
+        .send()
+        .await
+        .expect("POST reconnect");
+    assert_eq!(accepted.status(), reqwest::StatusCode::ACCEPTED);
+    let op: Value = accepted.json().await.expect("parse accepted op");
+    let op_id = op["id"].as_str().expect("op id");
+
+    let finished: Value = client
+        .get(format!("http://{addr}/api/v1/operations/{op_id}?wait_seconds=3"))
+        .send()
+        .await
+        .expect("GET operation")
+        .json()
+        .await
+        .expect("parse operation");
+    assert_eq!(
+        finished["state"], "succeeded",
+        "missing-provider reconnect operation must finish instead of hanging: {finished}"
+    );
+
+    let frames = collect_status_frames(&mut events_ws, Duration::from_millis(400)).await;
+    let busy_key = frames
+        .iter()
+        .find_map(|f| {
+            (f["event"] == "status" && f["tone"] == "busy")
+                .then(|| f["key"].as_str().map(str::to_string))
+                .flatten()
+        })
+        .expect("reconnect must emit a keyed busy status");
+    assert!(
+        frames.iter().any(|f| {
+            f["event"] == "status"
+                && f["key"].as_str() == Some(busy_key.as_str())
+                && f["tone"] != "busy"
+        }),
+        "keyed busy {busy_key} must receive a final status: {frames:?}"
+    );
+    assert!(
+        frames.iter().any(|f| {
+            f["event"] == "status"
+                && f["tone"] == "warning"
+                && f["message"].as_str().is_some_and(|m| m.contains("echo") && m.contains("codex"))
+        }),
+        "missing-provider warning must still be broadcast: {frames:?}"
+    );
+
+    // Admission hold on s1 must be released once the launch finishes.
+    let stop = client
+        .post(format!("http://{addr}/api/v1/sessions/s1/kill"))
+        .send()
+        .await
+        .expect("POST kill");
+    assert_eq!(
+        stop.status(),
+        reqwest::StatusCode::OK,
+        "agent admission hold must be released after missing-provider reconnect"
+    );
+    drop(events_ws);
+}
+
+#[tokio::test]
+async fn dormant_tab_start_with_missing_provider_completes_operation_on_ready_and_failure() {
+    let initial_toml = "[defaults]\nprovider = \"codex\"\n\n\
+                        [providers.codex]\ncommand = \"sh\"\nargs = [\"-c\", \"exec cat\"]\n";
+    let h = harness_with(
+        initial_toml,
+        |store, repo| {
+            seed_project(store, repo, "api", None);
+            seed_session(store, repo, "s1", "tab-owner", "codex", Vec::new());
+            seed_tab(store, "tab-ok", "s1", "echo");
+        },
+        |_| {},
+    );
+    let addr = serve_app(h.app.clone()).await;
+    let mut events_ws = connect_events_ws(addr).await;
+    let _ = collect_status_frames(&mut events_ws, Duration::from_millis(250)).await;
+
+    let client = reqwest::Client::new();
+    let accepted = client
+        .post(format!(
+            "http://{addr}/api/v1/sessions/s1/tabs/tab-ok/start?operation=1"
+        ))
+        .send()
+        .await
+        .expect("POST tab start");
+    assert_eq!(accepted.status(), reqwest::StatusCode::ACCEPTED);
+    let op: Value = accepted.json().await.expect("parse tab op");
+    let op_id = op["id"].as_str().expect("op id");
+
+    let finished: Value = client
+        .get(format!("http://{addr}/api/v1/operations/{op_id}?wait_seconds=3"))
+        .send()
+        .await
+        .expect("GET tab op")
+        .json()
+        .await
+        .expect("parse tab op");
+    assert_eq!(
+        finished["state"], "succeeded",
+        "missing-provider tab start must finish: {finished}"
+    );
+
+    let frames = collect_status_frames(&mut events_ws, Duration::from_millis(400)).await;
+    assert!(
+        frames.iter().any(|f| {
+            f["event"] == "status" && f["key"].as_str() == Some("tab-launch-tab-ok")
+        }),
+        "tab-launch-tab-ok status must be emitted: {frames:?}"
+    );
+    drop(events_ws);
+
+    // Failure path: fallback provider binary does not exist.
+    let fail_toml = "[defaults]\nprovider = \"codex\"\n\n\
+                     [providers.codex]\ncommand = \"dux-nonexistent-binary-for-test\"\n";
+    let h_fail = harness_with(
+        fail_toml,
+        |store, repo| {
+            seed_project(store, repo, "api", None);
+            seed_session(store, repo, "s1", "tab-owner", "codex", Vec::new());
+            seed_tab(store, "tab-fail", "s1", "echo");
+        },
+        |_| {},
+    );
+    let fail_addr = serve_app(h_fail.app.clone()).await;
+    let mut fail_ws = connect_events_ws(fail_addr).await;
+    let _ = collect_status_frames(&mut fail_ws, Duration::from_millis(250)).await;
+
+    let accepted = client
+        .post(format!(
+            "http://{fail_addr}/api/v1/sessions/s1/tabs/tab-fail/start?operation=1"
+        ))
+        .send()
+        .await
+        .expect("POST tab fail start");
+    assert_eq!(accepted.status(), reqwest::StatusCode::ACCEPTED);
+    let op: Value = accepted.json().await.expect("parse fail tab op");
+    let op_id = op["id"].as_str().expect("op id");
+
+    let finished: Value = client
+        .get(format!(
+            "http://{fail_addr}/api/v1/operations/{op_id}?wait_seconds=3"
+        ))
+        .send()
+        .await
+        .expect("GET fail tab op")
+        .json()
+        .await
+        .expect("parse fail tab op");
+    assert_eq!(
+        finished["state"], "failed",
+        "failed missing-provider tab start must finish as failed: {finished}"
+    );
+
+    let fail_frames = collect_status_frames(&mut fail_ws, Duration::from_millis(400)).await;
+    assert!(
+        fail_frames.iter().any(|f| {
+            f["event"] == "status"
+                && f["tone"] == "warning"
+                && f["key"].as_str() == Some("tab-launch-tab-fail")
+        }),
+        "tab-launch-tab-fail warning must be emitted to clear browser retry latch: {fail_frames:?}"
+    );
+    drop(fail_ws);
 }

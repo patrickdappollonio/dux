@@ -507,3 +507,43 @@ fn creating_a_managed_agent_with_a_missing_provider_launches_fallback_and_warns(
         "managed create warning should name missing provider and fallback: {text}"
     );
 }
+
+#[test]
+fn startup_auto_reopen_failure_with_missing_provider_emits_web_followup_warning() {
+    let (mut engine, tmp) = test_engine();
+    engine.config.defaults.provider = "codex".to_string();
+
+    let mut session = sample_session("s1", "p1", "feat/reopen");
+    session
+        .workspace
+        .as_managed_mut()
+        .expect("managed session")
+        .worktree_path = tmp.path().to_string_lossy().into_owned();
+    session.provider = ProviderKind::new("echo");
+    engine.sessions.push(session.clone());
+
+    let request = engine.build_agent_launch_request(
+        session,
+        crate::model::ConversationStart::Fresh,
+        (24, 80),
+        AgentLaunchKind::StartupAutoReopen,
+    );
+    assert_eq!(request.replaced_missing_provider.as_deref(), Some("echo"));
+
+    let reaction = engine.process_worker_event(WorkerEvent::AgentLaunchFailed(Box::new(
+        crate::worker::AgentLaunchFailedData {
+            request,
+            message: "spawn failed".to_string(),
+        },
+    )));
+    let followup = engine.drive_web_launch_followup(&reaction);
+    assert!(
+        followup.statuses.iter().any(|s| {
+            s.tone == "warning"
+                && s.message.contains("Couldn't auto-reopen agent")
+                && s.message.contains("spawn failed")
+        }),
+        "startup auto-reopen failure with missing provider must surface web followup warning: {:?}",
+        followup.statuses
+    );
+}

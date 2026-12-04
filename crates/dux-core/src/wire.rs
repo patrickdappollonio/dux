@@ -5213,6 +5213,15 @@ impl Engine {
     /// is stashed), and finish the records of a tab a route created or started.
     /// Slot-ness comes from the outcome's session snapshot, not the live session.
     pub fn drive_web_launch_followup(&mut self, reaction: &EventReaction) -> WebFollowupStatuses {
+        if let EventReaction::Multi(items) = reaction {
+            let mut combined = WebFollowupStatuses::default();
+            for item in items {
+                let part = self.drive_web_launch_followup(item);
+                combined.statuses.extend(part.statuses);
+                combined.clear_keys.extend(part.clear_keys);
+            }
+            return combined;
+        }
         let followup = self.web_launch_followup_statuses(reaction);
         if let Some(report) = launch_report(reaction) {
             let first = followup.statuses.first();
