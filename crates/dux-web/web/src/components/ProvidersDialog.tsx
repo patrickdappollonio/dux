@@ -612,8 +612,11 @@ function ProviderFields({
             <Input
               {...field}
               ref={primaryField === "resumeWaitTimeout" ? primaryFocusRef : undefined}
-              type="number"
-              min={0}
+              type="text"
+              inputMode="numeric"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
               value={item.resumeWaitTimeoutText}
               onChange={(e) => onChange({ resumeWaitTimeoutText: e.target.value })}
               className={cn("w-24 tabular-nums", LIST_DETAIL_CONTROL_HEIGHT)}

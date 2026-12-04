@@ -430,6 +430,43 @@ describe("ProvidersDialog form fields, shell quoting and validation", () => {
       "my model",
     ])
   })
+
+  it("uses a numeric text input for Wait for a reopened session and validates partial, negative, decimal, overflow and empty input", async () => {
+    render(<ProvidersDialog />)
+    await settle()
+
+    await click(row("aider"))
+    const waitInput = screen.getByLabelText("Wait for a reopened session") as HTMLInputElement
+    // Plain text + inputMode="numeric" avoids real browsers turning `-`, `1.` or `1e` into empty badInput values.
+    expect(waitInput.type).toBe("text")
+    expect(waitInput.inputMode).toBe("numeric")
+
+    for (const bad of ["-", "-50", "1.5", "1e"]) {
+      await change(waitInput, bad)
+      expect(waitInput.value).toBe(bad)
+      expect(waitInput.getAttribute("aria-invalid")).toBe("true")
+      expect(screen.getByText("Enter 0 or a whole number of milliseconds.")).toBeTruthy()
+      expect(screen.getByRole("button", { name: "Save" })).toHaveProperty("disabled", true)
+    }
+
+    await change(waitInput, "9007199254740992")
+    expect(waitInput.getAttribute("aria-invalid")).toBe("true")
+    expect(
+      screen.getByText(
+        "That wait time is too large. Enter 0 for no limit, or a smaller number of milliseconds.",
+      ),
+    ).toBeTruthy()
+    expect(screen.getByRole("button", { name: "Save" })).toHaveProperty("disabled", true)
+
+    await change(waitInput, "4500")
+    expect(waitInput.getAttribute("aria-invalid")).toBeNull()
+    await click(screen.getByRole("button", { name: "Save" }))
+    expect(saveProvidersMock).toHaveBeenCalledTimes(1)
+    expect(
+      buildSaveRequest(saveProvidersMock.mock.calls[0][0]).providers.find((p) => p.name === "aider")
+        ?.settings.resume_wait_timeout_ms,
+    ).toBe(4500)
+  })
 })
 
 describe("ProvidersDialog built-in and custom actions", () => {

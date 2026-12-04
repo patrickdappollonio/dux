@@ -309,15 +309,35 @@ describe("providersDraft validation and error sentences", () => {
       "Close the opening single quote in these arguments.",
     )
 
-    // Invalid timeout
+    // Invalid timeout (negative, decimal, partial)
+    for (const bad of ["-50", "-", "1.5", "1e"]) {
+      items = updateProvider(withNew, key, {
+        name: "tool",
+        command: "tool",
+        resumeWaitTimeoutText: bad,
+      })
+      errors = providerFieldErrors(items.find((i) => i.key === key)!, items)
+      expect(proseText(errors.resumeWaitTimeout!), bad).toBe(
+        "Enter 0 or a whole number of milliseconds.",
+      )
+    }
+
+    // Safe integer upper bound vs overflow (whole number larger than JS safe integer)
     items = updateProvider(withNew, key, {
       name: "tool",
       command: "tool",
-      resumeWaitTimeoutText: "-50",
+      resumeWaitTimeoutText: String(Number.MAX_SAFE_INTEGER),
+    })
+    expect(providerFieldErrors(items.find((i) => i.key === key)!, items)).toEqual({})
+
+    items = updateProvider(withNew, key, {
+      name: "tool",
+      command: "tool",
+      resumeWaitTimeoutText: "9007199254740992",
     })
     errors = providerFieldErrors(items.find((i) => i.key === key)!, items)
     expect(proseText(errors.resumeWaitTimeout!)).toBe(
-      "Enter 0 or a whole number of milliseconds.",
+      "That wait time is too large. Enter 0 for no limit, or a smaller number of milliseconds.",
     )
   })
 

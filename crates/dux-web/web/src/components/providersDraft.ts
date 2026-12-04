@@ -367,12 +367,17 @@ export function isProviderInUse(usage: ProviderUsage, isDefault: boolean): boole
   )
 }
 
-function parseTimeoutMs(raw: string): number | null {
+type ParsedTimeout =
+  | { ok: true; value: number }
+  | { ok: false; reason: "invalid" | "too-large" }
+
+function parseTimeoutMs(raw: string): ParsedTimeout {
   const trimmed = raw.trim()
-  if (trimmed === "") return 0
-  if (!/^\d+$/.test(trimmed)) return null
+  if (trimmed === "") return { ok: true, value: 0 }
+  if (!/^\d+$/.test(trimmed)) return { ok: false, reason: "invalid" }
   const value = Number(trimmed)
-  return Number.isSafeInteger(value) && value >= 0 ? value : null
+  if (!Number.isSafeInteger(value) || value < 0) return { ok: false, reason: "too-large" }
+  return { ok: true, value }
 }
 
 function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
@@ -397,7 +402,7 @@ function fieldDiffersFromSettings(
     }
     case "resume_wait_timeout_ms": {
       const parsed = parseTimeoutMs(item.resumeWaitTimeoutText)
-      return parsed === null || parsed !== ref.resume_wait_timeout_ms
+      return !parsed.ok || parsed.value !== ref.resume_wait_timeout_ms
     }
     case "install_hint":
       return (item.installHint.trim() || null) !== (ref.install_hint?.trim() || null)
@@ -551,8 +556,12 @@ export function providerFieldErrors(
     errors.resumeArgs = argLineErrorProse(parsedResume)
   }
 
-  if (parseTimeoutMs(item.resumeWaitTimeoutText) === null) {
-    errors.resumeWaitTimeout = prose`Enter 0 or a whole number of milliseconds.`
+  const parsedTimeout = parseTimeoutMs(item.resumeWaitTimeoutText)
+  if (!parsedTimeout.ok) {
+    errors.resumeWaitTimeout =
+      parsedTimeout.reason === "too-large"
+        ? prose`That wait time is too large. Enter 0 for no limit, or a smaller number of milliseconds.`
+        : prose`Enter 0 or a whole number of milliseconds.`
   }
 
   return errors
@@ -652,7 +661,8 @@ export function buildSaveRequest(edit: ProvidersEdit): SaveProvidersRequest {
     const name = item.name.trim()
     const parsedArgs = splitArgLine(item.argsText)
     const parsedResume = splitArgLine(item.resumeArgsText)
-    const timeout = parseTimeoutMs(item.resumeWaitTimeoutText) ?? 0
+    const parsedTimeout = parseTimeoutMs(item.resumeWaitTimeoutText)
+    const timeout = parsedTimeout.ok ? parsedTimeout.value : 0
     const hint = item.installHint.trim()
     const entry: SaveProviderEntry = {
       name,
