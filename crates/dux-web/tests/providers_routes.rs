@@ -991,17 +991,12 @@ async fn put_providers_delete_respects_row_driver_guard() {
         .await
         .expect("PUT delete mytool");
     assert_eq!(resp.status(), reqwest::StatusCode::LOCKED);
-    let locked: Value = resp.json().await.expect("locked reply is json");
-    let message = locked["message"].as_str().unwrap_or_default();
+    let locked_body = resp.text().await.expect("locked text");
     assert!(
-        message.contains("driven-agent") && message.contains("Firefox"),
-        "{locked}"
-    );
-    assert!(
-        locked["segments"]
-            .as_array()
-            .is_some_and(|parts| parts.contains(&json!({ "name": "driven-agent", "quoted": true }))),
-        "the agent's name must be a name part, not quoted by hand: {locked}"
+        locked_body.starts_with(
+            "This would also change the agent \"driven-agent\", which is being driven from Firefox"
+        ),
+        "every route answers 423 with the plain sentence: {locked_body}"
     );
 
     let mut delete_unused = save_payload_from_get(&initial);

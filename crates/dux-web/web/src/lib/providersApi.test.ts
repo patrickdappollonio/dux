@@ -159,29 +159,6 @@ describe("providersApi.save", () => {
     expect((err as Error).message).toBe(sentence)
   })
 
-  it("keeps the parts of a 423 refusal so the agent's name renders as a name", async () => {
-    const message =
-      'This would also change the agent "alpha", which is being driven from Firefox right now.'
-    const segments = [
-      "This would also change the agent ",
-      { name: "alpha", quoted: true },
-      ", which is being driven from Firefox right now.",
-    ]
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => ({
-        ok: false,
-        status: 423,
-        text: async () => JSON.stringify({ message, segments }),
-      })),
-    )
-
-    const err = await providersApi.save({ providers: [] }).catch((e: unknown) => e)
-    expect(isRowDriven(err)).toBe(true)
-    expect((err as Error).message).toBe(message)
-    expect((err as { segments?: unknown }).segments).toEqual(segments)
-  })
-
   it("throws a plain Error with the server sentence on 400", async () => {
     vi.stubGlobal(
       "fetch",

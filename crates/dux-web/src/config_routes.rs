@@ -398,19 +398,7 @@ async fn save_providers(
             .into_response()
         }
         Err(e) if e.internal => (StatusCode::INTERNAL_SERVER_ERROR, e.message).into_response(),
-        Err(e) => match e.driven {
-            Some(segments) => (
-                StatusCode::LOCKED,
-                Json(SaveProvidersReply {
-                    version: None,
-                    default_provider: None,
-                    message: e.message,
-                    segments: Some(segments),
-                }),
-            )
-                .into_response(),
-            None => config_refusal(e.message),
-        },
+        Err(e) => config_refusal(e.message),
     }
 }
 

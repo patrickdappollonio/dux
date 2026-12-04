@@ -120,9 +120,6 @@ pub(crate) struct WireError {
     pub(crate) message: String,
     pub(crate) attached: Option<Vec<dux_core::attachments::Blocker>>,
     pub(crate) internal: bool,
-    /// The refusal's parts, its names marked, when another device drives a row
-    /// the change would reach.
-    pub(crate) driven: Option<Vec<dux_core::prose::ProseSegment>>,
 }
 
 impl From<String> for WireError {
@@ -131,7 +128,6 @@ impl From<String> for WireError {
             message,
             attached: None,
             internal: false,
-            driven: None,
         }
     }
 }
@@ -5174,17 +5170,10 @@ fn handle_apply_wire_request(
         Some(Followed { kind: None, .. }) | None => engine.apply_wire(cmd),
     }
     .map_err(|e| {
-        let driven = e
-            .downcast_ref::<dux_core::engine::RowDriven>()
-            .map(|driven| {
-                origin.asker.refuse(e.to_string());
-                driven
-                    .prose()
-                    .segments()
-                    .map_or_else(Vec::new, <[dux_core::prose::ProseSegment]>::to_vec)
-            });
+        if e.downcast_ref::<dux_core::engine::RowDriven>().is_some() {
+            origin.asker.refuse(e.to_string());
+        }
         WireError {
-            driven,
             attached: e
                 .downcast_ref::<dux_core::engine::Attached>()
                 .map(|attached| attached.blockers.clone()),

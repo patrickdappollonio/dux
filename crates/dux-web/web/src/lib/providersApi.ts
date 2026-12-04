@@ -87,25 +87,6 @@ function statusError(message: string, status: number): Error & { status: number 
   return err
 }
 
-// A refusal because another device drives an agent the save would change: its
-// sentence and, when the server sent them, its parts with the names marked.
-function parseDriven(detail: string): Error & { status: number; segments?: unknown } {
-  try {
-    const parsed = JSON.parse(detail) as { message?: unknown; segments?: unknown }
-    if (typeof parsed.message === "string") {
-      const err = statusError(parsed.message, 423) as Error & {
-        status: number
-        segments?: unknown
-      }
-      err.segments = parsed.segments
-      return err
-    }
-  } catch {
-    // Plain-text refusal.
-  }
-  return statusError(detail || "request failed (423)", 423)
-}
-
 function parseSetChanged(detail: string): SetChangedError | null {
   try {
     const parsed = JSON.parse(detail) as { error?: unknown; message?: unknown }
@@ -165,7 +146,6 @@ export const providersApi = {
         const changed = parseSetChanged(text)
         if (changed) throw changed
       }
-      if (resp.status === 423) throw parseDriven(text)
       throw statusError(text || `request failed (${resp.status})`, resp.status)
     }
     try {
