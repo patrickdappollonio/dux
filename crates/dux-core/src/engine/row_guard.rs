@@ -59,6 +59,9 @@ pub enum RowChange {
     /// Git in this project's own checkout: the row of every agent whose
     /// folder is that checkout.
     ProjectCheckout(String),
+    /// Whole-set provider save: the row of every agent whose provider or tabs
+    /// name a non-built-in provider removed by this save.
+    SaveProviders(Vec<(String, Option<String>)>),
     /// No driven row: a read, a new row, the list's order, config.
     NoRow,
 }
@@ -268,8 +271,13 @@ pub fn row_change(command: &WireCommand) -> RowChange {
         | WireCommand::ToggleHideFinishedPullRequests {}
         | WireCommand::ToggleTabReachesAgent {}
         | WireCommand::SetTailscaleMode { .. }
-        | WireCommand::SetSettings(_)
-        | WireCommand::SaveProviders { .. } => RowChange::NoRow,
+        | WireCommand::SetSettings(_) => RowChange::NoRow,
+        WireCommand::SaveProviders { providers, .. } => RowChange::SaveProviders(
+            providers
+                .iter()
+                .map(|p| (p.name.clone(), p.renamed_from.clone()))
+                .collect(),
+        ),
     }
 }
 
@@ -455,8 +463,57 @@ impl Engine {
                     })
                     .collect()
             }
+            RowChange::SaveProviders(entries) => self.agents_changed_by_provider_save(entries),
             RowChange::NoRow => Vec::new(),
         }
+    }
+
+    /// Agent rows affected by deleting a non-built-in provider in a whole-set
+    /// provider save.
+    pub(crate) fn agents_changed_by_provider_save(
+        &self,
+        entries: &[(String, Option<String>)],
+    ) -> Vec<(RowKey, Reach)> {
+        let new_names: std::collections::HashSet<&str> =
+            entries.iter().map(|(name, _)| name.as_str()).collect();
+        let renamed_sources: std::collections::HashSet<&str> = entries
+            .iter()
+            .filter_map(|(name, old)| old.as_deref().filter(|old| *old != name.as_str()))
+            .filter(|old| {
+                !crate::config::is_built_in_provider(old)
+                    && self.config.providers.commands.contains_key(*old)
+            })
+            .collect();
+        let deleted: std::collections::HashSet<&str> = self
+            .config
+            .providers
+            .commands
+            .keys()
+            .map(String::as_str)
+            .filter(|old| {
+                !crate::config::is_built_in_provider(old)
+                    && !renamed_sources.contains(old)
+                    && !new_names.contains(old)
+            })
+            .collect();
+        if deleted.is_empty() {
+            return Vec::new();
+        }
+        self.sessions
+            .iter()
+            .filter(|session| {
+                deleted.contains(session.provider.as_str())
+                    || self.agent_tabs.values().any(|tab| {
+                        tab.session_id == session.id && deleted.contains(tab.provider.as_str())
+                    })
+            })
+            .map(|session| {
+                (
+                    RowKey::Agent(session.id.clone()),
+                    Reach::Also(session.display_label()),
+                )
+            })
+            .collect()
     }
 
     /// The agents a start of `session_id` would stop, the ones

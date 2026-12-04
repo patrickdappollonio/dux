@@ -756,3 +756,505 @@ args = ["-c", "exec cat", "before-edit"]
     );
     assert_eq!(mytool["usage"]["agents"][0]["running"], true);
 }
+
+#[tokio::test]
+async fn put_providers_deletes_unused_custom_provider_from_memory_and_disk_preserving_comments() {
+    let initial_toml = "\
+# keep header
+[providers.kept]
+command = \"sh\" # kept inline
+
+# unused provider
+[providers.unused]
+command = \"true\"
+";
+    let h = harness_with(initial_toml, |_, _| {}, |_| {});
+    let (_, initial) = get_json(&h.app, "/api/v1/providers").await;
+    let mut payload = save_payload_from_get(&initial);
+    payload["providers"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|p| p["name"] != "unused");
+
+    let (status, reply) = put_json(&h.app, "/api/v1/providers", &payload).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let msg = reply["message"].as_str().unwrap_or_default();
+    assert!(
+        msg.contains("unused") && msg.ends_with('.'),
+        "reply should name the removed provider: {reply}"
+    );
+
+    let (_, after) = get_json(&h.app, "/api/v1/providers").await;
+    assert!(
+        after["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["name"] != "unused")
+    );
+    let disk = std::fs::read_to_string(&h.paths.config_path).unwrap();
+    assert!(!disk.contains("[providers.unused]"), "{disk}");
+    assert!(disk.contains("# keep header"), "{disk}");
+    assert!(disk.contains("# kept inline"), "{disk}");
+    assert!(disk.contains("[providers.kept]"), "{disk}");
+}
+
+#[tokio::test]
+async fn put_providers_deletes_in_use_provider_and_moves_projects_agents_and_tabs_to_default() {
+    let initial_toml = r#"
+[defaults]
+provider = "codex"
+
+[providers.mytool]
+command = "sh"
+args = ["-c", "exec cat"]
+
+[[projects]]
+id = "p1"
+name = "api"
+path = "__REPO__"
+default_provider = "mytool"
+"#;
+    let tmp = dux_core::test_scratch::ScratchDir::new();
+    let root = tmp.path().to_path_buf();
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    init_git_repo(&repo);
+    let paths = DuxPaths {
+        root: root.clone(),
+        config_path: root.join("config.toml"),
+        sessions_db_path: root.join("sessions.sqlite3"),
+        worktrees_root: root.join("worktrees"),
+        lock_path: root.join("dux.lock"),
+        socket_path: root.join("dux.sock"),
+    };
+    std::fs::create_dir_all(&paths.worktrees_root).unwrap();
+    std::fs::write(
+        &paths.config_path,
+        initial_toml.replace("__REPO__", &repo.to_string_lossy()),
+    )
+    .unwrap();
+    {
+        let store = SessionStore::open(&paths.sessions_db_path).unwrap();
+        store
+            .upsert_project(&ProjectConfig {
+                id: "p1".to_string(),
+                path: repo.to_string_lossy().into_owned(),
+                name: Some("api".to_string()),
+                default_provider: Some("mytool".to_string()),
+                leading_branch: None,
+                auto_reopen_agents: None,
+                startup_command: None,
+                env: BTreeMap::new(),
+            })
+            .unwrap();
+        let now = chrono::Utc::now();
+        for (id, title, branch) in [("s1", "alpha", "feat/alpha"), ("s2", "beta", "feat/beta")] {
+            store
+                .create_session(&AgentSession {
+                    id: id.to_string(),
+                    slot_tab_id: format!("{id}-slot"),
+                    provider: ProviderKind::new("mytool"),
+                    title: Some(title.to_string()),
+                    started_providers: vec!["mytool".to_string()],
+                    desired_running: false,
+                    auto_reopen_enabled: false,
+                    status: SessionStatus::Detached,
+                    created_at: now,
+                    updated_at: now,
+                    last_focused_tab: None,
+                    workspace: AgentWorkspace::Managed(ManagedWorkspace {
+                        project_id: "p1".to_string(),
+                        project_path: None,
+                        source_branch: "main".to_string(),
+                        branch_name: branch.to_string(),
+                        initial_branch: branch.to_string(),
+                        branch_provenance: BranchProvenance::CreatedByDux,
+                        worktree_path: repo.to_string_lossy().into_owned(),
+                    }),
+                })
+                .unwrap();
+        }
+        store
+            .insert_agent_tab(&AgentTab {
+                id: "tab-1".to_string(),
+                session_id: "s1".to_string(),
+                provider: ProviderKind::new("mytool"),
+                sort_order: 1,
+                created_at: now,
+            })
+            .unwrap();
+    }
+    let mut engine = bootstrap_engine(&paths).unwrap();
+    dux_core::test_provider::defuse_config(&mut engine.config);
+    // Start a live PTY on beta (`s2`) before deleting `mytool`.
+    let pty = dux_core::pty::PtyClient::spawn_with_env("cat", &[], &repo, 24, 80, 100, &[])
+        .expect("spawn beta pty");
+    engine
+        .providers
+        .insert(dux_core::ids::TabId::new("s2-slot"), pty);
+    let (handle, _join) = spawn_engine_thread(engine);
+    let app = router(handle);
+
+    let (_, initial) = get_json(&app, "/api/v1/providers").await;
+    let mut payload = save_payload_from_get(&initial);
+    payload["providers"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|p| p["name"] != "mytool");
+
+    let (status, reply) = put_json(&app, "/api/v1/providers", &payload).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let msg = reply["message"].as_str().unwrap_or_default();
+    for expected in ["mytool", "codex", "api", "alpha", "beta", "tab", "Running"] {
+        assert!(
+            msg.contains(expected),
+            "reply should mention {expected:?}: {msg:?}"
+        );
+    }
+
+    // Verify GET /api/v1/providers shows `mytool` gone and everything on `codex`.
+    let (_, after) = get_json(&app, "/api/v1/providers").await;
+    let list = after["providers"].as_array().unwrap();
+    assert!(list.iter().all(|p| p["name"] != "mytool"));
+    let codex = list.iter().find(|p| p["name"] == "codex").unwrap();
+    assert_eq!(
+        codex["usage"]["projects"],
+        serde_json::json!([{ "id": "p1", "name": "api" }])
+    );
+    let codex_agents = codex["usage"]["agents"].as_array().unwrap();
+    assert_eq!(codex_agents.len(), 2, "{codex}");
+    let beta_use = codex_agents.iter().find(|a| a["id"] == "s2").unwrap();
+    assert_eq!(beta_use["running"], true, "beta keeps running");
+    assert_eq!(
+        codex["usage"]["tabs"],
+        serde_json::json!([{ "id": "tab-1", "session_id": "s1", "agent_name": "alpha", "running": false }])
+    );
+
+    // Verify spine shows beta configured for `codex` while its live tab stays
+    // pinned to `mytool` until restarted.
+    let (_, workspace) = get_json(&app, "/api/v1/workspace").await;
+    let sessions = workspace["sessions"].as_array().unwrap();
+    let beta_row = sessions.iter().find(|s| s["id"] == "s2").unwrap();
+    assert_eq!(beta_row["provider"], "codex");
+    assert_eq!(beta_row["tabs"][0]["has_live_process"], true);
+    assert_eq!(
+        beta_row["tabs"][0]["provider"], "mytool",
+        "running tab keeps showing its running provider until restart: {beta_row}"
+    );
+    let alpha_row = sessions.iter().find(|s| s["id"] == "s1").unwrap();
+    assert_eq!(alpha_row["provider"], "codex");
+    assert_eq!(alpha_row["tabs"][0]["provider"], "codex");
+
+    // Verify SQLite persisted all moves and did NOT fabricate codex in started_providers.
+    let store = SessionStore::open(&paths.sessions_db_path).unwrap();
+    let projects = store.load_projects().unwrap();
+    assert_eq!(projects[0].default_provider.as_deref(), Some("codex"));
+    let db_sessions = store.load_sessions().unwrap();
+    for s in &db_sessions {
+        assert_eq!(s.provider.as_str(), "codex", "session {}", s.id);
+        assert!(
+            !s.started_providers.iter().any(|p| p == "codex"),
+            "deleting a provider must not claim codex was already started: {:?}",
+            s.started_providers
+        );
+    }
+    let db_tabs = store.load_agent_tabs().unwrap();
+    for t in &db_tabs {
+        assert_eq!(t.provider.as_str(), "codex", "tab {}", t.id);
+    }
+
+    // Verify config.toml updated both [providers] and [[projects]] default_provider.
+    let reloaded = dux_core::config::load_config(&paths).unwrap();
+    assert!(!reloaded.providers.commands.contains_key("mytool"));
+    assert_eq!(
+        reloaded.projects[0].default_provider.as_deref(),
+        Some("codex")
+    );
+}
+
+#[tokio::test]
+async fn put_providers_deleting_default_provider_requires_new_default_and_moves_everything_there() {
+    let initial_toml = r#"
+[defaults]
+provider = "mytool"
+
+[providers.mytool]
+command = "sh"
+args = ["-c", "exec cat"]
+"#;
+    let h = harness_with(
+        initial_toml,
+        |store, repo| {
+            store
+                .upsert_project(&ProjectConfig {
+                    id: "p1".to_string(),
+                    path: repo.to_string_lossy().into_owned(),
+                    name: Some("api".to_string()),
+                    default_provider: Some("mytool".to_string()),
+                    leading_branch: None,
+                    auto_reopen_agents: None,
+                    startup_command: None,
+                    env: BTreeMap::new(),
+                })
+                .unwrap();
+            let now = chrono::Utc::now();
+            store
+                .create_session(&AgentSession {
+                    id: "s1".to_string(),
+                    slot_tab_id: "s1-slot".to_string(),
+                    provider: ProviderKind::new("mytool"),
+                    title: Some("alpha".to_string()),
+                    started_providers: Vec::new(),
+                    desired_running: false,
+                    auto_reopen_enabled: false,
+                    status: SessionStatus::Detached,
+                    created_at: now,
+                    updated_at: now,
+                    last_focused_tab: None,
+                    workspace: AgentWorkspace::Managed(ManagedWorkspace {
+                        project_id: "p1".to_string(),
+                        project_path: None,
+                        source_branch: "main".to_string(),
+                        branch_name: "feat/a".to_string(),
+                        initial_branch: "feat/a".to_string(),
+                        branch_provenance: BranchProvenance::CreatedByDux,
+                        worktree_path: repo.to_string_lossy().into_owned(),
+                    }),
+                })
+                .unwrap();
+        },
+        |_| {},
+    );
+
+    let (_, initial) = get_json(&h.app, "/api/v1/providers").await;
+    // Omitting `default_provider` while deleting the current default must be refused.
+    let mut no_default = save_payload_from_get(&initial);
+    no_default
+        .as_object_mut()
+        .unwrap()
+        .remove("default_provider");
+    no_default["providers"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|p| p["name"] != "mytool");
+    let (status, err) = put_json(&h.app, "/api/v1/providers", &no_default).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{err}");
+    let err_text = err.as_str().unwrap_or_default();
+    assert!(
+        err_text.contains("mytool") && err_text.contains("default"),
+        "{err_text}"
+    );
+
+    // Naming `codex` as the new default succeeds and moves everything there.
+    let mut with_default = no_default;
+    with_default["default_provider"] = serde_json::json!("codex");
+    let (status, reply) = put_json(&h.app, "/api/v1/providers", &with_default).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["default_provider"], "codex");
+    let msg = reply["message"].as_str().unwrap_or_default();
+    assert!(
+        msg.contains("mytool") && msg.contains("codex") && msg.contains("default"),
+        "{msg}"
+    );
+
+    let store = SessionStore::open(&h.paths.sessions_db_path).unwrap();
+    assert_eq!(
+        store.load_projects().unwrap()[0]
+            .default_provider
+            .as_deref(),
+        Some("codex")
+    );
+    assert_eq!(store.load_sessions().unwrap()[0].provider.as_str(), "codex");
+}
+
+#[tokio::test]
+async fn put_providers_delete_respects_row_driver_guard() {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+
+    const FIREFOX: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0";
+    const SAFARI: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) \
+                          AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+
+    let initial_toml = r#"
+[providers.mytool]
+command = "sh"
+args = ["-c", "exec cat"]
+
+[providers.unused]
+command = "true"
+"#;
+    let h = harness_with(
+        initial_toml,
+        |store, repo| {
+            store
+                .upsert_project(&ProjectConfig {
+                    id: "p1".to_string(),
+                    path: repo.to_string_lossy().into_owned(),
+                    name: Some("api".to_string()),
+                    default_provider: None,
+                    leading_branch: None,
+                    auto_reopen_agents: None,
+                    startup_command: None,
+                    env: BTreeMap::new(),
+                })
+                .unwrap();
+            let now = chrono::Utc::now();
+            store
+                .create_session(&AgentSession {
+                    id: "s1".to_string(),
+                    slot_tab_id: "s1-slot".to_string(),
+                    provider: ProviderKind::new("mytool"),
+                    title: Some("driven-agent".to_string()),
+                    started_providers: Vec::new(),
+                    desired_running: false,
+                    auto_reopen_enabled: false,
+                    status: SessionStatus::Active,
+                    created_at: now,
+                    updated_at: now,
+                    last_focused_tab: None,
+                    workspace: AgentWorkspace::Managed(ManagedWorkspace {
+                        project_id: "p1".to_string(),
+                        project_path: None,
+                        source_branch: "main".to_string(),
+                        branch_name: "feat/driven".to_string(),
+                        initial_branch: "feat/driven".to_string(),
+                        branch_provenance: BranchProvenance::CreatedByDux,
+                        worktree_path: repo.to_string_lossy().into_owned(),
+                    }),
+                })
+                .unwrap();
+        },
+        |engine| {
+            let worktree = engine.sessions[0].directory().to_string();
+            let pty = dux_core::pty::PtyClient::spawn_with_env(
+                "cat",
+                &[],
+                std::path::Path::new(&worktree),
+                24,
+                80,
+                100,
+                &[],
+            )
+            .expect("spawn cat pty");
+            engine
+                .providers
+                .insert(dux_core::ids::TabId::new("s1-slot"), pty);
+        },
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = h.app.clone();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+
+    // Firefox opens the terminal WS on `s1` and takes over so Firefox drives `s1`.
+    let firefox_page = "firefox-page-1111";
+    let mut ws_req = format!("ws://{addr}/ws/sessions/s1/pty?page={firefox_page}")
+        .into_client_request()
+        .unwrap();
+    ws_req
+        .headers_mut()
+        .insert("user-agent", FIREFOX.parse().unwrap());
+    let (mut ws, _) = tokio_tungstenite::connect_async(ws_req).await.unwrap();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Some(Ok(Message::Text(text)))) =
+            tokio::time::timeout(std::time::Duration::from_millis(200), ws.next()).await
+            && let Ok(frame) = serde_json::from_str::<Value>(&text)
+            && frame["event"] == "connected"
+        {
+            break;
+        }
+    }
+    futures_util::SinkExt::send(
+        &mut ws,
+        Message::Text(r#"{"rows":30,"cols":100,"takeover":true}"#.into()),
+    )
+    .await
+    .unwrap();
+    // Wait briefly for the takeover message to register on the engine thread.
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+    let client = reqwest::Client::new();
+    let initial: Value = client
+        .get(format!("http://{addr}/api/v1/providers"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    // Another device (Safari) trying to delete `mytool` is refused with 423 Locked.
+    let mut delete_mytool = save_payload_from_get(&initial);
+    delete_mytool["providers"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|p| p["name"] != "mytool");
+    let resp = client
+        .put(format!("http://{addr}/api/v1/providers"))
+        .header("user-agent", SAFARI)
+        .header("x-dux-page", "safari-page-2222")
+        .json(&delete_mytool)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::LOCKED);
+    let locked_body = resp.text().await.unwrap();
+    assert!(
+        locked_body.contains("driven-agent") && locked_body.contains("Firefox"),
+        "{locked_body}"
+    );
+
+    // Safari deleting an UNUSED provider is NOT blocked.
+    let mut delete_unused = save_payload_from_get(&initial);
+    delete_unused["providers"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|p| p["name"] != "unused");
+    let resp = client
+        .put(format!("http://{addr}/api/v1/providers"))
+        .header("user-agent", SAFARI)
+        .header("x-dux-page", "safari-page-2222")
+        .json(&delete_unused)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+
+    // Safari deleting `mytool` with `force_connected=true` goes ahead over the driver.
+    let after_unused: Value = client
+        .get(format!("http://{addr}/api/v1/providers"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let mut force_delete = save_payload_from_get(&after_unused);
+    force_delete["providers"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|p| p["name"] != "mytool");
+    let resp = client
+        .put(format!(
+            "http://{addr}/api/v1/providers?force_connected=true"
+        ))
+        .header("user-agent", SAFARI)
+        .header("x-dux-page", "safari-page-2222")
+        .json(&force_delete)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    drop(ws);
+}

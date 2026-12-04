@@ -1,19 +1,26 @@
 //! Whole-set save for `[providers.*]` and `[defaults] provider`: validation,
-//! version check, eager config persistence, and in-memory adoption.
+//! version check, eager config persistence, SQLite rewrite, and in-memory
+//! adoption.
 
 use std::collections::{HashMap, HashSet};
 
+use chrono::Utc;
 use indexmap::IndexMap;
 
 use crate::config::{
     ProviderCommandConfig, WebDragDropPaste, default_provider_commands, is_built_in_provider,
     is_valid_provider_name, shipped_provider_config,
 };
+use crate::ids::{TabId, TabIdRef};
+use crate::model::ProviderKind;
+use crate::status_text::StatusText;
 use crate::wire::{
     StaleSet, WireProviderEntry, WireProviderSettings, WireStatus, providers_version,
 };
 
 use super::Engine;
+
+const MAX_NAMED_IN_SUMMARY: usize = 3;
 
 fn build_provider_config(
     name: &str,
@@ -110,9 +117,119 @@ fn build_provider_config(
     })
 }
 
+fn join_status_parts(parts: Vec<StatusText>) -> StatusText {
+    let mut out = StatusText::new();
+    let len = parts.len();
+    for (idx, part) in parts.into_iter().enumerate() {
+        if idx > 0 {
+            if len == 2 {
+                out.push(" and ");
+            } else if idx + 1 == len {
+                out.push(", and ");
+            } else {
+                out.push(", ");
+            }
+        }
+        out.push(part);
+    }
+    out
+}
+
+fn join_provider_chips(names: &[String]) -> StatusText {
+    join_status_parts(
+        names
+            .iter()
+            .map(|name| crate::status_text![n(name.as_str())])
+            .collect(),
+    )
+}
+
+fn format_named_group(singular: &str, plural: &str, names: &[String]) -> StatusText {
+    let count = names.len();
+    if count == 1 {
+        return crate::status_text![format!("1 {singular} "), q(names[0].as_str())];
+    }
+    let shown = count.min(MAX_NAMED_IN_SUMMARY);
+    let mut listed = StatusText::new();
+    for (idx, name) in names.iter().take(shown).enumerate() {
+        if idx > 0 {
+            listed.push(", ");
+        }
+        listed.push(crate::status_text![q(name.as_str())]);
+    }
+    if count > shown {
+        listed.push(format!(" and {} more", count - shown));
+    }
+    crate::status_text![format!("{count} {plural} ("), listed, ")"]
+}
+
+struct DeleteMoveSummary {
+    moved_default: bool,
+    moved_projects: Vec<String>,
+    moved_agents: Vec<String>,
+    moved_tabs: usize,
+    running_moved: usize,
+}
+
+impl DeleteMoveSummary {
+    fn any_moved(&self) -> bool {
+        self.moved_default
+            || !self.moved_projects.is_empty()
+            || !self.moved_agents.is_empty()
+            || self.moved_tabs > 0
+    }
+}
+
+fn delete_status_message(
+    deleted: &[String],
+    target: &str,
+    summary: &DeleteMoveSummary,
+) -> StatusText {
+    let removed_chips = join_provider_chips(deleted);
+    if !summary.any_moved() {
+        return crate::status_text!["Saved provider settings and removed ", removed_chips, "."];
+    }
+    let mut parts: Vec<StatusText> = Vec::new();
+    if summary.moved_default {
+        parts.push("the default for new agents".into());
+    }
+    if !summary.moved_projects.is_empty() {
+        parts.push(format_named_group(
+            "project",
+            "projects",
+            &summary.moved_projects,
+        ));
+    }
+    if !summary.moved_agents.is_empty() {
+        parts.push(format_named_group("agent", "agents", &summary.moved_agents));
+    }
+    if summary.moved_tabs > 0 {
+        let label = if summary.moved_tabs == 1 {
+            "1 tab".to_string()
+        } else {
+            format!("{} tabs", summary.moved_tabs)
+        };
+        parts.push(label.into());
+    }
+    let mut sentence = crate::status_text![
+        "Removed ",
+        removed_chips,
+        " and moved ",
+        join_status_parts(parts),
+        " to ",
+        n(target),
+        "."
+    ];
+    if summary.running_moved > 0 {
+        sentence.push(" Running tabs keep their current provider until restarted.");
+    }
+    sentence
+}
+
 impl Engine {
     /// Validate and save the whole provider set (and optional default provider)
-    /// to `config.toml` and adopt it into memory.
+    /// to `config.toml`, rewrite affected SQLite rows atomically, and adopt the
+    /// result into memory.
     pub(crate) fn save_providers_wire(
         &mut self,
         entries: Vec<WireProviderEntry>,
@@ -251,19 +368,117 @@ impl Engine {
             new_commands.insert(entry.name.clone(), cfg);
         }
 
+        let mut provider_replacements: HashMap<String, String> = HashMap::new();
+        for old in &deleted {
+            provider_replacements.insert(old.clone(), next_default.clone());
+        }
+        let started_renames: HashMap<String, String> = HashMap::new();
+
         let mut candidate = self.config.clone();
         candidate.providers.commands = new_commands;
-        candidate.defaults.provider = next_default;
+        candidate.defaults.provider = next_default.clone();
+        for project in &mut candidate.projects {
+            if let Some(current) = project.default_provider.as_deref()
+                && let Some(replacement) = provider_replacements.get(current)
+            {
+                project.default_provider = Some(replacement.clone());
+            }
+        }
 
         if candidate == self.config && deleted.is_empty() && renamed_from_map.is_empty() {
             return Ok(WireStatus::new("info", "Provider settings unchanged."));
         }
 
+        let updated_at = Utc::now();
         self.config_writer
             .save_eager(candidate.clone())
             .map_err(|err| anyhow::anyhow!("saving to config failed: {err}"))?;
+
+        if !provider_replacements.is_empty()
+            && let Err(err) = self.session_store.rewrite_providers(
+                &provider_replacements,
+                &started_renames,
+                updated_at,
+            )
+        {
+            // Best-effort restore of config.toml so disk and SQLite do not diverge.
+            let _ = self.config_writer.save_eager(self.config.clone());
+            return Err(err.context("failed to update stored provider references"));
+        }
+
+        // Compute summary and apply infallibly to in-memory engine state.
+        let mut delete_summary = DeleteMoveSummary {
+            moved_default: deleted_set.contains(current_default.as_str()),
+            moved_projects: Vec::new(),
+            moved_agents: Vec::new(),
+            moved_tabs: 0,
+            running_moved: 0,
+        };
+
         self.config = candidate;
+        for project in &mut self.projects {
+            if let Some(explicit) = project.explicit_default_provider.as_ref()
+                && let Some(replacement) = provider_replacements.get(explicit.as_str())
+            {
+                if deleted_set.contains(explicit.as_str()) {
+                    delete_summary.moved_projects.push(project.name.clone());
+                }
+                project.explicit_default_provider = Some(ProviderKind::new(replacement));
+            }
+        }
         self.refresh_project_defaults();
-        Ok(WireStatus::new("info", "Saved provider settings."))
+
+        for session in &mut self.sessions {
+            if let Some(replacement) = provider_replacements.get(session.provider.as_str()) {
+                let previous = session.provider.clone();
+                let is_live = self.providers.contains_key(session.slot_tab_id())
+                    || self.in_flight.contains(&super::InFlightKey::AgentLaunch(
+                        session.slot_tab_id().to_owned(),
+                    ));
+                if deleted_set.contains(previous.as_str()) {
+                    delete_summary.moved_agents.push(session.display_label());
+                    if is_live {
+                        delete_summary.running_moved += 1;
+                    }
+                    if self.providers.contains_key(session.slot_tab_id()) {
+                        self.running_provider_pins
+                            .entry(session.slot_tab_id().to_owned())
+                            .or_insert(previous);
+                    }
+                }
+                session.provider = ProviderKind::new(replacement);
+                session.updated_at = updated_at;
+            }
+        }
+
+        for tab in self.agent_tabs.values_mut() {
+            if let Some(replacement) = provider_replacements.get(tab.provider.as_str()) {
+                let previous = tab.provider.clone();
+                let tab_ref = TabIdRef::new(&tab.id);
+                let is_live = self.providers.contains_key(tab_ref)
+                    || self
+                        .in_flight
+                        .contains(&super::InFlightKey::AgentLaunch(TabId::new(tab.id.clone())));
+                if deleted_set.contains(previous.as_str()) {
+                    delete_summary.moved_tabs += 1;
+                    if is_live {
+                        delete_summary.running_moved += 1;
+                    }
+                    if self.providers.contains_key(tab_ref) {
+                        self.running_provider_pins
+                            .entry(TabId::new(tab.id.clone()))
+                            .or_insert(previous);
+                    }
+                }
+                tab.provider = ProviderKind::new(replacement);
+            }
+        }
+
+        let status_text = if !deleted.is_empty() {
+            delete_status_message(&deleted, &next_default, &delete_summary)
+        } else {
+            "Saved provider settings.".into()
+        };
+        Ok(WireStatus::new("info", status_text))
     }
 }

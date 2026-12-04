@@ -2411,6 +2411,116 @@ impl SessionStore {
         Ok(())
     }
 
+    /// Atomically rewrite provider names across `projects`, `agent_sessions`
+    /// (including `started_providers`), and `agent_tabs` (slot and extra tabs)
+    /// in one `IMMEDIATE` transaction. Reads every affected row before writing
+    /// by primary key so simultaneous swaps never clobber one another.
+    pub(crate) fn rewrite_providers(
+        &self,
+        provider_replacements: &HashMap<String, String>,
+        started_renames: &HashMap<String, String>,
+        updated_at: DateTime<Utc>,
+    ) -> Result<()> {
+        if provider_replacements.is_empty() && started_renames.is_empty() {
+            return Ok(());
+        }
+        let tx = immediate_tx(&self.conn).context("failed to begin rewriting providers")?;
+        let now = updated_at.to_rfc3339();
+
+        if !provider_replacements.is_empty() {
+            let project_updates: Vec<(String, String)> = {
+                let mut stmt = tx.prepare(
+                    "select id, default_provider from projects where default_provider is not null",
+                )?;
+                let rows = stmt.query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?;
+                let mut updates = Vec::new();
+                for row in rows {
+                    let (id, current) = row?;
+                    if let Some(next) = provider_replacements.get(&current)
+                        && next != &current
+                    {
+                        updates.push((id, next.clone()));
+                    }
+                }
+                updates
+            };
+            for (id, next) in project_updates {
+                tx.execute(
+                    "update projects set default_provider = ?2, updated_at = ?3 where id = ?1",
+                    params![id, next, now],
+                )?;
+            }
+        }
+
+        let session_updates: Vec<(String, String, String)> = {
+            let mut stmt =
+                tx.prepare("select id, provider, started_providers from agent_sessions")?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?;
+            let mut updates = Vec::new();
+            for row in rows {
+                let (id, current_provider, raw_started) = row?;
+                let next_provider = provider_replacements
+                    .get(&current_provider)
+                    .cloned()
+                    .unwrap_or_else(|| current_provider.clone());
+                let current_started = parse_started_providers(&raw_started);
+                let next_started = remap_started_providers(&current_started, started_renames);
+                if next_provider != current_provider || next_started != current_started {
+                    updates.push((
+                        id,
+                        next_provider,
+                        serialize_started_providers(&next_started),
+                    ));
+                }
+            }
+            updates
+        };
+        for (id, next_provider, next_started) in session_updates {
+            tx.execute(
+                "update agent_sessions set provider = ?2, started_providers = ?3, updated_at = ?4 \
+                 where id = ?1",
+                params![id, next_provider, next_started, now],
+            )?;
+        }
+
+        if !provider_replacements.is_empty() {
+            let tab_updates: Vec<(String, String)> = {
+                let mut stmt = tx.prepare("select id, provider from agent_tabs")?;
+                let rows = stmt.query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?;
+                let mut updates = Vec::new();
+                for row in rows {
+                    let (id, current) = row?;
+                    if let Some(next) = provider_replacements.get(&current)
+                        && next != &current
+                    {
+                        updates.push((id, next.clone()));
+                    }
+                }
+                updates
+            };
+            for (id, next) in tab_updates {
+                tx.execute(
+                    "update agent_tabs set provider = ?2 where id = ?1",
+                    params![id, next],
+                )?;
+            }
+        }
+
+        tx.commit()
+            .context("failed to commit rewritten providers")?;
+        Ok(())
+    }
+
     /// Move a session's slot to one of its other tabs and delete the tab that
     /// was in the slot, in ONE transaction.
     ///
@@ -4069,6 +4179,28 @@ fn serialize_started_providers(started_providers: &[String]) -> String {
 
 fn parse_started_providers(value: &str) -> Vec<String> {
     serde_json::from_str::<Vec<String>>(value).unwrap_or_default()
+}
+
+/// Rename entries in `started` according to `renames`, preserving order and
+/// deduplicating if the target name was already recorded.
+pub(crate) fn remap_started_providers<S: std::hash::BuildHasher>(
+    started: &[String],
+    renames: &HashMap<String, String, S>,
+) -> Vec<String> {
+    if renames.is_empty() {
+        return started.to_vec();
+    }
+    let mut out = Vec::with_capacity(started.len());
+    for provider in started {
+        let mapped = renames
+            .get(provider)
+            .cloned()
+            .unwrap_or_else(|| provider.clone());
+        if !out.contains(&mapped) {
+            out.push(mapped);
+        }
+    }
+    out
 }
 
 pub(crate) fn fallback_pr_url(host: &str, owner_repo: &str, pr_number: u64) -> String {
