@@ -683,13 +683,16 @@ impl Engine {
         {
             // Memory still holds the settings from before this save, so saving
             // it again puts back what this save wrote, and nothing else: a
-            // preference change still waiting to be written is in both.
+            // preference change still waiting to be written is in both. Memory
+            // never held the comments or unknown keys of the sections this save
+            // removed, so those do not come back.
             return match self.config_writer.save_eager(self.config.clone()) {
                 Ok(()) => Err(PersistenceError(format!(
                     "Could not save provider settings because committing stored provider \
                      references failed ({err:#}). The provider settings in config.toml were \
-                     put back, so nothing was changed. Check disk space and permissions, then \
-                     try again."
+                     put back, but the sections of the providers this save removed or renamed \
+                     came back without any comments or keys added by hand inside them. Check \
+                     disk space and permissions, then try again."
                 ))
                 .into()),
                 Err(restore_err) => Err(PersistenceError(format!(
@@ -1023,7 +1026,14 @@ mod tests {
         let plan = build_provider_save_plan(&engine.config, &delete, None).expect("plan");
         let refused = engine
             .persist_provider_save_with(&plan, Utc::now(), |_| Err(rusqlite::Error::InvalidQuery));
-        assert!(refused.is_err(), "a failed commit must fail the save");
+        let sentence = refused
+            .expect_err("a failed commit must fail the save")
+            .to_string();
+        assert!(
+            !sentence.contains("nothing was changed")
+                && sentence.contains("without any comments or keys added by hand"),
+            "the sentence must not promise the removed sections came back as they were: {sentence}"
+        );
         engine.config_writer.flush();
 
         let text = std::fs::read_to_string(&engine.paths.config_path).expect("read config");
