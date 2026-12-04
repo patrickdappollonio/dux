@@ -268,7 +268,8 @@ pub fn row_change(command: &WireCommand) -> RowChange {
         | WireCommand::ToggleHideFinishedPullRequests {}
         | WireCommand::ToggleTabReachesAgent {}
         | WireCommand::SetTailscaleMode { .. }
-        | WireCommand::SetSettings(_) => RowChange::NoRow,
+        | WireCommand::SetSettings(_)
+        | WireCommand::SaveProviders { .. } => RowChange::NoRow,
     }
 }
 

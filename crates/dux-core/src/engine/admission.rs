@@ -209,6 +209,7 @@ impl Engine {
             WireCommand::PersistGlobalEnv { .. }
             | WireCommand::SetGlobalEnvVar { .. }
             | WireCommand::RemoveGlobalEnvVar { .. } => Some(Self::whole(InFlightKey::GlobalEnv)),
+            WireCommand::SaveProviders { .. } => Some(Self::whole(InFlightKey::ProviderList)),
             _ => None,
         }
     }

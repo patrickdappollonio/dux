@@ -108,6 +108,8 @@ pub enum InFlightKey {
     MacroList,
     /// The global `[env]` table, as one thing.
     GlobalEnv,
+    /// The `[providers.*]` tables and `[defaults] provider`, as one thing.
+    ProviderList,
 }
 
 impl InFlightKey {

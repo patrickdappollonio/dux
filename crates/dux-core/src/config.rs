@@ -3479,6 +3479,11 @@ pub fn is_built_in_provider(name: &str) -> bool {
         .any(|(built_in, _)| *built_in == name)
 }
 
+/// Whether `name` follows the provider naming rule (`[A-Za-z0-9_-]+`).
+pub fn is_valid_provider_name(name: &str) -> bool {
+    NameRule::Plain.allows(name)
+}
+
 /// The shipped defaults for a built-in provider, or `None` for any other name.
 pub fn shipped_provider_config(name: &str) -> Option<ProviderCommandConfig> {
     default_provider_commands()

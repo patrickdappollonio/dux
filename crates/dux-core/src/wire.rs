@@ -889,6 +889,20 @@ pub enum WireCommand {
         /// The variable's name.
         name: String,
     },
+    /// Replace the whole `[providers.*]` table (adds, edits, renames,
+    /// deletions) and optionally `[defaults] provider` in one validated save.
+    SaveProviders {
+        /// The full desired provider list, in order.
+        providers: Vec<WireProviderEntry>,
+        /// Optional new global default provider; required when deleting the
+        /// current default.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default_provider: Option<String>,
+        /// The [`providers_version`] this save started from; a stale version is
+        /// refused with [`StaleSet::Providers`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<String>,
+    },
     /// Point the changed-files watch at a session's worktree, mirroring the TUI's
     /// selection-driven `reload_changed_files`. `session_id` is nullable: `null`
     /// or absent clears the watch so the global poller reads no worktree, while a
@@ -1163,6 +1177,7 @@ impl WireCommand {
                 | WireCommand::PersistGlobalEnv { .. }
                 | WireCommand::SetGlobalEnvVar { .. }
                 | WireCommand::RemoveGlobalEnvVar { .. }
+                | WireCommand::SaveProviders { .. }
                 | WireCommand::SetChangesPaneVisible { .. }
                 | WireCommand::ToggleRandomizedPetNameDefault {}
                 | WireCommand::TogglePrBannerPosition {}
@@ -1223,6 +1238,7 @@ fn content_version(value: &impl Serialize) -> String {
 pub(crate) enum StaleSet {
     Macros,
     GlobalEnv,
+    Providers,
 }
 
 impl std::fmt::Display for StaleSet {
@@ -1230,6 +1246,7 @@ impl std::fmt::Display for StaleSet {
         let what = match self {
             Self::Macros => "The macro list",
             Self::GlobalEnv => "The global environment",
+            Self::Providers => "The provider list",
         };
         write!(
             f,
@@ -1244,9 +1261,46 @@ impl std::error::Error for StaleSet {}
 /// Whether an engine error's text is a [`StaleSet`] refusal, which a route
 /// answers `409 {"error":"changed"}` rather than `400`.
 pub fn is_stale_set(message: &str) -> bool {
-    [StaleSet::Macros, StaleSet::GlobalEnv]
+    [StaleSet::Macros, StaleSet::GlobalEnv, StaleSet::Providers]
         .iter()
         .any(|stale| stale.to_string() == message)
+}
+
+/// Settings for one provider in a [`WireCommand::SaveProviders`] payload.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
+pub struct WireProviderSettings {
+    /// Program dux runs for this provider.
+    pub command: String,
+    /// Arguments passed on every interactive launch.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Extra arguments appended when resuming a previous conversation.
+    #[serde(default)]
+    pub resume_args: Vec<String>,
+    /// Milliseconds a resumed launch may show no output before retrying fresh (`0` disables).
+    #[serde(default)]
+    pub resume_wait_timeout_ms: u64,
+    /// Install hint shown when the command is missing from PATH.
+    #[serde(default)]
+    pub install_hint: Option<String>,
+    /// Scroll-forwarding override: `None` auto, `Some(true)` always, `Some(false)` never.
+    #[serde(default)]
+    pub forward_scroll: Option<bool>,
+    /// Web file-drop path format (`bare`, `single_quoted`, `double_quoted`, `backslash_escaped`).
+    #[serde(default)]
+    pub web_dragdrop_paste: Option<String>,
+}
+
+/// One provider entry in a [`WireCommand::SaveProviders`] payload.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct WireProviderEntry {
+    /// Target provider name after the save.
+    pub name: String,
+    /// Previous name when renaming a user-defined provider in this save.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renamed_from: Option<String>,
+    /// Provider settings.
+    pub settings: WireProviderSettings,
 }
 
 /// A single macro in a [`WireCommand::UpdateMacros`] payload. `surface` is the
@@ -1553,10 +1607,13 @@ pub struct WireCommandOutcome {
     /// holds it even when the record is kept for no time at all.
     #[serde(skip)]
     pub operation: Option<Box<crate::operations::OperationView>>,
-    /// The version the macro list or the global environment is at after a command
-    /// that changes it, for the client's next whole-set save.
+    /// The version the macro list, global environment, or provider list is at
+    /// after a command that changes it, for the client's next whole-set save.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    /// The effective global default provider after [`WireCommand::SaveProviders`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_provider: Option<String>,
 }
 
 impl WireCommandOutcome {
@@ -2428,6 +2485,7 @@ impl Engine {
             WireCommand::PersistGlobalEnv { .. }
             | WireCommand::SetGlobalEnvVar { .. }
             | WireCommand::RemoveGlobalEnvVar { .. } => Some(StaleSet::GlobalEnv),
+            WireCommand::SaveProviders { .. } => Some(StaleSet::Providers),
             _ => None,
         };
         let mut outcome = self.apply_wire_inner(command)?;
@@ -2443,7 +2501,11 @@ impl Engine {
         outcome.version = set.map(|set| match set {
             StaleSet::Macros => macros_version(&self.config.macros),
             StaleSet::GlobalEnv => global_env_version(&self.config.env),
+            StaleSet::Providers => providers_version(&self.config),
         });
+        if set == Some(StaleSet::Providers) {
+            outcome.default_provider = Some(self.config.default_provider().as_str().to_string());
+        }
         if let Some(status) = outcome.status.as_mut() {
             status.scope = self.current_origin.clone();
         }
@@ -2755,6 +2817,16 @@ impl Engine {
                 Ok(WireDispatch::handled(
                     WireCommandOutcome::with_optional_status(status),
                 ))
+            }
+            WireCommand::SaveProviders {
+                providers,
+                default_provider,
+                version,
+            } => {
+                let status = self.save_providers_wire(providers, default_provider, version)?;
+                Ok(WireDispatch::handled(WireCommandOutcome::with_status(
+                    status,
+                )))
             }
             WireCommand::ToggleRandomizedPetNameDefault {} => {
                 let status = self.toggle_randomized_pet_name_default();
@@ -6141,6 +6213,7 @@ impl Engine {
             | WireCommand::RemoveMacro { .. }
             | WireCommand::SetGlobalEnvVar { .. }
             | WireCommand::RemoveGlobalEnvVar { .. }
+            | WireCommand::SaveProviders { .. }
             | WireCommand::ReorderAgents { .. }
             | WireCommand::ReorderProjects { .. }
             | WireCommand::ReorderTerminals { .. }

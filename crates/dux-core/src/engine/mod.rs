@@ -20,6 +20,7 @@ mod lifecycle;
 mod pending_removals;
 mod pr_sync_control;
 mod project_base;
+mod providers_save;
 pub(crate) mod pull_requests;
 mod reload_origin;
 pub(crate) mod removal;

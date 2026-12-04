@@ -36,7 +36,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use dux_core::operations::OperationKind;
-use dux_core::wire::{SettingsPatch, WireCommand, WireMacroEntry};
+use dux_core::wire::{SettingsPatch, WireCommand, WireMacroEntry, WireProviderEntry};
 
 use crate::rest_common::{OperationQuery, operation_accepted, refusal, scope_from_headers};
 use crate::server::AppState;
@@ -46,7 +46,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/macros", put(update_macros))
         .route("/api/v1/macros/{name}", put(set_macro).delete(remove_macro))
-        .route("/api/v1/providers", get(get_providers))
+        .route("/api/v1/providers", get(get_providers).put(save_providers))
         .route("/api/v1/global-env", put(persist_global_env))
         .route(
             "/api/v1/global-env/{name}",
@@ -343,6 +343,61 @@ async fn get_providers(State(state): State<AppState>) -> Response {
     match state.engine.providers().await {
         Some(view) => Json(view).into_response(),
         None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct SaveProvidersBody {
+    providers: Vec<WireProviderEntry>,
+    #[serde(default)]
+    default_provider: Option<String>,
+    #[serde(default)]
+    version: Option<String>,
+}
+
+#[derive(Serialize)]
+struct SaveProvidersReply {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    default_provider: Option<String>,
+    message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    segments: Option<Vec<dux_core::prose::ProseSegment>>,
+}
+
+/// `PUT /api/v1/providers`: replace the whole provider set in one validated save.
+async fn save_providers(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<SaveProvidersBody>,
+) -> Response {
+    match state
+        .engine
+        .apply_wire_scoped(
+            WireCommand::SaveProviders {
+                providers: body.providers,
+                default_provider: body.default_provider,
+                version: body.version,
+            },
+            scope_from_headers(&headers, &state.connections),
+        )
+        .await
+    {
+        Ok(outcome) => {
+            let (message, segments) = match outcome.status {
+                Some(status) => (status.message, status.segments),
+                None => ("Saved provider settings.".to_string(), None),
+            };
+            Json(SaveProvidersReply {
+                version: outcome.version,
+                default_provider: outcome.default_provider,
+                message,
+                segments,
+            })
+            .into_response()
+        }
+        Err(e) => config_refusal(e),
     }
 }
 

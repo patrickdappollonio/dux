@@ -785,6 +785,27 @@ fn apply_patches_three_way(disk: &mut DocumentMut, base: Option<SaveBase<'_>>, o
     if let Some(base) = base {
         note_macro_order_limit(disk, base.config, ours);
     }
+    // Any `[providers.<name>]` table materialized onto disk during this merge
+    // must carry `command` so reload never sees a command-less provider.
+    if let (Some(disk_providers), Some(ours_providers)) = (
+        disk.get_mut("providers").and_then(Item::as_table_mut),
+        with_ours.get("providers").and_then(Item::as_table),
+    ) {
+        let orig_providers = original.get("providers").and_then(Item::as_table);
+        for (name, item) in disk_providers.iter_mut() {
+            let had_on_disk = orig_providers.is_some_and(|p| p.contains_key(name.get()));
+            if !had_on_disk
+                && let Some(tbl) = item.as_table_mut()
+                && !tbl.contains_key("command")
+                && let Some(cmd) = ours_providers
+                    .get(name.get())
+                    .and_then(Item::as_table)
+                    .and_then(|t| t.get("command"))
+            {
+                tbl["command"] = cmd.clone();
+            }
+        }
+    }
     // Retired keys still go on every save, as they always have.
     for (section, key) in RETIRED_KEYS {
         remove_table_key(disk, section, key);
@@ -2692,6 +2713,13 @@ fn patch_table_string_array(doc: &mut DocumentMut, section: &str, key: &str, val
 fn patch_providers(doc: &mut DocumentMut, providers: &ProvidersConfig) {
     let providers_table = ensure_table(doc, "providers");
 
+    let existing_keys: Vec<String> = providers_table.iter().map(|(k, _)| k.to_string()).collect();
+    for key in &existing_keys {
+        if !providers.commands.contains_key(key) {
+            providers_table.remove(key);
+        }
+    }
+
     for (name, config) in &providers.commands {
         let tbl = table_in(providers_table, name);
 
@@ -2703,13 +2731,25 @@ fn patch_providers(doc: &mut DocumentMut, providers: &ProvidersConfig) {
         }
         tbl["args"] = toml_edit::value(args);
 
-        let mut resume = Array::new();
-        for a in config.resume_args.as_deref().unwrap_or(&[]) {
-            resume.push(a.as_str());
+        match &config.resume_args {
+            Some(values) => {
+                let mut resume = Array::new();
+                for a in values {
+                    resume.push(a.as_str());
+                }
+                tbl["resume_args"] = toml_edit::value(resume);
+            }
+            None => {
+                tbl.remove("resume_args");
+            }
         }
-        tbl["resume_args"] = toml_edit::value(resume);
-        if let Some(timeout_ms) = config.resume_wait_timeout_ms {
-            tbl["resume_wait_timeout_ms"] = toml_edit::value(timeout_ms.cast_signed());
+        match config.resume_wait_timeout_ms {
+            Some(timeout_ms) => {
+                tbl["resume_wait_timeout_ms"] = toml_edit::value(timeout_ms.cast_signed());
+            }
+            None => {
+                tbl.remove("resume_wait_timeout_ms");
+            }
         }
 
         // The AI commit-message feature was removed; drop the obsolete oneshot
@@ -2717,8 +2757,13 @@ fn patch_providers(doc: &mut DocumentMut, providers: &ProvidersConfig) {
         tbl.remove("oneshot_args");
         tbl.remove("oneshot_output");
 
-        if let Some(hint) = &config.install_hint {
-            tbl["install_hint"] = toml_edit::value(hint.as_str());
+        match config.install_hint.as_deref().filter(|s| !s.is_empty()) {
+            Some(hint) => {
+                tbl["install_hint"] = toml_edit::value(hint);
+            }
+            None => {
+                tbl.remove("install_hint");
+            }
         }
 
         // Tri-state: write the bool only when the user pinned a value. An
