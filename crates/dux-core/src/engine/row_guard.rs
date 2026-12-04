@@ -468,8 +468,8 @@ impl Engine {
         }
     }
 
-    /// Agent rows affected by deleting a non-built-in provider in a whole-set
-    /// provider save.
+    /// Agent rows affected by deleting or renaming a non-built-in provider in a
+    /// whole-set provider save (including resume history on rename).
     pub(crate) fn agents_changed_by_provider_save(
         &self,
         entries: &[(String, Option<String>)],
@@ -496,16 +496,22 @@ impl Engine {
                     && !new_names.contains(old)
             })
             .collect();
-        if deleted.is_empty() {
+        if deleted.is_empty() && renamed_sources.is_empty() {
             return Vec::new();
         }
+        let changed = |name: &str| deleted.contains(name) || renamed_sources.contains(name);
         self.sessions
             .iter()
             .filter(|session| {
-                deleted.contains(session.provider.as_str())
-                    || self.agent_tabs.values().any(|tab| {
-                        tab.session_id == session.id && deleted.contains(tab.provider.as_str())
-                    })
+                changed(session.provider.as_str())
+                    || self
+                        .agent_tabs
+                        .values()
+                        .any(|tab| tab.session_id == session.id && changed(tab.provider.as_str()))
+                    || session
+                        .started_providers
+                        .iter()
+                        .any(|started| renamed_sources.contains(started.as_str()))
             })
             .map(|session| {
                 (

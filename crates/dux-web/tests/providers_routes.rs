@@ -1157,7 +1157,8 @@ command = "true"
     });
 
     // Firefox opens the terminal WS on `s1` and takes over so Firefox drives `s1`.
-    let firefox_page = "firefox-page-1111";
+    let firefox_page = "00000000000000000000000000000001";
+    let safari_page = "00000000000000000000000000000002";
     let mut ws_req = format!("ws://{addr}/ws/sessions/s1/pty?page={firefox_page}")
         .into_client_request()
         .unwrap();
@@ -1203,7 +1204,7 @@ command = "true"
     let resp = client
         .put(format!("http://{addr}/api/v1/providers"))
         .header("user-agent", SAFARI)
-        .header("x-dux-page", "safari-page-2222")
+        .header("x-dux-page", safari_page)
         .json(&delete_mytool)
         .send()
         .await
@@ -1224,7 +1225,7 @@ command = "true"
     let resp = client
         .put(format!("http://{addr}/api/v1/providers"))
         .header("user-agent", SAFARI)
-        .header("x-dux-page", "safari-page-2222")
+        .header("x-dux-page", safari_page)
         .json(&delete_unused)
         .send()
         .await
@@ -1250,8 +1251,533 @@ command = "true"
             "http://{addr}/api/v1/providers?force_connected=true"
         ))
         .header("user-agent", SAFARI)
-        .header("x-dux-page", "safari-page-2222")
+        .header("x-dux-page", safari_page)
         .json(&force_delete)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    drop(ws);
+}
+
+#[tokio::test]
+async fn put_providers_renames_custom_provider_and_moves_default_projects_agents_tabs_and_resume_history()
+ {
+    let initial_toml = r#"
+[defaults]
+provider = "mytool"
+
+[providers.mytool]
+command = "sh"
+args = ["-c", "exec cat"]
+resume_args = ["--continue"]
+
+[[projects]]
+id = "p1"
+name = "api"
+path = "__REPO__"
+default_provider = "mytool"
+"#;
+    let tmp = dux_core::test_scratch::ScratchDir::new();
+    let root = tmp.path().to_path_buf();
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    init_git_repo(&repo);
+    let paths = DuxPaths {
+        root: root.clone(),
+        config_path: root.join("config.toml"),
+        sessions_db_path: root.join("sessions.sqlite3"),
+        worktrees_root: root.join("worktrees"),
+        lock_path: root.join("dux.lock"),
+        socket_path: root.join("dux.sock"),
+    };
+    std::fs::create_dir_all(&paths.worktrees_root).unwrap();
+    std::fs::write(
+        &paths.config_path,
+        initial_toml.replace("__REPO__", &repo.to_string_lossy()),
+    )
+    .unwrap();
+    {
+        let store = SessionStore::open(&paths.sessions_db_path).unwrap();
+        store
+            .upsert_project(&ProjectConfig {
+                id: "p1".to_string(),
+                path: repo.to_string_lossy().into_owned(),
+                name: Some("api".to_string()),
+                default_provider: Some("mytool".to_string()),
+                leading_branch: None,
+                auto_reopen_agents: None,
+                startup_command: None,
+                env: BTreeMap::new(),
+            })
+            .unwrap();
+        let now = chrono::Utc::now();
+        store
+            .create_session(&AgentSession {
+                id: "s1".to_string(),
+                slot_tab_id: "s1-slot".to_string(),
+                provider: ProviderKind::new("mytool"),
+                title: Some("alpha".to_string()),
+                started_providers: vec!["claude".to_string(), "mytool".to_string()],
+                desired_running: false,
+                auto_reopen_enabled: false,
+                status: SessionStatus::Detached,
+                created_at: now,
+                updated_at: now,
+                last_focused_tab: None,
+                workspace: AgentWorkspace::Managed(ManagedWorkspace {
+                    project_id: "p1".to_string(),
+                    project_path: None,
+                    source_branch: "main".to_string(),
+                    branch_name: "feat/alpha".to_string(),
+                    initial_branch: "feat/alpha".to_string(),
+                    branch_provenance: BranchProvenance::CreatedByDux,
+                    worktree_path: repo.to_string_lossy().into_owned(),
+                }),
+            })
+            .unwrap();
+        store
+            .create_session(&AgentSession {
+                id: "s2".to_string(),
+                slot_tab_id: "s2-slot".to_string(),
+                provider: ProviderKind::new("claude"),
+                title: Some("beta".to_string()),
+                started_providers: vec!["mytool".to_string()],
+                desired_running: false,
+                auto_reopen_enabled: false,
+                status: SessionStatus::Detached,
+                created_at: now,
+                updated_at: now,
+                last_focused_tab: None,
+                workspace: AgentWorkspace::Managed(ManagedWorkspace {
+                    project_id: "p1".to_string(),
+                    project_path: None,
+                    source_branch: "main".to_string(),
+                    branch_name: "feat/beta".to_string(),
+                    initial_branch: "feat/beta".to_string(),
+                    branch_provenance: BranchProvenance::CreatedByDux,
+                    worktree_path: repo.to_string_lossy().into_owned(),
+                }),
+            })
+            .unwrap();
+        store
+            .insert_agent_tab(&AgentTab {
+                id: "tab-1".to_string(),
+                session_id: "s2".to_string(),
+                provider: ProviderKind::new("mytool"),
+                sort_order: 1,
+                created_at: now,
+            })
+            .unwrap();
+    }
+    let mut engine = bootstrap_engine(&paths).unwrap();
+    dux_core::test_provider::defuse_config(&mut engine.config);
+    // Keep `mytool`'s resume_args after defuse.
+    engine
+        .config
+        .providers
+        .commands
+        .get_mut("mytool")
+        .unwrap()
+        .resume_args = Some(vec!["--continue".to_string()]);
+    let (handle, _join) = spawn_engine_thread(engine);
+    let app = router(handle);
+
+    let (_, initial) = get_json(&app, "/api/v1/providers").await;
+    let mut payload = save_payload_from_get(&initial);
+    // Omit `default_provider` so it follows the rename automatically.
+    payload.as_object_mut().unwrap().remove("default_provider");
+    for entry in payload["providers"].as_array_mut().unwrap() {
+        if entry["name"] == "mytool" {
+            entry["name"] = serde_json::json!("mytool_v2");
+            entry["renamed_from"] = serde_json::json!("mytool");
+        }
+    }
+
+    let (status, reply) = put_json(&app, "/api/v1/providers", &payload).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["default_provider"], "mytool_v2");
+    let msg = reply["message"].as_str().unwrap_or_default();
+    assert!(
+        msg.contains("mytool") && msg.contains("mytool_v2") && msg.ends_with('.'),
+        "reply should describe rename: {msg}"
+    );
+
+    let (_, after) = get_json(&app, "/api/v1/providers").await;
+    assert_eq!(after["default_provider"], "mytool_v2");
+    let list = after["providers"].as_array().unwrap();
+    assert!(list.iter().all(|p| p["name"] != "mytool"));
+    let v2 = list.iter().find(|p| p["name"] == "mytool_v2").unwrap();
+    assert_eq!(v2["usage"]["is_default"], true);
+    assert_eq!(
+        v2["usage"]["projects"],
+        serde_json::json!([{ "id": "p1", "name": "api" }])
+    );
+    assert_eq!(
+        v2["usage"]["agents"],
+        serde_json::json!([{ "id": "s1", "name": "alpha", "running": false }])
+    );
+    assert_eq!(
+        v2["usage"]["tabs"],
+        serde_json::json!([{ "id": "tab-1", "session_id": "s2", "agent_name": "beta", "running": false }])
+    );
+
+    // Verify SQLite updated projects, sessions, tabs, AND started_providers.
+    let store = SessionStore::open(&paths.sessions_db_path).unwrap();
+    assert_eq!(
+        store.load_projects().unwrap()[0]
+            .default_provider
+            .as_deref(),
+        Some("mytool_v2")
+    );
+    let db_sessions = store.load_sessions().unwrap();
+    let s1 = db_sessions.iter().find(|s| s.id == "s1").unwrap();
+    assert_eq!(s1.provider.as_str(), "mytool_v2");
+    assert_eq!(s1.started_providers, vec!["claude", "mytool_v2"]);
+    let s2 = db_sessions.iter().find(|s| s.id == "s2").unwrap();
+    assert_eq!(s2.provider.as_str(), "claude");
+    assert_eq!(s2.started_providers, vec!["mytool_v2"]);
+    let db_tabs = store.load_agent_tabs().unwrap();
+    let tab1 = db_tabs.iter().find(|t| t.id == "tab-1").unwrap();
+    assert_eq!(tab1.provider.as_str(), "mytool_v2");
+    let s1_slot = db_tabs.iter().find(|t| t.id == "s1-slot").unwrap();
+    assert_eq!(s1_slot.provider.as_str(), "mytool_v2");
+
+    // Verify config.toml updated defaults, [providers], and [[projects]].
+    let reloaded = dux_core::config::load_config(&paths).unwrap();
+    assert_eq!(reloaded.defaults.provider, "mytool_v2");
+    assert!(!reloaded.providers.commands.contains_key("mytool"));
+    assert!(reloaded.providers.commands.contains_key("mytool_v2"));
+    assert_eq!(
+        reloaded.projects[0].default_provider.as_deref(),
+        Some("mytool_v2")
+    );
+
+    // Reopening `s1` succeeds under the renamed provider `mytool_v2`.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/sessions/s1/reconnect")
+                .header("content-type", "application/json")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let (_, workspace) = get_json(&app, "/api/v1/workspace").await;
+    let s1_view = workspace["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "s1")
+        .unwrap();
+    assert_eq!(s1_view["provider"], "mytool_v2");
+    assert_eq!(s1_view["workspace"]["conversation_resumes"], true);
+}
+
+#[tokio::test]
+async fn put_providers_supports_simultaneous_swap_and_rename_plus_reuse_and_refuses_bad_renames() {
+    let initial_toml = r#"
+[providers.alpha]
+command = "sh"
+args = ["-c", "exec cat", "alpha"]
+
+[providers.beta]
+command = "sh"
+args = ["-c", "exec cat", "beta"]
+"#;
+    let h = harness_with(
+        initial_toml,
+        |store, repo| {
+            store
+                .upsert_project(&ProjectConfig {
+                    id: "p1".to_string(),
+                    path: repo.to_string_lossy().into_owned(),
+                    name: Some("api".to_string()),
+                    default_provider: None,
+                    leading_branch: None,
+                    auto_reopen_agents: None,
+                    startup_command: None,
+                    env: BTreeMap::new(),
+                })
+                .unwrap();
+            let now = chrono::Utc::now();
+            for (id, prov, branch) in [("s1", "alpha", "feat/a"), ("s2", "beta", "feat/b")] {
+                store
+                    .create_session(&AgentSession {
+                        id: id.to_string(),
+                        slot_tab_id: format!("{id}-slot"),
+                        provider: ProviderKind::new(prov),
+                        title: Some(id.to_string()),
+                        started_providers: vec![prov.to_string()],
+                        desired_running: false,
+                        auto_reopen_enabled: false,
+                        status: SessionStatus::Detached,
+                        created_at: now,
+                        updated_at: now,
+                        last_focused_tab: None,
+                        workspace: AgentWorkspace::Managed(ManagedWorkspace {
+                            project_id: "p1".to_string(),
+                            project_path: None,
+                            source_branch: "main".to_string(),
+                            branch_name: branch.to_string(),
+                            initial_branch: branch.to_string(),
+                            branch_provenance: BranchProvenance::CreatedByDux,
+                            worktree_path: repo.to_string_lossy().into_owned(),
+                        }),
+                    })
+                    .unwrap();
+            }
+        },
+        |_| {},
+    );
+
+    let (_, initial) = get_json(&h.app, "/api/v1/providers").await;
+
+    // Unknown renamed_from refused.
+    let mut bad = save_payload_from_get(&initial);
+    bad["providers"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "name": "gamma",
+            "renamed_from": "ghost",
+            "settings": { "command": "true" }
+        }));
+    let (s, b) = put_json(&h.app, "/api/v1/providers", &bad).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+    assert!(b.as_str().unwrap_or_default().contains("ghost"));
+
+    // Duplicate renamed_from refused.
+    let mut dup = save_payload_from_get(&initial);
+    for entry in dup["providers"].as_array_mut().unwrap() {
+        if entry["name"] == "alpha" {
+            entry["name"] = serde_json::json!("alpha1");
+            entry["renamed_from"] = serde_json::json!("alpha");
+        }
+    }
+    dup["providers"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "name": "alpha2",
+            "renamed_from": "alpha",
+            "settings": { "command": "true" }
+        }));
+    let (s, b) = put_json(&h.app, "/api/v1/providers", &dup).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+    assert!(b.as_str().unwrap_or_default().contains("more than once"));
+
+    // Simultaneous swap: alpha -> beta and beta -> alpha.
+    let mut swap = save_payload_from_get(&initial);
+    for entry in swap["providers"].as_array_mut().unwrap() {
+        if entry["name"] == "alpha" {
+            entry["name"] = serde_json::json!("beta");
+            entry["renamed_from"] = serde_json::json!("alpha");
+        } else if entry["name"] == "beta" {
+            entry["name"] = serde_json::json!("alpha");
+            entry["renamed_from"] = serde_json::json!("beta");
+        }
+    }
+    let (s, reply) = put_json(&h.app, "/api/v1/providers", &swap).await;
+    assert_eq!(s, StatusCode::OK, "{reply}");
+
+    let store = SessionStore::open(&h.paths.sessions_db_path).unwrap();
+    let sessions = store.load_sessions().unwrap();
+    let s1 = sessions.iter().find(|s| s.id == "s1").unwrap();
+    let s2 = sessions.iter().find(|s| s.id == "s2").unwrap();
+    assert_eq!(s1.provider.as_str(), "beta");
+    assert_eq!(s1.started_providers, vec!["beta"]);
+    assert_eq!(s2.provider.as_str(), "alpha");
+    assert_eq!(s2.started_providers, vec!["alpha"]);
+
+    // Rename `alpha` -> `alpha_old` and add brand-new `alpha` in one save.
+    let (_, after_swap) = get_json(&h.app, "/api/v1/providers").await;
+    let mut reuse = save_payload_from_get(&after_swap);
+    for entry in reuse["providers"].as_array_mut().unwrap() {
+        if entry["name"] == "alpha" {
+            entry["name"] = serde_json::json!("alpha_old");
+            entry["renamed_from"] = serde_json::json!("alpha");
+        }
+    }
+    reuse["providers"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "name": "alpha",
+            "settings": { "command": "true" }
+        }));
+    let (s, reply) = put_json(&h.app, "/api/v1/providers", &reuse).await;
+    assert_eq!(s, StatusCode::OK, "{reply}");
+
+    let (_, after_reuse) = get_json(&h.app, "/api/v1/providers").await;
+    let list = after_reuse["providers"].as_array().unwrap();
+    let old_entry = list.iter().find(|p| p["name"] == "alpha_old").unwrap();
+    let new_entry = list.iter().find(|p| p["name"] == "alpha").unwrap();
+    assert_eq!(
+        old_entry["usage"]["agents"],
+        serde_json::json!([{ "id": "s2", "name": "s2", "running": false }])
+    );
+    assert_eq!(new_entry["usage"]["agents"], serde_json::json!([]));
+}
+
+#[tokio::test]
+async fn put_providers_rename_respects_row_driver_guard_including_started_providers() {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+
+    const FIREFOX: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0";
+    const SAFARI: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) \
+                          AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+
+    let initial_toml = r#"
+[providers.mytool]
+command = "sh"
+args = ["-c", "exec cat"]
+"#;
+    let h = harness_with(
+        initial_toml,
+        |store, repo| {
+            store
+                .upsert_project(&ProjectConfig {
+                    id: "p1".to_string(),
+                    path: repo.to_string_lossy().into_owned(),
+                    name: Some("api".to_string()),
+                    default_provider: None,
+                    leading_branch: None,
+                    auto_reopen_agents: None,
+                    startup_command: None,
+                    env: BTreeMap::new(),
+                })
+                .unwrap();
+            let now = chrono::Utc::now();
+            // `s1` currently runs `claude`, and ONLY references `mytool` in
+            // `started_providers`.
+            store
+                .create_session(&AgentSession {
+                    id: "s1".to_string(),
+                    slot_tab_id: "s1-slot".to_string(),
+                    provider: ProviderKind::new("claude"),
+                    title: Some("driven-resume".to_string()),
+                    started_providers: vec!["mytool".to_string()],
+                    desired_running: false,
+                    auto_reopen_enabled: false,
+                    status: SessionStatus::Active,
+                    created_at: now,
+                    updated_at: now,
+                    last_focused_tab: None,
+                    workspace: AgentWorkspace::Managed(ManagedWorkspace {
+                        project_id: "p1".to_string(),
+                        project_path: None,
+                        source_branch: "main".to_string(),
+                        branch_name: "feat/driven-resume".to_string(),
+                        initial_branch: "feat/driven-resume".to_string(),
+                        branch_provenance: BranchProvenance::CreatedByDux,
+                        worktree_path: repo.to_string_lossy().into_owned(),
+                    }),
+                })
+                .unwrap();
+        },
+        |engine| {
+            let worktree = engine.sessions[0].directory().to_string();
+            let pty = dux_core::pty::PtyClient::spawn_with_env(
+                "cat",
+                &[],
+                std::path::Path::new(&worktree),
+                24,
+                80,
+                100,
+                &[],
+            )
+            .expect("spawn cat pty");
+            engine
+                .providers
+                .insert(dux_core::ids::TabId::new("s1-slot"), pty);
+        },
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = h.app.clone();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+
+    let firefox_page = "00000000000000000000000000000011";
+    let safari_page = "00000000000000000000000000000012";
+    let mut ws_req = format!("ws://{addr}/ws/sessions/s1/pty?page={firefox_page}")
+        .into_client_request()
+        .unwrap();
+    ws_req
+        .headers_mut()
+        .insert("user-agent", FIREFOX.parse().unwrap());
+    let (mut ws, _) = tokio_tungstenite::connect_async(ws_req).await.unwrap();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Some(Ok(Message::Text(text)))) =
+            tokio::time::timeout(std::time::Duration::from_millis(200), ws.next()).await
+            && let Ok(frame) = serde_json::from_str::<Value>(&text)
+            && frame["event"] == "connected"
+        {
+            break;
+        }
+    }
+    futures_util::SinkExt::send(
+        &mut ws,
+        Message::Text(r#"{"rows":30,"cols":100,"takeover":true}"#.into()),
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+    let client = reqwest::Client::new();
+    let initial: Value = client
+        .get(format!("http://{addr}/api/v1/providers"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    let mut rename = save_payload_from_get(&initial);
+    for entry in rename["providers"].as_array_mut().unwrap() {
+        if entry["name"] == "mytool" {
+            entry["name"] = serde_json::json!("mytool_v2");
+            entry["renamed_from"] = serde_json::json!("mytool");
+        }
+    }
+
+    // Safari (not driving) is refused with 423 Locked naming agent and driver.
+    let resp = client
+        .put(format!("http://{addr}/api/v1/providers"))
+        .header("user-agent", SAFARI)
+        .header("x-dux-page", safari_page)
+        .json(&rename)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::LOCKED);
+    let locked = resp.text().await.unwrap();
+    assert!(
+        locked.contains("driven-resume") && locked.contains("Firefox"),
+        "{locked}"
+    );
+
+    // Firefox (the driving device itself) succeeds!
+    let resp = client
+        .put(format!("http://{addr}/api/v1/providers"))
+        .header("user-agent", FIREFOX)
+        .header("x-dux-page", firefox_page)
+        .json(&rename)
         .send()
         .await
         .unwrap();

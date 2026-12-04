@@ -180,6 +180,14 @@ impl DeleteMoveSummary {
     }
 }
 
+fn rename_status_message(renames: &[(String, String)]) -> StatusText {
+    let pairs: Vec<StatusText> = renames
+        .iter()
+        .map(|(old, new)| crate::status_text![n(old.as_str()), " to ", n(new.as_str())])
+        .collect();
+    crate::status_text!["Renamed ", join_status_parts(pairs), "."]
+}
+
 fn delete_status_message(
     deleted: &[String],
     target: &str,
@@ -251,6 +259,7 @@ impl Engine {
 
         let mut new_names: HashSet<&str> = HashSet::with_capacity(entries.len());
         let mut renamed_from_map: HashMap<&str, &str> = HashMap::new();
+        let mut renames: Vec<(String, String)> = Vec::new();
 
         for entry in &entries {
             if entry.name.is_empty() {
@@ -296,6 +305,7 @@ impl Engine {
                          entry for \"{old}\" and try again."
                     );
                 }
+                renames.push((old.to_string(), entry.name.clone()));
             }
         }
 
@@ -372,7 +382,11 @@ impl Engine {
         for old in &deleted {
             provider_replacements.insert(old.clone(), next_default.clone());
         }
-        let started_renames: HashMap<String, String> = HashMap::new();
+        let mut started_renames: HashMap<String, String> = HashMap::new();
+        for (old, new) in &renames {
+            provider_replacements.insert(old.clone(), new.clone());
+            started_renames.insert(old.clone(), new.clone());
+        }
 
         let mut candidate = self.config.clone();
         candidate.providers.commands = new_commands;
@@ -394,7 +408,7 @@ impl Engine {
             .save_eager(candidate.clone())
             .map_err(|err| anyhow::anyhow!("saving to config failed: {err}"))?;
 
-        if !provider_replacements.is_empty()
+        if (!provider_replacements.is_empty() || !started_renames.is_empty())
             && let Err(err) = self.session_store.rewrite_providers(
                 &provider_replacements,
                 &started_renames,
@@ -429,6 +443,7 @@ impl Engine {
         self.refresh_project_defaults();
 
         for session in &mut self.sessions {
+            let mut touched = false;
             if let Some(replacement) = provider_replacements.get(session.provider.as_str()) {
                 let previous = session.provider.clone();
                 let is_live = self.providers.contains_key(session.slot_tab_id())
@@ -447,6 +462,19 @@ impl Engine {
                     }
                 }
                 session.provider = ProviderKind::new(replacement);
+                touched = true;
+            }
+            if !started_renames.is_empty() {
+                let remapped = crate::storage::remap_started_providers(
+                    &session.started_providers,
+                    &started_renames,
+                );
+                if remapped != session.started_providers {
+                    session.started_providers = remapped;
+                    touched = true;
+                }
+            }
+            if touched {
                 session.updated_at = updated_at;
             }
         }
@@ -474,11 +502,111 @@ impl Engine {
             }
         }
 
-        let status_text = if !deleted.is_empty() {
-            delete_status_message(&deleted, &next_default, &delete_summary)
-        } else {
-            "Saved provider settings.".into()
+        if !started_renames.is_empty() {
+            for pin in self.running_provider_pins.values_mut() {
+                if let Some(new_name) = started_renames.get(pin.as_str()) {
+                    *pin = ProviderKind::new(new_name);
+                }
+            }
+            for drop_paste in self.launched_drop_paste.values_mut() {
+                if let Some(new_name) = started_renames.get(&drop_paste.provider) {
+                    drop_paste.provider = new_name.clone();
+                }
+            }
+        }
+
+        let status_text = match (!renames.is_empty(), !deleted.is_empty()) {
+            (true, true) => crate::status_text![
+                rename_status_message(&renames),
+                " ",
+                delete_status_message(&deleted, &next_default, &delete_summary)
+            ],
+            (true, false) => rename_status_message(&renames),
+            (false, true) => delete_status_message(&deleted, &next_default, &delete_summary),
+            (false, false) => "Saved provider settings.".into(),
         };
         Ok(WireStatus::new("info", status_text))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::test_support::{sample_session, test_engine};
+    use crate::engine::{ReconnectMode, ReconnectPlan};
+
+    #[test]
+    fn renaming_provider_keeps_resume_eligibility_on_reconnect() {
+        let (mut engine, tmp) = test_engine();
+        engine.config.providers.commands.insert(
+            "mytool".to_string(),
+            ProviderCommandConfig {
+                command: "sh".to_string(),
+                args: vec!["-c".to_string(), "exec cat".to_string()],
+                resume_args: Some(vec!["--continue".to_string()]),
+                ..Default::default()
+            },
+        );
+        let mut session = sample_session("s1", "p1", "feat/resume");
+        session.workspace.as_managed_mut().unwrap().worktree_path =
+            tmp.path().to_string_lossy().into_owned();
+        session.provider = ProviderKind::new("mytool");
+        session.started_providers = vec!["mytool".to_string()];
+        engine.session_store.create_session(&session).unwrap();
+        engine.sessions.push(session);
+
+        let entries: Vec<WireProviderEntry> = engine
+            .config
+            .providers
+            .commands
+            .iter()
+            .map(|(name, cfg)| {
+                let norm = cfg.normalized_for_display();
+                let renamed = (name == "mytool").then(|| "mytool".to_string());
+                WireProviderEntry {
+                    name: if name == "mytool" {
+                        "mytool_v2".to_string()
+                    } else {
+                        name.clone()
+                    },
+                    renamed_from: renamed,
+                    settings: WireProviderSettings {
+                        command: norm.command,
+                        args: norm.args,
+                        resume_args: norm.resume_args.unwrap_or_default(),
+                        resume_wait_timeout_ms: norm.resume_wait_timeout_ms.unwrap_or(0),
+                        install_hint: norm.install_hint,
+                        forward_scroll: norm.forward_scroll,
+                        web_dragdrop_paste: norm.web_dragdrop_paste,
+                    },
+                }
+            })
+            .collect();
+
+        engine
+            .save_providers_wire(entries, None, None)
+            .expect("rename succeeds");
+
+        let plan = engine
+            .reconnect_plan("s1", ReconnectMode::Normal, (24, 80))
+            .expect("reconnect plan");
+        let ReconnectPlan::Launch {
+            request, resume, ..
+        } = plan
+        else {
+            panic!("expected Launch plan");
+        };
+        assert!(
+            resume,
+            "renamed provider must still resume prior conversation"
+        );
+        assert!(request.resume);
+        assert_eq!(request.provider.as_str(), "mytool_v2");
+        assert!(
+            request
+                .provider_config
+                .interactive_args(crate::model::ConversationStart::Resume)
+                .contains(&"--continue".to_string())
+        );
     }
 }
