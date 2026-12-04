@@ -3,8 +3,9 @@ import { useRef, useState } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import type { DragEndEvent } from "@dnd-kit/core"
-import { Copy, RotateCcw, Trash2, Wrench } from "lucide-react"
+import { Copy, RotateCcw, Trash2, TriangleAlert, Wrench } from "lucide-react"
 
+import { Notice } from "@/components/Notice"
 import { InlineCode } from "@/components/ui/inline-code"
 import { Input } from "@/components/ui/input"
 import { FormGroup } from "@/components/ui/form-group"
@@ -100,17 +101,26 @@ interface HarnessProps {
   initial?: Tool[]
   items?: Tool[]
   loading?: boolean
+  loadError?: { message: React.ReactNode; saveDisabledReason: string; onRetry: () => void } | null
+  saving?: boolean
   changes?: number
   invalid?: boolean
-  problem?: { key: string; message: ReturnType<typeof prose>; showLabel: string } | null
+  problem?: {
+    key: string
+    message: ReturnType<typeof prose>
+    showLabel: string
+    hideWhenOnScreen?: boolean
+  } | null
   pinnedKey?: string | null
   stale?: { message: React.ReactNode; onKeepEditing: () => void; onReload: () => void } | null
+  extraNotice?: React.ReactNode
   reorderable?: boolean
   session?: string
   initialSelectedKey?: string | null
   controllerRef?: React.RefObject<ListDetailHandle<string, ToolFilter> | null>
   focusCommandAsPrimary?: boolean
   onRenderListDetail?: () => void
+  onActiveKeyChange?: (key: string | null) => void
   onSave?: (activeKey: string | null) => void
   onClose?: (reason: string) => void
   onSetAside?: (activeKey: string | null) => void
@@ -123,17 +133,21 @@ function ToolHarness({
   initial = SEED_TOOLS,
   items: controlledItems,
   loading = false,
+  loadError = null,
+  saving = false,
   changes: fixedChanges,
   invalid = false,
   problem = null,
   pinnedKey = null,
   stale = null,
+  extraNotice = null,
   reorderable = false,
   session = "s0",
   initialSelectedKey = null,
   controllerRef: externalController,
   focusCommandAsPrimary = false,
   onRenderListDetail,
+  onActiveKeyChange,
   onSave = vi.fn(),
   onClose = vi.fn(),
   onSetAside,
@@ -172,6 +186,9 @@ function ToolHarness({
             ? { message: "Loading the tools…", saveDisabledReason: "The tools are still loading." }
             : null
         }
+        loadError={loadError}
+        saving={saving}
+        onActiveKeyChange={onActiveKeyChange}
         items={items}
         itemKey={(item) => item.id}
         initialSelectedKey={initialSelectedKey}
@@ -322,6 +339,7 @@ function ToolHarness({
           </div>
         )}
         problem={problem}
+        extraNotice={extraNotice}
         staleNotice={
           stale
             ? {
@@ -1114,5 +1132,241 @@ describe("ListDetailDialog regressions and edge cases", () => {
     )
     expect(screen.getAllByText("No tools to show.").length).toBeGreaterThan(0)
     expect(screen.queryByRole("button", { name: "New" })).toBeNull()
+  })
+
+  it("shows FailedLoad with Retry when loadError is set and reseeds when the load succeeds", async () => {
+    const onRetry = vi.fn()
+    const { rerender } = render(
+      <ToolHarness
+        items={[]}
+        changes={0}
+        loadError={{
+          message: "Could not load the tools.",
+          saveDisabledReason: "The tools could not be loaded.",
+          onRetry,
+        }}
+      />,
+    )
+    await settle()
+
+    expect(screen.getByText("Could not load the tools.")).toBeTruthy()
+    expect(screen.queryByRole("listbox")).toBeNull()
+    expect(screen.getByRole("button", { name: "Save" })).toHaveProperty("disabled", true)
+    expect(screen.getByRole("button", { name: "Close" })).toBeTruthy()
+
+    await click(screen.getByRole("button", { name: "Retry" }))
+    expect(onRetry).toHaveBeenCalledTimes(1)
+
+    rerender(<ToolHarness items={SEED_TOOLS} changes={0} loadError={null} />)
+    await settle()
+    expect(row("claude").getAttribute("aria-selected")).toBe("true")
+    expect(screen.getByLabelText("Name")).toHaveProperty("value", "claude")
+  })
+
+  it("marks the modal and Save button busy while saving and locks list, menu, notice and detail actions", async () => {
+    const onClose = vi.fn()
+    const onKeep = vi.fn()
+    const onReload = vi.fn()
+    render(
+      <ToolHarness
+        changes={1}
+        saving
+        onClose={onClose}
+        stale={{
+          message: "The tools changed after this dialog read them.",
+          onKeepEditing: onKeep,
+          onReload,
+        }}
+      />,
+    )
+    await settle()
+
+    const saveBtn = screen.getByRole("button", { name: "Save" })
+    expect(saveBtn.getAttribute("aria-disabled")).toBe("true")
+    expect(screen.getByRole("button", { name: "New" })).toHaveProperty("disabled", true)
+    expect(screen.getByLabelText("Search tools")).toHaveProperty("disabled", true)
+    expect(screen.getByRole("button", { name: "Actions for claude" })).toHaveProperty(
+      "disabled",
+      true,
+    )
+    const reloadBtn = screen.getByRole("button", { name: "Reload tools" })
+    const keepBtn = screen.getByRole("button", { name: "Keep editing" })
+    expect(reloadBtn.matches(":disabled")).toBe(true)
+    expect(keepBtn.matches(":disabled")).toBe(true)
+
+    await click(reloadBtn)
+    await click(keepBtn)
+    await click(row("aider"))
+    expect(row("claude").getAttribute("aria-selected")).toBe("true")
+
+    await click(screen.getByRole("button", { name: "Cancel" }))
+    expect(onClose).not.toHaveBeenCalled()
+    expect(onKeep).not.toHaveBeenCalled()
+    expect(onReload).not.toHaveBeenCalled()
+  })
+
+  it("renders extraNotice and preserves focus on an autofocused action inside it", async () => {
+    const onKeep = vi.fn()
+    render(
+      <ToolHarness
+        extraNotice={
+          <Notice
+            shape="box"
+            tone="danger"
+            icon={TriangleAlert}
+            actions={[
+              { label: "Keep editing", look: "default", autoFocus: true, onSelect: onKeep },
+            ]}
+          >
+            Another device is driving an affected agent.
+          </Notice>
+        }
+      />,
+    )
+
+    const notice = screen.getByRole("alert")
+    expect(notice.textContent).toContain("Another device is driving")
+    const keep = screen.getByRole("button", { name: "Keep editing" })
+    await settle()
+    expect(document.activeElement).toBe(keep)
+    await click(keep)
+    expect(onKeep).toHaveBeenCalledTimes(1)
+  })
+
+  it("hides the bottom problem line while on screen when problem.hideWhenOnScreen is set", async () => {
+    const problem = {
+      key: "aider",
+      message: prose`Tool ${chip("aider")} needs a command.`,
+      showLabel: "Show the tool",
+      hideWhenOnScreen: true,
+    }
+    render(<ToolHarness changes={1} invalid problem={problem} />)
+    await settle()
+
+    // claude is selected, so aider's problem is off screen and shown with the jump button.
+    expect(screen.getByText(/needs a command/)).toBeTruthy()
+    await click(screen.getByRole("button", { name: "Show the tool" }))
+    await settle()
+
+    // Now aider is on screen: bottom problem line is hidden because inline field errors speak for it.
+    expect(row("aider").getAttribute("aria-selected")).toBe("true")
+    expect(screen.queryByText(/needs a command/)).toBeNull()
+  })
+
+  it("reports activeKey via onActiveKeyChange and controller.activeKey on desktop and phone", async () => {
+    const seen: (string | null)[] = []
+    const controller = { current: null as ListDetailHandle<string, ToolFilter> | null }
+    const { unmount } = render(
+      <ToolHarness controllerRef={controller} onActiveKeyChange={(key) => seen.push(key)} />,
+    )
+    await settle()
+    expect(seen.at(-1)).toBe("claude")
+    expect(controller.current?.activeKey()).toBe("claude")
+
+    await click(row("aider"))
+    await settle()
+    expect(seen.at(-1)).toBe("aider")
+    expect(controller.current?.activeKey()).toBe("aider")
+    unmount()
+
+    phone = true
+    const phoneSeen: (string | null)[] = []
+    const phoneController = { current: null as ListDetailHandle<string, ToolFilter> | null }
+    render(
+      <ToolHarness
+        controllerRef={phoneController}
+        onActiveKeyChange={(key) => phoneSeen.push(key)}
+      />,
+    )
+    await settle()
+    expect(phoneSeen.at(-1)).toBeNull()
+    expect(phoneController.current?.activeKey()).toBeNull()
+
+    await click(row("codex"))
+    await settle()
+    expect(phoneSeen.at(-1)).toBe("codex")
+    expect(phoneController.current?.activeKey()).toBe("codex")
+  })
+
+  it("restores focus inside the dialog after cancelling a menu-opened confirm, dismissing a notice, or reloading", async () => {
+    const { rerender } = render(<ToolHarness />)
+    await settle()
+
+    // 1. Cancel sibling Delete confirm opened from the ⋯ menu -> focus returns to ⋯ trigger, not document.body.
+    await click(row("aider"))
+    const actionsBtn = screen.getByRole("button", { name: "Actions for aider" })
+    actionsBtn.focus()
+    await click(actionsBtn)
+    const deleteItem = await screen.findByRole("menuitem", { name: "Delete…" })
+    deleteItem.focus()
+    await click(deleteItem)
+    const confirm = await screen.findByRole("dialog", { name: "Delete this tool?" })
+    const cancel = within(confirm).getByRole("button", { name: "Cancel" })
+    await waitFor(() => expect(document.activeElement).toBe(cancel))
+    await click(cancel)
+    await settle()
+    expect(document.activeElement).toBe(actionsBtn)
+
+    // 2. Dismissing StaleSaveNotice ("Keep editing") moves focus off the unmounted button back into the dialog.
+    const onKeep = vi.fn()
+    const onReload = vi.fn()
+    rerender(
+      <ToolHarness
+        session="s0"
+        stale={{
+          message: "The tools changed.",
+          onKeepEditing: onKeep,
+          onReload,
+        }}
+      />,
+    )
+    const keepBtn = screen.getByRole("button", { name: "Keep editing" })
+    keepBtn.focus()
+    expect(document.activeElement).toBe(keepBtn)
+    rerender(<ToolHarness session="s0" stale={null} />)
+    await settle()
+    expect(document.activeElement).not.toBe(document.body)
+    expect(document.activeElement).toBe(screen.getByLabelText("Name"))
+
+    // 3. Reloading via StaleSaveNotice (session change + notice clear) on desktop focuses Search, not document.body.
+    rerender(
+      <ToolHarness
+        session="s0"
+        stale={{
+          message: "The tools changed.",
+          onKeepEditing: onKeep,
+          onReload,
+        }}
+      />,
+    )
+    const reloadBtn = screen.getByRole("button", { name: "Reload tools" })
+    reloadBtn.focus()
+    expect(document.activeElement).toBe(reloadBtn)
+    rerender(<ToolHarness session="s1" stale={null} />)
+    await settle()
+    expect(document.activeElement).toBe(screen.getByLabelText("Search tools"))
+
+    // 4. Dismissing extraNotice ("Keep editing") restores focus inside the dialog, not document.body.
+    rerender(
+      <ToolHarness
+        session="s1"
+        extraNotice={
+          <Notice
+            shape="box"
+            tone="danger"
+            icon={TriangleAlert}
+            actions={[{ label: "Keep editing", look: "default", autoFocus: true, onSelect: onKeep }]}
+          >
+            Another device is driving an agent.
+          </Notice>
+        }
+      />,
+    )
+    const extraKeep = screen.getByRole("button", { name: "Keep editing" })
+    extraKeep.focus()
+    expect(document.activeElement).toBe(extraKeep)
+    rerender(<ToolHarness session="s1" extraNotice={null} />)
+    await settle()
+    expect(document.activeElement).toBe(screen.getByLabelText("Name"))
   })
 })

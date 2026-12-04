@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 const openCustomizeWebapp = vi.fn()
 const openConfigEditor = vi.fn()
 const openMacrosDialog = vi.fn()
+const openProvidersDialog = vi.fn()
 const openGlobalEnv = vi.fn()
 const openTaskManager = vi.fn()
 const sortAgents = vi.fn()
@@ -22,6 +23,7 @@ vi.mock("@/lib/store", () => ({
   openCustomizeWebapp: () => openCustomizeWebapp(),
   openConfigEditor: () => openConfigEditor(),
   openMacrosDialog: () => openMacrosDialog(),
+  openProvidersDialog: () => openProvidersDialog(),
   openGlobalEnv: () => openGlobalEnv(),
   openTaskManager: () => openTaskManager(),
   sortAgents: (by: string) => sortAgents(by),
@@ -60,6 +62,7 @@ vi.mock("@/lib/shellLayout", () => ({
 }))
 
 import {
+  Bot,
   FolderKanban,
   LogOut,
   Monitor,
@@ -287,11 +290,15 @@ describe("appMenuModel", () => {
     expect(sub?.entries.map((e) => e.id)).toEqual([
       "edit-config",
       "edit-macros",
+      "edit-providers",
       "global-env",
       "sep-config",
       "reload-config",
       "recheck-github",
     ])
+    const editProviders = sub?.entries.find((e) => e.id === "edit-providers")
+    expect(editProviders?.kind === "item" && editProviders.title).toBe("Edit agent providers…")
+    expect(editProviders?.kind === "item" && editProviders.icon).toBe(Bot)
   })
 
   // The MacroPopover's own "Edit macros…" link (which calls the same
@@ -321,6 +328,8 @@ describe("appMenuModel", () => {
     expect(openConfigEditor).toHaveBeenCalledOnce()
     run("edit-macros")
     expect(openMacrosDialog).toHaveBeenCalledOnce()
+    run("edit-providers")
+    expect(openProvidersDialog).toHaveBeenCalledOnce()
     run("global-env")
     expect(openGlobalEnv).toHaveBeenCalledOnce()
     run("task-manager")

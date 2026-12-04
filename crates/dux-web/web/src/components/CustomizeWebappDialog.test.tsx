@@ -22,6 +22,7 @@ vi.mock("@/lib/store", async (importOriginal) => {
     setChangesPaneVisibility: vi.fn(),
     setAsidePreferencesDraft: vi.fn(),
     openConfigEditor: vi.fn(),
+    openProvidersDialog: vi.fn(),
   }
 })
 
@@ -111,6 +112,7 @@ const currentBootstrap = vi.mocked(store.currentBootstrap)
 const setChangesPaneVisibility = vi.mocked(store.setChangesPaneVisibility)
 const setAsidePreferencesDraft = vi.mocked(store.setAsidePreferencesDraft)
 const openConfigEditor = vi.mocked(store.openConfigEditor)
+const openProvidersDialog = vi.mocked(store.openProvidersDialog)
 const { openModals } = await import("@/lib/modalHistory")
 const { SETTING_TOPICS, allSettingDescriptors, topicSettings } = await import("@/lib/settingsDescriptors")
 const { rowMeta, zeroText } = await import("@/components/preferencesModel")
@@ -191,6 +193,7 @@ beforeEach(() => {
   phone = false
   setAsidePreferencesDraft.mockClear()
   openConfigEditor.mockClear()
+  openProvidersDialog.mockClear()
   setInstanceIdentity.mockClear().mockResolvedValue(true)
   closeCustomizeWebapp.mockClear()
   saveSettings.mockClear().mockResolvedValue(true)
@@ -1430,6 +1433,49 @@ describe("CustomizeWebappDialog closing", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open config.toml…" }))
     expect(closeCustomizeWebapp).toHaveBeenCalled()
     expect(openConfigEditor).toHaveBeenCalled()
+  })
+
+  it("opens Edit agent providers… above Open config.toml…, and only when nothing is unsaved", () => {
+    seed()
+    render(<CustomizeWebappDialog />)
+    const editProviders = screen.getByRole("button", {
+      name: "Edit agent providers…",
+    }) as HTMLButtonElement
+    const openConfig = screen.getByRole("button", {
+      name: "Open config.toml…",
+    }) as HTMLButtonElement
+    expect(
+      editProviders.compareDocumentPosition(openConfig) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    expect(editProviders.disabled).toBe(false)
+
+    fireEvent.change(screen.getByLabelText("Instance name"), { target: { value: "renamed" } })
+    expect(editProviders.disabled).toBe(true)
+
+    fireEvent.change(screen.getByLabelText("Instance name"), { target: { value: "old instance" } })
+    expect(editProviders.disabled).toBe(false)
+    fireEvent.click(editProviders)
+    expect(closeCustomizeWebapp).toHaveBeenCalled()
+    expect(openProvidersDialog).toHaveBeenCalledTimes(1)
+  })
+
+  it("shows Edit agent providers… above Open config.toml… on the phone topics screen", () => {
+    phone = true
+    seed()
+    render(<CustomizeWebappDialog />)
+    expect(openProvidersDialog).not.toHaveBeenCalled()
+    const editProviders = screen.getByRole("button", {
+      name: "Edit agent providers…",
+    }) as HTMLButtonElement
+    const openConfig = screen.getByRole("button", {
+      name: "Open config.toml…",
+    }) as HTMLButtonElement
+    expect(
+      editProviders.compareDocumentPosition(openConfig) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    fireEvent.click(editProviders)
+    expect(closeCustomizeWebapp).toHaveBeenCalled()
+    expect(openProvidersDialog).toHaveBeenCalledTimes(1)
   })
 })
 

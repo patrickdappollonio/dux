@@ -16,6 +16,28 @@ session dux can embed in a pseudo-terminal. If your CLI runs interactively in a
 terminal, dux can drive it, with the same prompts, colors, and login flow it has in
 your own shell.
 
+## Editing providers in the browser
+
+When running dux in server mode, you can manage providers without editing `config.toml` by
+hand. Open the cog menu and choose **Configuration → Edit agent providers…**, or click
+**Edit agent providers…** in **Preferences…**.
+
+- **Add, edit and duplicate:** add your own providers, duplicate an existing one as a
+  starting point, or tune a built-in provider's command, arguments, resume settings, install
+  hint, scrolling mode and dropped file path quoting (with a live preview).
+- **Built-in providers:** keep their names and cannot be deleted, mark any field that differs
+  from what dux ships with, and can be put back to the shipped values from their menu.
+- **Rename and delete:** renaming a provider of your own carries every project, agent and
+  tab using it onto the new name when you save. Deleting one lists what uses it and moves
+  those references to the default provider for new agents on save (asking you to pick a new
+  default first if you are deleting the current default); a moved agent starts a new
+  conversation on the replacement provider. If a rename or deletion would change an agent
+  that another device is driving, dux refuses the save and names that agent and device: set
+  your edits aside, press **Take over** on the agent, restore the dialog, and save.
+- **Applied at once:** saving writes `config.toml` and updates dux immediately. New agents
+  and tabs pick up the change; running ones keep what they started with until their next
+  start.
+
 ## Anatomy of a provider
 
 Providers live under `[providers.<name>]` in `config.toml`. The full set of fields:

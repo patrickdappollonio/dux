@@ -1,0 +1,507 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
+// Loaded once at collection before window is stubbed so module load cost stays
+// off the first test's clock.
+import "./store"
+
+const notifySpies = {
+  notifySuccess: vi.fn(),
+  notifyError: vi.fn(),
+  notifyInfo: vi.fn(),
+  dismissNotification: vi.fn(),
+}
+
+vi.mock("./notify", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./notify")>()
+  return {
+    ...actual,
+    notifySuccess: (...args: unknown[]) => notifySpies.notifySuccess(...args),
+    notifyError: (...args: unknown[]) => notifySpies.notifyError(...args),
+    notifyInfo: (...args: unknown[]) => notifySpies.notifyInfo(...args),
+    dismissNotification: (...args: unknown[]) => notifySpies.dismissNotification(...args),
+  }
+})
+
+import type { Bootstrap } from "./bootstrapApi"
+import type { ProvidersSnapshot, SaveProvidersResult } from "./providersApi"
+import { updateProvider } from "@/components/providersDraft"
+
+let bootstrapProvidersVersion: string | undefined = "v1"
+let readSnapshot: ProvidersSnapshot
+let failRead: string | null = null
+let holdRead: Promise<void> | null = null
+let holdPut: Promise<void> | null = null
+let putOutcome:
+  | { kind: "ok"; response: SaveProvidersResult }
+  | { kind: "stale" }
+  | { kind: "driven"; message: string }
+  | { kind: "bad"; message: string }
+let lastPutUrl = ""
+let lastPutBody: unknown = null
+
+function sampleSnapshot(version = "v1"): ProvidersSnapshot {
+  return {
+    default_provider: "claude",
+    version,
+    providers: [
+      {
+        name: "claude",
+        built_in: true,
+        settings: {
+          command: "claude",
+          args: [],
+          resume_args: ["--continue"],
+          resume_wait_timeout_ms: 0,
+          install_hint: "npm install -g @anthropic-ai/claude-code",
+          forward_scroll: null,
+          web_dragdrop_paste: "single_quoted",
+        },
+        shipped: {
+          command: "claude",
+          args: [],
+          resume_args: ["--continue"],
+          resume_wait_timeout_ms: 0,
+          install_hint: "npm install -g @anthropic-ai/claude-code",
+          forward_scroll: null,
+          web_dragdrop_paste: "single_quoted",
+        },
+        usage: { is_default: true, projects: [], agents: [], tabs: [] },
+      },
+      {
+        name: "aider",
+        built_in: false,
+        settings: {
+          command: "aider",
+          args: ["--watch-files"],
+          resume_args: [],
+          resume_wait_timeout_ms: 0,
+          install_hint: null,
+          forward_scroll: null,
+          web_dragdrop_paste: "bare",
+        },
+        shipped: null,
+        usage: {
+          is_default: false,
+          projects: [],
+          agents: [{ id: "s1", name: "refactor", running: true }],
+          tabs: [],
+        },
+      },
+    ],
+  }
+}
+
+function makeBootstrap(): Bootstrap {
+  return {
+    available_providers: ["claude", "aider"],
+    macros: [],
+    ...(bootstrapProvidersVersion === undefined
+      ? {}
+      : { providers_version: bootstrapProvidersVersion }),
+    welcome_tips: [],
+    dux_version: "development",
+    randomize_agent_names_by_default: false,
+    gh_available: false,
+    pr_banner_position: "top",
+    agent_scrollback_lines: 10000,
+    show_changes_pane: true,
+    always_show_tab_strip: false,
+    global_env: {},
+    status_clear_seconds: 6,
+  }
+}
+
+const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+  const u = String(url)
+  if (u.includes("/api/v1/auth/status")) {
+    return new Response(
+      JSON.stringify({ password_set: false, required_here: false, signed_in: false }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    )
+  }
+  if (u.includes("/api/v1/bootstrap")) {
+    return new Response(JSON.stringify(makeBootstrap()), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    })
+  }
+  if (u.includes("/api/v1/workspace")) {
+    return new Response(
+      JSON.stringify({
+        projects: [],
+        sessions: [],
+        terminals: [],
+        server_now: Date.now(),
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    )
+  }
+  if (u.includes("/api/v1/providers")) {
+    const method = (init?.method ?? "GET").toUpperCase()
+    if (method === "GET") {
+      if (holdRead) await holdRead
+      if (failRead !== null) {
+        return new Response(failRead, { status: 500 })
+      }
+      return new Response(JSON.stringify(readSnapshot), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })
+    }
+    if (method === "PUT") {
+      lastPutUrl = u
+      lastPutBody = typeof init?.body === "string" ? JSON.parse(init.body) : null
+      if (holdPut) await holdPut
+      if (putOutcome.kind === "stale") {
+        return new Response(
+          JSON.stringify({
+            error: "changed",
+            message: "The provider list changed after this dialog read it.",
+          }),
+          { status: 409, headers: { "content-type": "application/json" } },
+        )
+      }
+      if (putOutcome.kind === "driven") {
+        return new Response(putOutcome.message, { status: 423 })
+      }
+      if (putOutcome.kind === "bad") {
+        return new Response(putOutcome.message, { status: 400 })
+      }
+      return new Response(JSON.stringify(putOutcome.response), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })
+    }
+  }
+  return new Response("{}", { status: 200, headers: { "content-type": "application/json" } })
+})
+
+class FakeWebSocket {
+  onopen: (() => void) | null = null
+  onclose: (() => void) | null = null
+  onerror: (() => void) | null = null
+  onmessage: (() => void) | null = null
+  binaryType = ""
+  readyState = 1
+  close() {}
+  send() {}
+}
+
+beforeEach(() => {
+  bootstrapProvidersVersion = "v1"
+  readSnapshot = sampleSnapshot("v1")
+  failRead = null
+  holdRead = null
+  holdPut = null
+  putOutcome = {
+    kind: "ok",
+    response: {
+      version: "v2",
+      default_provider: "claude",
+      message: "Saved provider settings for aider.",
+      segments: ["Saved provider settings for ", { name: "aider", quoted: false }, "."],
+    },
+  }
+  lastPutUrl = ""
+  lastPutBody = null
+  fetchMock.mockClear()
+  notifySpies.notifySuccess.mockClear()
+  notifySpies.notifyError.mockClear()
+  notifySpies.notifyInfo.mockClear()
+  notifySpies.dismissNotification.mockClear()
+  vi.stubGlobal("location", { host: "localhost:0" })
+  vi.stubGlobal("localStorage", {
+    getItem: () => null,
+    setItem: () => {},
+    removeItem: () => {},
+  })
+  vi.stubGlobal("window", { addEventListener: () => {} })
+  vi.stubGlobal("WebSocket", FakeWebSocket)
+  vi.stubGlobal("fetch", fetchMock)
+  vi.resetModules()
+})
+
+afterEach(async () => {
+  const store = await import("./store")
+  store.eventsSocket.dispose()
+  vi.unstubAllGlobals()
+})
+
+async function loadStore() {
+  const mod = await import("./store")
+  await vi.waitFor(() => {
+    expect(mod.getSnapshot().booted).toBe(true)
+    expect(mod.getSnapshot().bootstrap).not.toBeNull()
+  })
+  return mod
+}
+
+describe("store providers dialog", () => {
+  it("loads providers on open, ignores reads superseded by close, and retries after load error", async () => {
+    const store = await loadStore()
+    let releaseRead!: () => void
+    holdRead = new Promise<void>((resolve) => {
+      releaseRead = resolve
+    })
+
+    const fakeOpener = { isConnected: true } as unknown as HTMLElement
+    store.openProvidersDialog(() => fakeOpener)
+    expect(store.providersDialogReturnFocus()).toBe(fakeOpener)
+    expect(store.getSnapshot().providersDialogOpen).toBe(true)
+    expect(store.getSnapshot().providersLoading).toBe(true)
+    expect(store.getSnapshot().providersDraft).toBeNull()
+
+    // Close before the in-flight read resolves: the stale response must not populate or reopen.
+    store.closeProvidersDialog()
+    releaseRead()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(store.getSnapshot().providersDialogOpen).toBe(false)
+    expect(store.getSnapshot().providersDraft).toBeNull()
+
+    // A failed read surfaces providersLoadError; retryLoadProviders recovers.
+    holdRead = null
+    failRead = "Could not read config.toml."
+    store.openProvidersDialog()
+    await vi.waitFor(() => {
+      expect(store.getSnapshot().providersLoading).toBe(false)
+    })
+    expect(store.getSnapshot().providersLoadError).toContain("Could not read config.toml.")
+    expect(store.getSnapshot().providersDraft).toBeNull()
+
+    failRead = null
+    store.retryLoadProviders()
+    await vi.waitFor(() => {
+      expect(store.getSnapshot().providersDraft).not.toBeNull()
+    })
+    expect(store.getSnapshot().providersLoadError).toBeNull()
+    expect(store.getSnapshot().providersDraft?.items.map((p) => p.name)).toEqual([
+      "claude",
+      "aider",
+    ])
+  })
+
+  it("saves the whole set, shows the server success message with chips, closes, and refetches bootstrap", async () => {
+    const store = await loadStore()
+
+    store.openProvidersDialog()
+    await vi.waitFor(() => {
+      expect(store.getSnapshot().providersDraft).not.toBeNull()
+    })
+
+    const draft = store.getSnapshot().providersDraft!
+    const edited = {
+      ...draft,
+      items: updateProvider(draft.items, draft.items[1].key, { argsText: "--yes-always" }),
+    }
+
+    let releasePut!: () => void
+    holdPut = new Promise<void>((resolve) => {
+      releasePut = resolve
+    })
+    bootstrapProvidersVersion = "v2"
+    const savePromise = store.saveProviders(edited)
+    expect(store.getSnapshot().providersSaving).toBe(true)
+
+    releasePut()
+    await savePromise
+
+    expect(lastPutUrl).toBe("/api/v1/providers")
+    expect(lastPutBody).toMatchObject({
+      version: "v1",
+      providers: [
+        expect.objectContaining({ name: "claude" }),
+        expect.objectContaining({
+          name: "aider",
+          settings: expect.objectContaining({ args: ["--yes-always"] }),
+        }),
+      ],
+    })
+    expect(store.getSnapshot().providersDialogOpen).toBe(false)
+    expect(store.getSnapshot().providersSaving).toBe(false)
+    expect(notifySpies.notifySuccess).toHaveBeenCalledTimes(1)
+    expect(notifySpies.notifySuccess).toHaveBeenCalledWith(
+      ["Saved provider settings for ", { name: "aider", quoted: false }, "."],
+      { id: "dux-anon-status" },
+    )
+    await vi.waitFor(() => {
+      expect(store.getSnapshot().bootstrap?.providers_version).toBe("v2")
+    })
+  })
+
+  it("keeps edits and raises stale notice on 409, and reloads cleanly on reloadProvidersDraft", async () => {
+    const store = await loadStore()
+
+    store.openProvidersDialog()
+    await vi.waitFor(() => {
+      expect(store.getSnapshot().providersDraft).not.toBeNull()
+    })
+    const epochBefore = store.getSnapshot().providersDraftEpoch
+
+    putOutcome = { kind: "stale" }
+    await store.saveProviders(store.getSnapshot().providersDraft!)
+
+    expect(store.getSnapshot().providersDialogOpen).toBe(true)
+    expect(store.getSnapshot().providersSaving).toBe(false)
+    expect(store.getSnapshot().providersConflict).toContain("Reload providers")
+    expect(notifySpies.notifyError).not.toHaveBeenCalled()
+
+    store.dismissProvidersConflict()
+    expect(store.getSnapshot().providersConflict).toBeNull()
+
+    putOutcome = { kind: "stale" }
+    await store.saveProviders(store.getSnapshot().providersDraft!)
+    expect(store.getSnapshot().providersConflict).not.toBeNull()
+
+    readSnapshot = sampleSnapshot("v2")
+    await store.reloadProvidersDraft()
+    expect(store.getSnapshot().providersConflict).toBeNull()
+    expect(store.getSnapshot().providersDraft?.baseline.version).toBe("v2")
+    expect(store.getSnapshot().providersDraftEpoch).toBeGreaterThan(epochBefore)
+  })
+
+  it("surfaces the server sentence on 423 driven-row refusal without force_connected and without losing edits", async () => {
+    const store = await loadStore()
+
+    store.openProvidersDialog()
+    await vi.waitFor(() => {
+      expect(store.getSnapshot().providersDraft).not.toBeNull()
+    })
+
+    const drivenSentence =
+      "This would also change the agent \"refactor\", which is being driven from Chrome on macOS right now, and only the device driving it can change it, so dux did not make the change. Take that agent over on this device first, then try again."
+    putOutcome = { kind: "driven", message: drivenSentence }
+    await store.saveProviders(store.getSnapshot().providersDraft!)
+
+    expect(lastPutUrl).not.toContain("force_connected")
+    expect(store.getSnapshot().providersDialogOpen).toBe(true)
+    expect(store.getSnapshot().providersSaving).toBe(false)
+    expect(store.getSnapshot().providersDrivenRefusal).toBe(drivenSentence)
+    expect(store.getSnapshot().providersConflict).toBeNull()
+    expect(notifySpies.notifyError).not.toHaveBeenCalled()
+
+    store.dismissProvidersDrivenRefusal()
+    expect(store.getSnapshot().providersDrivenRefusal).toBeNull()
+  })
+
+  it("toasts a 400 validation refusal from the server and keeps the dialog open", async () => {
+    const store = await loadStore()
+
+    store.openProvidersDialog()
+    await vi.waitFor(() => {
+      expect(store.getSnapshot().providersDraft).not.toBeNull()
+    })
+
+    putOutcome = { kind: "bad", message: "Provider \"aider\" has no command." }
+    await store.saveProviders(store.getSnapshot().providersDraft!)
+
+    expect(store.getSnapshot().providersDialogOpen).toBe(true)
+    expect(store.getSnapshot().providersSaving).toBe(false)
+    expect(notifySpies.notifyError).toHaveBeenCalledWith("Provider \"aider\" has no command.")
+  })
+
+  it("clears prior conflict and driven notices when a retry save starts, and ignores concurrent set-aside or reload during save or reload", async () => {
+    const store = await loadStore()
+
+    store.openProvidersDialog()
+    await vi.waitFor(() => {
+      expect(store.getSnapshot().providersDraft).not.toBeNull()
+    })
+
+    // First save fails with 423 driven-row refusal.
+    putOutcome = { kind: "driven", message: "Another device is driving refactor." }
+    await store.saveProviders(store.getSnapshot().providersDraft!)
+    expect(store.getSnapshot().providersDrivenRefusal).toBe("Another device is driving refactor.")
+
+    // Starting a retry clears the old refusal immediately; a 400 error leaves no stale notice behind.
+    let releasePut!: () => void
+    holdPut = new Promise<void>((resolve) => {
+      releasePut = resolve
+    })
+    putOutcome = { kind: "bad", message: "Provider \"aider\" has no command." }
+    const retryPromise = store.saveProviders(store.getSnapshot().providersDraft!)
+    expect(store.getSnapshot().providersSaving).toBe(true)
+    expect(store.getSnapshot().providersDrivenRefusal).toBeNull()
+    expect(store.getSnapshot().providersConflict).toBeNull()
+
+    // While Save is in flight, setAsideProvidersDraft and reloadProvidersDraft are ignored.
+    fetchMock.mockClear()
+    store.setAsideProvidersDraft(store.getSnapshot().providersDraft!, 1)
+    expect(store.getSnapshot().providersDialogOpen).toBe(true)
+    expect(notifySpies.notifyInfo).not.toHaveBeenCalled()
+    await store.reloadProvidersDraft()
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    releasePut()
+    await retryPromise
+    expect(store.getSnapshot().providersSaving).toBe(false)
+    expect(store.getSnapshot().providersDrivenRefusal).toBeNull()
+    expect(store.getSnapshot().providersConflict).toBeNull()
+    expect(notifySpies.notifyError).toHaveBeenCalledWith("Provider \"aider\" has no command.")
+
+    // While a reload GET is in flight, providersReloading is true and a second reload or save is ignored.
+    let releaseRead!: () => void
+    holdRead = new Promise<void>((resolve) => {
+      releaseRead = resolve
+    })
+    fetchMock.mockClear()
+    const reloadPromise = store.reloadProvidersDraft()
+    expect(store.getSnapshot().providersReloading).toBe(true)
+    await store.reloadProvidersDraft()
+    await store.saveProviders(store.getSnapshot().providersDraft!)
+    const providerCalls = fetchMock.mock.calls.filter(([url]) =>
+      String(url).includes("/api/v1/providers"),
+    )
+    expect(providerCalls).toHaveLength(1)
+
+    releaseRead()
+    await reloadPromise
+    expect(store.getSnapshot().providersReloading).toBe(false)
+  })
+
+  it("sets edits aside on Back, restores them on reopen, and flags stale edits when bootstrap version moved on", async () => {
+    const store = await loadStore()
+
+    store.openProvidersDialog()
+    await vi.waitFor(() => {
+      expect(store.getSnapshot().providersDraft).not.toBeNull()
+    })
+
+    const draft = store.getSnapshot().providersDraft!
+    const edited = {
+      ...draft,
+      selectedKey: draft.items[1].key,
+      items: updateProvider(draft.items, draft.items[1].key, { command: "aider-next" }),
+    }
+    store.setAsideProvidersDraft(edited, 1)
+
+    expect(store.getSnapshot().providersDialogOpen).toBe(false)
+    expect(notifySpies.notifyInfo).toHaveBeenCalledTimes(1)
+    expect(notifySpies.notifyInfo.mock.calls[0][1]).toMatchObject({
+      id: "providers-set-aside",
+      sticky: true,
+      action: expect.objectContaining({ label: "Restore" }),
+    })
+
+    // Reopening via Restore brings the draft back without fetching again.
+    fetchMock.mockClear()
+    store.restoreSetAsideProviders()
+    expect(store.getSnapshot().providersDialogOpen).toBe(true)
+    expect(store.getSnapshot().providersDraft?.items[1].command).toBe("aider-next")
+    expect(store.getSnapshot().providersDraft?.selectedKey).toBe(draft.items[1].key)
+    expect(store.getSnapshot().providersConflict).toBeNull()
+    expect(notifySpies.dismissNotification).toHaveBeenCalledWith("providers-set-aside")
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    // Set aside edits made against an older baseline version than bootstrap, then reopen via openProvidersDialog.
+    const behindEdit = {
+      ...edited,
+      baseline: { ...edited.baseline, version: "v0" },
+    }
+    store.setAsideProvidersDraft(behindEdit, 1)
+    store.openProvidersDialog()
+    expect(store.getSnapshot().providersDialogOpen).toBe(true)
+    expect(store.getSnapshot().providersDraft?.items[1].command).toBe("aider-next")
+    expect(store.getSnapshot().providersConflict).toContain("changed elsewhere")
+  })
+})

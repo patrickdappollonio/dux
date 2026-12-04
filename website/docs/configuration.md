@@ -895,8 +895,9 @@ with each hit highlighted. Escape clears the search first and closes the dialog 
 press; anything you changed in a row the search hid is still saved, and if a new password is
 refused, the dialog brings the password row back on screen so you can see why.
 
-**Open config.toml…** at the bottom of the side list opens the raw file in its editor. It
-waits until nothing is unsaved, because the file does not have those changes yet.
+**Edit agent providers…** and **Open config.toml…** at the bottom of the side list open the
+providers dialog and the raw config file editor. Both wait until nothing is unsaved, because
+leaving Preferences drops unsaved edits and `config.toml` does not have them yet.
 
 The Tailscale row does more than save a value: it also moves the listener that is
 serving right now and tells you what happened to it. Choosing **No** from a browser
@@ -918,6 +919,7 @@ to every open tab. See
 does and its default.
 
 Most settings that only affect the terminal UI, such as its theme or the diff viewer's tab
-width and line numbers, are not in this panel. Keybindings, provider commands, and project
-identity stay in the raw config file or their own dialogs. Use the cog menu's
-**Configuration → Edit config file…** for anything not covered.
+width and line numbers, are not in this panel. Provider commands have their own
+**Edit agent providers…** dialog; keybindings and project identity stay in the raw config
+file or their own dialogs. Use the cog menu's **Configuration → Edit config file…** for
+anything not covered.

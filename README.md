@@ -147,7 +147,7 @@ You can also end an agent's session from outside its own CLI. **Detach agent…*
 
 ### Bring Any CLI
 
-Any terminal command can be a provider. The five defaults (Claude, Codex, Copilot, Grok, and OpenCode) are pre-configured, but adding your own is a config-only change:
+Any terminal command can be a provider. The five defaults (Claude, Codex, Copilot, Grok, and OpenCode) are pre-configured. In the browser, open **Configuration → Edit agent providers…** from the app menu (or **Edit agent providers…** in **Preferences…**) to add, edit, rename, delete or reset providers in place; you can also edit `config.toml` directly:
 
 ```toml
 [providers.my-agent]

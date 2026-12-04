@@ -11,6 +11,7 @@ vi.mock("@/lib/store", () => ({
   openCustomizeWebapp: vi.fn(),
   openConfigEditor: vi.fn(),
   openMacrosDialog: vi.fn(),
+  openProvidersDialog: vi.fn(),
   openGlobalEnv: vi.fn(),
   openTaskManager: vi.fn(),
   sortAgents: vi.fn(),
