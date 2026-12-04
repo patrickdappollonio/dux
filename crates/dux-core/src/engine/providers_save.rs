@@ -529,6 +529,35 @@ fn build_provider_save_plan(
     })
 }
 
+/// Whether an in-flight key marks work on an agent, a tab or a project. No
+/// wildcard, so a new key does not compile until it is answered here.
+fn in_flight_key_is_agent_work(key: &super::InFlightKey) -> bool {
+    use super::InFlightKey;
+    match key {
+        InFlightKey::CreateAgent
+        | InFlightKey::AgentLaunch(_)
+        | InFlightKey::BranchRename(_)
+        | InFlightKey::Pull(_)
+        | InFlightKey::RecreateWorkingCopy(_)
+        | InFlightKey::PrAttach(_)
+        | InFlightKey::InitialCommit(_)
+        | InFlightKey::Clone(_)
+        | InFlightKey::CloneRepository(_)
+        | InFlightKey::ProjectFolder { .. } => true,
+        // Background pollers nobody asked for, which would keep the save
+        // refused at random, and sets that hold no agent, tab or project.
+        InFlightKey::FolderRepoProbe(_)
+        | InFlightKey::ResourceStats
+        | InFlightKey::PrCheck(_)
+        | InFlightKey::Terminal(_)
+        | InFlightKey::MacroList
+        | InFlightKey::GlobalEnv
+        | InFlightKey::ProviderList => false,
+        // Admission keys live in the operation registry, asked above.
+        InFlightKey::Agent(_) | InFlightKey::Tab(_) | InFlightKey::Project(_) => false,
+    }
+}
+
 impl Engine {
     /// A save that removes or renames a provider runs alone: it is refused
     /// while anything that changes an agent, a tab or a project is still in
@@ -544,27 +573,41 @@ impl Engine {
         Ok(())
     }
 
-    /// Whether an agent, a tab or a project is being created, started,
-    /// restarted, checked out again, removed or closed, or a project setting
-    /// is still being written.
+    /// Whether any operation on an agent, a tab or a project is in flight:
+    /// one a client follows, one keyed in the in-flight set, a web operation
+    /// waiting on its worker, a removal or detach waiting on its processes, a
+    /// project deletion (its wait for a create included), or a project
+    /// setting still being written.
     fn agent_work_in_flight(&self) -> bool {
-        use super::InFlightKey;
         self.operations.any_holds(|key| {
             matches!(
                 key,
-                InFlightKey::Agent(_) | InFlightKey::Tab(_) | InFlightKey::Project(_)
+                super::InFlightKey::Agent(_)
+                    | super::InFlightKey::Tab(_)
+                    | super::InFlightKey::Project(_)
             )
-        }) || self.in_flight.iter().any(|key| {
-            matches!(
-                key,
-                InFlightKey::CreateAgent
-                    | InFlightKey::AgentLaunch(_)
-                    | InFlightKey::RecreateWorkingCopy(_)
-            )
-        }) || !self.pending_tab_restarts.is_empty()
+        }) || self.in_flight.iter().any(in_flight_key_is_agent_work)
+            || !self.pending_tab_restarts.is_empty()
             || self.project_writes_in_flight > 0
+            || !self.pending_web_project_saves.is_empty()
             || !self.closing_sessions.is_empty()
             || !self.pending_deletions.is_empty()
+            || !self.pending_detachments.is_empty()
+            || !self.pending_group_removals.is_empty()
+            || !self.pending_folder_removals.is_empty()
+            || !self.removal_coordination.project_deletions.is_empty()
+            || !self.removal_coordination.cascade_members.is_empty()
+            || !self.removal_coordination.creating.is_empty()
+            || !self.pending_create_ops.is_empty()
+            || !self.pending_web_launch_ops.is_empty()
+            || !self.pending_web_pr_lookup_ops.is_empty()
+            || !self.pending_web_add_project_ops.is_empty()
+            || !self.pending_web_checkout_ops.is_empty()
+            || !self.pending_change_base_ops.is_empty()
+            || !self.pending_pr_attach_ops.is_empty()
+            || !self.pending_recreate_ops.is_empty()
+            || !self.pending_delete_ops_web.is_empty()
+            || !self.clones.pending.is_empty()
     }
 
     /// Reject active reload, stale version, or invalid provider payloads before
@@ -1401,5 +1444,187 @@ mod tests {
                 .save_providers_wire(&edit, None, None)
                 .unwrap_or_else(|error| panic!("an edit during {what}: {error}"));
         }
+    }
+
+    fn committed_repo(root: &std::path::Path) -> std::path::PathBuf {
+        let repo = root.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        for args in [
+            &["init", "-q", "--initial-branch=main"][..],
+            &["config", "user.email", "t@example.com"],
+            &["config", "user.name", "t"],
+        ] {
+            let ok = crate::test_git::fixture_git()
+                .args(args)
+                .current_dir(&repo)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        }
+        std::fs::write(repo.join("f.txt"), "hi").unwrap();
+        for args in [&["add", "."][..], &["commit", "-q", "-m", "init"]] {
+            let ok = crate::test_git::fixture_git()
+                .args(args)
+                .current_dir(&repo)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        }
+        repo
+    }
+
+    fn save_wire(engine: &mut Engine, providers: Vec<WireProviderEntry>) -> anyhow::Result<()> {
+        engine
+            .apply_wire(crate::wire::WireCommand::SaveProviders {
+                providers,
+                default_provider: None,
+                version: None,
+            })
+            .map(drop)
+    }
+
+    fn create_in(project: crate::model::Project, name: &str) -> crate::engine::Command {
+        crate::engine::Command::DispatchCreateAgentRequest {
+            request: Box::new(crate::worker::CreateAgentRequest::NewProject {
+                project,
+                custom_name: Some(name.to_string()),
+                use_existing_branch: false,
+                pull_before_create: false,
+                copy_uncommitted_changes: false,
+                cloned: None,
+            }),
+            busy_message: "Creating\u{2026}".to_string().into(),
+            term_size: (80, 24),
+        }
+    }
+
+    /// A browser's agent create from a pull request that nobody follows is
+    /// agent work from the moment it is asked for: while `gh` looks the pull
+    /// request up, a delete of a provider is refused as busy.
+    #[test]
+    fn a_delete_waits_for_a_pull_request_create_nobody_follows() {
+        let (mut engine, tmp) = engine_with_mytool();
+        let repo = committed_repo(tmp.path());
+        engine.github_integration_enabled = true;
+        engine.gh_status = crate::model::GhStatus::Available;
+        engine
+            .projects
+            .push(crate::engine::test_support::sample_project(
+                "p1",
+                repo.to_str().unwrap(),
+            ));
+        engine
+            .apply_wire(crate::wire::WireCommand::CreateAgentFromPr {
+                project_id: "p1".to_string(),
+                pr: "#42".to_string(),
+                name: "from-pr".to_string(),
+                review_copy: false,
+                review_copy_warned: None,
+                review_copy_by_flag: false,
+                ask_id: None,
+            })
+            .expect("the lookup starts");
+
+        let without = without_mytool(&engine);
+        let refused = save_wire(&mut engine, without)
+            .expect_err("a delete while the pull request is looked up");
+        assert_eq!(refused.to_string(), PROVIDER_SAVE_BUSY);
+        assert!(engine.config.providers.commands.contains_key("mytool"));
+    }
+
+    /// A project deletion that waited for a create is still in flight after
+    /// the create lands and before the deletion goes on: a delete of a
+    /// provider is refused as busy in that window too.
+    #[test]
+    fn a_delete_waits_for_a_project_deletion_that_waited_for_a_create() {
+        let (mut engine, tmp) = engine_with_mytool();
+        engine.config.removal_wait_seconds = 600;
+        let repo = committed_repo(tmp.path());
+        let project = crate::engine::test_support::sample_project("p1", repo.to_str().unwrap());
+        engine.projects.push(project.clone());
+        engine.apply(create_in(project, "fresh")).expect("create");
+        engine
+            .apply(crate::engine::Command::DeleteProject {
+                project_id: "p1".into(),
+                project_name: "p1-name".into(),
+            })
+            .expect("delete the project");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let event = engine
+                .worker_rx
+                .recv_timeout(deadline - std::time::Instant::now())
+                .expect("the create never landed");
+            let landed = matches!(event, crate::worker::WorkerEvent::AgentLaunchReady(_));
+            assert!(
+                !matches!(
+                    event,
+                    crate::worker::WorkerEvent::ProjectDeletionContinue { .. }
+                ),
+                "the deletion went on before the create landed"
+            );
+            engine.process_worker_event(event);
+            if landed {
+                break;
+            }
+        }
+        assert!(
+            !engine.is_in_flight(&crate::engine::InFlightKey::CreateAgent),
+            "the create is over"
+        );
+        assert!(
+            engine.projects.iter().any(|project| project.id == "p1"),
+            "the deletion has not gone on yet"
+        );
+
+        let without = without_mytool(&engine);
+        let refused = save_wire(&mut engine, without)
+            .expect_err("a delete while the project deletion is about to go on");
+        assert_eq!(refused.to_string(), PROVIDER_SAVE_BUSY);
+    }
+
+    /// A create asked for before a rename and dispatched after it (a create
+    /// prompt left open in the terminal UI) starts the provider the project
+    /// names now, not the one its request was built with.
+    #[test]
+    fn a_create_built_before_a_rename_starts_the_renamed_provider() {
+        let (mut engine, tmp) = engine_with_mytool();
+        let repo = committed_repo(tmp.path());
+        let mut project = crate::engine::test_support::sample_project("p1", repo.to_str().unwrap());
+        project.explicit_default_provider = Some(ProviderKind::new("mytool"));
+        project.default_provider = ProviderKind::new("mytool");
+        engine
+            .session_store
+            .upsert_project(&crate::config::ProjectConfig {
+                id: "p1".to_string(),
+                path: project.path.clone(),
+                name: Some(project.name.clone()),
+                default_provider: Some("mytool".to_string()),
+                leading_branch: project.leading_branch.clone(),
+                auto_reopen_agents: None,
+                startup_command: None,
+                env: project.env.clone(),
+            })
+            .unwrap();
+        engine.projects.push(project.clone());
+        let stale = create_in(project, "late");
+
+        let mut renamed = wire_entries_from_config(&engine.config);
+        for entry in &mut renamed {
+            if entry.name == "mytool" {
+                entry.name = "mytool2".to_string();
+                entry.renamed_from = Some("mytool".to_string());
+            }
+        }
+        save_wire(&mut engine, renamed).expect("rename");
+        assert_eq!(engine.projects[0].default_provider.as_str(), "mytool2");
+
+        engine.apply(stale).expect("create");
+        wait_for_launch(&mut engine);
+        assert_eq!(engine.sessions.len(), 1, "the agent was created");
+        assert_eq!(engine.sessions[0].provider.as_str(), "mytool2");
     }
 }

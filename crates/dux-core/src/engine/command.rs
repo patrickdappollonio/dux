@@ -1044,6 +1044,39 @@ impl Engine {
         ]))
     }
 
+    /// The request's project, and a fork's source agent, as they are now: a
+    /// request built before a provider save, a reload or a project setting
+    /// changed them (a prompt left open, a pull request looked up) creates
+    /// what is in force. One no longer there keeps its snapshot.
+    fn refresh_create_request(&self, request: &mut CreateAgentRequest) {
+        use crate::worker::CreateAgentRequest as Request;
+        match request {
+            Request::NewProject { project, .. }
+            | Request::PullRequest { project, .. }
+            | Request::ExistingManagedWorktree { project, .. }
+            | Request::ForkExternalWorktree { project, .. } => {
+                self.refresh_project(project);
+            }
+            Request::ForkSession {
+                project,
+                source_session,
+                ..
+            } => {
+                self.refresh_project(project);
+                if let Some(current) = self.session_by_id(&source_session.id) {
+                    **source_session = current.clone();
+                }
+            }
+            Request::Standalone { .. } | Request::StandaloneInNewFolder { .. } => {}
+        }
+    }
+
+    fn refresh_project(&self, project: &mut crate::model::Project) {
+        if let Some(current) = self.projects.iter().find(|p| p.id == project.id) {
+            *project = current.clone();
+        }
+    }
+
     /// A pull request create tells a branch an agent holds from one anything
     /// else holds, so it is handed the project's agents as they are now.
     fn fill_pull_request_agents(&self, request: &mut CreateAgentRequest) {
@@ -1097,6 +1130,7 @@ impl Engine {
         // A pull request create tells a branch an agent holds from one
         // anything else holds, so it needs the project's agents as they
         // are now. Every pull request create passes through here.
+        self.refresh_create_request(&mut request);
         self.fill_pull_request_agents(&mut request);
         // Mint the shared create-agent `HandlerStatusOp`: its opaque id
         // correlates the dispatch busy, every progress re-emit and the
