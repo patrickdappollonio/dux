@@ -798,8 +798,13 @@ impl Engine {
         if started_renames.is_empty() {
             return;
         }
+        let retired = |tab_id: &TabId| {
+            self.pinned_provider_configs
+                .get(tab_id)
+                .is_some_and(|pinned| pinned.retired)
+        };
         for (tab_id, pin) in &mut self.running_provider_pins {
-            if self.pinned_provider_configs.contains_key(tab_id) {
+            if retired(tab_id) {
                 continue;
             }
             if let Some(new_name) = started_renames.get(pin.as_str()) {
@@ -807,7 +812,7 @@ impl Engine {
             }
         }
         for (tab_id, drop_paste) in &mut self.launched_drop_paste {
-            if self.pinned_provider_configs.contains_key(tab_id) {
+            if retired(tab_id) {
                 continue;
             }
             if let Some(new_name) = started_renames.get(&drop_paste.provider) {
@@ -1090,6 +1095,234 @@ mod tests {
         assert!(
             on_disk.providers.commands.contains_key("mytool"),
             "the rollback must put the deleted provider back:\n{text}"
+        );
+    }
+
+    fn cat_provider(
+        resume: bool,
+        timeout_ms: Option<u64>,
+        forward_scroll: Option<bool>,
+    ) -> ProviderCommandConfig {
+        ProviderCommandConfig {
+            command: "sh".to_string(),
+            args: vec!["-c".to_string(), "exec cat".to_string()],
+            resume_args: resume.then(|| vec!["--continue".to_string()]),
+            resume_wait_timeout_ms: timeout_ms,
+            forward_scroll,
+            ..Default::default()
+        }
+    }
+
+    fn wait_for_launch(engine: &mut Engine) -> Vec<crate::engine::EventReaction> {
+        let mut reactions = Vec::new();
+        for _ in 0..300 {
+            if let Ok(event) = engine.worker_rx.try_recv() {
+                let ready = matches!(event, crate::worker::WorkerEvent::AgentLaunchReady(_));
+                reactions.push(engine.process_worker_event(event));
+                if ready {
+                    return reactions;
+                }
+                continue;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the launch never became ready");
+    }
+
+    /// Agent `s1` on `mytool` with its slot tab launched, after `configure`
+    /// set up the providers.
+    fn launched_agent(
+        configure: impl FnOnce(&mut Config),
+    ) -> (Engine, crate::test_scratch::ScratchDir) {
+        let (mut engine, tmp) = test_engine();
+        configure(&mut engine.config);
+        let mut session = sample_session("s1", "p1", "feat/launched");
+        session.workspace.as_managed_mut().unwrap().worktree_path =
+            tmp.path().to_string_lossy().into_owned();
+        session.provider = ProviderKind::new("mytool");
+        session.started_providers = vec!["mytool".to_string()];
+        engine.session_store.create_session(&session).unwrap();
+        engine.sessions.push(session);
+        let ReconnectPlan::Launch { request, .. } = engine
+            .reconnect_plan("s1", ReconnectMode::Normal, (24, 80))
+            .expect("reconnect plan")
+        else {
+            panic!("expected a launch");
+        };
+        engine
+            .apply(crate::engine::Command::DispatchAgentLaunch { request })
+            .expect("dispatch");
+        wait_for_launch(&mut engine);
+        (engine, tmp)
+    }
+
+    #[test]
+    fn editing_a_provider_leaves_a_running_tab_on_the_settings_it_started_with() {
+        let (mut engine, _tmp) = launched_agent(|config| {
+            config
+                .providers
+                .commands
+                .insert("mytool".to_string(), cat_provider(false, None, Some(true)));
+        });
+        let slot = engine.sessions[0].slot_tab_id().to_owned();
+
+        let mut edit = wire_entries_from_config(&engine.config);
+        for entry in &mut edit {
+            if entry.name == "mytool" {
+                entry.settings.forward_scroll = Some(false);
+            }
+        }
+        engine
+            .save_providers_wire(&edit, None, None)
+            .expect("edit mytool");
+        assert_eq!(
+            engine
+                .tab_provider_config(&slot, &ProviderKind::new("mytool"))
+                .forward_scroll,
+            Some(true),
+            "the running tab keeps the scroll policy it started with"
+        );
+    }
+
+    #[test]
+    fn recreate_classifies_a_tab_by_what_it_runs_after_its_provider_is_replaced() {
+        let (mut engine, _tmp) = launched_agent(|config| {
+            config
+                .providers
+                .commands
+                .insert("mytool".to_string(), cat_provider(true, None, None));
+            config
+                .providers
+                .commands
+                .insert("other".to_string(), cat_provider(false, None, None));
+        });
+        let mut replace = wire_entries_from_config(&engine.config);
+        replace.retain(|entry| entry.name != "mytool");
+        for entry in &mut replace {
+            if entry.name == "other" {
+                entry.name = "mytool".to_string();
+                entry.renamed_from = Some("other".to_string());
+            }
+        }
+        engine
+            .save_providers_wire(&replace, None, None)
+            .expect("delete mytool and rename other onto it");
+        let running = engine.recreate_running_tabs("s1");
+        assert_eq!(
+            running.restartable,
+            vec!["mytool".to_string()],
+            "the running process is the deleted mytool, which resumes: {running:?}"
+        );
+    }
+
+    #[test]
+    fn keeping_a_reloaded_config_leaves_a_running_tab_on_its_launch_timeout() {
+        let (mut engine, _tmp) = launched_agent(|config| {
+            config.defaults.provider = "opencode".to_string();
+            config
+                .providers
+                .commands
+                .get_mut("opencode")
+                .expect("opencode")
+                .resume_wait_timeout_ms = Some(3000);
+            config
+                .providers
+                .commands
+                .insert("mytool".to_string(), cat_provider(true, None, None));
+        });
+        let slot = engine.sessions[0].slot_tab_id().to_owned();
+        engine.resume_fallback_candidates.insert(
+            slot.clone(),
+            std::time::Instant::now()
+                .checked_sub(std::time::Duration::from_secs(10))
+                .expect("instant"),
+        );
+        let mut kept = engine.config.clone();
+        kept.providers.commands.shift_remove("mytool");
+        engine.keep_reloaded_config(kept);
+
+        let reactions = engine.sweep_resume_fallbacks((24, 80));
+        assert!(
+            reactions.is_empty(),
+            "mytool started with no hang timeout, so opencode's must not kill it: {reactions:?}"
+        );
+    }
+
+    #[test]
+    fn a_resume_fallback_after_a_provider_is_replaced_starts_the_provider_its_uses_moved_to() {
+        let (mut engine, _tmp) = launched_agent(|config| {
+            config
+                .providers
+                .commands
+                .insert("mytool".to_string(), cat_provider(true, Some(1), None));
+            config
+                .providers
+                .commands
+                .insert("other".to_string(), cat_provider(false, None, None));
+        });
+        let tab = crate::model::AgentTab {
+            id: "tab-1".to_string(),
+            session_id: "s1".to_string(),
+            provider: ProviderKind::new("mytool"),
+            sort_order: 1,
+            created_at: Utc::now(),
+        };
+        engine.session_store.insert_agent_tab(&tab).unwrap();
+        engine.agent_tabs.insert(TabId::new(tab.id.clone()), tab);
+        let request = engine
+            .dormant_tab_launch_request("tab-1", (24, 80))
+            .expect("tab launch");
+        engine
+            .apply(crate::engine::Command::DispatchAgentLaunch {
+                request: Box::new(request),
+            })
+            .expect("dispatch tab");
+        wait_for_launch(&mut engine);
+        let slot = engine.sessions[0].slot_tab_id().to_owned();
+        let backdated = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(10))
+            .expect("instant");
+        engine.resume_fallback_candidates.insert(slot, backdated);
+        engine
+            .resume_fallback_candidates
+            .insert(TabId::new("tab-1".to_string()), backdated);
+
+        let mut replace = wire_entries_from_config(&engine.config);
+        replace.retain(|entry| entry.name != "mytool");
+        for entry in &mut replace {
+            if entry.name == "other" {
+                entry.name = "mytool".to_string();
+                entry.renamed_from = Some("other".to_string());
+            }
+        }
+        engine
+            .save_providers_wire(&replace, None, None)
+            .expect("delete mytool and rename other onto it");
+        let moved_to = engine.config.default_provider();
+
+        let swept = engine.sweep_resume_fallbacks((24, 80));
+        assert_eq!(swept.len(), 2, "both tabs hang and are restarted fresh");
+        let mut reactions = wait_for_launch(&mut engine);
+        reactions.extend(wait_for_launch(&mut engine));
+        let said = format!("{reactions:?}");
+        let fresh = said
+            .find("Started a fresh ")
+            .map(|at| &said[at..(at + 200).min(said.len())])
+            .expect("the slot tab says what it started");
+        assert!(
+            fresh.contains(moved_to.as_str()) && !fresh.contains("mytool"),
+            "the slot tab must name the provider it started: {fresh}"
+        );
+        let session = engine.sessions[0].clone();
+        assert_eq!(
+            engine.tab_running_provider(&session, TabIdRef::new("tab-1")),
+            moved_to,
+            "the extra tab must start the provider its uses moved to, not the renamed one"
+        );
+        assert!(
+            !session.started_providers.iter().any(|p| p == "mytool"),
+            "nothing started the new mytool: {:?}",
+            session.started_providers
         );
     }
 }

@@ -2238,6 +2238,13 @@ impl Engine {
         if inserted.kept() {
             self.pin_launched_provider_if_different(&session, &tab_id, &request.provider);
             self.record_launched_drop_paste(&tab_id, &request.provider, &request.provider_config);
+            self.pinned_provider_configs.insert(
+                tab_id.clone(),
+                crate::engine::PinnedProviderConfig {
+                    config: request.provider_config.clone(),
+                    retired: false,
+                },
+            );
             if request.resume {
                 self.note_resume_launch(&tab_id);
             }
@@ -2372,6 +2379,13 @@ impl Engine {
             .flatten();
         if inserted.kept() {
             self.record_launched_drop_paste(&tab_id, &request.provider, &request.provider_config);
+            self.pinned_provider_configs.insert(
+                tab_id.clone(),
+                crate::engine::PinnedProviderConfig {
+                    config: request.provider_config.clone(),
+                    retired: false,
+                },
+            );
         }
         self.sessions.insert(0, session.clone());
         // Correlate this create op with the session it just produced so a REST

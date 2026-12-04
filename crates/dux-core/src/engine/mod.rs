@@ -442,6 +442,17 @@ enum MissingProviderTarget {
     Tab(TabId),
 }
 
+/// The settings a live tab's process was started with.
+#[derive(Clone, Debug)]
+pub struct PinnedProviderConfig {
+    /// The provider's settings at launch.
+    pub config: crate::config::ProviderCommandConfig,
+    /// Whether the provider the process runs has since been removed, so the
+    /// name it runs under no longer means it (a deletion, or another provider
+    /// renamed onto that name). Its next start follows the tab's own provider.
+    pub retired: bool,
+}
+
 /// Tracks which default, project, agent, or tab missing-provider warnings have
 /// already been surfaced so unchanged entries do not repeat on reload.
 #[derive(Clone, Debug, Default)]
@@ -564,9 +575,10 @@ pub struct Engine {
     /// showing what's actually running until the user exits and relaunches
     /// the agent. Cleared whenever the PTY is torn down.
     pub running_provider_pins: HashMap<TabId, ProviderKind>,
-    /// Launch-time settings for a live tab whose provider was deleted, so
-    /// timeouts and scroll policy stay pinned until the process exits.
-    pub pinned_provider_configs: HashMap<TabId, crate::config::ProviderCommandConfig>,
+    /// The provider settings each live tab's process was started with, so an
+    /// edit, rename or deletion of its provider reaches it only at its next
+    /// start. Retired with the process, through `clear_tab_runtime`.
+    pub pinned_provider_configs: HashMap<TabId, PinnedProviderConfig>,
     /// Already-warned missing-provider references, keyed by target and
     /// `(missing, fallback)` pair so reloads speak only when something changes.
     pub missing_provider_warnings: MissingProviderWarnings,
@@ -3493,7 +3505,8 @@ impl Engine {
         match derived {
             Ok((stored, created)) => {
                 self.projects = crate::project_browser::load_projects(&stored, &created, &config);
-                self.config = config;
+                let before = std::mem::replace(&mut self.config, config);
+                self.pin_removed_provider_configs(&before, None);
                 self.retune_after_config_swap();
             }
             Err(error) => {
@@ -3512,7 +3525,8 @@ impl Engine {
                     &std::collections::HashMap::new(),
                     &config,
                 );
-                self.config = config;
+                let before = std::mem::replace(&mut self.config, config);
+                self.pin_removed_provider_configs(&before, None);
                 self.retune_after_config_swap();
             }
         }
@@ -7241,21 +7255,45 @@ impl Engine {
         ])
     }
 
-    /// Provider settings for a live or focused tab: uses its snapshotted config
-    /// when its running provider was removed from config, else resolves normally.
+    /// Provider settings for a live or focused tab: a live tab's are the ones
+    /// its process was started with, else `provider` resolves normally.
     pub fn tab_provider_config(
         &self,
         tab_id: &TabIdRef,
         provider: &ProviderKind,
     ) -> crate::config::ProviderCommandConfig {
         if let Some(pinned) = self.pinned_provider_configs.get(tab_id) {
-            return pinned.clone();
+            return pinned.config.clone();
         }
         crate::config::provider_config(&self.config, provider)
     }
 
-    /// Snapshot settings from `before` for live tabs whose running provider
-    /// was removed, so timeouts and scroll policy stay on the running process.
+    /// The provider a tab starts again with to continue what it runs: the one
+    /// running, unless that provider has been removed, in which case the
+    /// provider the tab's uses moved to (its own configured one).
+    pub(crate) fn tab_relaunch_provider(
+        &self,
+        session: &AgentSession,
+        tab_id: &TabIdRef,
+    ) -> ProviderKind {
+        if !self
+            .pinned_provider_configs
+            .get(tab_id)
+            .is_some_and(|pinned| pinned.retired)
+        {
+            return self.tab_running_provider(session, tab_id);
+        }
+        if self.is_slot_tab(session, tab_id) {
+            return session.provider.clone();
+        }
+        self.agent_tabs
+            .get(tab_id)
+            .map_or_else(|| session.provider.clone(), |tab| tab.provider.clone())
+    }
+
+    /// Mark live tabs whose running provider was removed as retired, keeping
+    /// the name they run under and the settings they started with (taken from
+    /// `before` for a process with no launch record).
     pub fn pin_removed_provider_configs(
         &mut self,
         before: &Config,
@@ -7278,10 +7316,16 @@ impl Engine {
                 self.running_provider_pins
                     .entry(tab_id.clone())
                     .or_insert_with(|| running.clone());
-                if let Some(cfg) = before.providers.commands.get(running.as_str()) {
-                    self.pinned_provider_configs
-                        .entry(tab_id)
-                        .or_insert_with(|| cfg.clone());
+                if let Some(pinned) = self.pinned_provider_configs.get_mut(&tab_id) {
+                    pinned.retired = true;
+                } else if let Some(cfg) = before.providers.commands.get(running.as_str()) {
+                    self.pinned_provider_configs.insert(
+                        tab_id,
+                        PinnedProviderConfig {
+                            config: cfg.clone(),
+                            retired: true,
+                        },
+                    );
                 }
             }
         }

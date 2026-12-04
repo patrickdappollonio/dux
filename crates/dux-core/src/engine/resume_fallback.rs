@@ -268,6 +268,18 @@ impl Engine {
         )
     }
 
+    /// The provider a resume fallback starts fresh in `tab_id`: the agent's
+    /// own for its slot tab, and for an extra tab the one it continues
+    /// ([`Engine::tab_relaunch_provider`]), resolved as the launch resolves it.
+    fn fresh_relaunch_provider(&self, session: &AgentSession, tab_id: &TabIdRef) -> ProviderKind {
+        let requested = if self.is_slot_tab(session, tab_id) {
+            session.provider.clone()
+        } else {
+            self.tab_relaunch_provider(session, tab_id)
+        };
+        crate::config::resolve_provider(&self.config, &requested).provider
+    }
+
     /// Attempt a resume-fallback retry for `session_id`. Synchronous: every
     /// state transition happens inside this one `&mut self` call, so no other
     /// `drain_events` tick observes a half-applied state. See
@@ -298,10 +310,10 @@ impl Engine {
             self.resume_fallback_candidates.remove(tab_id);
             return ResumeFallbackOutcome::NotCandidate;
         };
-        // Capture the provider that was resuming (the exited tab's own provider)
-        // BEFORE tearing down the pin, so the fresh relaunch reuses it.
+        // Capture the provider to start fresh BEFORE tearing down the pin and
+        // the launch record it is read from.
         let is_session_slot = self.is_slot_tab(&session, tab_id);
-        let provider = self.tab_running_provider(&session, tab_id);
+        let provider = self.fresh_relaunch_provider(&session, tab_id);
         // 4. Tear down the stale resume attempt through the one function that
         //    knows every map keyed by a tab id, so a map added there later does
         //    not have to remember this site too. Safe to call whole: the
@@ -400,6 +412,7 @@ impl Engine {
                 continue;
             };
             let provider = self.tab_running_provider(&session, &tab_id);
+            let fresh_provider = self.fresh_relaunch_provider(&session, &tab_id);
             let Some(client) = self.providers.get(&tab_id) else {
                 // A candidate with no live provider is stale (already torn down).
                 self.resume_fallback_candidates.remove(&tab_id);
@@ -423,7 +436,7 @@ impl Engine {
                     "No prior session to resume for agent ",
                     q(session.display_label()),
                     ". Started a fresh ",
-                    n(provider.as_str()),
+                    n(fresh_provider.as_str()),
                     " session in ",
                     location,
                     "."
@@ -432,7 +445,7 @@ impl Engine {
                     "Resume timed out for agent ",
                     q(session.display_label()),
                     " with no visible output. Started a fresh ",
-                    n(provider.as_str()),
+                    n(fresh_provider.as_str()),
                     " session in ",
                     location,
                     "."
@@ -1201,7 +1214,10 @@ mod tests {
             .insert(TabId::new("s1-slot"), ProviderKind::new("codex"));
         engine.pinned_provider_configs.insert(
             TabId::new("s1-slot"),
-            crate::config::ProviderCommandConfig::default(),
+            crate::engine::PinnedProviderConfig {
+                config: crate::config::ProviderCommandConfig::default(),
+                retired: false,
+            },
         );
         engine.launched_drop_paste.insert(
             TabId::new("s1-slot"),

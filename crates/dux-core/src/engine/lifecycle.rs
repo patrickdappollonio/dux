@@ -2507,10 +2507,11 @@ impl Engine {
         for id in self.ordered_tab_ids_for_session(crate::ids::SessionIdRef::new(session_id)) {
             if self.tab_is_live(id.as_ref_id()) {
                 let provider = self.tab_running_provider(session, id.as_ref_id());
+                let runs = self.tab_provider_config(id.as_ref_id(), &provider);
                 running.push(
                     provider.as_str(),
-                    &self.provider_command_file_name(&provider),
-                    if self.provider_resumes(&provider) {
+                    &runs.command_file_name(),
+                    if runs.supports_session_resume() {
                         crate::working_copy::ConversationResume::Resumes
                     } else {
                         crate::working_copy::ConversationResume::StartsFresh
@@ -2534,19 +2535,23 @@ impl Engine {
         self.ordered_tab_ids_for_session(crate::ids::SessionIdRef::new(session_id))
             .into_iter()
             .filter(|id| self.providers.contains_key(id.as_ref_id()))
-            .map(|id| {
-                let provider = self.tab_running_provider(session, id.as_ref_id());
-                (id, provider)
-            })
-            .filter(|(_, provider)| {
+            .filter(|id| {
+                let runs = self.tab_provider_config(
+                    id.as_ref_id(),
+                    &self.tab_running_provider(session, id.as_ref_id()),
+                );
                 crate::working_copy::RunningTabFate::of(
-                    &self.provider_command_file_name(provider),
-                    if self.provider_resumes(provider) {
+                    &runs.command_file_name(),
+                    if runs.supports_session_resume() {
                         crate::working_copy::ConversationResume::Resumes
                     } else {
                         crate::working_copy::ConversationResume::StartsFresh
                     },
                 ) == crate::working_copy::RunningTabFate::Restartable
+            })
+            .map(|id| {
+                let provider = self.tab_relaunch_provider(session, id.as_ref_id());
+                (id, provider)
             })
             .collect()
     }
@@ -2880,10 +2885,13 @@ impl Engine {
                 restart.report.not_restarted.push(name);
                 continue;
             };
+            // What actually starts: a provider no longer configured resolves
+            // to the fallback.
+            let name = request.provider.as_str().to_string();
             // The conversation belongs to the provider the tab was running,
             // which a provider change waiting for the next launch does not
             // move. Pinned before the next sibling's resume decision reads it.
-            self.pin_running_provider(&restart.session_id, id, provider);
+            self.pin_running_provider(&restart.session_id, id, &request.provider);
             let reaction = match self.apply(crate::engine::Command::DispatchAgentLaunch {
                 request: Box::new(request),
             }) {
@@ -4567,6 +4575,54 @@ mod recreate_tests {
                  a fresh conversation."
             ),
             "{message}"
+        );
+    }
+
+    /// A restart of a tab whose provider is no longer configured launches the
+    /// fallback, and records the fallback as what the tab runs.
+    #[test]
+    fn a_restart_of_a_missing_provider_records_the_fallback_it_starts() {
+        let (mut engine, tmp) = test_engine();
+        let mut session = sample_session("s1", "p1", "feat/restart");
+        session.workspace.as_managed_mut().unwrap().worktree_path =
+            tmp.path().to_string_lossy().into_owned();
+        session.provider = crate::model::ProviderKind::new("codex");
+        let slot = session.slot_tab_id().to_owned();
+        engine.session_store.create_session(&session).unwrap();
+        engine.sessions.push(session);
+        let op = crate::engine::status_op("Recreating...")
+            .resolve_in_handler(|_| crate::engine::Final::info("done"));
+        let mut restart = PendingTabRestart {
+            session_id: "s1".to_string(),
+            op,
+            branch: crate::working_copy::RecreatedBranch::RecreatedFrom("feat/restart".to_string()),
+            live: crate::working_copy::RunningTabs::default(),
+            pending_ids: std::collections::HashSet::new(),
+            tabs: vec![(slot.clone(), crate::model::ProviderKind::new("ghost"))],
+            forced: false,
+            grace_seconds: 5,
+            stopped: std::collections::HashSet::new(),
+            agent_deleted: false,
+            report: crate::working_copy::TabRestartReport::default(),
+            dispatched: false,
+            launching: std::collections::HashMap::new(),
+            resuming: std::collections::HashMap::new(),
+        };
+        let mut launches = Vec::new();
+        engine.dispatch_tab_restarts(&mut restart, (24, 80), &mut launches);
+
+        let fallback = engine.config.default_provider();
+        assert_eq!(
+            engine.running_provider_pins.get(slot.as_ref_id()),
+            Some(&fallback),
+            "the tab runs the fallback, so the fallback is what is pinned"
+        );
+        assert_eq!(
+            restart
+                .launching
+                .get(slot.as_ref_id())
+                .map(|launch| launch.provider.as_str()),
+            Some(fallback.as_str())
         );
     }
 }
