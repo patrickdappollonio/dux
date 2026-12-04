@@ -72,6 +72,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
+use unicode_segmentation::UnicodeSegmentation;
 
 /// The empty state of the three provider pickers. Unreachable while the config
 /// defines a provider, which it always does, but a list is never a silent blank.
@@ -885,6 +886,146 @@ pub(crate) fn left_row_to_item(offset: usize, heights: &[u16], area_height: u16)
         item += 1;
     }
     map
+}
+
+/// Cut a row's search line to `max_w` display columns without losing the match:
+/// the window slides so the whole lit range stays, and every side the window
+/// hides ends in `…`. A line that fits is returned unchanged. When the match
+/// itself cannot share the width with a mark, it is cut at its end and stays
+/// lit; at one column only the mark is left.
+///
+/// Measured in grapheme clusters (the unit the buffer draws), so a wide glyph or
+/// an emoji sequence is never split or overcounted. The returned range is a
+/// CHAR range into the returned text, as `MatchLine`'s highlight is.
+fn cut_search_match_line(
+    text: &str,
+    highlight: (usize, usize),
+    max_w: usize,
+) -> (String, (usize, usize)) {
+    if max_w == 0 {
+        return (String::new(), (0, 0));
+    }
+    let clusters: Vec<&str> = text.graphemes(true).collect();
+    let mut char_start = Vec::with_capacity(clusters.len() + 1);
+    let mut column_start = Vec::with_capacity(clusters.len() + 1);
+    let (mut chars, mut columns) = (0usize, 0usize);
+    for cluster in &clusters {
+        char_start.push(chars);
+        column_start.push(columns);
+        chars += cluster.chars().count();
+        columns += cluster_width(cluster);
+    }
+    char_start.push(chars);
+    column_start.push(columns);
+
+    let hs = highlight.0.min(chars);
+    let he = highlight.1.clamp(hs, chars);
+    if columns <= max_w {
+        return (text.to_string(), (hs, he));
+    }
+    if max_w == 1 {
+        return (ELLIPSIS.to_string(), (0, 0));
+    }
+    let h_start = (0..clusters.len())
+        .find(|&index| char_start[index + 1] > hs)
+        .unwrap_or(clusters.len());
+    let h_end = (0..=clusters.len())
+        .find(|&index| char_start[index] >= he)
+        .unwrap_or(clusters.len());
+    let h_start_col = column_start[h_start];
+    let h_end_col = column_start[h_end];
+    let match_cols = h_end_col - h_start_col;
+
+    // The match alone is wider than the line: show its start, lit, and mark the
+    // cut at the end. Nothing before it can fit beside it.
+    if match_cols >= max_w {
+        return cut_match_alone(&clusters, &char_start, h_start, hs, he, max_w);
+    }
+
+    let tail_hidden = h_end < clusters.len();
+    // Keep the line's own beginning while the match still fits beside the mark
+    // the hidden tail needs.
+    if h_end_col + usize::from(tail_hidden) <= max_w {
+        let budget = max_w - usize::from(tail_hidden);
+        let mut end = 0;
+        let mut used = 0;
+        while end < clusters.len() {
+            let width = cluster_width(clusters[end]);
+            if used + width > budget {
+                break;
+            }
+            used += width;
+            end += 1;
+        }
+        let mut out: String = clusters[..end].concat();
+        if end < clusters.len() {
+            out.push_str(ELLIPSIS);
+        }
+        return (out, (hs, he));
+    }
+
+    // Slide the window right just enough to hold the match, paying for a mark
+    // on each side only when both sides are actually hidden.
+    let both_marks = tail_hidden && match_cols > 0 && match_cols + 2 <= max_w;
+    let budget = max_w - if both_marks { 2 } else { 1 };
+    let needed = h_end_col.saturating_sub(budget);
+    let start = (0..=h_start)
+        .find(|&index| column_start[index] >= needed)
+        .unwrap_or(h_start);
+    let mut end = h_end;
+    let mut used = column_start[h_end] - column_start[start];
+    while end < clusters.len() {
+        let width = cluster_width(clusters[end]);
+        if used + width > budget {
+            break;
+        }
+        used += width;
+        end += 1;
+    }
+    let mut out = String::from(ELLIPSIS);
+    out.push_str(&clusters[start..end].concat());
+    if end < clusters.len() && used + 2 <= max_w {
+        out.push_str(ELLIPSIS);
+    }
+    let start_char = char_start[start];
+    (
+        out,
+        (
+            1 + hs - start_char,
+            1 + he.min(char_start[end]) - start_char,
+        ),
+    )
+}
+
+/// The match out of [`cut_search_match_line`] when it is wider than the line:
+/// its first whole clusters, lit, then the mark. `max_w` is at least two.
+fn cut_match_alone(
+    clusters: &[&str],
+    char_start: &[usize],
+    h_start: usize,
+    hs: usize,
+    he: usize,
+    max_w: usize,
+) -> (String, (usize, usize)) {
+    let budget = max_w - 1;
+    let mut end = h_start;
+    let mut used = 0;
+    while end < clusters.len() {
+        let width = cluster_width(clusters[end]);
+        if used + width > budget {
+            break;
+        }
+        used += width;
+        end += 1;
+    }
+    if end == h_start {
+        return (ELLIPSIS.to_string(), (0, 0));
+    }
+    let mut out: String = clusters[h_start..end].concat();
+    let lit_from = hs - char_start[h_start];
+    let lit_to = he.min(char_start[end]) - char_start[h_start];
+    out.push_str(ELLIPSIS);
+    (out, (lit_from, lit_to))
 }
 
 /// Split `label` into up to three spans around a matched CHAR range
@@ -2918,26 +3059,40 @@ impl App {
 
     /// The agent row's third line under a search: what matched, when it was a
     /// pull request or a repository, indented so its words start under line
-    /// two's marker, with the matched characters in the search emphasis. Cut
-    /// with an ellipsis when the pane is narrower. Its tone is the dim one a
-    /// terminal that has not launched shows in, a step dimmer than line two.
+    /// two's marker, with the matched characters in the search emphasis. When
+    /// the pane is narrower than the line, the cut slides around the match and
+    /// marks each hidden side, so what matched stays on screen and lit. Its
+    /// tone is the dim one a terminal that has not launched shows in, a step
+    /// dimmer than line two.
     fn agent_row_search_line(
         &self,
         line: &dux_core::agent_search::MatchLine,
         text_width: u16,
         italic: impl Fn(Style) -> Style,
     ) -> Line<'static> {
+        let base = italic(Style::default().fg(self.theme.terminal_hint_fg));
+        let matched = italic(
+            Style::default()
+                .fg(self.theme.search_match_fg)
+                .add_modifier(Modifier::BOLD),
+        );
         let mut spans = vec![Span::raw("  ")];
-        spans.extend(search_highlight_spans(
-            &line.prose.plain(),
-            italic(Style::default().fg(self.theme.terminal_hint_fg)),
-            italic(
-                Style::default()
-                    .fg(self.theme.search_match_fg)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            line.highlight,
-        ));
+        // The indent is part of the row's width budget, so the prose is cut to
+        // what is left. Below the indent's own width the old end cut still
+        // leaves a mark when there is room for one.
+        let prose = line.prose.plain();
+        let prose_width = usize::from(text_width).saturating_sub(2);
+        if prose_width > 0 {
+            let (text, highlight) = cut_search_match_line(&prose, line.highlight, prose_width);
+            spans.extend(search_highlight_spans(&text, base, matched, highlight));
+        } else {
+            spans.extend(search_highlight_spans(
+                &prose,
+                base,
+                matched,
+                line.highlight,
+            ));
+        }
         Line::from(ellipsize_spans(spans, text_width))
     }
 
@@ -20032,6 +20187,145 @@ mod tests {
         }
     }
 
+    /// An app whose first agent the search finds through the pull request from
+    /// `pr_repo`, while the agent's own repository is `own_repo`.
+    fn app_searching_through(query: &str, own_repo: &str, pr_repo: &str) -> App {
+        let mut app = test_app(default_bindings());
+        app.engine.sessions[0].status = crate::model::SessionStatus::Active;
+        app.engine.sessions[0].title = Some("fix-login".to_string());
+        let id = app.engine.sessions[0].id.clone();
+        app.engine.pr_own_repos.insert(
+            id.clone(),
+            dux_core::git::GitHubRemote {
+                host: "github.com".to_string(),
+                owner_repo: own_repo.to_string(),
+            },
+        );
+        app.engine.agent_prs.insert(
+            id,
+            vec![crate::app::test_support::found_pr(
+                pr_repo,
+                77,
+                dux_core::model::PrState::Open,
+                "login",
+            )],
+        );
+        app.agent_filter = Some(TextInput::with_text(query.to_string()));
+        app
+    }
+
+    /// The row's third line at `width`, as drawn: each cell's symbol (wide
+    /// glyphs step over their continuation cell) and its foreground.
+    fn row_search_line_cells(app: &App, width: u16) -> Vec<(String, Color)> {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        use ratatui::widgets::List;
+
+        let session = app.engine.sessions[0].clone();
+        let item = app.render_agent_row(&session, width);
+        let mut terminal = Terminal::new(TestBackend::new(width, 4)).expect("terminal");
+        terminal
+            .draw(|frame| {
+                frame.render_widget(List::new(vec![item]), Rect::new(0, 0, width, 4));
+            })
+            .expect("render frame");
+        let buffer = terminal.backend().buffer();
+        let mut cells = Vec::new();
+        let mut x = 0u16;
+        while x < width {
+            let symbol = buffer[(x, 2)].symbol().to_string();
+            cells.push((symbol.clone(), buffer[(x, 2)].fg));
+            x = x.saturating_add(u16::try_from(display_width(&symbol)).unwrap_or(1).max(1));
+        }
+        cells
+    }
+
+    fn row_search_line(app: &App, width: u16) -> (String, Vec<(String, Color)>) {
+        let cells = row_search_line_cells(app, width);
+        let text: String = cells.iter().map(|(symbol, _)| symbol.as_str()).collect();
+        (text.trim_end().to_string(), cells)
+    }
+
+    /// `needle` sits in `text` with every character painted in `color`.
+    fn assert_lit(cells: &[(String, Color)], text: &str, needle: &str, color: Color) {
+        let at = text
+            .find(needle)
+            .unwrap_or_else(|| panic!("{needle} in {text:?}"));
+        let from = text[..at].chars().count();
+        for (index, (symbol, fg)) in cells
+            .iter()
+            .enumerate()
+            .skip(from)
+            .take(needle.chars().count())
+        {
+            assert_eq!(*fg, color, "{symbol:?} at {index} in {text:?}");
+        }
+    }
+
+    #[test]
+    fn a_narrow_search_line_keeps_a_match_at_its_end_visible_and_lit() {
+        let app = app_searching_through("infra", "acme/web", "acme/infra");
+        let (text, cells) = row_search_line(&app, 32);
+        assert_eq!(
+            text, "  … pull request from acme/infra",
+            "a match at the end stays whole behind a leading mark"
+        );
+        assert_lit(&cells, &text, "infra", app.theme.search_match_fg);
+    }
+
+    #[test]
+    fn a_narrow_search_line_keeps_a_match_near_its_start_and_cuts_the_tail() {
+        let app = app_searching_through("#77", "acme/web", "acme/infra");
+        let (text, cells) = row_search_line(&app, 32);
+        assert_eq!(
+            text, "  Pull request #77 from acme/in…",
+            "a match near the start keeps the head and cuts the tail"
+        );
+        assert_lit(&cells, &text, "#77", app.theme.search_match_fg);
+    }
+
+    #[test]
+    fn a_narrow_search_line_keeps_a_match_in_the_middle_visible_and_lit() {
+        let repo = "acme/feature-infra-cleanup-very-long";
+        let app = app_searching_through("very", repo, repo);
+        let (text, cells) = row_search_line(&app, 32);
+        assert_eq!(
+            text, "  …e/feature-infra-cleanup-very…",
+            "a match in the middle is framed by marks on both sides"
+        );
+        assert_lit(&cells, &text, "very", app.theme.search_match_fg);
+    }
+
+    #[test]
+    fn a_search_line_that_fits_is_unchanged() {
+        let app = app_searching_through("infra", "acme/infra", "acme/infra");
+        let (text, cells) = row_search_line(&app, 60);
+        assert_eq!(text, "  Works in acme/infra");
+        assert_lit(&cells, &text, "infra", app.theme.search_match_fg);
+    }
+
+    #[test]
+    fn a_search_line_too_narrow_for_the_match_and_a_mark_still_lights_what_it_can() {
+        let app = app_searching_through("infra", "acme/web", "acme/infra");
+        let (text, cells) = row_search_line(&app, 4);
+        assert_eq!(
+            text, "  i…",
+            "one lit character survives beside the mark when that is all that fits"
+        );
+        assert_lit(&cells, &text, "i", app.theme.search_match_fg);
+    }
+
+    #[test]
+    fn a_narrow_search_line_keeps_wide_multibyte_match_characters_whole() {
+        let app = app_searching_through("日本", "Ägypten/日本語", "Ägypten/日本語");
+        let (text, cells) = row_search_line(&app, 18);
+        assert_eq!(
+            text, "  …n Ägypten/日本…",
+            "wide glyphs are kept whole and measured in columns"
+        );
+        assert_lit(&cells, &text, "日本", app.theme.search_match_fg);
+    }
+
     #[test]
     fn path_missing_project_renders_warning_tag_in_row() {
         use ratatui::Terminal;
@@ -24490,6 +24784,74 @@ mod tests {
         let out = ellipsize_spans(spans, 20);
         assert_eq!(spans_text(&out), "abc def");
         assert!(!spans_text(&out).contains('…'));
+    }
+
+    #[test]
+    fn a_search_line_cut_to_keep_its_match_marks_every_side_it_hides() {
+        let line = "Has a pull request from acme/infra";
+        // It fits: not a character moves.
+        assert_eq!(
+            cut_search_match_line(line, (29, 34), 34),
+            (line.to_string(), (29, 34))
+        );
+        // A match at the end keeps its whole run behind a leading mark.
+        assert_eq!(
+            cut_search_match_line(line, (29, 34), 30),
+            ("… pull request from acme/infra".to_string(), (25, 30))
+        );
+        // A match at the start keeps the head and marks the hidden tail.
+        assert_eq!(
+            cut_search_match_line("pull request from a very long repository", (0, 4), 10),
+            ("pull requ…".to_string(), (0, 4))
+        );
+        // A match in the middle is framed by a mark on both sides.
+        assert_eq!(
+            cut_search_match_line("abcdefghij-infra-klmnopqrst", (11, 16), 12),
+            ("…ghij-infra…".to_string(), (6, 11))
+        );
+    }
+
+    #[test]
+    fn a_search_line_too_narrow_for_its_match_keeps_what_lit_text_fits() {
+        let line = "Has a pull request from acme/infra";
+        assert_eq!(
+            cut_search_match_line(line, (29, 34), 3),
+            ("in…".to_string(), (0, 2))
+        );
+        assert_eq!(
+            cut_search_match_line(line, (29, 34), 2),
+            ("i…".to_string(), (0, 1))
+        );
+        // One column names the cut and nothing else.
+        assert_eq!(
+            cut_search_match_line(line, (29, 34), 1),
+            ("…".to_string(), (0, 0))
+        );
+        assert_eq!(
+            cut_search_match_line(line, (29, 34), 0),
+            (String::new(), (0, 0))
+        );
+    }
+
+    #[test]
+    fn a_search_line_cut_counts_wide_glyphs_in_columns_and_never_splits_one() {
+        let line = "Ägypten/日本語";
+        assert_eq!(
+            cut_search_match_line(line, (8, 10), 6),
+            ("…日本…".to_string(), (1, 3))
+        );
+        for max in 0..=20 {
+            let (cut, _) = cut_search_match_line(line, (8, 10), max);
+            assert!(
+                display_width(&cut) <= max,
+                "max {max}: {cut:?} draws {}",
+                display_width(&cut)
+            );
+        }
+        // The matched CJK glyphs are whole and still where the range says.
+        let (cut, (from, to)) = cut_search_match_line(line, (8, 10), 6);
+        let chars: Vec<char> = cut.chars().collect();
+        assert_eq!(chars[from..to].iter().collect::<String>(), "日本");
     }
 
     #[test]

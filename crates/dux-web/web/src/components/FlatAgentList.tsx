@@ -251,11 +251,32 @@ function RowName({
 
 // The line an agent row adds when the search found it through a pull request or a
 // repository, which the row does not otherwise show: dimmer than line two, with the
-// matched characters lit the way the name's are.
+// matched characters lit the way the name's are. The match never shrinks and the text
+// on either side truncates with its own ellipsis, so a narrow row cuts around the
+// match instead of cutting the match away.
 function RowSearchLine({ line }: { line: MatchLine }) {
+  const chars = Array.from(proseText(line.prose))
+  const from = Math.min(Math.max(line.highlight.start, 0), chars.length)
+  const to = Math.min(Math.max(line.highlight.end, from), chars.length)
+  // white-space: pre keeps a space that sits on a split boundary from being
+  // trimmed at the flex item's edge.
   return (
-    <span className="truncate text-xs text-muted-foreground opacity-70">
-      <MatchHighlight text={proseText(line.prose)} ranges={[line.highlight]} />
+    <span className="flex min-w-0 text-xs text-muted-foreground opacity-70">
+      {from > 0 ? (
+        <span className="min-w-0 overflow-hidden whitespace-pre text-ellipsis">
+          {chars.slice(0, from).join("")}
+        </span>
+      ) : null}
+      {from < to ? (
+        <mark className="max-w-full shrink-0 overflow-hidden whitespace-pre text-ellipsis rounded-[2px] bg-dux-search-match text-dux-search-match-foreground">
+          {chars.slice(from, to).join("")}
+        </mark>
+      ) : null}
+      {to < chars.length ? (
+        <span className="min-w-0 overflow-hidden whitespace-pre text-ellipsis">
+          {chars.slice(to).join("")}
+        </span>
+      ) : null}
     </span>
   )
 }

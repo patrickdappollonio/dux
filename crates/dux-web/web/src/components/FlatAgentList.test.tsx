@@ -617,6 +617,89 @@ describe("FlatAgentList search by repository", () => {
     expect(row("alpha")?.textContent).not.toContain("Has a pull request")
     expect(row("alpha")?.textContent).not.toContain("Works in")
   })
+
+  const classes = (element: Element | null) =>
+    element?.getAttribute("class")?.split(/\s+/) ?? []
+
+  // The highlight sits outside every part that truncates, so a narrow row can only
+  // take text from beside the match, never the match itself.
+  const markOf = (id: string) => {
+    const mark = row(id)?.querySelector("mark")
+    expect(mark).not.toBeNull()
+    return mark as HTMLElement
+  }
+
+  it("keeps the lit text out of the parts that truncate", () => {
+    // A match at the end: everything before it is one truncatable run.
+    mockState = searching("infra")
+    render(<FlatAgentList handlers={handlers} />)
+    const mark = markOf("alpha")
+    expect(mark.textContent).toBe("infra")
+    expect(mark.closest(".truncate, .overflow-hidden")).toBe(mark)
+    expect(classes(mark)).toEqual(
+      expect.arrayContaining(["shrink-0", "max-w-full", "overflow-hidden", "text-ellipsis"]),
+    )
+    const before = mark.previousElementSibling
+    expect(classes(before)).toEqual(
+      expect.arrayContaining(["overflow-hidden", "text-ellipsis", "whitespace-pre"]),
+    )
+    expect(before?.textContent).toBe("Has a pull request from acme/")
+    expect(mark.nextElementSibling).toBeNull()
+    const outer = classes(mark.parentElement)
+    expect(outer).toContain("flex")
+    expect(outer).not.toContain("truncate")
+    expect(outer).not.toContain("overflow-hidden")
+  })
+
+  it("leaves a match at the start beside truncatable text that keeps its spaces", () => {
+    mockState = searching("#4190")
+    render(<FlatAgentList handlers={handlers} />)
+    const mark = markOf("alpha")
+    expect(mark.textContent).toBe("#4190")
+    expect(mark.closest(".truncate, .overflow-hidden")).toBe(mark)
+    const before = mark.previousElementSibling
+    const after = mark.nextElementSibling
+    expect(before?.textContent).toBe("Pull request ")
+    expect(after?.textContent).toBe(", hidden")
+    // white-space: pre is what keeps the spaces either side of the split from
+    // being trimmed at the flex item's edge.
+    expect(classes(before)).toContain("whitespace-pre")
+    expect(classes(after)).toContain("whitespace-pre")
+  })
+
+  it("can truncate both sides of a match in the middle", () => {
+    mockState = searching("acme")
+    render(<FlatAgentList handlers={handlers} />)
+    const mark = markOf("alpha")
+    expect(mark.textContent).toBe("acme")
+    expect(mark.closest(".truncate, .overflow-hidden")).toBe(mark)
+    expect(mark.previousElementSibling?.textContent).toBe("Has a pull request from ")
+    expect(mark.nextElementSibling?.textContent).toBe("/infra")
+    for (const side of [mark.previousElementSibling, mark.nextElementSibling]) {
+      expect(classes(side)).toEqual(
+        expect.arrayContaining(["overflow-hidden", "text-ellipsis"]),
+      )
+    }
+  })
+
+  it("splits a match of characters several bytes wide into whole code points", () => {
+    const state = makeState("name")
+    state.spine!.sessions = [
+      makeSession({
+        id: "unicode",
+        title: "Unicode",
+        own_repository: { host: "github.com", owner_repo: "Ägypten/日本語" },
+      }),
+    ]
+    ;(state as unknown as { agentSearch: string }).agentSearch = "日本"
+    mockState = state
+    render(<FlatAgentList handlers={handlers} />)
+    const mark = markOf("unicode")
+    expect(mark.textContent).toBe("日本")
+    expect(mark.closest(".truncate, .overflow-hidden")).toBe(mark)
+    expect(mark.previousElementSibling?.textContent).toBe("Works in Ägypten/")
+    expect(mark.nextElementSibling?.textContent).toBe("語")
+  })
 })
 
 // The agent row never prints the agent's branch, not even when the branch has
