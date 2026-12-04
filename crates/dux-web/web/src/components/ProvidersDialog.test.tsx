@@ -1027,6 +1027,8 @@ describe("ProvidersDialog conflict, driven refusal, close and phone layout", () 
     expect(desktopScroll.className).toContain("max-w-full")
     for (const radio of within(desktopScroll).getAllByRole("radio")) {
       expect(radio.className).not.toContain("whitespace-nowrap")
+      expect(radio.className).not.toContain("flex-1")
+      expect(radio.className).toContain("flex-initial")
       expect(radio.className).toContain("min-w-0")
     }
     const desktopPaste = screen.getByRole("combobox", { name: "Dropped file paths" })
@@ -1046,6 +1048,8 @@ describe("ProvidersDialog conflict, driven refusal, close and phone layout", () 
     expect(phoneScroll.className).toContain("max-md:min-h-10")
     for (const radio of within(phoneScroll).getAllByRole("radio")) {
       expect(radio.className).not.toContain("whitespace-nowrap")
+      expect(radio.className).not.toContain("flex-1")
+      expect(radio.className).toContain("flex-auto")
       expect(radio.className).toContain("min-w-0")
     }
     const phonePaste = screen.getByRole("combobox", { name: "Dropped file paths" })

@@ -51,12 +51,18 @@ export function SegmentedChoice<T extends string>({
       )}
     >
       {/* Each choice fills the group's height less 3px padding (>=34px under a
-          finger), and its invisible margin reaches the edges (>=40px tap area). */}
+          finger), and its invisible margin reaches the edges (>=40px tap area).
+          Items size from their own text (`flex-initial`/`flex-auto`, never `flex-1`),
+          so uneven labels like "Send to the program" beside "Automatic" are not
+          squeezed into equal columns and forced to wrap when there is room. */}
       {options.map((option) => (
         <Radio.Root
           key={option.value}
           value={option.value}
-          className="relative inline-flex after:absolute after:inset-x-0 after:-inset-y-[3px] after:hidden max-md:after:block pointer-coarse:after:block min-w-0 flex-1 self-stretch cursor-default items-center justify-center gap-1.5 rounded-md border border-transparent px-2.5 py-0.5 text-center text-sm leading-tight font-medium text-foreground/60 transition-all outline-none max-md:px-2 hover:text-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-1 focus-visible:outline-ring data-disabled:pointer-events-none data-disabled:opacity-50 data-checked:bg-background data-checked:text-foreground data-checked:shadow-sm dark:text-muted-foreground dark:hover:text-foreground dark:data-checked:border-input dark:data-checked:bg-input/30 dark:data-checked:text-foreground"
+          className={cn(
+            "relative inline-flex after:absolute after:inset-x-0 after:-inset-y-[3px] after:hidden max-md:after:block pointer-coarse:after:block min-w-0 self-stretch cursor-default items-center justify-center gap-1.5 rounded-md border border-transparent px-2.5 py-0.5 text-center text-sm leading-tight font-medium text-foreground/60 transition-all outline-none max-md:px-2 hover:text-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-1 focus-visible:outline-ring data-disabled:pointer-events-none data-disabled:opacity-50 data-checked:bg-background data-checked:text-foreground data-checked:shadow-sm dark:text-muted-foreground dark:hover:text-foreground dark:data-checked:border-input dark:data-checked:bg-input/30 dark:data-checked:text-foreground",
+            width === "full" ? "flex-auto" : "flex-initial",
+          )}
         >
           {option.label}
         </Radio.Root>

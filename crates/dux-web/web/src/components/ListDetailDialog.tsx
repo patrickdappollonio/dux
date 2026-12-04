@@ -346,6 +346,7 @@ export function ListDetailDialog<
   const [focusDetail, setFocusDetail] = useState(0)
 
   const detailFocusRef = useRef<HTMLElement | null>(null)
+  const detailScrollRef = useRef<HTMLDivElement | null>(null)
   const menuTriggerRef = useRef<HTMLButtonElement | null>(null)
   const searchRef = useRef<HTMLInputElement | null>(null)
   const emptyNewRef = useRef<HTMLButtonElement | null>(null)
@@ -365,6 +366,12 @@ export function ListDetailDialog<
   // State rather than a ref: the dialog's portal draws the room a commit after
   // this component, so the measuring effect must run again when it arrives.
   const [listRoom, setListRoom] = useState<HTMLDivElement | null>(null)
+
+  // Switching entries or reloading starts the desktop detail pane at the top;
+  // any programmatic field focus runs in an effect after layout and scrolls in.
+  useLayoutEffect(() => {
+    if (detailScrollRef.current) detailScrollRef.current.scrollTop = 0
+  }, [selectedKey, viewSession])
 
   useEffect(() => {
     if (focusDetail > 0) detailFocusRef.current?.focus()
@@ -898,7 +905,11 @@ export function ListDetailDialog<
               </ScrollList>
             </div>
           </div>
-          <div className="flex min-h-0 flex-col overflow-y-auto rounded-lg border p-4">
+          <div
+            ref={detailScrollRef}
+            data-slot="list-detail-pane"
+            className="flex min-h-0 flex-col overflow-y-auto rounded-lg border p-4"
+          >
             {editor}
           </div>
         </div>

@@ -1369,4 +1369,25 @@ describe("ListDetailDialog regressions and edge cases", () => {
     await settle()
     expect(document.activeElement).toBe(screen.getByLabelText("Name"))
   })
+
+  it("resets the desktop detail pane scroll position when switching entries or reloading", async () => {
+    const { rerender } = render(<ToolHarness session="s0" />)
+    await settle()
+
+    const pane = document.querySelector<HTMLElement>('[data-slot="list-detail-pane"]')
+    expect(pane).toBeTruthy()
+    pane!.scrollTop = 240
+    expect(pane!.scrollTop).toBe(240)
+
+    // Switching to another entry resets scroll to top.
+    await click(row("codex"))
+    expect(pane!.scrollTop).toBe(0)
+
+    // Reloading the session also resets scroll to top even when the first entry stays selected.
+    await click(row("claude"))
+    pane!.scrollTop = 180
+    rerender(<ToolHarness session="s1" />)
+    await settle()
+    expect(pane!.scrollTop).toBe(0)
+  })
 })
