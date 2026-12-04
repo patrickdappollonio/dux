@@ -5181,8 +5181,7 @@ fn handle_apply_wire_request(
                 driven
                     .prose()
                     .segments()
-                    .map(<[dux_core::prose::ProseSegment]>::to_vec)
-                    .unwrap_or_default()
+                    .map_or_else(Vec::new, <[dux_core::prose::ProseSegment]>::to_vec)
             });
         WireError {
             driven,

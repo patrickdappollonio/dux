@@ -2725,7 +2725,7 @@ mod tests {
         let _ = c.tick(t0 + FINAL_REPLAY_WINDOW, BUSY_TIMEOUT);
         assert!(!c.clear("missing", None), "the entry has left the snapshot");
         assert!(c.withdraw_unlisted("missing"));
-        assert!(c.take_late_finals().is_empty());
+        assert_eq!(c.take_late_finals(), []);
     }
 
     #[test]

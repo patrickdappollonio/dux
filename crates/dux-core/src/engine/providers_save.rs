@@ -1322,7 +1322,8 @@ mod tests {
     fn a_rename_or_delete_waits_for_any_agent_tab_or_project_work_and_an_edit_does_not() {
         use crate::engine::InFlightKey;
         use crate::operations::{Hold, OperationKind};
-        let busy: Vec<(&str, Box<dyn Fn(&mut Engine)>)> = vec![
+        type MakeBusy = Box<dyn Fn(&mut Engine)>;
+        let busy: Vec<(&str, MakeBusy)> = vec![
             (
                 "an agent being created",
                 Box::new(|e: &mut Engine| {

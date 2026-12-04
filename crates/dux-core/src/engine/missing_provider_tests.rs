@@ -1266,7 +1266,10 @@ fn the_missing_provider_warning_follows_the_set_of_things_missing_a_provider() {
     let one = engine.sessions[0].display_label();
     let two = engine.sessions[1].display_label();
     assert_eq!(first.len(), 1, "{first:?}");
-    assert!(first[0].contains(&one) && first[0].contains(&two), "{first:?}");
+    assert!(
+        first[0].contains(&one) && first[0].contains(&two),
+        "{first:?}"
+    );
 
     engine.reconcile_missing_providers();
     assert!(drain_poller_warnings(&mut engine).is_empty(), "unchanged");

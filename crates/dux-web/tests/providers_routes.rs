@@ -2417,8 +2417,8 @@ fn assert_busy_refusal(status: StatusCode, body: &Value, what: &str) {
 async fn put_providers_refuses_a_rename_or_delete_while_agent_tab_or_project_work_is_in_flight() {
     use dux_core::engine::InFlightKey;
     use dux_core::operations::{Hold, OperationKind};
-    let toml = "[providers.mytool]\ncommand = \"sh\"\n";
     type Busy = fn(&mut dux_core::engine::Engine);
+    let toml = "[providers.mytool]\ncommand = \"sh\"\n";
     let cases: [(&str, Busy); 4] = [
         ("a launch of a tab using another provider", |engine| {
             engine.mark_in_flight(InFlightKey::AgentLaunch(dux_core::ids::TabId::new(
