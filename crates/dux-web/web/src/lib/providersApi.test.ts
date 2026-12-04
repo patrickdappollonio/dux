@@ -1,0 +1,178 @@
+import { afterEach, describe, expect, it, vi } from "vitest"
+
+import { SetChangedError } from "./configApi"
+import { providersApi, type ProvidersSnapshot } from "./providersApi"
+import { isRowDriven } from "./rowDriven"
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+const SAMPLE_SNAPSHOT: ProvidersSnapshot = {
+  default_provider: "claude",
+  version: "a1b2c3d4e5f60708",
+  providers: [
+    {
+      name: "claude",
+      built_in: true,
+      settings: {
+        command: "claude",
+        args: [],
+        resume_args: ["--continue"],
+        resume_wait_timeout_ms: 0,
+        install_hint: "curl -fsSL https://claude.ai/install.sh | bash",
+        forward_scroll: null,
+        web_dragdrop_paste: "bare",
+      },
+      shipped: {
+        command: "claude",
+        args: [],
+        resume_args: ["--continue"],
+        resume_wait_timeout_ms: 0,
+        install_hint: "curl -fsSL https://claude.ai/install.sh | bash",
+        forward_scroll: null,
+        web_dragdrop_paste: "bare",
+      },
+      usage: {
+        is_default: true,
+        projects: [],
+        agents: [],
+        tabs: [],
+      },
+    },
+  ],
+}
+
+describe("providersApi.read", () => {
+  it("GETs /api/v1/providers and returns the snapshot", async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => SAMPLE_SNAPSHOT,
+      text: async () => JSON.stringify(SAMPLE_SNAPSHOT),
+    }))
+    vi.stubGlobal("fetch", fetchMock)
+
+    const result = await providersApi.read()
+    expect(result).toEqual(SAMPLE_SNAPSHOT)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const [path, opts] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(path).toBe("/api/v1/providers")
+    expect(opts.method ?? "GET").toBe("GET")
+  })
+})
+
+describe("providersApi.save", () => {
+  it("PUTs providers, default_provider, and version to /api/v1/providers", async () => {
+    const reply = {
+      version: "fedcba9876543210",
+      default_provider: "claude",
+      message: "Saved provider settings.",
+    }
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify(reply),
+    }))
+    vi.stubGlobal("fetch", fetchMock)
+
+    const saved = await providersApi.save({
+      providers: [
+        {
+          name: "claude",
+          settings: SAMPLE_SNAPSHOT.providers[0].settings,
+        },
+      ],
+      default_provider: "claude",
+      version: SAMPLE_SNAPSHOT.version,
+    })
+
+    expect(saved).toEqual(reply)
+    const [path, opts] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(path).toBe("/api/v1/providers")
+    expect(opts.method).toBe("PUT")
+    expect(JSON.parse(opts.body as string)).toEqual({
+      providers: [
+        {
+          name: "claude",
+          settings: SAMPLE_SNAPSHOT.providers[0].settings,
+        },
+      ],
+      default_provider: "claude",
+      version: SAMPLE_SNAPSHOT.version,
+    })
+  })
+
+  it("appends ?force_connected=true when forceConnected is set without sending it in the body", async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ message: "Saved provider settings." }),
+    }))
+    vi.stubGlobal("fetch", fetchMock)
+
+    await providersApi.save({
+      providers: [{ name: "claude", settings: SAMPLE_SNAPSHOT.providers[0].settings }],
+      forceConnected: true,
+    })
+
+    const [path, opts] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(path).toBe("/api/v1/providers?force_connected=true")
+    expect(JSON.parse(opts.body as string)).not.toHaveProperty("forceConnected")
+  })
+
+  it("throws SetChangedError on 409 changed", async () => {
+    const body = JSON.stringify({
+      error: "changed",
+      message: "The provider list changed after this dialog read it, so nothing was saved.",
+    })
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: false,
+        status: 409,
+        text: async () => body,
+      })),
+    )
+
+    const err = await providersApi
+      .save({ providers: [], version: "stale" })
+      .catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(SetChangedError)
+    expect((err as Error).message).toContain("provider list changed")
+  })
+
+  it("throws an error recognized by isRowDriven on 423 Locked", async () => {
+    const sentence =
+      'This would also change the agent "alpha", which is being driven from Firefox right now.'
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: false,
+        status: 423,
+        text: async () => sentence,
+      })),
+    )
+
+    const err = await providersApi.save({ providers: [] }).catch((e: unknown) => e)
+    expect(isRowDriven(err)).toBe(true)
+    expect((err as Error).message).toBe(sentence)
+  })
+
+  it("throws a plain Error with the server sentence on 400", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: false,
+        status: 400,
+        text: async () => 'Provider "bad" has no command.',
+      })),
+    )
+
+    const err = await providersApi.save({ providers: [] }).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(Error)
+    expect(err).not.toBeInstanceOf(SetChangedError)
+    expect(isRowDriven(err)).toBe(false)
+    expect((err as Error).message).toBe('Provider "bad" has no command.')
+  })
+})

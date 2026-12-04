@@ -168,6 +168,9 @@ export interface Bootstrap {
    * in projects with no override of their own (`ProjectView.default_provider` in
    * `types.ts` is the effective per-project value). Falls back to "claude". */
   global_default_provider?: string
+  /** Version token for the provider list and default provider, sent back on
+   * `PUT /api/v1/providers` for the same reason as `macros_version`. */
+  providers_version?: string
   /** The welcome screen's copy, from `dux_core::welcome_screen` so both surfaces say
    * identical words. Present unconditionally, since the app menu can open the screen
    * on demand, but consumers must tolerate `undefined`. Not `welcome_tips`. */

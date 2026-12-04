@@ -96,3 +96,15 @@ default_provider = "myagent"
 > To move an existing agent to a different CLI, run the `change-agent-provider` palette
 > command in the terminal UI, or pick **Change agent provider…** on the agent's `⋯` menu
 > in the browser. It takes effect the next time that tab launches.
+
+## When a provider is missing
+
+If a project, agent, tab, or `[defaults].provider` names a provider that is not configured
+(for example, because its `[providers.<name>]` block was removed from `config.toml` by
+hand before dux started or while it was running), dux never tries to run a program named
+after the missing provider.
+
+Instead, whenever dux loads or reloads its config and whenever an agent or tab starts, it
+falls back to the configured default provider for new agents — or to `claude` if the
+default itself is not configured — and surfaces a warning naming both the missing provider
+and the one used in its place.

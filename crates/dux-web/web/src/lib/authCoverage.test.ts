@@ -57,6 +57,16 @@ const HELPERS: [string, string, Call][] = [
     (m) => (m.configApi.setTailscaleMode as (x: string) => Promise<unknown>)("auto"),
   ],
   [
+    "providers read",
+    "./providersApi",
+    (m) => (m.providersApi.read as () => Promise<unknown>)(),
+  ],
+  [
+    "providers save",
+    "./providersApi",
+    (m) => (m.providersApi.save as (x: unknown) => Promise<unknown>)({ providers: [] }),
+  ],
+  [
     "editor files",
     "./fileApi",
     (m) =>

@@ -176,6 +176,8 @@ The header shows `default provider: …` when the selected project inherits the 
 
 Project-specific provider defaults are managed from inside dux with `change-project-default-provider`; `config.toml` only stores the global fallback.
 
+If a project, agent, tab, or `[defaults].provider` names a provider that is not configured (for example after removing a `[providers.<name>]` block from `config.toml` by hand), dux does not try to run a program of that name. Instead, on config load, config reload, and agent or tab start, it falls back to the configured default provider for new agents (or `claude` if the default itself is unconfigured) and warns which provider was missing and which one it used instead.
+
 ### Startup Commands
 
 Some projects need a little ceremony before an agent is useful. JavaScript projects want `npm install`, Rust projects may want a cache warmup, and some repos come with a setup script because apparently suffering builds character. Configure a project startup command and dux runs it in the new agent worktree before launching the provider.
