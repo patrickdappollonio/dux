@@ -174,7 +174,7 @@ Resuming is decided at launch time, per provider, and never pinned when you choo
 
 The header shows `default provider: …` when the selected project inherits the global fallback. If a project has its own override, the header shows `project provider: …`, adding `global default: …` beside it only when the two differ. It also adds `current provider: …` when the selected agent is using a different one, so you always know which CLI you're talking to.
 
-Project-specific provider defaults are managed from inside dux with `change-project-default-provider`; `config.toml` only stores the global fallback.
+Project-specific provider defaults are managed from inside dux with `change-project-default-provider`, which writes them to that project's `default_provider` in its `[[projects]]` entry of `config.toml`; `[defaults].provider` holds the global fallback.
 
 If a project, agent, tab, or `[defaults].provider` names a provider that is not configured (for example after removing a `[providers.<name>]` block from `config.toml` by hand), dux does not try to run a program of that name. Instead, on config load, config reload, and agent or tab start, it falls back to the configured default provider for new agents (or `claude` if the default itself is unconfigured) and warns which provider was missing and which one it used instead.
 
