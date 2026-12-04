@@ -46,7 +46,9 @@ describe("every narrow-screen touch size has its coarse-pointer twin", () => {
     "MoveEntryDialog.tsx",
     "ChangeBaseBranchDialog.tsx",
     "FolderBrowseList.tsx",
+    "ListDetailDialog.tsx",
     "MacrosDialog.tsx",
+    "SegmentedChoice.tsx",
     "ellipsisPlacements.ts",
   ]
   for (const file of files) {
@@ -80,7 +82,7 @@ describe("every narrow-screen touch size has its coarse-pointer twin", () => {
 
 describe("controls that had no touch size at all", () => {
   const cases: [string, string, string, string[]][] = [
-    ["MacrosDialog.tsx", "onClick={() => showProblem(shownProblem.key)}", "<Button", BUTTON_FLOOR],
+    ["ListDetailDialog.tsx", "onClick={() => showProblem(problem.key)}", "<Button", BUTTON_FLOOR],
     ["OfflineOverlay.tsx", "onClick={reconnect}", "<Button", BUTTON_FLOOR],
     ["ChunkBoundary.tsx", "onClick={() => location.reload()}", "<Button", BUTTON_FLOOR],
     ["terminal/partPieces.tsx", "plainBounce(props.ptyRef.current", "<Button", BUTTON_FLOOR],

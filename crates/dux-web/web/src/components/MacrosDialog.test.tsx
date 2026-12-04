@@ -97,6 +97,7 @@ function installStubs() {
 }
 installStubs()
 const { MacrosDialog } = await import("./MacrosDialog")
+const { listDetailDragId } = await import("./listDetailState")
 const { openModals } = await import("@/lib/modalHistory")
 
 const seedMacros: MacroView[] = [
@@ -146,8 +147,8 @@ async function endDrag(activeKey: number, overKey: number | null) {
   expect(handler).toBeDefined()
   await act(async () => {
     handler!({
-      active: { id: `macro-${activeKey}` },
-      over: overKey === null ? null : { id: `macro-${overKey}` },
+      active: { id: listDetailDragId(activeKey) },
+      over: overKey === null ? null : { id: listDetailDragId(overKey) },
     } as DragEndEvent)
   })
 }

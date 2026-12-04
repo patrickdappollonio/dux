@@ -1,0 +1,1072 @@
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useId,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react"
+import type { CSSProperties, ReactNode, Ref, RefObject } from "react"
+import {
+  DndContext,
+  MouseSensor,
+  TouchSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+} from "@dnd-kit/core"
+import type { DragEndEvent } from "@dnd-kit/core"
+import {
+  SortableContext,
+  useSortable,
+  verticalListSortingStrategy,
+} from "@dnd-kit/sortable"
+import { ChevronRight, Plus } from "lucide-react"
+
+import { EllipsisMenuTrigger } from "@/components/EllipsisMenuTrigger"
+import { ErrorLine } from "@/components/ErrorLine"
+import { listDetailDragId, useSessionState } from "@/components/listDetailState"
+import { MatchHighlight } from "@/components/MatchHighlight"
+import { Modal, useHeldWhileClosed, type ModalCloseReason } from "@/components/modal"
+import { LIST_DETAIL_CONTROL_HEIGHT, SegmentedChoice } from "@/components/SegmentedChoice"
+import { StaleSaveNotice } from "@/components/StaleSaveNotice"
+import { Button } from "@/components/ui/button"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+} from "@/components/ui/dropdown-menu"
+import { EmptyState, ListLine } from "@/components/ui/empty"
+import { ScrollList, ScrollListRows } from "@/components/ui/scroll-list"
+import { SearchField } from "@/components/ui/search-field"
+import { useIsMobile } from "@/hooks/use-mobile"
+import { MOUSE_DRAG_ACTIVATION, TOUCH_DRAG_ACTIVATION } from "@/lib/dragActivation"
+import { SORT_MODIFIERS } from "@/lib/dragBounds"
+import { FOCUS_RING } from "@/lib/focusRing"
+import { renderProse, type Prose } from "@/lib/prose"
+import { matchCharRanges } from "@/lib/searchMatch"
+import { unsavedChangesLabel } from "@/lib/unsavedChanges"
+import { cn } from "@/lib/utils"
+
+// Each mark one unbreakable box, which an ellipsis hides whole, so a hidden
+// match leaves no sliver of its colour beside the ellipsis.
+const WHOLE_MARKS = "[&_mark]:inline-block"
+
+export interface ListDetailRow {
+  icon?: ReactNode
+  title: string
+  emptyTitle: string
+  subtitle: string
+  /** Shown in italic (not monospace) when `subtitle` is empty. */
+  emptySubtitle?: string
+  meta?: string
+  modified: boolean
+}
+
+export interface ListDetailFilter<T, F extends string> {
+  value: F
+  label: string
+  match: (item: T) => boolean
+}
+
+export interface ListDetailMenuItem {
+  label: string
+  icon: ReactNode
+  disabled?: boolean
+  /** True when picking this item opens a confirm dialog, so the closing menu
+   * does not steal focus back to its trigger from the confirm's Cancel. */
+  opensDialog?: boolean
+  onSelect: () => void
+}
+
+export interface ListDetailMenu {
+  label: string
+  sheetTitle: string
+  groups: readonly (readonly ListDetailMenuItem[])[]
+}
+
+export interface ListDetailProblem<K> {
+  key: K
+  message: Prose
+  showLabel: string
+}
+
+export interface ListDetailStaleNotice {
+  message: ReactNode
+  reloadLabel: string
+  onKeepEditing: () => void
+  onReload: () => void
+}
+
+export interface ListDetailEmptyState {
+  icon: ReactNode
+  title: ReactNode
+  description: ReactNode | ((phone: boolean) => ReactNode)
+  actionLabel: string
+}
+
+export interface ListDetailLoadingState {
+  message: string
+  saveDisabledReason: string
+}
+
+export interface ListDetailDetailContext {
+  phone: boolean
+  /** The per-entry `⋯` menu built from `itemMenu`, or null when omitted/empty. */
+  menu: ReactNode
+  /** Attach to the primary editable field of the detail form so opening a new,
+   * duplicated, or set-aside entry puts focus there. */
+  primaryFocusRef: (el: HTMLElement | null) => void
+  /** Id of the dialog-level validation error line, for `FormGroup`'s `describedBy`. */
+  problemId: string
+}
+
+export interface ListDetailHandle<K extends string | number, F extends string = string> {
+  /** Selects `key`, remembers it as the list-return focus target, and focuses
+   * the detail pane's primary field. Optionally switches filter or clears
+   * search so a newly duplicated entry stays visible. */
+  selectAndFocus: (key: K, options?: { filter?: F; clearSearch?: boolean }) => void
+  /** Chooses the neighbouring visible row after `removedKey` is deleted,
+   * updates selection and list-return focus, and returns to the list on phone. */
+  afterRemove: (removedKey: K) => void
+  /** The list row focus should land on after a confirmed delete closes, else
+   * the empty state's New button, else null. */
+  listFocusTarget: () => HTMLElement | null
+}
+
+export interface ListDetailDialogProps<
+  T,
+  K extends string | number = number,
+  F extends string = string,
+> {
+  open: boolean
+  onClose: (reason: ModalCloseReason) => void
+  onClosed?: () => void
+  finalFocus?: RefObject<HTMLElement | null> | (() => HTMLElement | boolean)
+  /** Changes when the draft is reseeded in place (e.g. after a reload),
+   * resetting list selection, search, filter and phone step without remounting
+   * the modal. */
+  session?: string
+  controllerRef?: Ref<ListDetailHandle<K, F>>
+  title: string
+  description?: ReactNode
+  phoneEditTitle: string
+  /** Destination named in the phone edit step's Back button (`Back to ${phoneBackLabel}`). */
+  phoneBackLabel: string
+  listLabel: string
+  loading?: ListDetailLoadingState | null
+  items: readonly T[]
+  itemKey: (item: T) => K
+  /** Entry to open directly on (e.g. resuming set-aside edits): focuses its
+   * detail field on a computer and opens the edit step on a phone. */
+  initialSelectedKey?: K | null
+  /** Entry kept listed regardless of search or filter (e.g. one blocking Save). */
+  pinnedKey?: K | null
+  describeRow: (item: T) => ListDetailRow
+  search: {
+    label: string
+    placeholder?: string
+    match: (item: T, needle: string) => boolean
+  }
+  filters?: {
+    label: string
+    options: readonly ListDetailFilter<T, F>[]
+  }
+  emptyFilteredText: (state: { needle: string; filter: F | null }) => string
+  emptyState?: ListDetailEmptyState
+  newLabel?: string
+  /** Creates a new entry. Returning its key (or `{ key, filter }`) clears the
+   * search, optionally switches filter, selects the entry and focuses its
+   * detail form. */
+  onAdd?: (ctx: { filter: F | null }) => K | { key: K; filter?: F } | null | void
+  /** Opt-in drag-to-reorder. When omitted, no drag context or listeners mount. */
+  onReorder?: (activeKey: K, overKey: K) => void
+  itemMenu?: (item: T) => ListDetailMenu | null
+  renderDetail: (item: T, ctx: ListDetailDetailContext) => ReactNode
+  problem?: ListDetailProblem<K> | null
+  staleNotice?: ListDetailStaleNotice | null
+  unsavedEdits: {
+    changes: number
+    holder: string
+    leaves: Prose
+    setAside?: (activeKey: K | null) => void
+  }
+  onSave: (activeKey: K | null) => void
+  saveDisabledReason?: string | Prose | null
+  unchangedSaveReason: string
+}
+
+function normalizeNeedle(query: string): string {
+  return query.trim().toLowerCase()
+}
+
+// A list-beside-detail editor dialog: list and detail side by side on a
+// computer; on a phone the list, and the detail form as a second step of the
+// same cover. Nothing is written until Save sends the whole list.
+export function ListDetailDialog<
+  T,
+  K extends string | number = number,
+  F extends string = string,
+>({
+  open,
+  onClose,
+  onClosed,
+  finalFocus,
+  session = "default",
+  controllerRef,
+  title,
+  description,
+  phoneEditTitle,
+  phoneBackLabel,
+  listLabel,
+  loading = null,
+  items,
+  itemKey,
+  initialSelectedKey = null,
+  pinnedKey = null,
+  describeRow,
+  search,
+  filters,
+  emptyFilteredText,
+  emptyState,
+  newLabel = "New",
+  onAdd,
+  onReorder,
+  itemMenu,
+  renderDetail,
+  problem = null,
+  staleNotice = null,
+  unsavedEdits,
+  onSave,
+  saveDisabledReason = null,
+  unchangedSaveReason,
+}: ListDetailDialogProps<T, K, F>) {
+  const phone = useIsMobile()
+  const problemId = useId()
+  // Closing clears it in the store; held, the notice stays while it fades.
+  const heldStale = useHeldWhileClosed(open, staleNotice)
+  const defaultFilter: F | null = filters && filters.options.length > 0 ? filters.options[0].value : null
+
+  const [start] = useSessionState(session, () => {
+    const pickedItem =
+      initialSelectedKey === null
+        ? undefined
+        : items.find((item) => itemKey(item) === initialSelectedKey)
+    const firstKey = items[0] !== undefined ? itemKey(items[0]) : null
+    const selected = pickedItem !== undefined ? itemKey(pickedItem) : firstKey
+    return {
+      picked: pickedItem !== undefined,
+      selected,
+      step: pickedItem !== undefined && phone ? ("edit" as const) : ("list" as const),
+    }
+  })
+
+  const [selectedKey, setSelectedKey] = useSessionState<K | null>(session, () => start.selected)
+  const [query, setQuery] = useSessionState(session, () => "")
+  const [filter, setFilter] = useSessionState<F | null>(session, () => defaultFilter)
+  // On a phone, "edit" is the second step of the cover: its title row carries
+  // the way back to the list, and the browser's Back takes it too.
+  const [step, setStep] = useSessionState<"list" | "edit">(session, () => start.step)
+  // Bumped to put focus in the primary field of the selected detail form.
+  const [focusDetail, setFocusDetail] = useState(0)
+
+  const detailFocusRef = useRef<HTMLElement | null>(null)
+  const searchRef = useRef<HTMLInputElement | null>(null)
+  const emptyNewRef = useRef<HTMLButtonElement | null>(null)
+  const rowEls = useRef(new Map<K, HTMLLIElement>())
+  // The row a press just selected, which is already where the pointer is.
+  const pressed = useRef<K | null>(null)
+  // The row still to be brought into view, for when it is not drawn yet.
+  const owedScroll = useRef<K | null>(null)
+  // The row focus lands on when the list comes back: the one the phone's
+  // editor opened from, or the neighbour of a deleted entry.
+  const listFocus = useRef<K | null>(start.picked ? start.selected : null)
+  // Whether the phone's editor opens with focus in the primary field (a new entry).
+  const editorFocusesPrimary = useRef(false)
+
+  // State rather than a ref: the dialog's portal draws the room a commit after
+  // this component, so the measuring effect must run again when it arrives.
+  const [listRoom, setListRoom] = useState<HTMLDivElement | null>(null)
+
+  useLayoutEffect(() => {
+    listFocus.current = start.picked ? start.selected : null
+    editorFocusesPrimary.current = false
+  }, [session, start.picked, start.selected])
+
+  useEffect(() => {
+    if (focusDetail > 0) detailFocusRef.current?.focus()
+  }, [focusDetail])
+
+  const setPrimaryFocus = useCallback((el: HTMLElement | null) => {
+    detailFocusRef.current = el
+  }, [])
+
+  const scrollOwed = useCallback((key: K | null, el: HTMLElement) => {
+    if (key === null || owedScroll.current !== key) return
+    owedScroll.current = null
+    el.scrollIntoView?.({ block: "nearest" })
+  }, [])
+
+  // A selection made anywhere but on its own row (opening on an entry, Show
+  // the entry, the arrow keys) brings the row into view.
+  useEffect(() => {
+    const byPress = pressed.current === selectedKey
+    pressed.current = null
+    owedScroll.current = byPress ? null : selectedKey
+    const el = selectedKey === null ? undefined : rowEls.current.get(selectedKey)
+    if (el) scrollOwed(selectedKey, el)
+  }, [selectedKey, scrollOwed])
+
+  function visibleOf(list: readonly T[], q: string, f: F | null): T[] {
+    const needle = normalizeNeedle(q)
+    const activeFilter =
+      f === null ? null : (filters?.options.find((option) => option.value === f) ?? null)
+    return list.filter((item) => {
+      const key = itemKey(item)
+      if (pinnedKey !== null && key === pinnedKey) return true
+      return (activeFilter === null || activeFilter.match(item)) && search.match(item, needle)
+    })
+  }
+
+  const needle = normalizeNeedle(query)
+  const visible = visibleOf(items, query, filter)
+  const listHeight = useWholeRowsHeight(listRoom, visible.length)
+  const selected =
+    selectedKey === null ? null : (items.find((item) => itemKey(item) === selectedKey) ?? null)
+
+  // Only a search or filter moves the selection off an entry it hides; an edit
+  // that takes the entry out of the list leaves it selected.
+  function narrow(q: string, f: F | null) {
+    setQuery(q)
+    setFilter(f)
+    const shown = visibleOf(items, q, f)
+    if (!shown.some((item) => itemKey(item) === selectedKey)) {
+      setSelectedKey(shown[0] !== undefined ? itemKey(shown[0]) : null)
+    }
+  }
+
+  function openEditor(key: K, focusPrimary = false) {
+    listFocus.current = key
+    editorFocusesPrimary.current = focusPrimary
+    setStep("edit")
+  }
+
+  // A click, a tap, or Enter on a row: on a phone it opens the detail form.
+  function activate(key: K) {
+    pressed.current = key
+    setSelectedKey(key)
+    if (phone) openEditor(key)
+  }
+
+  function handleAdd() {
+    if (!onAdd) return
+    const result = onAdd({ filter })
+    if (result === null || result === undefined) return
+    const created =
+      typeof result === "object" && "key" in result ? result : { key: result, filter: undefined }
+    setQuery("")
+    if (created.filter !== undefined) setFilter(created.filter)
+    setSelectedKey(created.key)
+    if (phone) openEditor(created.key, true)
+    setFocusDetail((n) => n + 1)
+  }
+
+  // Selects the entry a validation problem names, bringing it into the list
+  // when the search or the filter hides it.
+  function showProblem(key: K) {
+    if (!visible.some((item) => itemKey(item) === key)) {
+      setQuery("")
+      setFilter(defaultFilter)
+    }
+    setSelectedKey(key)
+    if (phone) openEditor(key, true)
+    else setFocusDetail((n) => n + 1)
+  }
+
+  // The row focus should land on when the list is on screen, else the empty
+  // state's New button.
+  function listFocusRow(): HTMLElement | null {
+    const key = listFocus.current
+    const row = key === null ? undefined : rowEls.current.get(key)
+    return row ?? emptyNewRef.current
+  }
+
+  useImperativeHandle(controllerRef, () => ({
+    selectAndFocus(key: K, options?: { filter?: F; clearSearch?: boolean }) {
+      if (options?.clearSearch) setQuery("")
+      if (options?.filter !== undefined) setFilter(options.filter)
+      setSelectedKey(key)
+      listFocus.current = key
+      setFocusDetail((n) => n + 1)
+    },
+    afterRemove(removedKey: K) {
+      const at = visible.findIndex((item) => itemKey(item) === removedKey)
+      const rest = visible.filter((item) => itemKey(item) !== removedKey)
+      const next = rest[Math.min(Math.max(at, 0), rest.length - 1)]
+      const nextKey = next === undefined ? null : itemKey(next)
+      if (selectedKey === removedKey) setSelectedKey(nextKey)
+      listFocus.current = nextKey
+      if (phone) setStep("list")
+    },
+    listFocusTarget: listFocusRow,
+  }))
+
+  // What takes focus when the modal opens or changes step; null leaves it to
+  // the modal, which on a computer picks the search field.
+  function initialFocus(): HTMLElement | null {
+    // A refused save's notice put focus on its Keep editing as it mounted:
+    // reloading throws the edits away, so the focus stays there.
+    const active = document.activeElement
+    if (active instanceof HTMLElement && active.closest("[data-stale-save]")) return active
+    if (!phone) return start.picked ? detailFocusRef.current : emptyNewRef.current
+    if (step === "edit") return editorFocusesPrimary.current ? detailFocusRef.current : null
+    return listFocusRow() ?? searchRef.current
+  }
+
+  const activeKey = phone && step === "list" ? null : selectedKey
+  const changes = unsavedEdits.changes
+  const emptyText = emptyFilteredText({ needle, filter })
+  const showEmptyPage = items.length === 0 && emptyState !== undefined
+
+  const menuData = selected !== null && itemMenu ? itemMenu(selected) : null
+  const menuEl =
+    selected !== null && menuData !== null ? (
+      <EntryActionsMenu key={String(itemKey(selected))} menu={menuData} phone={phone} />
+    ) : null
+
+  const editor = selected !== null ? (
+    <DetailPane
+      key={String(itemKey(selected))}
+      item={selected}
+      renderDetail={renderDetail}
+      phone={phone}
+      menu={menuEl}
+      primaryFocusRef={setPrimaryFocus}
+      problemId={problemId}
+    />
+  ) : (
+    <div className="m-auto">
+      <EmptyState size="compact" title={emptyText} />
+    </div>
+  )
+
+  const list = (
+    <EntryList
+      items={visible}
+      itemKey={itemKey}
+      describeRow={describeRow}
+      needle={needle}
+      selectedKey={selectedKey}
+      phone={phone}
+      listLabel={listLabel}
+      emptyText={emptyText}
+      rowEls={rowEls}
+      onRowDrawn={scrollOwed}
+      onHighlight={setSelectedKey}
+      onActivate={activate}
+      onReorder={onReorder}
+    />
+  )
+
+  // Search and New share a row, with the filter under them: the head of the
+  // computer's list column, and on a phone the row over the list that does
+  // not scroll with it.
+  const listHead = (
+    <>
+      <div className="flex items-center gap-2">
+        <SearchField
+          inputRef={searchRef}
+          value={query}
+          onChange={(value) => narrow(value, filter)}
+          label={search.label}
+          placeholder={search.placeholder}
+        />
+        {onAdd ? (
+          <Button
+            variant="outline"
+            className={cn("shrink-0", LIST_DETAIL_CONTROL_HEIGHT)}
+            onClick={handleAdd}
+          >
+            <Plus />
+            {newLabel}
+          </Button>
+        ) : null}
+      </div>
+      {filters && filters.options.length > 1 && filter !== null ? (
+        <SegmentedChoice
+          field={{ "aria-label": filters.label }}
+          value={filter}
+          options={filters.options.map((option) => ({
+            value: option.value,
+            label: (
+              <>
+                {option.label}
+                <span className="tabular-nums">{items.filter(option.match).length}</span>
+              </>
+            ),
+          }))}
+          onChange={(next) => narrow(query, next)}
+          width="full"
+        />
+      ) : null}
+    </>
+  )
+
+  const empty = emptyState ? (
+    <EmptyState
+      size="page"
+      icon={emptyState.icon}
+      title={emptyState.title}
+      description={
+        typeof emptyState.description === "function"
+          ? emptyState.description(phone)
+          : emptyState.description
+      }
+      actions={
+        onAdd ? (
+          <Button
+            ref={emptyNewRef}
+            className="max-md:min-h-10 pointer-coarse:min-h-10"
+            onClick={handleAdd}
+          >
+            <Plus />
+            {emptyState.actionLabel}
+          </Button>
+        ) : undefined
+      }
+    />
+  ) : null
+
+  const editing = phone && step === "edit" && selected !== null
+  // The way to the entry at fault, unless it is the one already on screen.
+  const problemOnScreen =
+    problem !== null && problem.key === selectedKey && (!phone || editing)
+  const hasNotices = Boolean(heldStale) || (problem !== null && items.length > 0)
+  const notices = hasNotices ? (
+    <div className="flex shrink-0 flex-col gap-2">
+      {heldStale ? (
+        <StaleSaveNotice
+          message={heldStale.message}
+          reloadLabel={heldStale.reloadLabel}
+          onKeepEditing={heldStale.onKeepEditing}
+          onReload={heldStale.onReload}
+        />
+      ) : null}
+      {problem && items.length > 0 ? (
+        <div className="flex items-center gap-3">
+          <div className="min-w-0 flex-1">
+            {/* Follows typing: silent as a live region. When the entry at fault
+                is on screen its field is marked invalid and described by this
+                line; otherwise the link button is the way to it. */}
+            <ErrorLine announce="silent" size="xs" id={problemId}>
+              {renderProse(problem.message)}
+            </ErrorLine>
+          </div>
+          {problemOnScreen ? null : (
+            <Button
+              variant="link"
+              className="h-auto shrink-0 p-0 text-xs max-md:min-h-10 pointer-coarse:min-h-10"
+              onClick={() => showProblem(problem.key)}
+            >
+              {problem.showLabel}
+            </Button>
+          )}
+        </div>
+      ) : null}
+    </div>
+  ) : null
+
+  const saveHint = loading
+    ? loading.saveDisabledReason
+    : (saveDisabledReason ?? (changes === 0 ? unchangedSaveReason : null))
+  // With nothing to keep or lose, the way out says Close.
+  const quiet = items.length === 0 && changes === 0
+
+  const common = {
+    kind: "form",
+    open,
+    onClosed,
+    onClose,
+    // On the phone's editor the browser's Back is the title row's: it returns
+    // to the list, and only from there does it close.
+    beforeClose: (reason: ModalCloseReason) => {
+      if (reason !== "back" || !editing) return "close"
+      setStep("list")
+      return "stay"
+    },
+    unsavedEdits: {
+      changes,
+      holder: unsavedEdits.holder,
+      leaves: unsavedEdits.leaves,
+      setAside: unsavedEdits.setAside
+        ? () => unsavedEdits.setAside!(activeKey)
+        : undefined,
+    },
+    size: "w880",
+    height: "h640",
+    initialFocus,
+    finalFocus,
+    cancelLabel: quiet ? "Close" : "Cancel",
+    submit: {
+      label: phone && changes > 0 ? `Save ${changes} ${changes === 1 ? "change" : "changes"}` : "Save",
+      tone: "primary",
+      onSelect: () => onSave(activeKey),
+      disabledReason: saveHint,
+    },
+  } as const
+
+  if (loading) {
+    return (
+      <Modal {...common} title={title}>
+        <ListLine muted>{loading.message}</ListLine>
+      </Modal>
+    )
+  }
+
+  if (phone) {
+    return (
+      <Modal
+        {...common}
+        title={editing ? phoneEditTitle : title}
+        step={editing ? "edit" : "list"}
+        back={editing ? { label: phoneBackLabel, onSelect: () => setStep("list") } : undefined}
+        toolbar={
+          editing || showEmptyPage ? undefined : (
+            <div className="flex flex-col gap-2">{listHead}</div>
+          )
+        }
+        footerNote={notices ?? undefined}
+      >
+        {editing ? (
+          editor
+        ) : showEmptyPage ? (
+          empty
+        ) : (
+          <ScrollList scroll="enclosing">{list}</ScrollList>
+        )}
+      </Modal>
+    )
+  }
+
+  return (
+    <Modal
+      {...common}
+      title={title}
+      description={description}
+      footerNote={
+        <span aria-live="polite">{changes > 0 ? unsavedChangesLabel(changes) : null}</span>
+      }
+    >
+      {showEmptyPage ? (
+        <div className="flex min-h-0 flex-1 flex-col">{empty}</div>
+      ) : (
+        <div className="grid min-h-0 flex-1 grid-cols-[18rem_minmax(0,1fr)] gap-4">
+          <div className="flex min-h-0 flex-col gap-2">
+            {listHead}
+            {/* The scrollbar keeps clear of the rows: a stable gutter, pulled
+                into the column gap so the rows still line up with the search. */}
+            <div ref={setListRoom} className="flex min-h-0 flex-1 flex-col">
+              <ScrollList scroll="own" height={{ px: listHeight }} scrollbar="gutter" reveal="flush">
+                {list}
+              </ScrollList>
+            </div>
+          </div>
+          <div className="flex min-h-0 flex-col overflow-y-auto rounded-lg border p-4">
+            {editor}
+          </div>
+        </div>
+      )}
+      {notices}
+    </Modal>
+  )
+}
+
+// The computer's list box height: as many whole rows as the room holds, so at
+// rest no row is cut in half; undefined until a row is drawn to measure.
+function useWholeRowsHeight(
+  el: HTMLElement | null,
+  rowCount: number,
+): number | undefined {
+  const [height, setHeight] = useState<number | undefined>(undefined)
+  useEffect(() => {
+    if (el === null || typeof ResizeObserver === "undefined") return
+    const measure = () => {
+      const row = el.querySelector<HTMLElement>('[role="option"]')
+      const list = row?.parentElement
+      if (!row || !list) {
+        setHeight(undefined)
+        return
+      }
+      const gap = parseFloat(getComputedStyle(list).rowGap) || 0
+      const pitch = row.offsetHeight + gap
+      if (pitch <= 0) return
+      const rows = Math.max(1, Math.floor((el.clientHeight + gap) / pitch))
+      setHeight(rows * pitch - gap)
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [el, rowCount])
+  return height
+}
+
+interface EntryListProps<T, K extends string | number> {
+  items: readonly T[]
+  itemKey: (item: T) => K
+  describeRow: (item: T) => ListDetailRow
+  needle: string
+  selectedKey: K | null
+  phone: boolean
+  listLabel: string
+  emptyText: string
+  rowEls: RefObject<Map<K, HTMLLIElement>>
+  onRowDrawn: (key: K, el: HTMLLIElement) => void
+  onHighlight: (key: K) => void
+  onActivate: (key: K) => void
+  onReorder?: (activeKey: K, overKey: K) => void
+}
+
+// A listbox: the arrow keys, Home and End move the selection, which on a
+// computer is the entry in the detail pane; on a phone Enter or a tap opens the
+// selected one. Drag-to-reorder is wired only when `onReorder` is given.
+function EntryList<T, K extends string | number>(props: EntryListProps<T, K>) {
+  const { items, itemKey, selectedKey, rowEls, onHighlight, emptyText, onReorder } = props
+  if (items.length === 0) {
+    return <EmptyState size="compact" title={emptyText} />
+  }
+
+  function moveTo(index: number) {
+    const target = items[index]
+    if (target === undefined) return
+    const key = itemKey(target)
+    onHighlight(key)
+    rowEls.current.get(key)?.focus()
+  }
+
+  // The one row in the tab order: the selected one when it is listed.
+  const tabStop = items.some((item) => itemKey(item) === selectedKey)
+    ? selectedKey
+    : itemKey(items[0])
+  const movement = {
+    count: items.length,
+    at: items.findIndex((item) => itemKey(item) === selectedKey),
+    onMove: moveTo,
+  }
+
+  if (onReorder) {
+    return (
+      <SortableEntryList
+        {...props}
+        onReorder={onReorder}
+        tabStop={tabStop}
+        movement={movement}
+      />
+    )
+  }
+
+  return (
+    <ScrollListRows gap="tight" semantics="listbox" label={props.listLabel} movement={movement}>
+      {items.map((item) => {
+        const key = itemKey(item)
+        return (
+          <EntryRowView
+            key={String(key)}
+            row={props.describeRow(item)}
+            needle={props.needle}
+            selected={key === selectedKey}
+            tabbable={key === tabStop}
+            phone={props.phone}
+            rowRef={(el) => {
+              if (el) {
+                rowEls.current.set(key, el)
+                props.onRowDrawn(key, el)
+              } else rowEls.current.delete(key)
+            }}
+            onActivate={() => props.onActivate(key)}
+          />
+        )
+      })}
+    </ScrollListRows>
+  )
+}
+
+function SortableEntryList<T, K extends string | number>({
+  items,
+  itemKey,
+  describeRow,
+  needle,
+  selectedKey,
+  phone,
+  listLabel,
+  rowEls,
+  onRowDrawn,
+  onActivate,
+  onReorder,
+  tabStop,
+  movement,
+}: EntryListProps<T, K> & {
+  onReorder: (activeKey: K, overKey: K) => void
+  tabStop: K | null
+  movement: { count: number; at: number; onMove: (index: number) => void }
+}) {
+  // A mouse drags on a short pull so a click stays a click, and a touch on a
+  // hold so the gesture coexists with the list's scroll (lib/dragActivation.ts).
+  const sensors = useSensors(
+    useSensor(MouseSensor, { activationConstraint: MOUSE_DRAG_ACTIVATION }),
+    useSensor(TouchSensor, { activationConstraint: TOUCH_DRAG_ACTIVATION }),
+  )
+
+  function handleDragEnd(event: DragEndEvent) {
+    if (!event.over) return
+    const activeId = String(event.active.id)
+    const overId = String(event.over.id)
+    const activeItem = items.find((item) => listDetailDragId(itemKey(item)) === activeId)
+    const overItem = items.find((item) => listDetailDragId(itemKey(item)) === overId)
+    if (activeItem === undefined || overItem === undefined) return
+    onReorder(itemKey(activeItem), itemKey(overItem))
+  }
+
+  return (
+    <DndContext
+      sensors={sensors}
+      modifiers={SORT_MODIFIERS}
+      collisionDetection={closestCenter}
+      onDragEnd={handleDragEnd}
+    >
+      <SortableContext
+        items={items.map((item) => listDetailDragId(itemKey(item)))}
+        strategy={verticalListSortingStrategy}
+      >
+        <ScrollListRows gap="tight" semantics="listbox" label={listLabel} movement={movement}>
+          {items.map((item) => {
+            const key = itemKey(item)
+            return (
+              <SortableEntryRow
+                key={String(key)}
+                dragId={listDetailDragId(key)}
+                row={describeRow(item)}
+                needle={needle}
+                selected={key === selectedKey}
+                tabbable={key === tabStop}
+                phone={phone}
+                rowRef={(el) => {
+                  if (el) {
+                    rowEls.current.set(key, el)
+                    onRowDrawn(key, el)
+                  } else rowEls.current.delete(key)
+                }}
+                onActivate={() => onActivate(key)}
+              />
+            )
+          })}
+        </ScrollListRows>
+      </SortableContext>
+    </DndContext>
+  )
+}
+
+function SortableEntryRow({
+  dragId,
+  rowRef,
+  ...rest
+}: {
+  dragId: string
+  row: ListDetailRow
+  needle: string
+  selected: boolean
+  tabbable: boolean
+  phone: boolean
+  rowRef: (el: HTMLLIElement | null) => void
+  onActivate: () => void
+}) {
+  // The sortable's own attributes are left off: they would make the option a
+  // button and describe a keyboard drag this list does not offer.
+  const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+    id: dragId,
+  })
+  const style: CSSProperties = {
+    // A vertical list: the drag is locked to the Y axis (see AgentFlatRow).
+    transform: transform ? `translate3d(0, ${Math.round(transform.y)}px, 0)` : undefined,
+    transition,
+  }
+  return (
+    <EntryRowView
+      {...rest}
+      rowRef={(el) => {
+        setNodeRef(el)
+        rowRef(el)
+      }}
+      style={style}
+      dragListeners={listeners}
+      dragging={isDragging}
+    />
+  )
+}
+
+function EntryRowView({
+  row,
+  needle,
+  selected,
+  tabbable,
+  phone,
+  rowRef,
+  onActivate,
+  style,
+  dragListeners,
+  dragging = false,
+}: {
+  row: ListDetailRow
+  needle: string
+  selected: boolean
+  tabbable: boolean
+  phone: boolean
+  rowRef: (el: HTMLLIElement | null) => void
+  onActivate: () => void
+  style?: CSSProperties
+  dragListeners?: Record<string, unknown>
+  dragging?: boolean
+}) {
+  const needles = needle === "" ? [] : [needle]
+  const showEmptySubtitle = row.subtitle.trim() === "" && row.emptySubtitle !== undefined
+
+  return (
+    <li
+      ref={rowRef}
+      style={style}
+      {...dragListeners}
+      role="option"
+      aria-selected={selected}
+      tabIndex={tabbable ? 0 : -1}
+      onClick={onActivate}
+      onKeyDown={(event) => {
+        if (phone && (event.key === "Enter" || event.key === " ")) {
+          event.preventDefault()
+          onActivate()
+        }
+      }}
+      className={cn(
+        "flex cursor-default touch-manipulation items-center gap-2 rounded-md border border-transparent px-2 py-1.5 hover:bg-muted/60",
+        phone ? "min-h-14" : "min-h-12",
+        FOCUS_RING,
+        selected && "bg-muted hover:bg-muted",
+        dragging && "relative z-10 bg-muted opacity-80 shadow-lg",
+      )}
+    >
+      {row.icon !== undefined && row.icon !== null ? (
+        <span
+          aria-hidden
+          className="flex shrink-0 items-center justify-center text-muted-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4"
+        >
+          {row.icon}
+        </span>
+      ) : null}
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <div className="flex min-w-0 items-center gap-1.5">
+          {row.modified ? (
+            <>
+              <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-primary" />
+              <span className="sr-only">Unsaved changes:</span>
+            </>
+          ) : null}
+          {row.title.trim() === "" ? (
+            <span className="truncate font-medium text-muted-foreground italic">
+              {row.emptyTitle}
+            </span>
+          ) : (
+            <span className={cn("truncate font-medium", WHOLE_MARKS)}>
+              <MatchHighlight text={row.title} ranges={matchCharRanges(row.title, needles)} />
+            </span>
+          )}
+        </div>
+        {showEmptySubtitle ? (
+          <span className="truncate text-xs text-muted-foreground italic">
+            {row.emptySubtitle}
+          </span>
+        ) : (
+          <span className={cn("truncate font-mono text-xs text-muted-foreground", WHOLE_MARKS)}>
+            <MatchHighlight text={row.subtitle} ranges={matchCharRanges(row.subtitle, needles)} />
+          </span>
+        )}
+      </div>
+      {row.meta ? (
+        <span className="shrink-0 text-xs text-muted-foreground">{row.meta}</span>
+      ) : null}
+      {phone ? <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" /> : null}
+    </li>
+  )
+}
+
+function DetailPane<T>({
+  item,
+  renderDetail,
+  phone,
+  menu,
+  primaryFocusRef,
+  problemId,
+}: {
+  item: T
+  renderDetail: (item: T, ctx: ListDetailDetailContext) => ReactNode
+  phone: boolean
+  menu: ReactNode
+  primaryFocusRef: (el: HTMLElement | null) => void
+  problemId: string
+}) {
+  return renderDetail(item, { phone, menu, primaryFocusRef, problemId })
+}
+
+function EntryActionsMenu({
+  menu,
+  phone,
+}: {
+  menu: ListDetailMenu
+  phone: boolean
+}) {
+  // An item that opens a confirm closes this menu at the same time; handing
+  // focus back to the trigger then would take it from the confirm's Cancel.
+  const confirming = useRef(false)
+  const nonEmptyGroups = menu.groups.filter((group) => group.length > 0)
+  if (nonEmptyGroups.length === 0) return null
+  return (
+    <DropdownMenu>
+      <EllipsisMenuTrigger placement="header" aria-label={menu.label} />
+      <DropdownMenuContent
+        align="end"
+        finalFocus={() => {
+          const keep = confirming.current
+          confirming.current = false
+          return !keep
+        }}
+      >
+        {phone ? (
+          <DropdownMenuGroup>
+            <DropdownMenuLabel>{menu.sheetTitle}</DropdownMenuLabel>
+          </DropdownMenuGroup>
+        ) : null}
+        {nonEmptyGroups.map((group, groupIndex) => (
+          <Fragment key={groupIndex}>
+            {groupIndex > 0 ? <DropdownMenuSeparator /> : null}
+            {group.map((entry) => (
+              <DropdownMenuItem
+                key={entry.label}
+                disabled={entry.disabled}
+                onClick={() => {
+                  if (entry.opensDialog) confirming.current = true
+                  entry.onSelect()
+                }}
+              >
+                {entry.icon}
+                {entry.label}
+              </DropdownMenuItem>
+            ))}
+          </Fragment>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}

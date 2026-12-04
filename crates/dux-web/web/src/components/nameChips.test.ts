@@ -116,9 +116,9 @@ const ALLOWED: { file: string; line: string; reason: string }[] = [
     reason: "A branch row that is only its branch: a list row, out of the chip rule's scope.",
   },
   {
-    file: "components/MacrosDialog.tsx",
+    file: "components/ListDetailDialog.tsx",
     line: '<span className={cn("truncate font-mono text-xs text-muted-foreground", WHOLE_MARKS)}>',
-    reason: "A macro row's preview of its text: a list row, out of the chip rule's scope.",
+    reason: "A list-detail row's monospace second line: a list row, out of the chip rule's scope.",
   },
   {
     file: "components/TaskManagerDialog.tsx",

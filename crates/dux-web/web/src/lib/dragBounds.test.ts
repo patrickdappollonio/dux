@@ -80,7 +80,7 @@ describe("every drag context bounds its drag", () => {
   it("finds the lists that reorder by drag", () => {
     expect(users.map((p) => p.split("/").pop()).sort()).toEqual([
       "FlatAgentList.tsx",
-      "MacrosDialog.tsx",
+      "ListDetailDialog.tsx",
       "PullRequestsDialog.tsx",
       "SortableStrip.tsx",
     ])
