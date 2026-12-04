@@ -628,6 +628,138 @@ describe("ProvidersDialog built-in and custom actions", () => {
     expect(listedNames()).not.toContain("aider")
   })
 
+  it("restores focus to the actions trigger after ConfirmResetProvider (Cancel and Confirm) and cancelling ConfirmDeleteProvider", async () => {
+    // Real browsers run a 100ms CSS exit animation on the closing dropdown menu,
+    // so the clicked menuitem is still mounted and focused when the confirm modal
+    // opens, then unmounts before the confirm closes.
+    const origGetAnimations = Element.prototype.getAnimations
+    let finishMenuExit: (() => void) | null = null
+    Element.prototype.getAnimations = function (this: Element) {
+      if (this.getAttribute("data-slot") === "dropdown-menu-content") {
+        return [
+          {
+            finished: new Promise<void>((resolve) => {
+              finishMenuExit = resolve
+            }),
+          } as unknown as Animation,
+        ]
+      }
+      return []
+    }
+    try {
+      render(<ProvidersDialog />)
+      await settle()
+
+      // Reset confirm -> Cancel restores focus to "Actions for codex", not document.body or an earlier field.
+      await click(row("codex"))
+      const commandInput = screen.getByLabelText("Command")
+      commandInput.focus()
+      const codexMenu = screen.getByRole("button", { name: "Actions for codex" })
+      await click(codexMenu)
+      const resetItem = await screen.findByRole("menuitem", { name: "Put back the shipped values…" })
+      await act(async () => {
+        fireEvent.pointerMove(resetItem)
+        resetItem.focus()
+      })
+      expect(document.activeElement).toBe(resetItem)
+      await click(resetItem)
+      let resetConfirm = await screen.findByRole("dialog", { name: "Put back the shipped values?" })
+      await waitFor(() =>
+        expect(document.activeElement).toBe(
+          within(resetConfirm).getByRole("button", { name: "Cancel" }),
+        ),
+      )
+      await act(async () => {
+        finishMenuExit?.()
+        finishMenuExit = null
+      })
+      await click(within(resetConfirm).getByRole("button", { name: "Cancel" }))
+      await settle()
+      expect(document.activeElement).toBe(codexMenu)
+
+      // Reset confirm -> Confirm restores focus to "Actions for codex", not document.body.
+      codexMenu.focus()
+      await click(codexMenu)
+      const resetItem2 = await screen.findByRole("menuitem", {
+        name: "Put back the shipped values…",
+      })
+      await act(async () => {
+        fireEvent.pointerMove(resetItem2)
+        resetItem2.focus()
+      })
+      await click(resetItem2)
+      resetConfirm = await screen.findByRole("dialog", { name: "Put back the shipped values?" })
+      await act(async () => {
+        finishMenuExit?.()
+        finishMenuExit = null
+      })
+      await click(within(resetConfirm).getByRole("button", { name: "Put back shipped values" }))
+      await settle()
+      expect(document.activeElement).toBe(codexMenu)
+
+      // Delete confirm -> Cancel restores focus to "Actions for aider", not document.body.
+      await click(row("aider"))
+      const aiderMenu = screen.getByRole("button", { name: "Actions for aider" })
+      aiderMenu.focus()
+      await click(aiderMenu)
+      const deleteItem = await screen.findByRole("menuitem", { name: "Delete…" })
+      await act(async () => {
+        fireEvent.pointerMove(deleteItem)
+        deleteItem.focus()
+      })
+      await click(deleteItem)
+      const deleteConfirm = await screen.findByRole("dialog", { name: "Delete this provider?" })
+      await act(async () => {
+        finishMenuExit?.()
+        finishMenuExit = null
+      })
+      await click(within(deleteConfirm).getByRole("button", { name: "Cancel" }))
+      await settle()
+      expect(document.activeElement).toBe(aiderMenu)
+    } finally {
+      Element.prototype.getAnimations = origGetAnimations
+    }
+  })
+
+  it("restores focus inside the dialog after dismissing or reloading from conflict and driven-refusal notices", async () => {
+    seed({ providersConflict: "The provider list changed." })
+    const { rerender } = render(<ProvidersDialog />)
+    await settle()
+
+    // Dismissing StaleSaveNotice via Keep editing must not drop focus onto document.body.
+    const staleKeep = screen.getByRole("button", { name: "Keep editing" })
+    staleKeep.focus()
+    expect(document.activeElement).toBe(staleKeep)
+    seed({ providersConflict: null })
+    rerender(<ProvidersDialog />)
+    await settle()
+    expect(document.activeElement).not.toBe(document.body)
+    expect(document.activeElement).toBe(screen.getByLabelText("Command"))
+
+    // Reloading via StaleSaveNotice (new draft epoch) must focus Search providers, not document.body.
+    seed({ providersConflict: "The provider list changed." })
+    rerender(<ProvidersDialog />)
+    const reloadBtn = screen.getByRole("button", { name: "Reload providers" })
+    reloadBtn.focus()
+    expect(document.activeElement).toBe(reloadBtn)
+    seed({ providersConflict: null, providersDraftEpoch: 2 })
+    rerender(<ProvidersDialog />)
+    await settle()
+    expect(document.activeElement).toBe(screen.getByLabelText("Search providers"))
+
+    // Dismissing drivenNotice via Keep editing must not drop focus onto document.body.
+    seed({ providersDrivenRefusal: "Another device is driving refactor.", providersDraftEpoch: 2 })
+    rerender(<ProvidersDialog />)
+    const drivenKeep = screen.getByRole("button", { name: "Keep editing" })
+    drivenKeep.focus()
+    expect(document.activeElement).toBe(drivenKeep)
+    seed({ providersDrivenRefusal: null, providersDraftEpoch: 2 })
+    rerender(<ProvidersDialog />)
+    await settle()
+    expect(document.activeElement).not.toBe(document.body)
+    expect(document.activeElement).toBe(screen.getByLabelText("Command"))
+  })
+
   it("requires picking a new default before deleting the default provider for new agents", async () => {
     const snap = makeSnapshot({ default_provider: "aider" })
     snap.providers[0].usage.is_default = false

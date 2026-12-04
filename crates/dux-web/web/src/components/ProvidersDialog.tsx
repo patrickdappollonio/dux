@@ -449,6 +449,7 @@ function ProvidersEditor({ open, onClosed }: { open: boolean; onClosed: () => vo
           setItems((prev) => resetToShipped(prev, resetKey))
           setResetKey(null)
         }}
+        finalFocus={() => controller.current?.menuFocusTarget() ?? true}
       />
 
       <ConfirmDeleteProvider
@@ -473,9 +474,11 @@ function ProvidersEditor({ open, onClosed }: { open: boolean; onClosed: () => vo
           setDeleteKey(null)
         }}
         finalFocus={() => {
-          if (!deleted.current) return true
-          deleted.current = false
-          return controller.current?.listFocusTarget() ?? true
+          if (deleted.current) {
+            deleted.current = false
+            return controller.current?.listFocusTarget() ?? true
+          }
+          return controller.current?.menuFocusTarget() ?? true
         }}
       />
     </>

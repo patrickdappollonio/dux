@@ -5,6 +5,7 @@ import {
   useEffect,
   useId,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react"
@@ -30,6 +31,7 @@ import { ErrorLine } from "@/components/ErrorLine"
 import { listDetailDragId, useSessionState } from "@/components/listDetailState"
 import { MatchHighlight } from "@/components/MatchHighlight"
 import { Modal, type ModalCloseReason } from "@/components/modal"
+import { isTextEntry } from "@/components/modal/focus"
 import { LIST_DETAIL_CONTROL_HEIGHT, SegmentedChoice } from "@/components/SegmentedChoice"
 import { StaleSaveNotice } from "@/components/StaleSaveNotice"
 import { Button } from "@/components/ui/button"
@@ -45,6 +47,7 @@ import { EmptyState, ListLine } from "@/components/ui/empty"
 import { FailedLoad } from "@/components/ui/retry-button"
 import { ScrollList, ScrollListRows } from "@/components/ui/scroll-list"
 import { SearchField } from "@/components/ui/search-field"
+import { useIsCoarsePointer } from "@/hooks/use-coarse-pointer"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { MOUSE_DRAG_ACTIVATION, TOUCH_DRAG_ACTIVATION } from "@/lib/dragActivation"
 import { SORT_MODIFIERS } from "@/lib/dragBounds"
@@ -147,8 +150,11 @@ export interface ListDetailHandle<K extends string | number, F extends string = 
    * updates selection and list-return focus, and returns to the list on phone. */
   afterRemove: (removedKey: K) => void
   /** The list row focus should land on after a confirmed delete closes, else
-   * the empty state's New button, else null. */
+   * the empty state's New button or search field, else null. */
   listFocusTarget: () => HTMLElement | null
+  /** The detail pane's `⋯` menu trigger (or fallback inside the dialog), for
+   * returning focus after a menu-opened confirm closes without removing the entry. */
+  menuFocusTarget: () => HTMLElement | null
   /** Entry currently open in the detail pane (null on the phone's list step). */
   activeKey: () => K | null
 }
@@ -302,6 +308,7 @@ export function ListDetailDialog<
   unchangedSaveReason,
 }: ListDetailDialogProps<T, K, F>) {
   const phone = useIsMobile()
+  const coarse = useIsCoarsePointer()
   const problemId = useId()
   // Closing clears the notice in the store; held, it stays while the modal
   // fades. Callers build `staleNotice` inline, so compare visible content
@@ -339,6 +346,7 @@ export function ListDetailDialog<
   const [focusDetail, setFocusDetail] = useState(0)
 
   const detailFocusRef = useRef<HTMLElement | null>(null)
+  const menuTriggerRef = useRef<HTMLButtonElement | null>(null)
   const searchRef = useRef<HTMLInputElement | null>(null)
   const emptyNewRef = useRef<HTMLButtonElement | null>(null)
   const rowEls = useRef(new Map<K, HTMLLIElement>())
@@ -465,6 +473,16 @@ export function ListDetailDialog<
     return row ?? emptyNewRef.current
   }
 
+  function listFocusTarget(): HTMLElement | null {
+    return listFocusRow() ?? searchRef.current
+  }
+
+  function menuFocusTarget(): HTMLElement | null {
+    if (menuTriggerRef.current?.isConnected) return menuTriggerRef.current
+    if (detailFocusRef.current?.isConnected) return detailFocusRef.current
+    return listFocusTarget()
+  }
+
   const activeKey = phone && step === "list" ? null : selectedKey
   const activeKeyChangeRef = useRef(onActiveKeyChange)
   useEffect(() => {
@@ -492,9 +510,76 @@ export function ListDetailDialog<
       focusMemory.current = { session: viewSession, listKey: nextKey, editorPrimary: false }
       if (phone) setStep("list")
     },
-    listFocusTarget: listFocusRow,
+    listFocusTarget,
+    menuFocusTarget,
     activeKey: () => activeKey,
   }))
+
+  // A reload reseeds the draft without changing the modal's step on a computer
+  // (or on a phone's list step), and dismissing a notice unmounts its focused
+  // button; place focus back inside the dialog when ModalParts did not step.
+  const modalStep = loading
+    ? "loading"
+    : loadError
+      ? "error"
+      : phone
+        ? editing
+          ? "edit"
+          : "list"
+        : "ready"
+  const hasAlertNotice = Boolean(shownStale) || Boolean(extraNotice)
+  const focusPlacedFor = useRef<{ session: string; modalStep: string; hadNotice: boolean }>({
+    session: viewSession,
+    modalStep,
+    hadNotice: hasAlertNotice,
+  })
+  useLayoutEffect(() => {
+    const prev = focusPlacedFor.current
+    focusPlacedFor.current = { session: viewSession, modalStep, hadNotice: hasAlertNotice }
+    if (!open || prev.modalStep !== modalStep) return
+    const sessionChanged = prev.session !== viewSession
+    const noticeClosed = prev.hadNotice && !hasAlertNotice
+    if (!sessionChanged && !noticeClosed) return
+    const active = document.activeElement
+    if (
+      active instanceof HTMLElement &&
+      active.closest("[data-stale-save], [data-list-detail-notice]")
+    ) {
+      return
+    }
+    const popup =
+      (
+        searchRef.current ??
+        detailFocusRef.current ??
+        emptyNewRef.current ??
+        menuTriggerRef.current
+      )?.closest<HTMLElement>('[data-slot="dialog-content"]') ?? null
+    if (!sessionChanged && active instanceof HTMLElement && popup?.contains(active)) {
+      return
+    }
+    let target: HTMLElement | null
+    if (sessionChanged) {
+      if (!phone) {
+        target = start.picked
+          ? detailFocusRef.current
+          : (emptyNewRef.current ?? searchRef.current)
+      } else if (step === "edit") {
+        target = detailFocusRef.current ?? popup
+      } else {
+        target = listFocusRow() ?? searchRef.current
+      }
+    } else {
+      target =
+        !phone || editing
+          ? (detailFocusRef.current ?? searchRef.current ?? emptyNewRef.current)
+          : (listFocusRow() ?? searchRef.current)
+    }
+    if (coarse && target !== null && isTextEntry(target)) {
+      target = popup
+    }
+    ;(target ?? popup)?.focus({ preventScroll: true })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, viewSession, modalStep, hasAlertNotice, coarse])
 
   // What takes focus when the modal opens or changes step; null leaves it to
   // the modal, which on a computer picks the search field.
@@ -528,6 +613,7 @@ export function ListDetailDialog<
         groups={menuGroups}
         phone={phone}
         disabled={locked}
+        triggerRef={menuTriggerRef}
       />
     ) : null
 
@@ -1180,18 +1266,25 @@ function EntryActionsMenu({
   groups,
   phone,
   disabled = false,
+  triggerRef,
 }: {
   menu: ListDetailMenu
   groups: readonly (readonly ListDetailMenuItem[])[]
   phone: boolean
   disabled?: boolean
+  triggerRef: RefObject<HTMLButtonElement | null>
 }) {
   // An item that opens a confirm closes this menu at the same time; handing
   // focus back to the trigger then would take it from the confirm's Cancel.
   const confirming = useRef(false)
   return (
     <DropdownMenu>
-      <EllipsisMenuTrigger placement="header" disabled={disabled} aria-label={menu.label} />
+      <EllipsisMenuTrigger
+        ref={triggerRef}
+        placement="header"
+        disabled={disabled}
+        aria-label={menu.label}
+      />
       <DropdownMenuContent
         align="end"
         finalFocus={() => {
@@ -1213,7 +1306,10 @@ function EntryActionsMenu({
                 key={entry.label}
                 disabled={entry.disabled}
                 onClick={() => {
-                  if (entry.opensDialog) confirming.current = true
+                  if (entry.opensDialog) {
+                    confirming.current = true
+                    triggerRef.current?.focus({ preventScroll: true })
+                  }
                   entry.onSelect()
                 }}
               >

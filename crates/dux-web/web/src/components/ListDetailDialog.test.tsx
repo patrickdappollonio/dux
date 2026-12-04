@@ -1287,4 +1287,86 @@ describe("ListDetailDialog regressions and edge cases", () => {
     expect(phoneSeen.at(-1)).toBe("codex")
     expect(phoneController.current?.activeKey()).toBe("codex")
   })
+
+  it("restores focus inside the dialog after cancelling a menu-opened confirm, dismissing a notice, or reloading", async () => {
+    const { rerender } = render(<ToolHarness />)
+    await settle()
+
+    // 1. Cancel sibling Delete confirm opened from the ⋯ menu -> focus returns to ⋯ trigger, not document.body.
+    await click(row("aider"))
+    const actionsBtn = screen.getByRole("button", { name: "Actions for aider" })
+    actionsBtn.focus()
+    await click(actionsBtn)
+    const deleteItem = await screen.findByRole("menuitem", { name: "Delete…" })
+    deleteItem.focus()
+    await click(deleteItem)
+    const confirm = await screen.findByRole("dialog", { name: "Delete this tool?" })
+    const cancel = within(confirm).getByRole("button", { name: "Cancel" })
+    await waitFor(() => expect(document.activeElement).toBe(cancel))
+    await click(cancel)
+    await settle()
+    expect(document.activeElement).toBe(actionsBtn)
+
+    // 2. Dismissing StaleSaveNotice ("Keep editing") moves focus off the unmounted button back into the dialog.
+    const onKeep = vi.fn()
+    const onReload = vi.fn()
+    rerender(
+      <ToolHarness
+        session="s0"
+        stale={{
+          message: "The tools changed.",
+          onKeepEditing: onKeep,
+          onReload,
+        }}
+      />,
+    )
+    const keepBtn = screen.getByRole("button", { name: "Keep editing" })
+    keepBtn.focus()
+    expect(document.activeElement).toBe(keepBtn)
+    rerender(<ToolHarness session="s0" stale={null} />)
+    await settle()
+    expect(document.activeElement).not.toBe(document.body)
+    expect(document.activeElement).toBe(screen.getByLabelText("Name"))
+
+    // 3. Reloading via StaleSaveNotice (session change + notice clear) on desktop focuses Search, not document.body.
+    rerender(
+      <ToolHarness
+        session="s0"
+        stale={{
+          message: "The tools changed.",
+          onKeepEditing: onKeep,
+          onReload,
+        }}
+      />,
+    )
+    const reloadBtn = screen.getByRole("button", { name: "Reload tools" })
+    reloadBtn.focus()
+    expect(document.activeElement).toBe(reloadBtn)
+    rerender(<ToolHarness session="s1" stale={null} />)
+    await settle()
+    expect(document.activeElement).toBe(screen.getByLabelText("Search tools"))
+
+    // 4. Dismissing extraNotice ("Keep editing") restores focus inside the dialog, not document.body.
+    rerender(
+      <ToolHarness
+        session="s1"
+        extraNotice={
+          <Notice
+            shape="box"
+            tone="danger"
+            icon={TriangleAlert}
+            actions={[{ label: "Keep editing", look: "default", autoFocus: true, onSelect: onKeep }]}
+          >
+            Another device is driving an agent.
+          </Notice>
+        }
+      />,
+    )
+    const extraKeep = screen.getByRole("button", { name: "Keep editing" })
+    extraKeep.focus()
+    expect(document.activeElement).toBe(extraKeep)
+    rerender(<ToolHarness session="s1" extraNotice={null} />)
+    await settle()
+    expect(document.activeElement).toBe(screen.getByLabelText("Name"))
+  })
 })
