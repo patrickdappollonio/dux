@@ -654,11 +654,8 @@ export function shouldShowProviderErrors(
   return item.originName !== null || touched.has(item.key) || !isBlankNewProvider(item)
 }
 
-/**
- * First validation problem shown to the user: leaves out a blank newly added
- * provider while it is on screen and untouched; checks the active provider first
- * so a duplicate-name conflict does not also raise an off-screen banner.
- */
+/** First visible validation problem; skips an untouched blank new provider while
+ * active, and checks the active row first to avoid duplicate off-screen banners. */
 export function visibleDraftProblem(
   items: readonly DraftProvider[],
   touched: ReadonlySet<number>,

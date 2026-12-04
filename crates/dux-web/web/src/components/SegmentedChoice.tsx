@@ -50,9 +50,8 @@ export function SegmentedChoice<T extends string>({
         width === "full" ? "w-full shrink-0" : "w-fit max-w-full",
       )}
     >
-      {/* Each choice fills the group's height less its 3px padding at both
-          edges (at least 34px under a finger); its invisible margin reaches
-          the group's own edges for at least a 40px tap area. */}
+      {/* Each choice fills the group's height less 3px padding (>=34px under a
+          finger), and its invisible margin reaches the edges (>=40px tap area). */}
       {options.map((option) => (
         <Radio.Root
           key={option.value}

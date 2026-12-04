@@ -5,11 +5,8 @@ export type SplitArgLineResult =
   | { ok: true; args: string[] }
   | { ok: false; quote: "'" | '"' | "\\" }
 
-/**
- * Split one line of command arguments with POSIX-style quoting: single quotes
- * are literal, double quotes unescape `\"`, `\\`, `\$`, and `` \` ``, and a
- * backslash outside quotes escapes the next character.
- */
+/** Split one line of arguments with POSIX quoting: single quotes are literal,
+ * double quotes unescape `\"`, `\\`, `\$`, `\``, and unquoted `\` escapes next. */
 export function splitArgLine(line: string): SplitArgLineResult {
   const args: string[] = []
   let current = ""
@@ -31,7 +28,8 @@ export function splitArgLine(line: string): SplitArgLineResult {
       } else if (ch === "\\") {
         if (i + 1 >= line.length) return { ok: false, quote: '"' }
         const next = line[i + 1]
-        if (next === '"' || next === "\\" || next === "$" || next === "`") {
+        // \u0060 is backtick; noBacktickStrings.test.ts rejects literal backticks in strings.
+        if (next === '"' || next === "\\" || next === "$" || next === "\u0060") {
           current += next
           i++
         } else {

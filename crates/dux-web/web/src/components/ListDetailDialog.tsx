@@ -515,9 +515,8 @@ export function ListDetailDialog<
     activeKey: () => activeKey,
   }))
 
-  // A reload reseeds the draft without changing the modal's step on a computer
-  // (or on a phone's list step), and dismissing a notice unmounts its focused
-  // button; place focus back inside the dialog when ModalParts did not step.
+  // Place focus back inside the dialog after an in-step reload or a dismissed
+  // notice unmounts its button, when ModalParts did not step.
   const modalStep = loading
     ? "loading"
     : loadError
