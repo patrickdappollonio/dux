@@ -23,12 +23,14 @@ export function SegmentedChoice<T extends string>({
   options,
   onChange,
   width = "full",
+  disabled = false,
 }: {
   field: FieldWiring
   value: T
   options: readonly SegmentedChoiceOption<T>[]
   onChange: (value: T) => void
   width?: "full" | "fit"
+  disabled?: boolean
 }) {
   return (
     <RadioGroup
@@ -36,6 +38,7 @@ export function SegmentedChoice<T extends string>({
       aria-labelledby={field["aria-labelledby"]}
       aria-describedby={field["aria-describedby"]}
       aria-invalid={field["aria-invalid"]}
+      disabled={disabled}
       value={value}
       onValueChange={(next) => {
         const found = options.find((option) => option.value === next)
@@ -56,7 +59,7 @@ export function SegmentedChoice<T extends string>({
         <Radio.Root
           key={option.value}
           value={option.value}
-          className="relative inline-flex after:absolute after:inset-x-0 after:-inset-y-[3px] after:hidden max-md:after:block pointer-coarse:after:block h-full flex-1 cursor-default items-center justify-center gap-1.5 rounded-md border border-transparent px-2.5 text-sm font-medium whitespace-nowrap text-foreground/60 transition-all outline-none hover:text-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-1 focus-visible:outline-ring data-checked:bg-background data-checked:text-foreground data-checked:shadow-sm dark:text-muted-foreground dark:hover:text-foreground dark:data-checked:border-input dark:data-checked:bg-input/30 dark:data-checked:text-foreground"
+          className="relative inline-flex after:absolute after:inset-x-0 after:-inset-y-[3px] after:hidden max-md:after:block pointer-coarse:after:block h-full flex-1 cursor-default items-center justify-center gap-1.5 rounded-md border border-transparent px-2.5 text-sm font-medium whitespace-nowrap text-foreground/60 transition-all outline-none hover:text-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-1 focus-visible:outline-ring data-disabled:pointer-events-none data-disabled:opacity-50 data-checked:bg-background data-checked:text-foreground data-checked:shadow-sm dark:text-muted-foreground dark:hover:text-foreground dark:data-checked:border-input dark:data-checked:bg-input/30 dark:data-checked:text-foreground"
         >
           {option.label}
         </Radio.Root>

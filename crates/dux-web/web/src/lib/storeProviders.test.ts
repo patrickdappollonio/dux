@@ -400,6 +400,65 @@ describe("store providers dialog", () => {
     expect(notifySpies.notifyError).toHaveBeenCalledWith("Provider \"aider\" has no command.")
   })
 
+  it("clears prior conflict and driven notices when a retry save starts, and ignores concurrent set-aside or reload during save or reload", async () => {
+    const store = await loadStore()
+
+    store.openProvidersDialog()
+    await vi.waitFor(() => {
+      expect(store.getSnapshot().providersDraft).not.toBeNull()
+    })
+
+    // First save fails with 423 driven-row refusal.
+    putOutcome = { kind: "driven", message: "Another device is driving refactor." }
+    await store.saveProviders(store.getSnapshot().providersDraft!)
+    expect(store.getSnapshot().providersDrivenRefusal).toBe("Another device is driving refactor.")
+
+    // Starting a retry clears the old refusal immediately; a 400 error leaves no stale notice behind.
+    let releasePut!: () => void
+    holdPut = new Promise<void>((resolve) => {
+      releasePut = resolve
+    })
+    putOutcome = { kind: "bad", message: "Provider \"aider\" has no command." }
+    const retryPromise = store.saveProviders(store.getSnapshot().providersDraft!)
+    expect(store.getSnapshot().providersSaving).toBe(true)
+    expect(store.getSnapshot().providersDrivenRefusal).toBeNull()
+    expect(store.getSnapshot().providersConflict).toBeNull()
+
+    // While Save is in flight, setAsideProvidersDraft and reloadProvidersDraft are ignored.
+    fetchMock.mockClear()
+    store.setAsideProvidersDraft(store.getSnapshot().providersDraft!, 1)
+    expect(store.getSnapshot().providersDialogOpen).toBe(true)
+    expect(notifySpies.notifyInfo).not.toHaveBeenCalled()
+    await store.reloadProvidersDraft()
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    releasePut()
+    await retryPromise
+    expect(store.getSnapshot().providersSaving).toBe(false)
+    expect(store.getSnapshot().providersDrivenRefusal).toBeNull()
+    expect(store.getSnapshot().providersConflict).toBeNull()
+    expect(notifySpies.notifyError).toHaveBeenCalledWith("Provider \"aider\" has no command.")
+
+    // While a reload GET is in flight, providersReloading is true and a second reload or save is ignored.
+    let releaseRead!: () => void
+    holdRead = new Promise<void>((resolve) => {
+      releaseRead = resolve
+    })
+    fetchMock.mockClear()
+    const reloadPromise = store.reloadProvidersDraft()
+    expect(store.getSnapshot().providersReloading).toBe(true)
+    await store.reloadProvidersDraft()
+    await store.saveProviders(store.getSnapshot().providersDraft!)
+    const providerCalls = fetchMock.mock.calls.filter(([url]) =>
+      String(url).includes("/api/v1/providers"),
+    )
+    expect(providerCalls).toHaveLength(1)
+
+    releaseRead()
+    await reloadPromise
+    expect(store.getSnapshot().providersReloading).toBe(false)
+  })
+
   it("sets edits aside on Back, restores them on reopen, and flags stale edits when bootstrap version moved on", async () => {
     const store = await loadStore()
 

@@ -161,6 +161,7 @@ function seed(state: Partial<DuxState> = {}, snapshot: ProvidersSnapshot = makeS
   mockState = {
     providersDialogOpen: true,
     providersLoading: false,
+    providersReloading: false,
     providersLoadError: null,
     providersSaving: false,
     providersDraft: savedProvidersEdit(snapshot),
@@ -629,6 +630,53 @@ describe("ProvidersDialog conflict, driven refusal, close and phone layout", () 
     await click(screen.getByRole("button", { name: "Set edits aside" }))
     expect(setAsideProvidersDraftMock).toHaveBeenCalledTimes(1)
     expect(setAsideProvidersDraftMock.mock.calls[0][1]).toBe(1)
+  })
+
+  it("disables form fields, list controls, menu, and notice buttons while saving or reloading", async () => {
+    seed({
+      providersSaving: true,
+      providersConflict: "The provider list changed.",
+      providersDrivenRefusal: "Another device is driving refactor.",
+    })
+    const { rerender } = render(<ProvidersDialog />)
+    await settle()
+
+    expect(screen.getByLabelText("Command")).toHaveProperty("disabled", true)
+    expect(screen.getByLabelText("Arguments (optional)")).toHaveProperty("disabled", true)
+    expect(screen.getByLabelText("Wait for a reopened session")).toHaveProperty("disabled", true)
+    expect(screen.getByRole("combobox", { name: "Dropped file paths" })).toHaveProperty(
+      "disabled",
+      true,
+    )
+    expect(screen.getByRole("button", { name: "New" })).toHaveProperty("disabled", true)
+    expect(screen.getByRole("button", { name: "Actions for claude" })).toHaveProperty(
+      "disabled",
+      true,
+    )
+    const reloadBtn = screen.getByRole("button", { name: "Reload providers" })
+    expect(reloadBtn.matches(":disabled")).toBe(true)
+    await click(reloadBtn)
+    expect(reloadProvidersDraftMock).not.toHaveBeenCalled()
+    for (const btn of screen.getAllByRole("button", { name: "Keep editing" })) {
+      expect(btn.matches(":disabled")).toBe(true)
+      await click(btn)
+    }
+    expect(dismissProvidersConflictMock).not.toHaveBeenCalled()
+    expect(dismissProvidersDrivenRefusalMock).not.toHaveBeenCalled()
+
+    // While reloading, Save and notice actions are also disabled.
+    seed({
+      providersSaving: false,
+      providersReloading: true,
+      providersConflict: "The provider list changed.",
+    })
+    rerender(<ProvidersDialog />)
+    expect(screen.getByRole("button", { name: "Save" })).toHaveProperty("disabled", true)
+    const reloadWhileReloading = screen.getByRole("button", { name: "Reload providers" })
+    expect(reloadWhileReloading.matches(":disabled")).toBe(true)
+    await click(reloadWhileReloading)
+    expect(reloadProvidersDraftMock).not.toHaveBeenCalled()
+    expect(screen.getByLabelText("Command")).toHaveProperty("disabled", true)
   })
 
   it("asks before discarding unsaved edits on Cancel and sets edits aside on browser Back", async () => {

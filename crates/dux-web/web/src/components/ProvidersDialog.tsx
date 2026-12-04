@@ -110,6 +110,7 @@ export function ProvidersDialog() {
 function ProvidersEditor({ open, onClosed }: { open: boolean; onClosed: () => void }) {
   const {
     providersLoading,
+    providersReloading,
     providersLoadError,
     providersSaving,
     providersDraft,
@@ -117,6 +118,7 @@ function ProvidersEditor({ open, onClosed }: { open: boolean; onClosed: () => vo
     providersDrivenRefusal,
     providersDraftEpoch,
   } = useDux()
+  const locked = providersSaving || providersReloading
 
   const shownDrivenRefusal = useHeldWhileClosed(open, providersDrivenRefusal)
   const phase = providersLoading ? "loading" : providersLoadError ? "error" : "loaded"
@@ -221,6 +223,7 @@ function ProvidersEditor({ open, onClosed }: { open: boolean; onClosed: () => vo
           label: "Keep editing",
           look: "default",
           autoFocus: true,
+          disabled: locked,
           onSelect: dismissProvidersDrivenRefusal,
         },
         ...(changes > 0
@@ -228,6 +231,7 @@ function ProvidersEditor({ open, onClosed }: { open: boolean; onClosed: () => vo
               {
                 label: "Set edits aside",
                 look: "quiet" as const,
+                disabled: locked,
                 onSelect: () => {
                   const snapshot = currentEdit(controller.current?.activeKey() ?? activeKey)
                   if (snapshot) setAsideProvidersDraft(snapshot, changes)
@@ -276,6 +280,7 @@ function ProvidersEditor({ open, onClosed }: { open: boolean; onClosed: () => vo
             : null
         }
         saving={providersSaving}
+        busy={providersReloading}
         onActiveKeyChange={handleActiveKeyChange}
         items={items}
         itemKey={(item) => item.key}
@@ -347,13 +352,14 @@ function ProvidersEditor({ open, onClosed }: { open: boolean; onClosed: () => vo
             ],
           ],
         })}
-        renderDetail={(item, { phone, menu, primaryFocusRef }) => (
+        renderDetail={(item, { phone, disabled, menu, primaryFocusRef }) => (
           <ProviderFields
             item={item}
             allItems={items}
             isDefault={edit !== null && isEffectiveDefault(edit, item)}
             showErrors={item.originName !== null || touched.has(item.key)}
             phone={phone}
+            disabled={disabled}
             menu={menu}
             primaryFocusRef={primaryFocusRef}
             onChange={(patch) => patchProvider(item.key, patch)}
@@ -393,7 +399,13 @@ function ProvidersEditor({ open, onClosed }: { open: boolean; onClosed: () => vo
           const snapshot = currentEdit(active)
           if (snapshot) void saveProviders(snapshot)
         }}
-        saveDisabledReason={blockingProblem ? blockingProblem.message : null}
+        saveDisabledReason={
+          providersReloading
+            ? "The providers are reloading."
+            : blockingProblem
+              ? blockingProblem.message
+              : null
+        }
         unchangedSaveReason="Nothing has changed since the providers were saved."
       />
 
@@ -451,6 +463,7 @@ function ProviderFields({
   isDefault,
   showErrors,
   phone,
+  disabled,
   menu,
   primaryFocusRef,
   onChange,
@@ -460,6 +473,7 @@ function ProviderFields({
   isDefault: boolean
   showErrors: boolean
   phone: boolean
+  disabled: boolean
   menu: ReactNode
   primaryFocusRef: (el: HTMLElement | null) => void
   onChange: (patch: DraftProviderPatch) => void
@@ -514,7 +528,7 @@ function ProviderFields({
             {...field}
             ref={primaryField === "name" ? primaryFocusRef : undefined}
             value={item.name}
-            disabled={item.built_in}
+            disabled={disabled || item.built_in}
             autoCapitalize="none"
             autoCorrect="off"
             spellCheck={false}
@@ -538,6 +552,7 @@ function ProviderFields({
             {...field}
             ref={primaryField === "command" ? primaryFocusRef : undefined}
             value={item.command}
+            disabled={disabled}
             placeholder="aider"
             autoCapitalize="none"
             autoCorrect="off"
@@ -563,6 +578,7 @@ function ProviderFields({
             {...field}
             ref={primaryField === "args" ? primaryFocusRef : undefined}
             value={item.argsText}
+            disabled={disabled}
             autoCapitalize="none"
             autoCorrect="off"
             spellCheck={false}
@@ -587,6 +603,7 @@ function ProviderFields({
             {...field}
             ref={primaryField === "resumeArgs" ? primaryFocusRef : undefined}
             value={item.resumeArgsText}
+            disabled={disabled}
             autoCapitalize="none"
             autoCorrect="off"
             spellCheck={false}
@@ -614,6 +631,7 @@ function ProviderFields({
               ref={primaryField === "resumeWaitTimeout" ? primaryFocusRef : undefined}
               type="text"
               inputMode="numeric"
+              disabled={disabled}
               autoCapitalize="none"
               autoCorrect="off"
               spellCheck={false}
@@ -639,6 +657,7 @@ function ProviderFields({
           <Input
             {...field}
             value={item.installHint}
+            disabled={disabled}
             autoCapitalize="none"
             autoCorrect="off"
             spellCheck={false}
@@ -662,6 +681,7 @@ function ProviderFields({
           <SegmentedChoice
             field={field}
             value={scrollModeOf(item.forwardScroll)}
+            disabled={disabled}
             options={SCROLL_MODE_OPTIONS.map(({ value, label }) => ({ value, label }))}
             onChange={(mode) => onChange({ forwardScroll: forwardScrollOf(mode) })}
             width={phone ? "full" : "fit"}
@@ -690,6 +710,7 @@ function ProviderFields({
         {(field) => (
           <Select
             value={item.webDragDropPaste}
+            disabled={disabled}
             onValueChange={(value) => {
               if (value) onChange({ webDragDropPaste: value as WebDragDropPaste })
             }}

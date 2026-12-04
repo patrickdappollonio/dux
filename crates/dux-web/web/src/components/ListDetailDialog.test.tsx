@@ -1163,16 +1163,46 @@ describe("ListDetailDialog regressions and edge cases", () => {
     expect(screen.getByLabelText("Name")).toHaveProperty("value", "claude")
   })
 
-  it("marks the modal and Save button busy while saving and blocks closing", async () => {
+  it("marks the modal and Save button busy while saving and locks list, menu, notice and detail actions", async () => {
     const onClose = vi.fn()
-    render(<ToolHarness changes={1} saving onClose={onClose} />)
+    const onKeep = vi.fn()
+    const onReload = vi.fn()
+    render(
+      <ToolHarness
+        changes={1}
+        saving
+        onClose={onClose}
+        stale={{
+          message: "The tools changed after this dialog read them.",
+          onKeepEditing: onKeep,
+          onReload,
+        }}
+      />,
+    )
     await settle()
 
     const saveBtn = screen.getByRole("button", { name: "Save" })
     expect(saveBtn.getAttribute("aria-disabled")).toBe("true")
+    expect(screen.getByRole("button", { name: "New" })).toHaveProperty("disabled", true)
+    expect(screen.getByLabelText("Search tools")).toHaveProperty("disabled", true)
+    expect(screen.getByRole("button", { name: "Actions for claude" })).toHaveProperty(
+      "disabled",
+      true,
+    )
+    const reloadBtn = screen.getByRole("button", { name: "Reload tools" })
+    const keepBtn = screen.getByRole("button", { name: "Keep editing" })
+    expect(reloadBtn.matches(":disabled")).toBe(true)
+    expect(keepBtn.matches(":disabled")).toBe(true)
+
+    await click(reloadBtn)
+    await click(keepBtn)
+    await click(row("aider"))
+    expect(row("claude").getAttribute("aria-selected")).toBe("true")
 
     await click(screen.getByRole("button", { name: "Cancel" }))
     expect(onClose).not.toHaveBeenCalled()
+    expect(onKeep).not.toHaveBeenCalled()
+    expect(onReload).not.toHaveBeenCalled()
   })
 
   it("renders extraNotice and preserves focus on an autofocused action inside it", async () => {

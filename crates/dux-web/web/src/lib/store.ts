@@ -841,6 +841,7 @@ export interface DuxState {
   // shipped defaults and live usage, and saved in one PUT /api/v1/providers.
   providersDialogOpen: boolean
   providersLoading: boolean
+  providersReloading: boolean
   providersLoadError: string | null
   providersSaving: boolean
   providersDraft: ProvidersEdit | null
@@ -1333,6 +1334,7 @@ let state: DuxState = {
   macrosEditSession: 0,
   providersDialogOpen: false,
   providersLoading: false,
+  providersReloading: false,
   providersLoadError: null,
   providersSaving: false,
   providersDraft: null,
@@ -10120,6 +10122,7 @@ function fetchProvidersIntoDialog(): void {
   setState({
     providersDialogOpen: true,
     providersLoading: true,
+    providersReloading: false,
     providersLoadError: null,
     providersSaving: false,
     providersDraft: null,
@@ -10157,6 +10160,7 @@ function reopenProvidersDialog(edit: ProvidersEdit, conflict: string | null): vo
   setState({
     providersDialogOpen: true,
     providersLoading: false,
+    providersReloading: false,
     providersLoadError: null,
     providersSaving: false,
     providersDraft: edit,
@@ -10194,6 +10198,7 @@ export function closeProvidersDialog(): void {
   setState({
     providersDialogOpen: false,
     providersLoading: false,
+    providersReloading: false,
     providersLoadError: null,
     providersSaving: false,
     providersDraft: null,
@@ -10203,6 +10208,7 @@ export function closeProvidersDialog(): void {
 }
 
 export function setAsideProvidersDraft(edit: ProvidersEdit, changes: number): void {
+  if (state.providersSaving || state.providersReloading) return
   providersSetAside = edit
   closeProvidersDialog()
   const what = unsavedChangesLabel(changes)
@@ -10225,13 +10231,17 @@ export function restoreSetAsideProviders(): void {
 }
 
 export function reloadProvidersDraft(): Promise<void> {
+  if (state.providersSaving || state.providersReloading) return Promise.resolve()
   const epoch = ++providersReadEpoch
+  providersSaveEpoch += 1
+  setState({ providersReloading: true })
   return providersApi
     .read()
     .then((snapshot) => {
       if (epoch !== providersReadEpoch || !state.providersDialogOpen) return
       setState({
         providersLoading: false,
+        providersReloading: false,
         providersLoadError: null,
         providersDraft: savedProvidersEdit(snapshot),
         providersConflict: null,
@@ -10240,22 +10250,32 @@ export function reloadProvidersDraft(): Promise<void> {
       })
       void refetchBootstrap().catch(() => {})
     })
-    .catch(() => notifyError("Could not reload the providers. Try again in a moment."))
+    .catch(() => {
+      if (epoch !== providersReadEpoch || !state.providersDialogOpen) return
+      setState({ providersReloading: false })
+      notifyError("Could not reload the providers. Try again in a moment.")
+    })
 }
 
 export function dismissProvidersConflict(): void {
+  if (state.providersSaving || state.providersReloading) return
   setState({ providersConflict: null })
 }
 
 export function dismissProvidersDrivenRefusal(): void {
+  if (state.providersSaving || state.providersReloading) return
   setState({ providersDrivenRefusal: null })
 }
 
 export async function saveProviders(edit: ProvidersEdit): Promise<void> {
-  if (state.providersSaving) return
+  if (state.providersSaving || state.providersReloading) return
   providersReadEpoch += 1
   const saveEpoch = ++providersSaveEpoch
-  setState({ providersSaving: true })
+  setState({
+    providersSaving: true,
+    providersConflict: null,
+    providersDrivenRefusal: null,
+  })
   try {
     const result = await providersApi.save(buildSaveRequest(edit))
     if (saveEpoch !== providersSaveEpoch) return

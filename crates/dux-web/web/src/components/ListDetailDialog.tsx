@@ -127,6 +127,8 @@ export interface ListDetailLoadingState {
 
 export interface ListDetailDetailContext {
   phone: boolean
+  /** True while an async save or reload holds edits off. */
+  disabled: boolean
   /** The per-entry `⋯` menu built from `itemMenu`, or null when omitted/empty. */
   menu: ReactNode
   /** Attach to the primary editable field of the detail form so opening a new,
@@ -174,6 +176,8 @@ export interface ListDetailDialogProps<
   loading?: ListDetailLoadingState | null
   loadError?: ListDetailLoadError | null
   saving?: boolean
+  /** Locks list, menu, notice and detail controls without showing Save as busy (e.g. during reload). */
+  busy?: boolean
   onActiveKeyChange?: (key: K | null) => void
   items: readonly T[]
   itemKey: (item: T) => K
@@ -273,6 +277,7 @@ export function ListDetailDialog<
   loading = null,
   loadError = null,
   saving = false,
+  busy = false,
   onActiveKeyChange,
   items,
   itemKey,
@@ -509,6 +514,7 @@ export function ListDetailDialog<
   }
 
   const changes = unsavedEdits.changes
+  const locked = saving || busy
   const emptyText = emptyFilteredText({ needle, filter })
   const showEmptyPage = items.length === 0 && emptyState !== undefined
 
@@ -521,6 +527,7 @@ export function ListDetailDialog<
         menu={menuData}
         groups={menuGroups}
         phone={phone}
+        disabled={locked}
       />
     ) : null
 
@@ -530,6 +537,7 @@ export function ListDetailDialog<
       item={selected}
       renderDetail={renderDetail}
       phone={phone}
+      disabled={locked}
       menu={menuEl}
       primaryFocusRef={setPrimaryFocus}
       problemId={problemId}
@@ -548,6 +556,7 @@ export function ListDetailDialog<
       needle={needle}
       selectedKey={selectedKey}
       phone={phone}
+      disabled={locked}
       listLabel={listLabel}
       emptyText={emptyText}
       rowEls={rowEls}
@@ -567,6 +576,7 @@ export function ListDetailDialog<
         <SearchField
           inputRef={searchRef}
           value={query}
+          disabled={locked}
           onChange={(value) => narrow(value, filter)}
           label={search.label}
           placeholder={search.placeholder}
@@ -574,6 +584,7 @@ export function ListDetailDialog<
         {onAdd ? (
           <Button
             variant="outline"
+            disabled={locked}
             className={cn("shrink-0", LIST_DETAIL_CONTROL_HEIGHT)}
             onClick={handleAdd}
           >
@@ -586,6 +597,7 @@ export function ListDetailDialog<
         <SegmentedChoice
           field={{ "aria-label": filters.label }}
           value={filter}
+          disabled={locked}
           options={filters.options.map((option) => ({
             value: option.value,
             label: (
@@ -616,6 +628,7 @@ export function ListDetailDialog<
         onAdd ? (
           <Button
             ref={emptyNewRef}
+            disabled={locked}
             className="max-md:min-h-10 pointer-coarse:min-h-10"
             onClick={handleAdd}
           >
@@ -636,14 +649,28 @@ export function ListDetailDialog<
   const notices = hasNotices ? (
     <div className="flex shrink-0 flex-col gap-2">
       {shownStale ? (
-        <StaleSaveNotice
-          message={shownStale.message}
-          reloadLabel={shownStale.reloadLabel}
-          onKeepEditing={shownStale.onKeepEditing}
-          onReload={shownStale.onReload}
-        />
+        <fieldset disabled={locked} className="m-0 min-w-0 border-0 p-0">
+          <StaleSaveNotice
+            message={shownStale.message}
+            reloadLabel={shownStale.reloadLabel}
+            onKeepEditing={() => {
+              if (!locked) shownStale.onKeepEditing()
+            }}
+            onReload={() => {
+              if (!locked) shownStale.onReload()
+            }}
+          />
+        </fieldset>
       ) : null}
-      {extraNotice ? <div data-list-detail-notice="">{extraNotice}</div> : null}
+      {extraNotice ? (
+        <fieldset
+          disabled={locked}
+          data-list-detail-notice=""
+          className="m-0 min-w-0 border-0 p-0"
+        >
+          {extraNotice}
+        </fieldset>
+      ) : null}
       {showProblemBlock ? (
         <div className="flex items-center gap-3">
           <div className="min-w-0 flex-1">
@@ -657,6 +684,7 @@ export function ListDetailDialog<
           {problemOnScreen ? null : (
             <Button
               variant="link"
+              disabled={locked}
               className="h-auto shrink-0 p-0 text-xs max-md:min-h-10 pointer-coarse:min-h-10"
               onClick={() => showProblem(problem.key)}
             >
@@ -832,6 +860,7 @@ interface EntryListProps<T, K extends string | number> {
   needle: string
   selectedKey: K | null
   phone: boolean
+  disabled: boolean
   listLabel: string
   emptyText: string
   rowEls: RefObject<Map<K, HTMLLIElement>>
@@ -845,12 +874,13 @@ interface EntryListProps<T, K extends string | number> {
 // computer is the entry in the detail pane; on a phone Enter or a tap opens the
 // selected one. Drag-to-reorder is wired only when `onReorder` is given.
 function EntryList<T, K extends string | number>(props: EntryListProps<T, K>) {
-  const { items, itemKey, selectedKey, rowEls, onHighlight, emptyText, onReorder } = props
+  const { items, itemKey, selectedKey, disabled, rowEls, onHighlight, emptyText, onReorder } = props
   if (items.length === 0) {
     return <EmptyState size="compact" title={emptyText} />
   }
 
   function moveTo(index: number) {
+    if (disabled) return
     const target = items[index]
     if (target === undefined) return
     const key = itemKey(target)
@@ -891,6 +921,7 @@ function EntryList<T, K extends string | number>(props: EntryListProps<T, K>) {
             selected={key === selectedKey}
             tabbable={key === tabStop}
             phone={props.phone}
+            disabled={disabled}
             rowRef={(el) => {
               if (el) {
                 rowEls.current.set(key, el)
@@ -912,6 +943,7 @@ function SortableEntryList<T, K extends string | number>({
   needle,
   selectedKey,
   phone,
+  disabled,
   listLabel,
   rowEls,
   onRowDrawn,
@@ -932,7 +964,7 @@ function SortableEntryList<T, K extends string | number>({
   )
 
   function handleDragEnd(event: DragEndEvent) {
-    if (!event.over) return
+    if (disabled || !event.over) return
     const activeId = String(event.active.id)
     const overId = String(event.over.id)
     const activeItem = items.find((item) => listDetailDragId(itemKey(item)) === activeId)
@@ -964,6 +996,7 @@ function SortableEntryList<T, K extends string | number>({
                 selected={key === selectedKey}
                 tabbable={key === tabStop}
                 phone={phone}
+                disabled={disabled}
                 rowRef={(el) => {
                   if (el) {
                     rowEls.current.set(key, el)
@@ -982,6 +1015,7 @@ function SortableEntryList<T, K extends string | number>({
 
 function SortableEntryRow({
   dragId,
+  disabled,
   rowRef,
   ...rest
 }: {
@@ -991,6 +1025,7 @@ function SortableEntryRow({
   selected: boolean
   tabbable: boolean
   phone: boolean
+  disabled: boolean
   rowRef: (el: HTMLLIElement | null) => void
   onActivate: () => void
 }) {
@@ -998,6 +1033,7 @@ function SortableEntryRow({
   // button and describe a keyboard drag this list does not offer.
   const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: dragId,
+    disabled,
   })
   const style: CSSProperties = {
     // A vertical list: the drag is locked to the Y axis (see AgentFlatRow).
@@ -1007,6 +1043,7 @@ function SortableEntryRow({
   return (
     <EntryRowView
       {...rest}
+      disabled={disabled}
       rowRef={(el) => {
         setNodeRef(el)
         rowRef(el)
@@ -1024,6 +1061,7 @@ function EntryRowView({
   selected,
   tabbable,
   phone,
+  disabled = false,
   rowRef,
   onActivate,
   style,
@@ -1035,6 +1073,7 @@ function EntryRowView({
   selected: boolean
   tabbable: boolean
   phone: boolean
+  disabled?: boolean
   rowRef: (el: HTMLLIElement | null) => void
   onActivate: () => void
   style?: CSSProperties
@@ -1048,13 +1087,14 @@ function EntryRowView({
     <li
       ref={rowRef}
       style={style}
-      {...dragListeners}
+      {...(disabled ? undefined : dragListeners)}
       role="option"
       aria-selected={selected}
-      tabIndex={tabbable ? 0 : -1}
-      onClick={onActivate}
+      aria-disabled={disabled || undefined}
+      tabIndex={tabbable && !disabled ? 0 : -1}
+      onClick={disabled ? undefined : onActivate}
       onKeyDown={(event) => {
-        if (phone && (event.key === "Enter" || event.key === " ")) {
+        if (!disabled && phone && (event.key === "Enter" || event.key === " ")) {
           event.preventDefault()
           onActivate()
         }
@@ -1064,6 +1104,7 @@ function EntryRowView({
         phone ? "min-h-14" : "min-h-12",
         FOCUS_RING,
         selected && "bg-muted hover:bg-muted",
+        disabled && "pointer-events-none opacity-60",
         dragging && "relative z-10 bg-muted opacity-80 shadow-lg",
       )}
     >
@@ -1118,6 +1159,7 @@ function DetailPane<T>({
   item,
   renderDetail,
   phone,
+  disabled,
   menu,
   primaryFocusRef,
   problemId,
@@ -1125,28 +1167,31 @@ function DetailPane<T>({
   item: T
   renderDetail: (item: T, ctx: ListDetailDetailContext) => ReactNode
   phone: boolean
+  disabled: boolean
   menu: ReactNode
   primaryFocusRef: (el: HTMLElement | null) => void
   problemId: string
 }) {
-  return renderDetail(item, { phone, menu, primaryFocusRef, problemId })
+  return renderDetail(item, { phone, disabled, menu, primaryFocusRef, problemId })
 }
 
 function EntryActionsMenu({
   menu,
   groups,
   phone,
+  disabled = false,
 }: {
   menu: ListDetailMenu
   groups: readonly (readonly ListDetailMenuItem[])[]
   phone: boolean
+  disabled?: boolean
 }) {
   // An item that opens a confirm closes this menu at the same time; handing
   // focus back to the trigger then would take it from the confirm's Cancel.
   const confirming = useRef(false)
   return (
     <DropdownMenu>
-      <EllipsisMenuTrigger placement="header" aria-label={menu.label} />
+      <EllipsisMenuTrigger placement="header" disabled={disabled} aria-label={menu.label} />
       <DropdownMenuContent
         align="end"
         finalFocus={() => {
