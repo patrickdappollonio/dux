@@ -269,7 +269,9 @@ function ProvidersEditor({ open, onClosed }: { open: boolean; onClosed: () => vo
           : []),
       ]}
     >
-      {shownDrivenRefusal}
+      {typeof shownDrivenRefusal === "string"
+        ? shownDrivenRefusal
+        : renderProse(shownDrivenRefusal)}
     </Notice>
   ) : null
 

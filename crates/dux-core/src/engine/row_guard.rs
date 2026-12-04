@@ -90,35 +90,46 @@ pub struct RowDriven {
     pub reach: Reach,
 }
 
-impl std::fmt::Display for RowDriven {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl RowDriven {
+    /// The refusal as a sentence whose agent or terminal name is a name part.
+    pub fn prose(&self) -> crate::status_text::StatusText {
         let what = match self.row {
             RowKey::Agent(_) => "agent",
             RowKey::Terminal(_) => "terminal",
         };
         let who = self.driver.as_deref().unwrap_or("another device");
         match &self.reach {
-            Reach::Named => write!(
-                f,
+            Reach::Named => format!(
                 "This {what} is being driven from {who} right now, and only the device \
                  driving it can change it, so dux did not make the change. Take it over on \
                  this device first, then try again."
-            ),
-            Reach::Also(label) => write!(
-                f,
-                "This would also change the {what} \"{label}\", which is being driven from \
-                 {who} right now, and only the device driving it can change it, so dux did \
-                 not make the change. Take that {what} over on this device first, then try \
-                 again."
-            ),
-            Reach::Inside(label) => write!(
-                f,
-                "This would write inside the folder of the agent \"{label}\", which is being \
-                 driven from {who} right now, and only the device driving it can change its \
-                 files through dux, so dux did not make the change. Take that agent over on \
-                 this device first, then try again."
-            ),
+            )
+            .into(),
+            Reach::Also(label) => crate::status_text![
+                format!("This would also change the {what} "),
+                q(label),
+                format!(
+                    ", which is being driven from {who} right now, and only the device driving \
+                     it can change it, so dux did not make the change. Take that {what} over \
+                     on this device first, then try again."
+                )
+            ],
+            Reach::Inside(label) => crate::status_text![
+                "This would write inside the folder of the agent ",
+                q(label),
+                format!(
+                    ", which is being driven from {who} right now, and only the device driving \
+                     it can change its files through dux, so dux did not make the change. Take \
+                     that agent over on this device first, then try again."
+                )
+            ],
         }
+    }
+}
+
+impl std::fmt::Display for RowDriven {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.prose().to_string())
     }
 }
 

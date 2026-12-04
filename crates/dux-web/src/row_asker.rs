@@ -139,6 +139,9 @@ pub(crate) async fn identify(request: Request, next: Next) -> Response {
     let response = ASKING.scope(asker, next.run(request)).await;
     let refusal = answered.refusal().clone();
     match refusal {
+        // A route that answered the refusal itself (with its names marked)
+        // keeps its answer.
+        Some(_) if response.status() == StatusCode::LOCKED => response,
         Some(sentence) => driven_refusal(&sentence).into_response(),
         None => response,
     }

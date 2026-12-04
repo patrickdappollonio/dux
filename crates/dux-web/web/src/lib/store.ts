@@ -846,7 +846,7 @@ export interface DuxState {
   providersSaving: boolean
   providersDraft: ProvidersEdit | null
   providersConflict: string | null
-  providersDrivenRefusal: string | null
+  providersDrivenRefusal: string | Prose | null
   providersDraftEpoch: number
   // Which screen the mobile shell is showing. DERIVED from the route, never kept
   // independently of it: no focused target is home, a focused target is the
@@ -10296,7 +10296,7 @@ export async function saveProviders(edit: ProvidersEdit): Promise<void> {
     if (isRowDriven(e)) {
       setState({
         providersSaving: false,
-        providersDrivenRefusal: e.message,
+        providersDrivenRefusal: wireProse(e.message, (e as { segments?: unknown }).segments),
         providersConflict: null,
       })
       return

@@ -34,7 +34,7 @@ let holdPut: Promise<void> | null = null
 let putOutcome:
   | { kind: "ok"; response: SaveProvidersResult }
   | { kind: "stale" }
-  | { kind: "driven"; message: string }
+  | { kind: "driven"; message: string; segments?: unknown[] }
   | { kind: "bad"; message: string }
 let lastPutUrl = ""
 let lastPutBody: unknown = null
@@ -162,7 +162,10 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
         )
       }
       if (putOutcome.kind === "driven") {
-        return new Response(putOutcome.message, { status: 423 })
+        const body = putOutcome.segments
+          ? JSON.stringify({ message: putOutcome.message, segments: putOutcome.segments })
+          : putOutcome.message
+        return new Response(body, { status: 423 })
       }
       if (putOutcome.kind === "bad") {
         return new Response(putOutcome.message, { status: 400 })
@@ -382,6 +385,27 @@ describe("store providers dialog", () => {
 
     store.dismissProvidersDrivenRefusal()
     expect(store.getSnapshot().providersDrivenRefusal).toBeNull()
+  })
+
+  it("keeps the agent's name in a 423 refusal as a name part", async () => {
+    const store = await loadStore()
+    store.openProvidersDialog()
+    await vi.waitFor(() => {
+      expect(store.getSnapshot().providersDraft).not.toBeNull()
+    })
+    const segments = [
+      "This would also change the agent ",
+      { name: "refactor", quoted: true },
+      ", which is being driven from Chrome on macOS right now.",
+    ]
+    putOutcome = {
+      kind: "driven",
+      message:
+        'This would also change the agent "refactor", which is being driven from Chrome on macOS right now.',
+      segments,
+    }
+    await store.saveProviders(store.getSnapshot().providersDraft!)
+    expect(store.getSnapshot().providersDrivenRefusal).toEqual(segments)
   })
 
   it("toasts a 400 validation refusal from the server and keeps the dialog open", async () => {
