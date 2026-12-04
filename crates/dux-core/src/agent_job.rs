@@ -187,7 +187,7 @@ struct PendingCopy {
 
 struct ManagedCreatePlan {
     project: crate::model::Project,
-    provider: crate::model::ProviderKind,
+    resolved_provider: crate::config::ResolvedProvider,
     source_branch: String,
     status_message: crate::status_text::StatusText,
     /// Which surfaces withhold `status_message`. A create whose whole answer is
@@ -403,6 +403,7 @@ enum BusyBranchCheck {
 /// a new agent.
 fn new_project_agent_status(
     project: &crate::model::Project,
+    provider: &crate::model::ProviderKind,
     branch_name: &str,
     attach: BranchAttach,
 ) -> crate::status_text::StatusText {
@@ -416,7 +417,7 @@ fn new_project_agent_status(
         ],
         BranchAttach::CreateNew => crate::status_text![
             "Created ",
-            n(project.default_provider.as_str()),
+            n(provider.as_str()),
             " agent ",
             q(branch_name),
             " in project ",
@@ -489,13 +490,14 @@ struct PrFetch<'a> {
 /// says once its agent is on the branch `branch_name`.
 fn pull_request_created_status(
     project: &crate::model::Project,
+    provider: &crate::model::ProviderKind,
     branch_name: &str,
     number: u64,
     title: &str,
 ) -> crate::status_text::StatusText {
     crate::status_text![
         "Created ",
-        n(project.default_provider.as_str()),
+        n(provider.as_str()),
         " agent ",
         q(branch_name),
         " from PR ",
@@ -508,17 +510,17 @@ fn pull_request_created_status(
     ]
 }
 
-/// What a fork of the agent `source_label` (`source`) in `project` says once
-/// its agent is on the branch `branch_name`.
+/// What a fork of the agent `source_label` in `project` says once its agent is
+/// on the branch `branch_name`.
 fn forked_status(
     project: &crate::model::Project,
-    source: &AgentSession,
+    provider: &crate::model::ProviderKind,
     branch_name: &str,
     source_label: &str,
 ) -> crate::status_text::StatusText {
     crate::status_text![
         "Forked ",
-        n(source.provider.as_str()),
+        n(provider.as_str()),
         " agent ",
         q(branch_name),
         " from ",
@@ -980,6 +982,7 @@ pub(crate) fn folder_review_copy_outlook(
 
 struct CreatePlanContext<'a> {
     paths: &'a DuxPaths,
+    config: &'a Config,
     worker_tx: &'a Sender<WorkerEvent>,
     create_key: &'a str,
     creation_notes: &'a mut Vec<crate::status_text::StatusText>,
@@ -1526,7 +1529,14 @@ impl CreatePlanContext<'_> {
             &resolved_name,
             attach,
         )?;
-        let status_message = new_project_agent_status(&project, &branch_name, attach);
+        let resolved_provider =
+            crate::config::resolve_provider(self.config, &project.default_provider);
+        let status_message = new_project_agent_status(
+            &project,
+            &resolved_provider.provider,
+            &branch_name,
+            attach,
+        );
         let pending_copy = (uncommitted == UncommittedCopy::CopyIntoAgent).then(|| PendingCopy {
             source: repo_path,
             source_desc: crate::status_text!["project ", q(project.name)],
@@ -1539,7 +1549,7 @@ impl CreatePlanContext<'_> {
             },
         });
         Some(ManagedCreatePlan {
-            provider: project.default_provider.clone(),
+            resolved_provider,
             source_branch: if attach_existing {
                 project.current_branch.clone()
             } else {
@@ -2466,11 +2476,20 @@ impl CreatePlanContext<'_> {
             "created PR worktree from {owner_repo} #{number} ({state}) {}",
             gh::pull_request_url(host, owner_repo, number)
         ));
+        let resolved_provider =
+            crate::config::resolve_provider(self.config, &project.default_provider);
+        let status_message = pull_request_created_status(
+            project,
+            &resolved_provider.provider,
+            &branch_name,
+            number,
+            title,
+        );
         Some(ManagedCreatePlan {
             project: project.clone(),
-            provider: project.default_provider.clone(),
+            resolved_provider,
             source_branch: project.current_branch.clone(),
-            status_message: pull_request_created_status(project, &branch_name, number, title),
+            status_message,
             // Quiet on the web: the new row carries the pull-request chip
             // and its pane launches and streams. A fresh copy's note makes
             // it loud when the job folds the notes in.
@@ -2565,8 +2584,14 @@ impl CreatePlanContext<'_> {
                     return None;
                 }
             };
-            let status_message =
-                forked_status(&project, &source_session, &branch_name, source_label);
+            let resolved_provider =
+                crate::config::resolve_provider(self.config, &source_session.provider);
+            let status_message = forked_status(
+                &project,
+                &resolved_provider.provider,
+                &branch_name,
+                source_label,
+            );
             // Equal HEADs hold by construction (the worktree was just created
             // from `source_head`); the copy itself runs in the common tail.
             let pending_copy = Some(PendingCopy {
@@ -2576,7 +2601,7 @@ impl CreatePlanContext<'_> {
             });
             ManagedCreatePlan {
                 project,
-                provider: source_session.provider,
+                resolved_provider,
                 source_branch: source_branch_name,
                 status_message,
                 // Loud: what a fork copied, and what it left behind, is nowhere
@@ -2607,11 +2632,13 @@ impl CreatePlanContext<'_> {
         custom_name: Option<String>,
     ) -> ManagedCreatePlan {
         let agent_name = custom_name.clone().unwrap_or_else(|| branch_name.clone());
+        let resolved_provider =
+            crate::config::resolve_provider(self.config, &project.default_provider);
         let _ = self.worker_tx.send(WorkerEvent::CreateAgentProgress {
             status_op_id: self.create_key.to_string(),
             message: crate::status_text![
                 "Launching ",
-                n(project.default_provider.as_str()),
+                n(resolved_provider.provider.as_str()),
                 " in existing worktree ",
                 q(worktree_path.display()),
                 "..."
@@ -2619,7 +2646,7 @@ impl CreatePlanContext<'_> {
         });
         let status_message = crate::status_text![
             "Imported ",
-            n(project.default_provider.as_str()),
+            n(resolved_provider.provider.as_str()),
             " agent ",
             q(agent_name),
             " from existing managed worktree for project ",
@@ -2628,7 +2655,7 @@ impl CreatePlanContext<'_> {
         ];
         ManagedCreatePlan {
             project: project.clone(),
-            provider: project.default_provider.clone(),
+            resolved_provider,
             source_branch: branch_name.clone(),
             status_message,
             // Quiet on the web: the new row appears and its pane launches.
@@ -2717,9 +2744,11 @@ impl CreatePlanContext<'_> {
                     return None;
                 }
             };
+            let resolved_provider =
+                crate::config::resolve_provider(self.config, &project.default_provider);
             let status_message = crate::status_text![
                 "Created ",
-                n(project.default_provider.as_str()),
+                n(resolved_provider.provider.as_str()),
                 " agent ",
                 q(branch_name),
                 " from external worktree ",
@@ -2737,7 +2766,7 @@ impl CreatePlanContext<'_> {
             });
             ManagedCreatePlan {
                 project: project.clone(),
-                provider: project.default_provider.clone(),
+                resolved_provider,
                 source_branch,
                 status_message,
                 // Loud: the copy rule, and what it skipped, is invisible.
@@ -3373,7 +3402,7 @@ fn launch_managed_create(
     };
     let ManagedCreatePlan {
         project,
-        provider,
+        resolved_provider: resolved,
         source_branch,
         status_message,
         status_quiet,
@@ -3395,7 +3424,6 @@ fn launch_managed_create(
         WorktreeOwnership::Preexisting
     };
     log_worktree_use(ownership, &worktree_path, &branch_name);
-    let resolved = crate::config::resolve_provider(config, &provider);
     let launch_with_resume = launch_with_resume && resolved.replaced.is_none();
     let started_providers = if launch_with_resume {
         vec![resolved.provider.as_str().to_string()]
@@ -3912,6 +3940,7 @@ pub fn run_create_agent_job(
     let plan = {
         let mut context = CreatePlanContext {
             paths: &paths,
+            config,
             worker_tx,
             create_key: &create_key,
             creation_notes: &mut creation_notes,

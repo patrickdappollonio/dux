@@ -506,6 +506,146 @@ fn creating_a_managed_agent_with_a_missing_provider_launches_fallback_and_warns(
         text.contains("echo") && text.contains("codex"),
         "managed create warning should name missing provider and fallback: {text}"
     );
+    assert!(
+        text.contains("Created codex agent") && !text.contains("Created echo agent"),
+        "managed create completion status must name fallback provider codex, not missing echo: {text}"
+    );
+}
+
+#[test]
+fn managed_create_variants_with_missing_provider_name_fallback_in_progress_and_status() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let run_git = |args: &[&str]| {
+        let out = crate::test_git::fixture_git()
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?} failed");
+    };
+    run_git(&["init", "-b", "main"]);
+    run_git(&["config", "user.name", "test"]);
+    run_git(&["config", "user.email", "t@t"]);
+    run_git(&["commit", "--allow-empty", "-m", "init"]);
+
+    // Create a second worktree to exercise ForkSession, ExistingManagedWorktree, and ForkExternalWorktree.
+    let existing_wt = tmp.path().join("existing-wt");
+    run_git(&["worktree", "add", "-b", "existing-branch", existing_wt.to_str().unwrap()]);
+    let external_wt = tmp.path().join("external-wt");
+    run_git(&["worktree", "add", "-b", "external-branch", external_wt.to_str().unwrap()]);
+
+    let paths = crate::config::DuxPaths {
+        root: tmp.path().to_path_buf(),
+        config_path: tmp.path().join("config.toml"),
+        sessions_db_path: tmp.path().join("sessions.sqlite3"),
+        worktrees_root: tmp.path().join("worktrees"),
+        lock_path: tmp.path().join("dux.lock"),
+        socket_path: tmp.path().join("dux.sock"),
+    };
+    std::fs::create_dir_all(&paths.worktrees_root).unwrap();
+    crate::storage::SessionStore::open(&paths.sessions_db_path).unwrap();
+
+    let mut config = crate::test_provider::harmless_config();
+    config.defaults.provider = "codex".to_string();
+
+    let mut project = sample_project("p1", repo.to_str().unwrap());
+    project.default_provider = ProviderKind::new("echo");
+
+    let run_case = |req: CreateAgentRequest, op_id: &str| {
+        let (tx, rx) = mpsc::channel();
+        crate::agent_job::run_create_agent_job(
+            req,
+            paths.clone(),
+            &config,
+            &tx,
+            (80, 24),
+            op_id.to_string(),
+            crate::term_identity::TerminalIdentity::default(),
+            crate::agent_job::CreateJobRegistries::default(),
+        );
+        let mut progress = Vec::new();
+        let mut ready = None;
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                WorkerEvent::CreateAgentProgress { message, .. } => {
+                    progress.push(message.to_string());
+                }
+                WorkerEvent::AgentLaunchReady(data) => ready = Some(data),
+                _ => {}
+            }
+        }
+        let data = ready.expect("expected AgentLaunchReady");
+        let AgentLaunchKind::Create { status_message, .. } = data.request.kind else {
+            panic!("expected Create launch kind");
+        };
+        (progress, status_message.to_string())
+    };
+
+    // 1. ForkSession with missing source.provider
+    let mut source_session = sample_session("src-1", "p1", "existing-branch");
+    source_session
+        .workspace
+        .as_managed_mut()
+        .unwrap()
+        .worktree_path = existing_wt.to_string_lossy().into_owned();
+    source_session.provider = ProviderKind::new("echo");
+    let (_, fork_text) = run_case(
+        CreateAgentRequest::ForkSession {
+            project: project.clone(),
+            source_session: Box::new(source_session),
+            source_label: "src-1".to_string(),
+            custom_name: Some("forked-branch".to_string()),
+        },
+        "op-fork",
+    );
+    assert!(
+        fork_text.contains("Forked codex agent") && !fork_text.contains("Forked echo agent"),
+        "fork status must name codex, not echo: {fork_text}"
+    );
+
+    // 2. ExistingManagedWorktree with missing project.default_provider
+    let (existing_progress, existing_text) = run_case(
+        CreateAgentRequest::ExistingManagedWorktree {
+            project: project.clone(),
+            worktree_path: existing_wt.clone(),
+            branch_name: "existing-branch".to_string(),
+            custom_name: None,
+        },
+        "op-existing",
+    );
+    assert!(
+        existing_progress
+            .iter()
+            .any(|p| p.contains("Launching codex in existing worktree"))
+            && !existing_progress
+                .iter()
+                .any(|p| p.contains("Launching echo in existing worktree")),
+        "existing-worktree progress must name codex, not echo: {existing_progress:?}"
+    );
+    assert!(
+        existing_text.contains("Imported codex agent")
+            && !existing_text.contains("Imported echo agent"),
+        "existing-worktree status must name codex, not echo: {existing_text}"
+    );
+
+    // 3. ForkExternalWorktree with missing project.default_provider
+    let (_, external_text) = run_case(
+        CreateAgentRequest::ForkExternalWorktree {
+            project: project.clone(),
+            source_worktree_path: external_wt,
+            source_label: "external-branch".to_string(),
+            source_branch: "external-branch".to_string(),
+            custom_name: Some("from-external".to_string()),
+        },
+        "op-external",
+    );
+    assert!(
+        external_text.contains("Created codex agent")
+            && !external_text.contains("Created echo agent"),
+        "external-worktree status must name codex, not echo: {external_text}"
+    );
 }
 
 #[test]
