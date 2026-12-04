@@ -122,6 +122,7 @@ pub(crate) fn test_engine_at(root: &std::path::Path) -> Engine {
         pr_return_checks_owed: HashSet::default(),
         pr_branch_asks: HashMap::default(),
         pr_own_repos: HashMap::default(),
+        checkout_repos: HashMap::default(),
         pr_branch_checks_owed: HashSet::default(),
         branch_sync_interval_secs: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         branch_sync_wait: Arc::new(crate::engine::BranchSyncWait::default()),

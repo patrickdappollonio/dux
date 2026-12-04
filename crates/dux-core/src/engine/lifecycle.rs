@@ -2172,11 +2172,13 @@ impl Engine {
     /// Cheap for a managed working copy (one stat, because dux created it and
     /// it is a repository by construction) and a few git subprocesses for a
     /// standalone folder, which is why this runs for the whole workspace rather
-    /// than waiting for a panel to open on one agent.
+    /// than waiting for a panel to open on one agent. Each managed agent's
+    /// repository is read from its checkout's `origin` at the same time.
     pub(crate) fn probe_agent_directories(&mut self) {
         let ids: Vec<String> = self.sessions.iter().map(|s| s.id.clone()).collect();
         for id in ids {
             self.spawn_folder_repo_probe(&id);
+            self.spawn_checkout_repository_read(&id);
         }
     }
 
@@ -6994,6 +6996,80 @@ mod tests {
             engine.folder_repo_status("sa-plain"),
             crate::git::FolderRepoStatus::NoRepo
         );
+    }
+
+    /// With the GitHub integration off and `gh` missing, a restored agent's
+    /// repository is still read from its checkout's `origin`, so the agent
+    /// list's search can find the agent by it. A standalone agent's folder is
+    /// not read, even when it is a repository with an `origin`.
+    ///
+    /// The production read honours the user's git config, so the addresses
+    /// use a `.invalid` host that no `insteadOf` rule on a real machine names.
+    #[test]
+    fn restoring_sessions_reads_each_checkouts_repository_without_github() {
+        let (mut engine, tmp) = test_engine();
+        engine.github_integration_enabled = false;
+        engine.gh_status = crate::model::GhStatus::NotInstalled;
+        let checkout = tmp.path().join("managed");
+        std::fs::create_dir_all(&checkout).expect("managed worktree");
+        init_repo_with_origin(&checkout, "git@forge.invalid:acme/infra.git");
+        let mut managed = sample_session("s1", "p1", "b1");
+        managed
+            .workspace
+            .as_managed_mut()
+            .expect("managed test session")
+            .worktree_path = checkout.to_string_lossy().into_owned();
+        engine.sessions.push(managed);
+        let folder = tempfile::tempdir().expect("folder");
+        init_repo_with_origin(folder.path(), "https://forge.invalid/acme/other.git");
+        engine
+            .sessions
+            .push(crate::engine::test_support::sample_standalone_session(
+                "sa1",
+                folder.path().to_string_lossy().as_ref(),
+            ));
+
+        engine.normalize_restored_sessions();
+
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut read = false;
+        while !read && Instant::now() < deadline {
+            let Ok(event) = engine.worker_rx.recv_timeout(Duration::from_millis(500)) else {
+                continue;
+            };
+            read |= matches!(
+                event,
+                crate::worker::WorkerEvent::CheckoutRepositoryRead { .. }
+            );
+            let _ = engine.process_worker_event(event);
+        }
+        let repository = |id: &str| {
+            engine
+                .spine()
+                .sessions
+                .into_iter()
+                .find(|s| s.id == id)
+                .expect("agent in the view")
+                .own_repository
+        };
+        assert_eq!(
+            repository("s1"),
+            Some(crate::viewmodel::RepositoryView {
+                host: "forge.invalid".to_string(),
+                owner_repo: "acme/infra".to_string(),
+            })
+        );
+        assert_eq!(repository("sa1"), None);
+    }
+
+    fn init_repo_with_origin(path: &std::path::Path, origin: &str) {
+        init_repo_at(path);
+        let out = crate::git::test_support::git_command()
+            .args(["remote", "add", "origin", origin])
+            .current_dir(path)
+            .output()
+            .expect("git remote add");
+        assert!(out.status.success(), "git remote add failed");
     }
 
     fn init_repo_at(path: &std::path::Path) {

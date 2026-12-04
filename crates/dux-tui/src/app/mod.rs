@@ -5845,6 +5845,7 @@ impl App {
             pr_return_checks_owed: HashSet::default(),
             pr_branch_asks: HashMap::default(),
             pr_own_repos: HashMap::default(),
+            checkout_repos: HashMap::default(),
             pr_branch_checks_owed: HashSet::default(),
             branch_sync_interval_secs: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             branch_sync_wait: Arc::new(BranchSyncWait::default()),
@@ -8590,7 +8591,7 @@ impl App {
                         number: pr.number,
                     })
                     .collect();
-                let own_repo = self.engine.pr_own_repos.get(&session.id);
+                let own_repo = self.engine.search_repository(&session.id);
                 dux_core::agent_search::match_agent(
                     &AgentSearchFields {
                         title: session.title.as_deref(),
@@ -12201,6 +12202,37 @@ mod tests {
         ));
         app.rebuild_left_items();
         assert_eq!(agents(&app), vec![with_pr]);
+    }
+
+    /// The filter finds an agent by the repository read from its checkout's
+    /// `origin` when no pull-request sync has read one, as with the GitHub
+    /// integration off.
+    #[test]
+    fn the_filter_finds_an_agent_by_the_repository_its_checkout_names() {
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        app.engine.sessions[0].status = SessionStatus::Active;
+        let id = app.engine.sessions[0].id.clone();
+        app.engine.checkout_repos.insert(
+            id.clone(),
+            dux_core::git::GitHubRemote {
+                host: "forge.example".to_string(),
+                owner_repo: "acme/infra".to_string(),
+            },
+        );
+
+        app.agent_filter = Some(TextInput::with_text("acme/infra".to_string()));
+        app.rebuild_left_items();
+
+        let found: Vec<&String> = app
+            .left_rows
+            .iter()
+            .filter_map(|row| match row {
+                LeftRow::Agent(id) => Some(id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(found, vec![&id]);
     }
 
     /// Collapsing the tail WHILE a matching query holds it open is an explicit

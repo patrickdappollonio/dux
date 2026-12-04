@@ -2325,6 +2325,7 @@ impl Engine {
         // truth from the first frame instead of starting at "not looked
         // yet" (which fails closed). A no-op for every other kind.
         self.spawn_folder_repo_probe(&session.id);
+        self.spawn_checkout_repository_read(&session.id);
         if inserted.kept() && request.resume {
             self.note_resume_launch(&tab_id);
         }
@@ -2891,6 +2892,7 @@ impl Engine {
         // detach palette entry for a later session reusing the id.
         self.agent_prs.remove(&session.id);
         self.pr_own_repos.remove(&session.id);
+        self.checkout_repos.remove(&session.id);
         self.branch_histories.remove(&session.id);
         self.pr_revision.remove(&session.id);
         self.pr_last_checked.remove(&session.id);
@@ -5519,6 +5521,7 @@ impl Engine {
         // a failure too: it is one stat, and it re-confirms the verdict the
         // refusal was about.
         self.spawn_folder_repo_probe(session_id);
+        self.spawn_checkout_repository_read(session_id);
         // Only the source-branch arm mints a branch. One rebuilt from the
         // remote still exists there, and a local copy of somebody else's branch
         // is not one dux may force-delete.
@@ -5613,6 +5616,28 @@ impl Engine {
         EventReaction::ClampFilesCursor
     }
 
+    /// Store the repository a checkout's `origin` named, or forget it when
+    /// there is none, and redraw the agent list when that changed. Dropped
+    /// for an agent deleted while git was read.
+    fn process_checkout_repository_read(
+        &mut self,
+        session_id: &str,
+        remote: Option<crate::git::GitHubRemote>,
+    ) -> EventReaction {
+        if !self.sessions.iter().any(|session| session.id == session_id) {
+            return EventReaction::Nothing;
+        }
+        if self.checkout_repos.get(session_id) == remote.as_ref() {
+            return EventReaction::Nothing;
+        }
+        match remote {
+            Some(remote) => self.checkout_repos.insert(session_id.to_string(), remote),
+            None => self.checkout_repos.remove(session_id),
+        };
+        *self.pr_revision.entry(session_id.to_string()).or_default() += 1;
+        EventReaction::RebuildLeftItems
+    }
+
     /// Apply engine mutations for a worker event and return any view reaction.
     /// The engine never mutates view state directly.
     #[expect(
@@ -5671,6 +5696,9 @@ impl Engine {
             } => self.process_changed_files_ready(outcome, &worktree, read),
             WorkerEvent::FolderRepoStatusReady { session_id, status } => {
                 self.process_folder_repo_status_ready(&session_id, status)
+            }
+            WorkerEvent::CheckoutRepositoryRead { session_id, remote } => {
+                self.process_checkout_repository_read(&session_id, remote)
             }
             WorkerEvent::StatusOpCompleted { resolved } => resolved.into_reaction(),
             WorkerEvent::WorktreeFilesChanged => EventReaction::ReloadChangedFiles,

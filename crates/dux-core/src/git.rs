@@ -8201,6 +8201,28 @@ pub(crate) fn resolve_remote_github_repo(
     resolve_remote_from_git_output(&output.stdout, policy)
 }
 
+/// The host and `owner/repo` a checkout's `origin` names, on any host and
+/// whatever the GitHub host policy says, or `None` when git cannot read an
+/// `origin` or its address is not `host/owner/repo`. Spawns git, so it runs on
+/// a worker.
+pub(crate) fn origin_repository(worktree_path: &Path) -> Option<GitHubRemote> {
+    let output = Command::new("git")
+        .args([
+            "-C",
+            worktree_path.to_string_lossy().as_ref(),
+            "remote",
+            "get-url",
+            "origin",
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = std::str::from_utf8(&output.stdout).ok()?;
+    parse_remote_address(strip_git_record_terminator(text))
+}
+
 /// The parse half of [`resolve_remote_github_repo`], keeping the reason.
 pub(crate) fn resolve_remote_from_git_output(
     stdout: &[u8],

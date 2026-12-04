@@ -816,6 +816,15 @@ pub enum WorkerEvent {
         /// What the folder is.
         status: crate::git::FolderRepoStatus,
     },
+    /// `Engine::spawn_checkout_repository_read` read the repository an
+    /// agent's checkout names as its `origin`, without asking GitHub.
+    CheckoutRepositoryRead {
+        /// The agent whose checkout was read.
+        session_id: String,
+        /// The host and `owner/repo` the `origin` address names, or `None`
+        /// when there is no `origin` or its address is not `host/owner/repo`.
+        remote: Option<crate::git::GitHubRemote>,
+    },
     /// A `spawn_status_op` worker finished and carried back its resolved final
     /// (the success/failure message or a clear, already keyed).
     StatusOpCompleted {

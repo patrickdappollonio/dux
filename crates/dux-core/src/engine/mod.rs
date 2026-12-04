@@ -716,6 +716,12 @@ pub struct Engine {
     /// `acme/infra#77`. Runtime only: until a worker has read it, no pull
     /// request counts as the agent's own.
     pub pr_own_repos: HashMap<String, crate::git::GitHubRemote>,
+    /// The repository each agent's checkout names as its `origin`, by session
+    /// id, read from git with no GitHub access and on any host. Only the agent
+    /// list's search reads it, through [`Self::search_repository`]; naming a
+    /// pull request reads `pr_own_repos` alone. Runtime only, read when dux
+    /// starts and when an agent gains a checkout.
+    pub checkout_repos: HashMap<String, crate::git::GitHubRemote>,
     /// Agents whose branch moved while their pull-request check could not run
     /// (one for the old branch was still in flight, or inside its debounce).
     /// Each is owed exactly one check for the branch it is on, dispatched when
@@ -5301,6 +5307,44 @@ impl Engine {
         for id in self.pr_own_repos.drain().map(|(id, _)| id) {
             *self.pr_revision.entry(id).or_default() += 1;
         }
+    }
+
+    /// The repository the agent list's search finds `session_id` by: the one
+    /// the pull-request sync last read when there is one, else the one read
+    /// from the checkout's `origin`.
+    #[must_use]
+    pub fn search_repository(&self, session_id: &str) -> Option<&crate::git::GitHubRemote> {
+        self.pr_own_repos
+            .get(session_id)
+            .or_else(|| self.checkout_repos.get(session_id))
+    }
+
+    /// Read, on a worker, the repository `session_id`'s checkout names as its
+    /// `origin`, for the agent list's search. Asks nothing of GitHub. A
+    /// standalone agent's folder is not read.
+    pub(crate) fn spawn_checkout_repository_read(&mut self, session_id: &str) {
+        let Ok(managed) = self.branch_git_workspace(
+            session_id,
+            "reading the repository",
+            STANDALONE_ADD_AS_PROJECT_REMEDY,
+        ) else {
+            return;
+        };
+        let checkout = PathBuf::from(&managed.worktree_path);
+        let session_id = session_id.to_string();
+        self.spawn_background_worker(
+            BackgroundWorkerSpec {
+                label: format!("checkout-repository-read:{session_id}"),
+                in_flight_key: None,
+                // A panic leaves the repository unknown, which only means the
+                // search does not find the agent by it. Log-only.
+                panic_event: None,
+            },
+            move |tx| {
+                let remote = crate::git::origin_repository(&checkout);
+                let _ = tx.send(WorkerEvent::CheckoutRepositoryRead { session_id, remote });
+            },
+        );
     }
 
     /// Re-read an agent's branch list after a write to it, moving its
@@ -13127,26 +13171,46 @@ mod tests {
             .find(|row| row.number == number)
     }
 
-    /// Switching the GitHub integration off forgets each agent's repository
-    /// with its pull requests, so the browser stops showing it and the search
-    /// stops finding the agent by it.
+    /// Switching the GitHub integration off forgets the repository the
+    /// pull-request sync read, and the search keeps finding the agent by the
+    /// one read from its checkout.
     #[test]
-    fn clearing_pull_requests_forgets_each_agents_own_repository() {
+    fn clearing_pull_requests_keeps_the_repository_read_from_the_checkout() {
         let (mut engine, _tmp) = engine_with_prs(&[]);
-        assert!(engine.spine().sessions[0].own_repository.is_some());
+        engine.checkout_repos.insert(
+            "s1".to_string(),
+            crate::git::GitHubRemote {
+                host: "github.com".to_string(),
+                owner_repo: "o/checkout".to_string(),
+            },
+        );
         engine.clear_agent_prs();
         assert!(engine.pr_own_repos.is_empty());
-        assert!(engine.spine().sessions[0].own_repository.is_none());
+        assert_eq!(
+            engine.spine().sessions[0]
+                .own_repository
+                .as_ref()
+                .map(|r| r.owner_repo.as_str()),
+            Some("o/checkout")
+        );
     }
 
-    /// Deleting an agent drops the repository dux read for it.
+    /// Deleting an agent drops both repositories dux read for it.
     #[test]
     fn deleting_an_agent_forgets_its_own_repository() {
         let (mut engine, _tmp) = engine_with_prs(&[]);
+        engine.checkout_repos.insert(
+            "s1".to_string(),
+            crate::git::GitHubRemote {
+                host: "github.com".to_string(),
+                owner_repo: "o/r".to_string(),
+            },
+        );
         engine
             .finish_delete_session_memory("s1")
             .expect("s1 exists");
         assert!(engine.pr_own_repos.is_empty());
+        assert!(engine.checkout_repos.is_empty());
     }
 
     fn shown_numbers(engine: &Engine) -> Vec<u64> {

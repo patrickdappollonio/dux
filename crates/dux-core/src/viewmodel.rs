@@ -710,8 +710,8 @@ pub struct SessionView {
     /// The pull requests the user hid, in automatic order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub prs_hidden: Vec<PrView>,
-    /// The agent's own repository, once a pull-request lookup has read it;
-    /// the list's search matches it.
+    /// The agent's own repository, once its checkout's `origin` or a
+    /// pull-request lookup has been read; the list's search matches it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub own_repository: Option<RepositoryView>,
     /// The open or draft pull request that would keep the branch's old name
@@ -1118,10 +1118,10 @@ pub struct DropPasteView {
     pub command_name: String,
 }
 
-/// A repository on a GitHub host.
+/// A repository on a git host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RepositoryView {
-    /// The GitHub host it lives on.
+    /// The host it lives on.
     pub host: String,
     /// The repository, as `owner/name`.
     pub owner_repo: String,
@@ -1746,7 +1746,7 @@ impl Engine {
             pr: prs.first().cloned(),
             prs,
             prs_hidden,
-            own_repository: self.pr_own_repos.get(&s.id).map(|own| RepositoryView {
+            own_repository: self.search_repository(&s.id).map(|own| RepositoryView {
                 host: own.host.clone(),
                 owner_repo: own.owner_repo.clone(),
             }),
