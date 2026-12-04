@@ -2427,6 +2427,26 @@ impl ProviderCommandConfig {
             .unwrap_or_default()
     }
 
+    /// Normalize optional defaults into concrete values so listings and form
+    /// comparisons agree on untouched built-in and custom providers.
+    pub fn normalized_for_display(&self) -> Self {
+        let install_hint = self
+            .install_hint
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        Self {
+            command: self.command.clone(),
+            args: self.args.clone(),
+            resume_args: Some(self.resume_args.clone().unwrap_or_default()),
+            resume_wait_timeout_ms: Some(self.resume_wait_timeout_ms.unwrap_or(0)),
+            install_hint,
+            forward_scroll: self.forward_scroll,
+            web_dragdrop_paste: Some(self.resolved_web_dragdrop_paste().as_str().to_string()),
+        }
+    }
+
     /// The FILE NAME of the command this provider runs, which is the only thing
     /// in a `[providers.<name>]` block that identifies which CLI is on the other
     /// end of a paste.

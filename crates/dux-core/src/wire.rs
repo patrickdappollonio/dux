@@ -1193,6 +1193,24 @@ pub fn global_env_version(env: &BTreeMap<String, String>) -> String {
     content_version(env)
 }
 
+/// Content hash of the configured providers (in config order) and the effective
+/// global default provider, sent back on `PUT /api/v1/providers`.
+pub fn providers_version(config: &crate::config::Config) -> String {
+    let entries: Vec<(&str, crate::viewmodel::ProviderSettingsView)> = config
+        .providers
+        .commands
+        .iter()
+        .map(|(name, cfg)| {
+            (
+                name.as_str(),
+                crate::viewmodel::ProviderSettingsView::from_config(cfg),
+            )
+        })
+        .collect();
+    let default = config.default_provider();
+    content_version(&(default.as_str(), entries))
+}
+
 fn content_version(value: &impl Serialize) -> String {
     use sha2::{Digest, Sha256};
     let bytes = serde_json::to_vec(value).unwrap_or_default();

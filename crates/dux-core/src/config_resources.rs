@@ -233,7 +233,7 @@ pub fn providers(file: &ConfigFile) -> Vec<ProviderItem> {
                     "yours"
                 }
                 .to_string(),
-                settings: (!hidden).then(|| settings.clone()),
+                settings: (!hidden).then(|| settings.normalized_for_display()),
                 key: name.clone(),
             }
         })
@@ -441,6 +441,34 @@ mod tests {
                 row("grok", "built in", "grok"),
             ]
         );
+    }
+
+    #[test]
+    fn providers_listing_normalizes_optional_settings_for_builtins_and_custom() {
+        let (_tmp, paths) = paths_with(Some("[providers.mytool]\ncommand = \"my-cli\"\n"));
+        let listed = providers(&read(&paths.config_path).unwrap());
+        let mytool = listed
+            .iter()
+            .find(|p| p.name == "mytool")
+            .unwrap()
+            .settings
+            .as_ref()
+            .unwrap();
+        assert_eq!(mytool.resume_args, Some(Vec::new()));
+        assert_eq!(mytool.resume_wait_timeout_ms, Some(0));
+        assert_eq!(mytool.web_dragdrop_paste.as_deref(), Some("bare"));
+        assert_eq!(mytool.install_hint, None);
+        assert_eq!(mytool.forward_scroll, None);
+
+        let claude = listed
+            .iter()
+            .find(|p| p.name == "claude")
+            .unwrap()
+            .settings
+            .as_ref()
+            .unwrap();
+        assert_eq!(claude.resume_wait_timeout_ms, Some(0));
+        assert_eq!(claude.web_dragdrop_paste.as_deref(), Some("bare"));
     }
 
     #[test]

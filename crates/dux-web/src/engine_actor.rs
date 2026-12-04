@@ -425,6 +425,9 @@ pub(crate) enum EngineRequest {
     /// global env) served by `GET /api/v1/bootstrap`. Instant clone off engine
     /// state; refetched by the client on a `config.changed` event.
     Bootstrap(oneshot::Sender<dux_core::viewmodel::BootstrapView>),
+    /// Snapshot the running providers configuration, shipped defaults, usage,
+    /// and save version for `GET /api/v1/providers`.
+    Providers(oneshot::Sender<dux_core::viewmodel::ProvidersView>),
     /// Snapshot the spine behind the thin per-resource reads: an instant clone off
     /// engine state, refetched by a client on a change event. The hot whole-spine
     /// read uses [`EngineRequest::SpineJson`] and its cached serialization instead.
@@ -2258,6 +2261,21 @@ impl EngineHandle {
         rx.await.ok()
     }
 
+    /// Snapshot the running providers list, shipped defaults, usage, and save
+    /// version for `GET /api/v1/providers`. `None` when the engine is gone.
+    pub async fn providers(&self) -> Option<dux_core::viewmodel::ProvidersView> {
+        let (tx, rx) = oneshot::channel();
+        if self
+            .req_tx
+            .send(EngineRequest::Providers(tx))
+            .await
+            .is_err()
+        {
+            return None;
+        }
+        rx.await.ok()
+    }
+
     /// Snapshot the projects/sessions/sidebar spine for the thin per-resource
     /// reads (`/api/v1/projects`, `/api/v1/sessions`). `None` if the engine is gone (the handler then
     /// returns 503), distinguishing a dead engine from a real empty payload.
@@ -2917,6 +2935,7 @@ fn request_mutates_spine(req: &EngineRequest) -> bool {
         | EngineRequest::SpineJson(..)
         | EngineRequest::Session(..)
         | EngineRequest::Bootstrap(..)
+        | EngineRequest::Providers(..)
         | EngineRequest::ResourceTargets(..)
         | EngineRequest::CreatedSessionForOp(..)
 
@@ -5021,6 +5040,7 @@ fn request_row_change(req: &EngineRequest) -> Option<(RowChange, &RowAsker)> {
         | EngineRequest::ProjectPath(..)
         | EngineRequest::ResourceTargets(..)
         | EngineRequest::Bootstrap(..)
+        | EngineRequest::Providers(..)
         | EngineRequest::Spine(..)
         | EngineRequest::SpineJson(..)
         | EngineRequest::Session(..)
@@ -5500,6 +5520,7 @@ fn handle_request(
         }
         EngineRequest::ResourceTargets(reply) => answer(reply, engine.resource_monitor_targets()),
         EngineRequest::Bootstrap(reply) => answer(reply, engine.bootstrap()),
+        EngineRequest::Providers(reply) => answer(reply, engine.providers_view()),
         EngineRequest::Spine(reply) => answer(reply, owned_spine(engine, input_owners)),
         // SpineJson is handled inline in the loop (it serves the loop-local cache).
         EngineRequest::SpineJson(_) => unreachable!("SpineJson handled in the loop"),
@@ -10779,6 +10800,7 @@ mod tests {
                 false,
             ),
             ("Bootstrap", EngineRequest::Bootstrap(dead_reply()), false),
+            ("Providers", EngineRequest::Providers(dead_reply()), false),
             ("Spine", EngineRequest::Spine(dead_reply()), false),
             ("SpineJson", EngineRequest::SpineJson(dead_reply()), false),
             (

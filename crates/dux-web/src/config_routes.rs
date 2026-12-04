@@ -46,6 +46,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/macros", put(update_macros))
         .route("/api/v1/macros/{name}", put(set_macro).delete(remove_macro))
+        .route("/api/v1/providers", get(get_providers))
         .route("/api/v1/global-env", put(persist_global_env))
         .route(
             "/api/v1/global-env/{name}",
@@ -333,6 +334,15 @@ async fn config_listing<T: Serialize + Send + 'static>(
             "reading config.toml stopped before it finished",
         )
             .into_response(),
+    }
+}
+
+/// `GET /api/v1/providers`: every configured provider in the running dux, with
+/// shipped values for built-ins, current usage, and the save version token.
+async fn get_providers(State(state): State<AppState>) -> Response {
+    match state.engine.providers().await {
+        Some(view) => Json(view).into_response(),
+        None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
 }
 

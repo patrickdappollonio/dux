@@ -299,6 +299,8 @@ pub struct BootstrapView {
     /// cannot be confused with that per-project field when read alongside it.
     /// Older servers omit it, so the web falls back to "claude".
     pub(crate) global_default_provider: String,
+    /// Version token for the provider list and default provider ([`crate::wire::providers_version`]).
+    pub providers_version: String,
     /// The first-run welcome screen's content, from `dux_core::welcome_screen`.
     /// Projected unconditionally, because the app menu can open the screen on
     /// demand and the content is config-static. Distinct from `welcome_tips`,
@@ -379,6 +381,115 @@ pub struct BootstrapView {
     /// server injects it per request, as it does `pending_first_load`. Without it
     /// the Preferences row offers a mode the run will refuse.
     pub tailscale_forced_no: bool,
+}
+
+/// Normalized settings of one configured provider for `GET /api/v1/providers`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProviderSettingsView {
+    /// Program dux runs for this provider.
+    pub command: String,
+    /// Arguments passed on every interactive launch.
+    pub args: Vec<String>,
+    /// Extra arguments appended when resuming a previous conversation; empty disables resume.
+    pub resume_args: Vec<String>,
+    /// Milliseconds a resumed launch may show no output before retrying fresh; `0` disables timeout.
+    pub resume_wait_timeout_ms: u64,
+    /// Install hint shown when the command is missing from PATH.
+    pub install_hint: Option<String>,
+    /// Scroll-forwarding override: `None` auto, `Some(true)` always, `Some(false)` never.
+    pub forward_scroll: Option<bool>,
+    /// Web file-drop path format: `bare`, `single_quoted`, `double_quoted`, or `backslash_escaped`.
+    pub web_dragdrop_paste: String,
+}
+
+impl ProviderSettingsView {
+    /// Build a normalized display view from a provider's config block.
+    pub fn from_config(cfg: &crate::config::ProviderCommandConfig) -> Self {
+        let normalized = cfg.normalized_for_display();
+        Self {
+            command: normalized.command,
+            args: normalized.args,
+            resume_args: normalized.resume_args.unwrap_or_default(),
+            resume_wait_timeout_ms: normalized.resume_wait_timeout_ms.unwrap_or(0),
+            install_hint: normalized.install_hint,
+            forward_scroll: normalized.forward_scroll,
+            web_dragdrop_paste: normalized
+                .web_dragdrop_paste
+                .unwrap_or_else(|| crate::config::WebDragDropPaste::Bare.as_str().to_string()),
+        }
+    }
+}
+
+/// One project whose explicit default provider names a provider.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProviderProjectUseView {
+    /// Project id.
+    pub id: String,
+    /// Project display name.
+    pub name: String,
+}
+
+/// One agent whose configured provider (its first tab) names a provider.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProviderAgentUseView {
+    /// Session id.
+    pub id: String,
+    /// Agent display name.
+    pub name: String,
+    /// Whether the agent's first tab currently has a live or launching process.
+    pub running: bool,
+}
+
+/// One extra tab whose configured provider names a provider.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProviderTabUseView {
+    /// Tab id.
+    pub id: String,
+    /// Owning agent session id.
+    pub session_id: String,
+    /// Owning agent display name.
+    pub agent_name: String,
+    /// Whether this tab currently has a live or launching process.
+    pub running: bool,
+}
+
+/// Everything in the running dux that currently names a provider.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ProviderUsageView {
+    /// True when the effective global default provider names this provider.
+    pub is_default: bool,
+    /// Projects whose explicit `default_provider` names this provider.
+    pub projects: Vec<ProviderProjectUseView>,
+    /// Agents whose configured provider names this provider.
+    pub agents: Vec<ProviderAgentUseView>,
+    /// Extra tabs whose configured provider names this provider.
+    pub tabs: Vec<ProviderTabUseView>,
+}
+
+/// One configured provider as returned by `GET /api/v1/providers`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProviderEntryView {
+    /// Provider name (the `<name>` in `[providers.<name>]`).
+    pub name: String,
+    /// True for dux's five built-in providers; false for user-added providers.
+    pub built_in: bool,
+    /// Active normalized settings in the running dux.
+    pub settings: ProviderSettingsView,
+    /// Shipped defaults for a built-in provider; `None` for user-added providers.
+    pub shipped: Option<ProviderSettingsView>,
+    /// Current references to this provider across the running engine.
+    pub usage: ProviderUsageView,
+}
+
+/// Complete providers snapshot returned by `GET /api/v1/providers`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProvidersView {
+    /// Effective global default provider for new agents.
+    pub default_provider: String,
+    /// Version token to echo back on `PUT /api/v1/providers`.
+    pub version: String,
+    /// Configured providers in config order.
+    pub providers: Vec<ProviderEntryView>,
 }
 
 /// One numbered getting-started step, projected from
@@ -2008,6 +2119,7 @@ impl Engine {
             attention_indicator: self.config.ui.attention_indicator,
             attention_on_bell: self.config.ui.attention_on_bell,
             global_default_provider: self.config.default_provider().as_str().to_string(),
+            providers_version: crate::wire::providers_version(&self.config),
             welcome_screen: WelcomeScreenView::from_core(crate::welcome_screen::welcome_screen(
                 &self.paths.config_path,
             )),
@@ -2047,6 +2159,88 @@ impl Engine {
                     self.config.server.heartbeat_deadline_seconds,
                     self.config.server.heartbeat_seconds,
                 ),
+        }
+    }
+
+    /// Snapshot the running provider configuration, shipped defaults for
+    /// built-ins, current usage across projects/agents/tabs, and save version.
+    pub fn providers_view(&self) -> ProvidersView {
+        let default_provider = self.config.default_provider().as_str().to_string();
+        let version = crate::wire::providers_version(&self.config);
+        let mut sorted_tabs: Vec<&crate::model::AgentTab> = self.agent_tabs.values().collect();
+        sorted_tabs.sort_by(|a, b| {
+            a.session_id
+                .cmp(&b.session_id)
+                .then_with(|| a.sort_order.cmp(&b.sort_order))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+
+        let providers = self
+            .config
+            .providers
+            .commands
+            .iter()
+            .map(|(name, cfg)| {
+                let shipped = crate::config::shipped_provider_config(name)
+                    .map(|stock| ProviderSettingsView::from_config(&stock));
+                let built_in = shipped.is_some();
+                let projects = self
+                    .projects
+                    .iter()
+                    .filter(|p| {
+                        p.explicit_default_provider
+                            .as_ref()
+                            .is_some_and(|explicit| explicit.as_str() == name)
+                    })
+                    .map(|p| ProviderProjectUseView {
+                        id: p.id.clone(),
+                        name: p.name.clone(),
+                    })
+                    .collect();
+                let agents = self
+                    .sessions
+                    .iter()
+                    .filter(|s| s.provider.as_str() == name)
+                    .map(|s| ProviderAgentUseView {
+                        id: s.id.clone(),
+                        name: s.display_label(),
+                        running: self.tab_is_live(s.slot_tab_id()),
+                    })
+                    .collect();
+                let tabs = sorted_tabs
+                    .iter()
+                    .filter(|tab| tab.provider.as_str() == name)
+                    .map(|tab| {
+                        let agent_name = self
+                            .session_by_id(&tab.session_id)
+                            .map_or_else(|| tab.session_id.clone(), AgentSession::display_label);
+                        ProviderTabUseView {
+                            id: tab.id.clone(),
+                            session_id: tab.session_id.clone(),
+                            agent_name,
+                            running: self.tab_is_live(TabIdRef::new(&tab.id)),
+                        }
+                    })
+                    .collect();
+                ProviderEntryView {
+                    name: name.clone(),
+                    built_in,
+                    settings: ProviderSettingsView::from_config(cfg),
+                    shipped,
+                    usage: ProviderUsageView {
+                        is_default: default_provider == *name,
+                        projects,
+                        agents,
+                        tabs,
+                    },
+                }
+            })
+            .collect();
+
+        ProvidersView {
+            default_provider,
+            version,
+            providers,
         }
     }
 }
@@ -4086,6 +4280,7 @@ mod tests {
             "attention_indicator",
             "attention_on_bell",
             "global_default_provider",
+            "providers_version",
             "welcome_screen",
             "website_url",
             "pending_first_load",
