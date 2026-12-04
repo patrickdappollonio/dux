@@ -476,6 +476,52 @@ describe("ProvidersDialog form fields, shell quoting and validation", () => {
     ).toBe(4500)
   })
 
+  it("validates Arguments to reopen a session, jumps to it from another provider, and lets built-in optional fields be cleared", async () => {
+    render(<ProvidersDialog />)
+    await settle()
+
+    // Invalid quote in "Arguments to reopen a session" flags that field and focuses it on "Show the provider".
+    await click(row("aider"))
+    await change(screen.getByLabelText("Arguments to reopen a session (optional)"), "--resume 'open")
+    expect(
+      screen.getByLabelText("Arguments to reopen a session (optional)").getAttribute("aria-invalid"),
+    ).toBe("true")
+    expect(screen.getByText("Close the opening single quote in these arguments.")).toBeTruthy()
+    expect(screen.getByRole("button", { name: "Save" })).toHaveProperty("disabled", true)
+
+    await click(row("codex"))
+    expect(screen.getByText(/invalid arguments line for reopening a session/)).toBeTruthy()
+    await click(screen.getByRole("button", { name: "Show the provider" }))
+    await settle()
+    expect(row("aider").getAttribute("aria-selected")).toBe("true")
+    expect(document.activeElement).toBe(
+      screen.getByLabelText("Arguments to reopen a session (optional)"),
+    )
+    await change(screen.getByLabelText("Arguments to reopen a session (optional)"), "")
+
+    // Clear optional fields on built-in codex: shipped diff notes appear and Save sends explicit empty/0/null values.
+    await click(row("codex"))
+    await change(screen.getByLabelText("Arguments to reopen a session (optional)"), "")
+    await change(screen.getByLabelText("Wait for a reopened session"), "0")
+    await change(screen.getByLabelText("Install hint (optional)"), "")
+    const dialog = screen.getByRole("dialog", { name: "Providers" })
+    expect(dialog.textContent).toContain("dux ships resume --last for this provider.")
+    expect(dialog.textContent).toContain("dux ships 5000 milliseconds for this provider.")
+    expect(dialog.textContent).toContain(
+      "dux ships npm install -g @openai/codex for this provider.",
+    )
+    expect(screen.getByText("resume --last").getAttribute("data-slot")).toBe("inline-code")
+
+    await click(screen.getByRole("button", { name: "Save" }))
+    expect(saveProvidersMock).toHaveBeenCalledTimes(1)
+    const codex = buildSaveRequest(saveProvidersMock.mock.calls[0][0]).providers.find(
+      (p) => p.name === "codex",
+    )
+    expect(codex?.settings.resume_args).toEqual([])
+    expect(codex?.settings.resume_wait_timeout_ms).toBe(0)
+    expect(codex?.settings.install_hint).toBeNull()
+  })
+
   it("does not flash errors on New after deleting a new provider or reloading, and shows errors after restoring or duplicating an invalid provider", async () => {
     const { rerender } = render(<ProvidersDialog />)
     await settle()
@@ -1006,5 +1052,45 @@ describe("ProvidersDialog conflict, driven refusal, close and phone layout", () 
     expect(phonePaste.className).toContain("w-full")
     expect(phonePaste.className).not.toContain("sm:w-56")
     expect(phonePaste.className).not.toContain("w-56")
+  })
+
+  it("supports New, Show the provider, Reset, and Delete flows on phone", async () => {
+    phone = true
+    render(<ProvidersDialog />)
+    await settle()
+
+    // New opens the edit step directly on Name, then Back returns to the list with the problem banner.
+    await click(screen.getByRole("button", { name: "New" }))
+    await settle()
+    expect(screen.getByRole("dialog", { name: "Edit provider" })).toBeTruthy()
+    await change(screen.getByLabelText("Name"), "phone-tool")
+    await click(screen.getByRole("button", { name: "Back to all providers" }))
+    await settle()
+
+    expect(screen.getByText(/needs a command/)).toBeTruthy()
+    await click(screen.getByRole("button", { name: "Show the provider" }))
+    await settle()
+    expect(screen.getByRole("dialog", { name: "Edit provider" })).toBeTruthy()
+    expect(document.activeElement).toBe(screen.getByLabelText("Command"))
+
+    // Delete from the edit step's menu returns to the list without the deleted provider.
+    await click(screen.getByRole("button", { name: "Actions for phone-tool" }))
+    await click(await screen.findByRole("menuitem", { name: "Delete…" }))
+    const deleteConfirm = await screen.findByRole("dialog", { name: "Delete this provider?" })
+    await click(within(deleteConfirm).getByRole("button", { name: "Delete" }))
+    await settle()
+    expect(screen.getByRole("listbox")).toBeTruthy()
+    expect(listedNames()).not.toContain("phone-tool")
+
+    // Resetting a changed built-in (codex) from the phone edit step restores its shipped values.
+    await click(row("codex"))
+    await settle()
+    await click(screen.getByRole("button", { name: "Actions for codex" }))
+    await click(await screen.findByRole("menuitem", { name: "Put back the shipped values…" }))
+    const resetConfirm = await screen.findByRole("dialog", { name: "Put back the shipped values?" })
+    await click(within(resetConfirm).getByRole("button", { name: "Put back shipped values" }))
+    await settle()
+    expect(screen.getByLabelText("Command")).toHaveProperty("value", "codex")
+    expect(screen.getByLabelText("Arguments (optional)")).toHaveProperty("value", "")
   })
 })

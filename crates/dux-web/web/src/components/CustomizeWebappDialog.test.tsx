@@ -193,6 +193,7 @@ beforeEach(() => {
   phone = false
   setAsidePreferencesDraft.mockClear()
   openConfigEditor.mockClear()
+  openProvidersDialog.mockClear()
   setInstanceIdentity.mockClear().mockResolvedValue(true)
   closeCustomizeWebapp.mockClear()
   saveSettings.mockClear().mockResolvedValue(true)
@@ -1455,13 +1456,14 @@ describe("CustomizeWebappDialog closing", () => {
     expect(editProviders.disabled).toBe(false)
     fireEvent.click(editProviders)
     expect(closeCustomizeWebapp).toHaveBeenCalled()
-    expect(openProvidersDialog).toHaveBeenCalled()
+    expect(openProvidersDialog).toHaveBeenCalledTimes(1)
   })
 
   it("shows Edit agent providers… above Open config.toml… on the phone topics screen", () => {
     phone = true
     seed()
     render(<CustomizeWebappDialog />)
+    expect(openProvidersDialog).not.toHaveBeenCalled()
     const editProviders = screen.getByRole("button", {
       name: "Edit agent providers…",
     }) as HTMLButtonElement
@@ -1473,7 +1475,7 @@ describe("CustomizeWebappDialog closing", () => {
     ).toBeTruthy()
     fireEvent.click(editProviders)
     expect(closeCustomizeWebapp).toHaveBeenCalled()
-    expect(openProvidersDialog).toHaveBeenCalled()
+    expect(openProvidersDialog).toHaveBeenCalledTimes(1)
   })
 })
 

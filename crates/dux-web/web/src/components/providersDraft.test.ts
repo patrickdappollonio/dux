@@ -262,6 +262,60 @@ describe("providersDraft seeding, edits, and baseline vs shipped diffing", () =>
     expect(req.default_provider).toBeUndefined()
     expect(req.providers[2].renamed_from).toBe("aider")
   })
+
+  it("sends renamed_from without keeping the deleted baseline entry when deleting B and renaming A to B", () => {
+    const snap = makeSnapshot({ default_provider: "provider-b" })
+    snap.providers[0].usage.is_default = false
+    snap.providers.push(
+      {
+        name: "provider-a",
+        built_in: false,
+        settings: { ...CLAUDE_SHIPPED, command: "cmd-a" },
+        shipped: null,
+        usage: { ...EMPTY_USAGE },
+      },
+      {
+        name: "provider-b",
+        built_in: false,
+        settings: { ...CLAUDE_SHIPPED, command: "cmd-b" },
+        shipped: null,
+        usage: {
+          is_default: true,
+          projects: [{ id: "p2", name: "proj-b" }],
+          agents: [{ id: "a2", name: "agent-b", running: false }],
+          tabs: [],
+        },
+      },
+    )
+    const edit = savedProvidersEdit(snap)
+    const claudeKey = edit.items[0].key
+    const aKey = edit.items.find((i) => i.name === "provider-a")!.key
+    const bKey = edit.items.find((i) => i.name === "provider-b")!.key
+
+    // Delete B picking claude as new default, then rename A to B.
+    const deleted = removeProvider(edit, bKey, claudeKey)
+    const renamed = {
+      ...deleted,
+      items: updateProvider(deleted.items, aKey, { name: "provider-b" }),
+    }
+    expect(changeCount(renamed)).toBe(2)
+    const req = buildSaveRequest(renamed)
+    const bEntries = req.providers.filter((p) => p.name === "provider-b")
+    expect(bEntries).toHaveLength(1)
+    expect(bEntries[0].renamed_from).toBe("provider-a")
+    expect(bEntries[0].settings.command).toBe("cmd-a")
+    expect(req.default_provider).toBe("claude")
+
+    // If A was chosen as the replacement default and then renamed to B, default_provider follows A's new name.
+    const deletedToA = removeProvider(edit, bKey, aKey)
+    const renamedDefault = {
+      ...deletedToA,
+      items: updateProvider(deletedToA.items, aKey, { name: "provider-b" }),
+    }
+    const reqToA = buildSaveRequest(renamedDefault)
+    expect(reqToA.providers.find((p) => p.name === "provider-b")?.renamed_from).toBe("provider-a")
+    expect(reqToA.default_provider).toBe("provider-b")
+  })
 })
 
 describe("providersDraft validation and error sentences", () => {
