@@ -71,9 +71,13 @@ request from it come after them. While a search has moved agents out of their us
 like this, dragging or moving a row changes nothing and dux tells you why: clear the search
 first, then reorder the list.
 
-dux reads an agent's repository from its working copy's `origin` remote when dux starts and
-when the agent is created, on any host and with the GitHub integration on or off, as long as
-the address ends in `owner/repo`. If you point `origin` somewhere else while dux runs, the
+dux reads an agent's repository from its working copy's `origin` remote when dux starts, when
+the agent is created and when its working copy is recreated, on any host and with the GitHub
+integration on or off, as long as the address names a host and then exactly `owner/repo`, with
+or without a trailing `.git`, in the `git@host:owner/repo` form or as an `ssh://`, `git://`,
+`http://` or `https://` address. An address with more parts, such as a GitLab subgroup or a
+Bitbucket Server `/scm/project/repo`, is not recognised, and dux.log says so for that agent. If
+you point `origin` somewhere else while dux runs, the
 search follows the next time dux checks the agent's pull requests on a GitHub host it may ask
 about, and otherwise after a restart. Pull requests come from GitHub, so with the integration
 off they are not searched. A standalone agent has neither.

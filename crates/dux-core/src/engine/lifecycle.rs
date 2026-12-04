@@ -7031,18 +7031,10 @@ mod tests {
 
         engine.normalize_restored_sessions();
 
-        let deadline = Instant::now() + Duration::from_secs(20);
-        let mut read = false;
-        while !read && Instant::now() < deadline {
-            let Ok(event) = engine.worker_rx.recv_timeout(Duration::from_millis(500)) else {
-                continue;
-            };
-            read |= matches!(
-                event,
-                crate::worker::WorkerEvent::CheckoutRepositoryRead { .. }
-            );
-            let _ = engine.process_worker_event(event);
-        }
+        // A standalone agent that were read would answer right behind the
+        // managed one, so the pump keeps draining for a moment after it.
+        let reads = pump_checkout_repository_reads(&mut engine, "s1");
+        assert_eq!(reads, ["s1"], "only the managed agent's checkout is read");
         let repository = |id: &str| {
             engine
                 .spine()
@@ -7062,6 +7054,27 @@ mod tests {
         assert_eq!(repository("sa1"), None);
     }
 
+    /// Process worker events until the checkout read of `until` lands, then
+    /// for a short grace more, and say whose checkouts were read.
+    fn pump_checkout_repository_reads(engine: &mut Engine, until: &str) -> Vec<String> {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut reads = Vec::new();
+        let mut grace = None;
+        while Instant::now() < deadline && grace.is_none_or(|end| Instant::now() < end) {
+            let Ok(event) = engine.worker_rx.recv_timeout(Duration::from_millis(200)) else {
+                continue;
+            };
+            if let crate::worker::WorkerEvent::CheckoutRepositoryRead { session_id, .. } = &event {
+                if session_id == until {
+                    grace = Some(Instant::now() + Duration::from_secs(1));
+                }
+                reads.push(session_id.clone());
+            }
+            let _ = engine.process_worker_event(event);
+        }
+        reads
+    }
+
     fn init_repo_with_origin(path: &std::path::Path, origin: &str) {
         init_repo_at(path);
         let out = crate::git::test_support::git_command()
@@ -7070,6 +7083,90 @@ mod tests {
             .output()
             .expect("git remote add");
         assert!(out.status.success(), "git remote add failed");
+    }
+
+    /// A recreated working copy has its repository read again.
+    #[test]
+    fn recreating_a_working_copy_reads_its_repository_again() {
+        let (mut engine, tmp) = test_engine();
+        let checkout = tmp.path().join("managed");
+        std::fs::create_dir_all(&checkout).expect("managed worktree");
+        init_repo_with_origin(&checkout, "git@forge.invalid:acme/infra.git");
+        let mut session = sample_session("s1", "p1", "b1");
+        session
+            .workspace
+            .as_managed_mut()
+            .expect("managed test session")
+            .worktree_path = checkout.to_string_lossy().into_owned();
+        engine.sessions.push(session);
+
+        engine.process_worker_event(crate::worker::WorkerEvent::WorkingCopyRecreated {
+            session_id: "s1".to_string(),
+            outcome: Ok(crate::working_copy::RecreatedBranch::CheckedOut),
+        });
+
+        assert_eq!(pump_checkout_repository_reads(&mut engine, "s1"), ["s1"]);
+        assert_eq!(
+            engine
+                .search_repository("s1")
+                .map(|r| r.owner_repo.as_str()),
+            Some("acme/infra")
+        );
+    }
+
+    /// A newly created agent has its repository read when its launch lands.
+    #[test]
+    fn creating_an_agent_reads_its_repository() {
+        let (mut engine, tmp) = test_engine();
+        engine.projects.push(sample_project("p1", "/tmp/p1"));
+        let checkout = tmp.path().join("managed");
+        std::fs::create_dir_all(&checkout).expect("managed worktree");
+        init_repo_with_origin(&checkout, "git@forge.invalid:acme/infra.git");
+        let mut session = sample_session("s1", "p1", "b1");
+        session
+            .workspace
+            .as_managed_mut()
+            .expect("managed test session")
+            .worktree_path = checkout.to_string_lossy().into_owned();
+        let client = crate::pty::PtyClient::spawn_with_env("cat", &[], &checkout, 24, 80, 100, &[])
+            .expect("a pty running cat");
+
+        engine.process_agent_launch_ready(crate::worker::AgentLaunchReadyData {
+            spawn_ticket: None,
+            request: crate::worker::AgentLaunchRequest {
+                tab_id: session.slot_tab_id().to_owned(),
+                provider: session.provider.clone(),
+                session,
+                provider_config: crate::config::ProviderCommandConfig::default(),
+                env: Vec::new(),
+                identity: crate::term_identity::TerminalIdentity::default(),
+                resume: false,
+                pty_size: (24, 80),
+                scrollback_lines: 100,
+                kind: crate::worker::AgentLaunchKind::Create {
+                    birth_identity: None,
+                    status_message: crate::status_text::StatusText::default(),
+                    status_warns: false,
+                    status_notes: None,
+                    pull_request_pin: None,
+                    repo_path: "/tmp/p1".to_string(),
+                    owns_worktree: false,
+                    startup_result: None,
+                    status_op_id: "create-op".to_string(),
+                },
+                wants_fullscreen: false,
+                status_quiet: crate::statusline::QuietSurfaces::LOUD,
+            },
+            client,
+        });
+
+        assert_eq!(pump_checkout_repository_reads(&mut engine, "s1"), ["s1"]);
+        assert_eq!(
+            engine
+                .search_repository("s1")
+                .map(|r| r.owner_repo.as_str()),
+            Some("acme/infra")
+        );
     }
 
     fn init_repo_at(path: &std::path::Path) {

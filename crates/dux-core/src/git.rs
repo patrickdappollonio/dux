@@ -8201,12 +8201,20 @@ pub(crate) fn resolve_remote_github_repo(
     resolve_remote_from_git_output(&output.stdout, policy)
 }
 
+/// What reading a checkout's `origin` came to.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum OriginRead {
+    Found(GitHubRemote),
+    /// The checkout has no remote named `origin`, which is an ordinary state.
+    NoOrigin,
+    /// Git could not answer, or the address is not `host/owner/repo`.
+    Unreadable(String),
+}
+
 /// The host and `owner/repo` a checkout's `origin` names, on any host and
-/// whatever the GitHub host policy says, or `None` when git cannot read an
-/// `origin` or its address is not `host/owner/repo`. Spawns git, so it runs on
-/// a worker.
-pub(crate) fn origin_repository(worktree_path: &Path) -> Option<GitHubRemote> {
-    let output = Command::new("git")
+/// whatever the GitHub host policy says. Spawns git, so it runs on a worker.
+pub(crate) fn origin_repository(worktree_path: &Path) -> OriginRead {
+    let output = match Command::new("git")
         .args([
             "-C",
             worktree_path.to_string_lossy().as_ref(),
@@ -8215,12 +8223,31 @@ pub(crate) fn origin_repository(worktree_path: &Path) -> Option<GitHubRemote> {
             "origin",
         ])
         .output()
-        .ok()?;
+    {
+        Ok(output) => output,
+        Err(err) => return OriginRead::Unreadable(format!("git could not run: {err}")),
+    };
     if !output.status.success() {
-        return None;
+        // `git remote get-url` exits 2 for a remote that is not configured.
+        if output.status.code() == Some(2) {
+            return OriginRead::NoOrigin;
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return OriginRead::Unreadable(format!(
+            "git remote get-url origin failed ({}): {}",
+            output.status,
+            stderr.trim()
+        ));
     }
-    let text = std::str::from_utf8(&output.stdout).ok()?;
-    parse_remote_address(strip_git_record_terminator(text))
+    let Ok(text) = std::str::from_utf8(&output.stdout) else {
+        return OriginRead::Unreadable("the origin address is not valid UTF-8".to_string());
+    };
+    match parse_remote_address(strip_git_record_terminator(text)) {
+        Some(remote) => OriginRead::Found(remote),
+        None => OriginRead::Unreadable(
+            "the origin address is not a host followed by exactly owner/repo".to_string(),
+        ),
+    }
 }
 
 /// The parse half of [`resolve_remote_github_repo`], keeping the reason.
@@ -9697,6 +9724,44 @@ mod tests {
     /// origin itself answers, not this clone's tracking refs: a branch origin
     /// has counts even though it was never fetched, a local-only branch does
     /// not, and an origin that cannot be reached is an error, never a "no".
+    fn origin_read_of(origin: Option<&str>) -> OriginRead {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let git = |args: &[&str]| {
+            let out = test_support::git_command()
+                .args(args)
+                .current_dir(dir.path())
+                .output()
+                .expect("git");
+            assert!(out.status.success(), "git {args:?} failed");
+        };
+        git(&["init"]);
+        if let Some(origin) = origin {
+            git(&["remote", "add", "origin", origin]);
+        }
+        origin_repository(dir.path())
+    }
+
+    #[test]
+    fn origin_repository_says_why_it_found_nothing() {
+        assert_eq!(
+            origin_read_of(Some("git@forge.invalid:acme/infra.git")),
+            OriginRead::Found(GitHubRemote {
+                host: "forge.invalid".to_string(),
+                owner_repo: "acme/infra".to_string(),
+            })
+        );
+        assert_eq!(origin_read_of(None), OriginRead::NoOrigin);
+        assert!(matches!(
+            origin_read_of(Some("https://forge.invalid/group/sub/repo.git")),
+            OriginRead::Unreadable(why) if why.contains("exactly owner/repo")
+        ));
+        let not_a_repository = tempfile::tempdir().expect("tempdir");
+        assert!(matches!(
+            origin_repository(not_a_repository.path()),
+            OriginRead::Unreadable(why) if why.contains("git remote get-url origin failed")
+        ));
+    }
+
     #[test]
     fn origin_has_branch_asks_origin_itself() {
         let bare = tempfile::tempdir().unwrap();

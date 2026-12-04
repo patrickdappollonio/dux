@@ -5372,7 +5372,16 @@ impl Engine {
                 panic_event: None,
             },
             move |tx| {
-                let remote = crate::git::origin_repository(&checkout);
+                let remote = match crate::git::origin_repository(&checkout) {
+                    crate::git::OriginRead::Found(remote) => Some(remote),
+                    crate::git::OriginRead::NoOrigin => None,
+                    crate::git::OriginRead::Unreadable(why) => {
+                        crate::logger::warn(&format!(
+                            "could not read agent {session_id}'s repository from its checkout's origin, so the agent list's search cannot find it by repository: {why}"
+                        ));
+                        None
+                    }
+                };
                 let _ = tx.send(WorkerEvent::CheckoutRepositoryRead { session_id, remote });
             },
         );
