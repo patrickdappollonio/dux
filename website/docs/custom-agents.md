@@ -22,6 +22,8 @@ When running dux in server mode, you can manage providers without editing `confi
 hand. Open the cog menu and choose **Configuration → Edit agent providers…**, or click
 **Edit agent providers…** in **Preferences…**.
 
+![The Providers dialog in the browser: the searchable list of built-in and custom providers with their icons on the left, filter tabs with counts and a New button above it, and the selected provider's configuration form on the right beside Cancel and Save.](/screens/providers-dialog.png)
+
 - **Add, edit and duplicate:** add your own providers, duplicate an existing one as a
   starting point, or tune a built-in provider's command, arguments, resume settings, install
   hint, scrolling mode and dropped file path quoting (with a live preview).
