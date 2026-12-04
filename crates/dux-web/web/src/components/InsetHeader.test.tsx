@@ -177,6 +177,20 @@ describe("InsetHeader agent chips", () => {
     expect(screen.queryByText(/project:/)).toBeNull()
   })
 
+  it("draws the agent's tool mark in the agent chip, from its configured program", () => {
+    const marked = stateFor("main", "main")
+    marked.bootstrap = {
+      provider_drop_paste: {
+        claude: { form: "bare", command_name: "claude" },
+      },
+    } as unknown as DuxState["bootstrap"]
+    mockState = marked
+    render(<InsetHeader />)
+    const agent = chip("agent")!
+    expect(agent.querySelector('[data-provider-mark="claude"]')).toBeTruthy()
+    expect(agent.querySelector('[data-provider-mark="robot"]')).toBeNull()
+  })
+
   it("orders the chips project, agent, branch, terminals, assistant", () => {
     const titled = stateFor("feature-x", "")
     titled.spine!.sessions[0].title = "Tab redesign"

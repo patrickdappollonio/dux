@@ -44,8 +44,8 @@ export type TerminalLiveSettings = {
   /// `[providers.*] drop_paste`, off the bootstrap document.
   configuredDropPaste: ConfiguredDropPaste
   /// What the focused tab's LIVE process launched with, off the spine.
-  /// `undefined` for a dormant tab and for every terminal.
-  launchedDropPaste: DropPasteProfile | undefined
+  /// `null` or `undefined` for a dormant tab and for every terminal.
+  launchedDropPaste: DropPasteProfile | null | undefined
   /// The owning session's tabs, for the tab-gone check. A dependency of the
   /// lifecycle effect would rebuild the socket on every spine refresh.
   sessionTabs: AgentTabView[] | undefined

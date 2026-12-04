@@ -5,7 +5,7 @@ import { AppMenu } from "@/components/AppMenu"
 import { MacroPopover } from "@/components/MacroPopover"
 import { readStackMemory } from "@/lib/stackMemory"
 import { PaneMenu } from "@/components/PaneMenu"
-import { CHIP_GLYPHS } from "@/components/headerChipGlyphs"
+import { HeaderChipGlyph } from "@/components/headerChipGlyphs"
 import {
   insetHeaderChips,
   insetHeaderPaneSubject,
@@ -26,6 +26,7 @@ import { useAgentRowWatch } from "@/lib/paneCover"
 import { useIsTruncated } from "@/hooks/use-truncated"
 import { useIsNarrowComputerLayout } from "@/hooks/use-mobile"
 import { headerChipTooltip, type HeaderChip } from "@/lib/headerSubject"
+import { providerMarkForSession, type ProviderMark } from "@/lib/providerMark"
 import type { SessionView } from "@/lib/types"
 import { changesSummary } from "@/lib/changesSummary"
 import { formatRegularCount } from "@/lib/formatRegularCount"
@@ -49,8 +50,7 @@ import { cn } from "@/lib/utils"
 // thousands of times the primary one's, so the rest of the row yields first.
 // `overflow-hidden` lets the glyph clip too, because a lone glyph with no value
 // beside it says nothing.
-function Chip({ chip }: { chip: HeaderChip }) {
-  const Glyph = CHIP_GLYPHS[chip.kind]
+function Chip({ chip, mark }: { chip: HeaderChip; mark?: ProviderMark | null }) {
   // Re-measured on the value and on the chip's own box, so the reveal is
   // correct while the split is being dragged and not only after it settles.
   const { ref, truncated } = useIsTruncated<HTMLSpanElement>(chip.value)
@@ -63,7 +63,7 @@ function Chip({ chip }: { chip: HeaderChip }) {
           (chip.primary ? "shrink" : "shrink-[9999]")
         }
       >
-        <Glyph aria-hidden className="size-3.5 shrink-0" />
+        <HeaderChipGlyph kind={chip.kind} mark={mark} className="size-3.5 shrink-0" />
         <span
           ref={ref}
           data-fold-name
@@ -95,6 +95,13 @@ export function InsetHeader() {
   )
 
   const paneSubject = insetHeaderPaneSubject(spine, session, selectedTarget)
+  const agentMark = session
+    ? providerMarkForSession(
+        dux.bootstrap?.provider_drop_paste,
+        session,
+        dux.pendingSlotTab,
+      )
+    : null
   // The agent New tab… adds to, on an agent's pane only.
   const newTabSession =
     paneSubject?.kind === "agent" ? paneSubject.session : null
@@ -186,7 +193,11 @@ export function InsetHeader() {
           className="flex min-w-0 flex-1 items-center gap-3.5 overflow-hidden"
         >
           {chips.map((chip) => (
-            <Chip key={chip.kind} chip={chip} />
+            <Chip
+              key={chip.kind}
+              chip={chip}
+              mark={chip.kind === "agent" ? agentMark : undefined}
+            />
           ))}
         </div>
 

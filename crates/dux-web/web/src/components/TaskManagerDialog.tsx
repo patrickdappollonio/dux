@@ -1,12 +1,12 @@
 import {
   Activity,
-  Bot,
   ChevronDown,
   ChevronRight,
   Circle,
   CircleStop,
   SquareTerminal,
   TriangleAlert,
+  type LucideIcon,
 } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
@@ -14,6 +14,7 @@ import { AttachedSection } from "@/components/AttachedSection"
 import { ExplainedWhenDisabled } from "@/components/ExplainedWhenDisabled"
 import { guardedConfirmAction } from "@/components/guardedConfirmAction"
 import { Modal, useModalLifetime } from "@/components/modal"
+import { ProviderIcon } from "@/components/ProviderIcon"
 import { SimpleTooltip } from "@/components/SimpleTooltip"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -40,6 +41,7 @@ import {
   type TaskRowKind,
 } from "@/lib/resourceRows"
 import { resourcesApi, type ResourceStatsView } from "@/lib/resourcesApi"
+import { providerMarkForSession, type ProviderMark } from "@/lib/providerMark"
 import { useRowWatch } from "@/lib/paneCover"
 import { renderProse } from "@/lib/prose"
 import {
@@ -99,10 +101,26 @@ function TaskManager({ open, onClosed }: { open: boolean; onClosed: () => void }
   const sessions = useMemo(() => spine?.sessions ?? [], [spine])
   const projects = useMemo(() => spine?.projects ?? [], [spine])
   const terminals = useMemo(() => spine?.terminals ?? [], [spine])
+  const sessionsById = useMemo(
+    () => new Map(sessions.map((session) => [session.id, session] as const)),
+    [sessions],
+  )
   const rows = useMemo(
     () => taskManagerRows(sessions, stats, projects, terminals),
     [sessions, stats, projects, terminals],
   )
+  // A row knows its agent only through `sessionId`; a row without one, or whose
+  // session this document no longer lists, keeps the robot.
+  function agentMark(row: TaskRow): ProviderMark | null {
+    if (row.sessionId === null) return null
+    const session = sessionsById.get(row.sessionId)
+    if (session === undefined) return null
+    return providerMarkForSession(
+      state.bootstrap?.provider_drop_paste,
+      session,
+      state.pendingSlotTab,
+    )
+  }
   const empty = nothingRunning(rows)
   const stale = now !== null && statsAreStale(now, lastSuccessAt)
   const summary = useMemo(() => taskManagerSummary(rows), [rows])
@@ -290,6 +308,7 @@ function TaskManager({ open, onClosed }: { open: boolean; onClosed: () => void }
                 <DesktopRow
                   key={row.key}
                   row={row}
+                  mark={agentMark(row)}
                   expanded={expanded.has(row.key)}
                   onToggle={() => toggleExpanded(row.key)}
                   onStop={() => handleStop(row)}
@@ -307,6 +326,7 @@ function TaskManager({ open, onClosed }: { open: boolean; onClosed: () => void }
               <MobileRow
                 key={row.key}
                 row={row}
+                mark={agentMark(row)}
                 expanded={expanded.has(row.key)}
                 onToggle={() => toggleExpanded(row.key)}
                 onStop={() => handleStop(row)}
@@ -338,16 +358,32 @@ function LivePollPill({ intervalMs }: { intervalMs: number }) {
   )
 }
 
-// The leading row icon reuses the icons the rest of the app already uses per kind;
-// `dux` takes the app menu's own Task Manager icon, and TOTAL is not a process.
-const ROW_ICONS: Partial<Record<TaskRowKind, typeof Bot>> = {
+// The leading row icon reuses the icons the rest of the app already uses per
+// kind; `dux` takes the app menu's own Task Manager icon, and TOTAL is not a
+// process. An agent row draws its agent's tool mark instead, through the one
+// component that owns that choice.
+const ROW_ICONS: Partial<Record<Exclude<TaskRowKind, "agent">, LucideIcon>> = {
   dux: Activity,
-  agent: Bot,
   terminal: SquareTerminal,
 }
 
-function RowIcon({ kind }: { kind: TaskRowKind }) {
-  const Icon = ROW_ICONS[kind]
+function RowIcon({
+  row,
+  mark,
+}: {
+  row: TaskRow
+  mark: ProviderMark | null
+}) {
+  if (row.kind === "agent") {
+    return (
+      <ProviderIcon
+        mark={mark}
+        aria-hidden
+        className="size-3.5 shrink-0 text-muted-foreground"
+      />
+    )
+  }
+  const Icon = ROW_ICONS[row.kind]
   if (!Icon) return null
   return <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
 }
@@ -452,12 +488,14 @@ function ShortenedName({ name, className }: { name: string; className?: string }
 
 function DesktopRow({
   row,
+  mark,
   expanded,
   onToggle,
   onStop,
   stopBlocked,
 }: {
   row: TaskRow
+  mark: ProviderMark | null
   expanded: boolean
   onToggle: () => void
   onStop: () => void
@@ -494,7 +532,7 @@ function DesktopRow({
             ) : (
               <ExpandToggle row={row} expanded={expanded} onToggle={onToggle} />
             )}
-            <RowIcon kind={row.kind} />
+            <RowIcon row={row} mark={mark} />
             <ShortenedName name={row.name} />
             {row.kind === "dux" ? <DuxBadge /> : null}
             {/* Kept whole while it is short, and never more than two fifths
@@ -574,12 +612,14 @@ function DesktopRow({
 
 function MobileRow({
   row,
+  mark,
   expanded,
   onToggle,
   onStop,
   stopBlocked,
 }: {
   row: TaskRow
+  mark: ProviderMark | null
   expanded: boolean
   onToggle: () => void
   onStop: () => void
@@ -604,7 +644,7 @@ function MobileRow({
           {isTotal ? null : (
             <ExpandToggle row={row} expanded={expanded} onToggle={onToggle} />
           )}
-          <RowIcon kind={row.kind} />
+          <RowIcon row={row} mark={mark} />
           <div className="min-w-0">
             <div className="flex min-w-0 items-center gap-1.5 text-sm">
               <ShortenedName name={row.name} />

@@ -1850,12 +1850,12 @@ describe("MobileShell agent header PR chip", () => {
   })
 })
 
-// The phone header's two lanes: lane one is the robot glyph plus the agent
-// name, lane two is folder+project and chip+assistant at 11px muted. The phone
-// deliberately carries only those two secondary fields (no branch, no terminal
-// count) because there is no hover on a phone, so a glyph there can never
-// explain itself. The lanes must fit the header's existing height: two lines in
-// the room one line used.
+// The phone header's two lanes: lane one is the agent's tool mark plus the
+// agent name, lane two is folder+project and chip+assistant at 11px muted. The
+// phone deliberately carries only those two secondary fields (no branch, no
+// terminal count) because there is no hover on a phone, so a glyph there can
+// never explain itself. The lanes must fit the header's existing height: two
+// lines in the room one line used.
 describe("MobileShell agent header lanes", () => {
   function laneState(): DuxState {
     return makeState({
@@ -1864,6 +1864,9 @@ describe("MobileShell agent header lanes", () => {
         title: "dux",
         dux_version: "v1",
         available_providers: ["claude"],
+        provider_drop_paste: {
+          claude: { form: "bare", command_name: "claude" },
+        },
       },
       selectedTarget: { kind: "agent", sessionId: "s1", tabId: "s1" },
       selectedSessionId: "s1",
@@ -1882,11 +1885,12 @@ describe("MobileShell agent header lanes", () => {
     return el
   }
 
-  it("draws the agent glyph beside the name in lane one", () => {
+  it("draws the agent's tool mark beside the name in lane one", () => {
     mockState = laneState()
     render(<MobileShell />)
     const lead = screen.getByText("main").parentElement
-    expect(lead?.querySelector("svg.lucide-bot")).toBeTruthy()
+    expect(lead?.querySelector('[data-provider-mark="claude"]')).toBeTruthy()
+    expect(lead?.querySelector('[data-provider-mark="robot"]')).toBeNull()
   })
 
   it("draws folder+project and chip+assistant in lane two", () => {

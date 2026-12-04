@@ -160,8 +160,9 @@ export type ConfiguredDropPaste = Record<string, DropPasteProfile> | undefined
 export type DropPasteTarget =
   | {
       kind: "agent"
-      /// `AgentTabView.drop_paste`: what this tab's live process launched with.
-      launched: DropPasteProfile | undefined
+      /// `AgentTabView.drop_paste`: what this tab's live process launched with,
+      /// or null/undefined when nothing is live.
+      launched: DropPasteProfile | null | undefined
       /// The tab's effective provider name, used only to look up the configured
       /// fallback when nothing is live.
       provider: string | undefined
@@ -183,7 +184,7 @@ export function dropPasteProfileFor(
   target: DropPasteTarget,
 ): DropPasteProfile | undefined {
   if (target.kind === "terminal") return undefined
-  if (target.launched !== undefined) return target.launched
+  if (target.launched != null) return target.launched
   if (target.provider === undefined) return undefined
   return configured?.[target.provider]
 }
