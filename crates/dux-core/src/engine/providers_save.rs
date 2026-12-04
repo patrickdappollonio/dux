@@ -108,7 +108,13 @@ fn build_provider_config(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
+    // A value in the file dux cannot read is shown as bare; saving bare
+    // replaces it rather than keeping the unreadable text.
     let web_dragdrop_paste = if let Some(prev) = existing
+        && prev
+            .web_dragdrop_paste
+            .as_deref()
+            .is_none_or(|raw| WebDragDropPaste::parse(raw).is_some())
         && prev.resolved_web_dragdrop_paste() == paste
     {
         prev.web_dragdrop_paste.clone()
@@ -1046,6 +1052,22 @@ mod tests {
             on_disk.providers.commands.contains_key("mytool"),
             "the rollback must put the deleted provider back:\n{text}"
         );
+    }
+
+    #[test]
+    fn saving_bare_over_an_unreadable_paste_value_writes_bare() {
+        let existing = ProviderCommandConfig {
+            command: "mytool".to_string(),
+            web_dragdrop_paste: Some("bogus".to_string()),
+            ..Default::default()
+        };
+        let settings = WireProviderSettings {
+            command: "mytool".to_string(),
+            web_dragdrop_paste: Some("bare".to_string()),
+            ..Default::default()
+        };
+        let saved = build_provider_config("mytool", &settings, Some(&existing)).expect("save");
+        assert_eq!(saved.web_dragdrop_paste, None);
     }
 
     fn cat_provider(
