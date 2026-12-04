@@ -66,12 +66,15 @@ import {
   type AgentMatch,
   agentSearchLocation,
   matchCharRange,
+  type MatchLine,
   matchesTerminalQuery,
   normalizeQuery,
   REORDER_REFUSED_DURING_SEARCH,
+  sessionMatchLine,
   sessionSearchMatch,
 } from "@/lib/agentSearch"
 import { changesCountFor } from "@/lib/agentVitals"
+import { proseText } from "@/lib/prose"
 import {
   MOUSE_DRAG_ACTIVATION,
   TOUCH_DRAG_ACTIVATION,
@@ -246,8 +249,20 @@ function RowName({
   )
 }
 
+// The line an agent row adds when the search found it through a pull request or a
+// repository, which the row does not otherwise show: dimmer than line two, with the
+// matched characters lit the way the name's are.
+function RowSearchLine({ line }: { line: MatchLine }) {
+  return (
+    <span className="truncate text-xs text-muted-foreground opacity-70">
+      <MatchHighlight text={proseText(line.prose)} ranges={[line.highlight]} />
+    </span>
+  )
+}
+
 // The two-line agent row: identity and cues on line one, the location tag, state
-// word and tab count on line two. The branch is deliberately absent.
+// word and tab count on line two. The branch is deliberately absent. Under a search
+// that found it through a pull request or a repository, a third line says so.
 function AgentFlatRow({
   session,
   projectName,
@@ -290,6 +305,11 @@ function AgentFlatRow({
   const location = workspaceLocation(session.workspace)
   const copyMissing = workingCopyMissing(session.workspace)
   const tabCount = session.tabs.length
+  const searchLine = sessionMatchLine(
+    session,
+    agentSearchLocation(session, () => projectName),
+    query,
+  )
 
   const { changes } = useDux()
   const changesCount = changesCountFor(changes, session.id)
@@ -408,6 +428,7 @@ function AgentFlatRow({
                     simply highlights nothing visible. */}
                 <RowTabCount count={tabCount} />
               </RowLineTwo>
+              {searchLine ? <RowSearchLine line={searchLine} /> : null}
             </span>
           </button>
         </SimpleTooltip>

@@ -211,3 +211,22 @@ export function terminalRunningProse(command: string, tab: string | null): Prose
     ? prose`${chip(command)} is running in this terminal and will be killed.`
     : prose`${chip(command)} is running in ${chip(tab)} and will be killed.`
 }
+
+// The line an agent row adds when the list's search found it through a pull
+// request or a repository. The terminal UI builds the same segments
+// (`dux_core::agent_search::match_line`), and the shared search fixture pins them.
+
+/** "Pull request <name>", then ", hidden" and ", and <more> more" when they apply. */
+export function pullRequestMatchProse(name: string, hidden: boolean, more: number): Prose {
+  return prose`Pull request ${chip(name)}${hidden ? ", hidden" : ""}${more > 0 ? `, and ${more} more` : ""}`
+}
+
+/** "Works in <repository>". */
+export function ownRepositoryMatchProse(repository: string): Prose {
+  return prose`Works in ${chip(repository)}`
+}
+
+/** "Has a pull request from <repository>". */
+export function pullRequestRepositoryMatchProse(repository: string): Prose {
+  return prose`Has a pull request from ${chip(repository)}`
+}

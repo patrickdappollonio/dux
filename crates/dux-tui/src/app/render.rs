@@ -918,12 +918,20 @@ fn search_highlight_spans(
     spans
 }
 
-/// Wrap two content lines into the standard left-pane row item: the two lines
-/// plus a trailing blank spacer. Both agent rows and terminal rows funnel
-/// through here so their three-line structure (and thus the framed-selection
-/// geometry that `paint_framed_row_selection` relies on) can never drift apart.
-fn framed_row_item(line1: Line<'static>, line2: Line<'static>) -> ListItem<'static> {
-    ListItem::new(vec![line1, line2, Line::from("")])
+/// Wrap the content lines into the standard left-pane row item: the two lines,
+/// the agent row's search line when it has one, and a trailing blank spacer.
+/// Both agent rows and terminal rows funnel through here so their shape (and
+/// thus the framed-selection geometry `paint_framed_row_selection` relies on)
+/// can never drift apart.
+fn framed_row_item(
+    line1: Line<'static>,
+    line2: Line<'static>,
+    search_line: Option<Line<'static>>,
+) -> ListItem<'static> {
+    let mut rows = vec![line1, line2];
+    rows.extend(search_line);
+    rows.push(Line::from(""));
+    ListItem::new(rows)
 }
 
 /// ASCII art logo displayed in the agent pane when no content is active.
@@ -2901,8 +2909,36 @@ impl App {
         // read as separated, and the selection highlight (which covers the whole
         // item) gains a half-step of padding below the text instead of butting
         // right up against the next row. Shared with the terminal rows via
-        // `framed_row_item` so both lists have the same three-line shape.
-        framed_row_item(Line::from(line1), Line::from(line2))
+        // `framed_row_item` so both lists have the same shape.
+        let search_line = self
+            .agent_search_line(session)
+            .map(|line| self.agent_row_search_line(&line, text_width, italic));
+        framed_row_item(Line::from(line1), Line::from(line2), search_line)
+    }
+
+    /// The agent row's third line under a search: what matched, when it was a
+    /// pull request or a repository, indented so its words start under line
+    /// two's marker, with the matched characters in the search emphasis. Cut
+    /// with an ellipsis when the pane is narrower. Its tone is the dim one a
+    /// terminal that has not launched shows in, a step dimmer than line two.
+    fn agent_row_search_line(
+        &self,
+        line: &dux_core::agent_search::MatchLine,
+        text_width: u16,
+        italic: impl Fn(Style) -> Style,
+    ) -> Line<'static> {
+        let mut spans = vec![Span::raw("  ")];
+        spans.extend(search_highlight_spans(
+            &line.prose.plain(),
+            italic(Style::default().fg(self.theme.terminal_hint_fg)),
+            italic(
+                Style::default()
+                    .fg(self.theme.search_match_fg)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            line.highlight,
+        ));
+        Line::from(ellipsize_spans(spans, text_width))
     }
 
     /// The pull request badge an agent row pins to its right edge, when the
@@ -2971,12 +3007,13 @@ impl App {
     /// flattened. The Inactive toggle marks only its label row, with no frame.
     ///
     /// `left_row_to_item`, already rebuilt for this frame, maps screen rows to
-    /// items; `top_pad_y` is the reserved top-margin row for the first agent's
-    /// top edge.
+    /// items; `heights` is each item's height in lines; `top_pad_y` is the
+    /// reserved top-margin row for the first agent's top edge.
     fn paint_left_selection(
         &self,
         buf: &mut ratatui::buffer::Buffer,
         list_inner: Rect,
+        heights: &[u16],
         top_pad_y: Option<u16>,
     ) {
         let map = &self.mouse_layout.left_row_to_item;
@@ -2987,9 +3024,9 @@ impl App {
         };
         match item {
             LeftItem::Session(_) | LeftItem::Terminal(_) => {
-                // The three-line framed selection, shared by agent and terminal
-                // rows.
-                self.paint_framed_row_selection(buf, list_inner, map, sel, top_pad_y);
+                // The framed selection, shared by agent and terminal rows.
+                let height = heights.get(sel).copied().unwrap_or(3);
+                self.paint_framed_row_selection(buf, list_inner, map, (sel, height), top_pad_y);
             }
             LeftItem::InactiveToggle => {
                 // Only the label row (the toggle ends with a trailing spacer, so
@@ -3009,19 +3046,20 @@ impl App {
         }
     }
 
-    /// Paint the shared three-line framed selection over `area`: a `▄` top edge
-    /// on the boundary row above the selected item (the previous item's spacer,
-    /// or `top_pad_y` for the first item), the faint tint filling the two content
-    /// rows edge to edge (both gutters included, background only so the row keeps
+    /// Paint the shared framed selection over `area`: a `▄` top edge on the
+    /// boundary row above the selected item (the previous item's spacer, or
+    /// `top_pad_y` for the first item), the faint tint filling every content row
+    /// edge to edge (both gutters included, background only so the row keeps
     /// its own text colors), and a `▀` bottom edge on the item's own trailing
-    /// spacer. `map` is the row-to-item map for `area`, `selected` the item index.
-    /// Used identically by agent rows and terminal rows so both frame the same.
+    /// spacer. `map` is the row-to-item map for `area`; `selected` is the item
+    /// index and its height in lines, the spacer included. Used identically by
+    /// agent rows and terminal rows so both frame the same.
     fn paint_framed_row_selection(
         &self,
         buf: &mut ratatui::buffer::Buffer,
         area: Rect,
         map: &[usize],
-        selected: usize,
+        (selected, height): (usize, u16),
         top_pad_y: Option<u16>,
     ) {
         let Some(rel_start) = map.iter().position(|&i| i == selected) else {
@@ -3061,11 +3099,13 @@ impl App {
         } else if let Some(py) = top_pad_y {
             paint_edge(buf, py, "▄");
         }
-        paint_content(buf, rel_start);
-        paint_content(buf, rel_start + 1);
+        let spacer = rel_start + usize::from(height.max(1)) - 1;
+        for rel in rel_start..spacer {
+            paint_content(buf, rel);
+        }
         // Bottom edge: the item's own trailing spacer.
-        if map.get(rel_start + 2) == Some(&selected) {
-            paint_edge(buf, row_at(rel_start + 2), "▀");
+        if map.get(spacer) == Some(&selected) {
+            paint_edge(buf, row_at(spacer), "▀");
         }
     }
 
@@ -3081,7 +3121,7 @@ impl App {
         &self,
         buf: &mut ratatui::buffer::Buffer,
         list_content: Rect,
-        map: &[usize],
+        (map, heights): (&[usize], &[u16]),
         top_pad_y: Option<u16>,
     ) {
         let Some(drag) = self.row_drag.as_ref() else {
@@ -3092,9 +3132,11 @@ impl App {
         }
         let x0 = list_content.x;
         let x1 = list_content.x + list_content.width;
-        // The moving row goes muted across both of its content lines.
+        // The moving row goes muted across its content lines, every line but
+        // its trailing spacer.
         if let Some(rel) = map.iter().position(|&i| i == drag.source) {
-            for offset in 0..2 {
+            let content = heights.get(drag.source).map_or(2, |h| h.saturating_sub(1));
+            for offset in 0..usize::from(content) {
                 if map.get(rel + offset) != Some(&drag.source) {
                     break;
                 }
@@ -3330,7 +3372,7 @@ impl App {
                 )
             })
         });
-        let items = left_items
+        let items: Vec<ListItem<'static>> = left_items
             .iter()
             .map(|item| match item {
                 LeftItem::InactiveToggle => {
@@ -3363,20 +3405,18 @@ impl App {
                                 self.terminal_row_content(row, spinner, highlight),
                                 row_text_width,
                             );
-                            framed_row_item(line1, line2)
+                            framed_row_item(line1, line2, None)
                         }
                         None => ListItem::new(vec![Line::from(""), Line::from(""), Line::from("")]),
                     }
                 }
             })
             .collect();
-        let heights = left_items
+        // Read off the items themselves, so an agent row's search line is
+        // counted wherever it appears.
+        let heights = items
             .iter()
-            .map(|item| match item {
-                LeftItem::Session(_) | LeftItem::Terminal(_) => 3,
-                LeftItem::InactiveToggle if (active == ActiveSection::Present) => 3,
-                LeftItem::InactiveToggle => 2,
-            })
+            .map(|item: &ListItem<'_>| u16::try_from(item.height()).unwrap_or(u16::MAX))
             .collect();
         (items, heights)
     }
@@ -3503,7 +3543,12 @@ impl App {
         // because the selection was a background that dimmed to the overlay color.
         let body_will_dim = self.sidebar_body_will_dim();
         if !body_will_dim {
-            self.paint_left_selection(frame.buffer_mut(), geometry.content, geometry.top_pad_y);
+            self.paint_left_selection(
+                frame.buffer_mut(),
+                geometry.content,
+                &item_heights,
+                geometry.top_pad_y,
+            );
         }
         // The drag marker rides on top of the selection: the row being dragged is
         // usually the selected one, and the insertion rule must read over the
@@ -3512,7 +3557,7 @@ impl App {
             self.paint_row_drag_marker(
                 frame.buffer_mut(),
                 geometry.content,
-                &self.mouse_layout.left_row_to_item,
+                (&self.mouse_layout.left_row_to_item, &item_heights),
                 geometry.top_pad_y,
             );
         }
@@ -18924,7 +18969,7 @@ mod tests {
         // content lines verbatim plus a blank spacer, so agent rows and terminal
         // rows keep the identical shape the framed selection geometry assumes.
         // ListItem exposes no lines accessor, so render it and read the buffer.
-        let item = framed_row_item(Line::from("primary"), Line::from("meta"));
+        let item = framed_row_item(Line::from("primary"), Line::from("meta"), None);
         let backend = TestBackend::new(10, 3);
         let mut terminal = Terminal::new(backend).expect("terminal");
         terminal
@@ -19880,6 +19925,111 @@ mod tests {
         assert_eq!(left_row_to_item(1, &heights, 5), vec![1, 1, 2]);
         // No items -> empty map.
         assert_eq!(left_row_to_item(0, &[], 5), Vec::<usize>::new());
+    }
+
+    /// A row the search found through a hidden pull request grows a line that
+    /// says so, and the click map and the selection frame grow with it; a row
+    /// found by its name keeps its usual three lines.
+    #[test]
+    fn a_row_found_through_a_pull_request_says_so_on_a_line_of_its_own() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app =
+            crate::app::test_support::test_app(crate::app::test_support::default_bindings());
+        app.engine.sessions[0].status = crate::model::SessionStatus::Active;
+        app.engine.sessions[0].title = Some("fix-login".to_string());
+        let mut by_name = app.engine.sessions[0].clone();
+        by_name.id = "session-by-name".to_string();
+        by_name.title = Some("release-118".to_string());
+        app.engine.sessions.push(by_name);
+        let with_pr = app.engine.sessions[0].id.clone();
+        app.engine.pr_own_repos.insert(
+            with_pr.clone(),
+            dux_core::git::GitHubRemote {
+                host: "github.com".to_string(),
+                owner_repo: "acme/web".to_string(),
+            },
+        );
+        let mut hidden = crate::app::test_support::found_pr(
+            "acme/web",
+            118,
+            dux_core::model::PrState::Open,
+            "login",
+        );
+        hidden.hidden = true;
+        app.engine.agent_prs.insert(with_pr.clone(), vec![hidden]);
+        app.focus = FocusPane::Left;
+        app.left_width_pct = 60;
+        app.agent_filter = Some(TextInput::with_text("118".to_string()));
+        app.rebuild_left_items();
+        let item_of = |app: &App, id: &str| {
+            app.left_rows
+                .iter()
+                .position(|row| *row == crate::app::LeftRow::Agent(id.to_string()))
+                .expect("both agents match")
+        };
+        let (pr_item, name_item) = (item_of(&app, &with_pr), item_of(&app, "session-by-name"));
+        app.selected_left = pr_item;
+
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).expect("terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render frame");
+        let buffer = terminal.backend().buffer().clone();
+        let list = app.mouse_layout.left_list;
+        // The list's own columns, gutters included, which hold one char each.
+        let row_text = |y: u16| -> String {
+            (list.x..list.x + list.width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect()
+        };
+        let map = app.mouse_layout.left_row_to_item.clone();
+        let rows_of = |item: usize| map.iter().filter(|&&i| i == item).count();
+        assert_eq!(rows_of(pr_item), 4, "the map: {map:?}");
+        assert_eq!(rows_of(name_item), 3, "the map: {map:?}");
+
+        let top_of = |item: usize| {
+            list.y + usize_to_u16_wrapping(map.iter().position(|&i| i == item).expect("on screen"))
+        };
+        let line_three = top_of(pr_item) + 2;
+        let text = row_text(line_three);
+        let column = |part: &str| {
+            list.x
+                + u16::try_from(
+                    text.chars().count() - text[text.find(part).expect(part)..].chars().count(),
+                )
+                .expect("narrow")
+        };
+        // Indented like line two: its words start under line two's marker.
+        assert_eq!(
+            column("Pull request #118, hidden"),
+            list.x + LEFT_PANE_GUTTER + 2,
+            "line three: {text:?}"
+        );
+        assert_eq!(
+            buffer[(column("118"), line_three)].fg,
+            app.theme.search_match_fg
+        );
+        assert_eq!(
+            buffer[(column("Pull"), line_three)].fg,
+            app.theme.terminal_hint_fg
+        );
+        // The selection fills every content line and closes on the spacer.
+        assert_eq!(
+            buffer[(list.x, line_three)].bg,
+            app.theme.selection_bar_tint()
+        );
+        assert_eq!(buffer[(list.x, line_three + 1)].symbol(), "▀");
+
+        let name_top = top_of(name_item);
+        for y in name_top..name_top + 3 {
+            assert!(
+                !row_text(y).contains("Pull request"),
+                "a row found by its name has no search line: {:?}",
+                row_text(y)
+            );
+        }
     }
 
     #[test]

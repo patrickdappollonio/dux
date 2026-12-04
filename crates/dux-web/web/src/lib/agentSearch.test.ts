@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest"
 import {
   AGENT_MATCH_RANK,
   type AgentSearchFields,
+  agentMatchLine,
   agentSearchLocation,
   matchAgent,
   matchCharRange,
@@ -216,7 +217,13 @@ const fixture = JSON.parse(
 ) as {
   agents: (AgentSearchFields & { id: string })[]
   reorder_refused: string
-  cases: { what: string; query: string; first: string[]; after: string[] }[]
+  cases: {
+    what: string
+    query: string
+    first: string[]
+    after: string[]
+    lines: Record<string, { segments: unknown[]; highlight: [number, number] }>
+  }[]
 }
 
 describe("the shared agent search fixture", () => {
@@ -236,6 +243,17 @@ describe("the shared agent search fixture", () => {
       expect(
         found.filter((hit) => hit.how === "pull_request_repository").map((hit) => hit.id),
       ).toEqual(c.after)
+      const lines: Record<string, unknown> = {}
+      for (const agent of fixture.agents) {
+        const line = agentMatchLine(agent, c.query)
+        if (line) {
+          lines[agent.id] = {
+            segments: line.prose,
+            highlight: [line.highlight.start, line.highlight.end],
+          }
+        }
+      }
+      expect(lines).toEqual(c.lines)
     })
   }
 })

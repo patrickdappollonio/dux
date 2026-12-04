@@ -4,6 +4,13 @@
 
 import type { PrView, SessionView, TerminalView } from "@/lib/types"
 import { workspaceBranchName, workspaceLocation } from "@/lib/agentWorkspace"
+import {
+  ownRepositoryMatchProse,
+  type Prose,
+  proseText,
+  pullRequestMatchProse,
+  pullRequestRepositoryMatchProse,
+} from "@/lib/prose"
 import { loweredWithSource } from "@/lib/searchMatch"
 
 export function normalizeQuery(query: string): string {
@@ -22,9 +29,14 @@ export interface SearchRepository {
 
 export interface SearchPullRequest extends SearchRepository {
   number: number
+  // The agent keeps it out of sight.
+  hidden: boolean
+  // It lives in the agent's own repository, so a sentence names it by its number alone.
+  own_repo: boolean
 }
 
-// Everything an agent row is searched by; `prs` holds hidden pull requests too.
+// Everything an agent row is searched by; `prs` holds hidden pull requests too, in the agent's
+// order.
 export interface AgentSearchFields {
   title: string | null
   branch: string | null
@@ -50,10 +62,18 @@ export const REORDER_REFUSED_DURING_SEARCH =
   "Nothing was reordered, because this search lists some agents out of their usual order. " +
   "Clear the search, then reorder the list."
 
-const isDigits = (text: string) => /^[0-9]+$/.test(text)
+// Why an agent matched a search. The Rust twin is `MatchReason` in dux-core's agent_search.rs.
+export type MatchReason =
+  // Its name, branch or location, or the query is empty.
+  | { kind: "fields" }
+  // Its pull requests, by number or address: the first that matched, a shown one before a
+  // hidden one, and how many more matched.
+  | { kind: "pull_request"; first: SearchPullRequest; more: number }
+  | { kind: "own_repository"; repository: SearchRepository }
+  // Only a pull request from this repository.
+  | { kind: "pull_request_repository"; repository: SearchRepository }
 
-const numberStartsWith = (prs: SearchPullRequest[], digits: string) =>
-  prs.some((pr) => String(pr.number).startsWith(digits))
+const isDigits = (text: string) => /^[0-9]+$/.test(text)
 
 const stripDotGit = (name: string) => (name.endsWith(".git") ? name.slice(0, -4) : name)
 
@@ -110,41 +130,97 @@ function parseAddress(trimmed: string): Address | null {
 // repository address matches that repository, and other text matches part of `owner/repo`.
 // The Rust twin is `match_agent` in dux-core's agent_search.rs, over the shared fixture.
 export function matchAgent(fields: AgentSearchFields, query: string): AgentMatch | null {
-  const trimmed = query.trim()
-  if (trimmed === "") return "direct"
-  if (trimmed.startsWith("#") && isDigits(trimmed.slice(1))) {
-    return numberStartsWith(fields.prs, trimmed.slice(1)) ? "direct" : null
-  }
-  const lowered = normalizeQuery(trimmed)
-  const address = parseAddress(trimmed)
-  const own = fields.own_repo
-  const ownRepoHit =
-    own !== null &&
-    (own.owner_repo.toLowerCase().includes(lowered) ||
-      (address?.kind === "repository" && names(address.repository, own)))
-  const direct =
-    haystackHas(lowered, fields.title, fields.branch, fields.location) ||
-    ownRepoHit ||
-    (isDigits(trimmed) && numberStartsWith(fields.prs, trimmed)) ||
-    fields.prs.some(
-      (pr) =>
-        address?.kind === "pull_request" &&
-        String(pr.number) === address.number &&
-        names(address.repository, pr),
-    )
-  if (direct) return "direct"
-  const throughPullRequest = fields.prs.some(
-    (pr) =>
-      pr.owner_repo.toLowerCase().includes(lowered) ||
-      (address?.kind === "repository" && names(address.repository, pr)),
-  )
-  return throughPullRequest ? "pull_request_repository" : null
+  const reason = matchReason(fields, query)
+  if (reason === null) return null
+  return reason.kind === "pull_request_repository" ? "pull_request_repository" : "direct"
 }
 
-const searchPullRequest = (pr: PrView): SearchPullRequest => ({
+// Why an agent matches a raw query, by `matchAgent`'s rule, or null when it does not. When
+// several reasons hold, the first of these wins: its name, branch or location, a pull request,
+// its own repository, a pull request's repository. The Rust twin is `match_reason`.
+export function matchReason(fields: AgentSearchFields, query: string): MatchReason | null {
+  const trimmed = query.trim()
+  if (trimmed === "") return { kind: "fields" }
+  if (trimmed.startsWith("#") && isDigits(trimmed.slice(1))) {
+    const digits = trimmed.slice(1)
+    return pullRequestReason(fields.prs, (pr) => String(pr.number).startsWith(digits))
+  }
+  const lowered = normalizeQuery(trimmed)
+  if (haystackHas(lowered, fields.title, fields.branch, fields.location)) return { kind: "fields" }
+  const address = parseAddress(trimmed)
+  const byPullRequest = pullRequestReason(
+    fields.prs,
+    (pr) =>
+      (isDigits(trimmed) && String(pr.number).startsWith(trimmed)) ||
+      (address?.kind === "pull_request" &&
+        String(pr.number) === address.number &&
+        names(address.repository, pr)),
+  )
+  if (byPullRequest !== null) return byPullRequest
+  const repositoryHit = (repository: SearchRepository) =>
+    repository.owner_repo.toLowerCase().includes(lowered) ||
+    (address?.kind === "repository" && names(address.repository, repository))
+  const own = fields.own_repo
+  if (own !== null && repositoryHit(own)) return { kind: "own_repository", repository: own }
+  const through = fields.prs.find(repositoryHit)
+  return through === undefined
+    ? null
+    : { kind: "pull_request_repository", repository: through }
+}
+
+// The reason naming the first of `prs` that `hit` accepts, a shown one before a hidden one, or
+// null when it accepts none.
+function pullRequestReason(
+  prs: SearchPullRequest[],
+  hit: (pr: SearchPullRequest) => boolean,
+): MatchReason | null {
+  const matched = prs.filter(hit)
+  if (matched.length === 0) return null
+  const first = matched.find((pr) => !pr.hidden) ?? matched[0]
+  return { kind: "pull_request", first, more: matched.length - 1 }
+}
+
+// The extra line an agent row shows when the search found it through a pull request or a
+// repository: the words, and the characters of their plain text the search lights up.
+export interface MatchLine {
+  prose: Prose
+  highlight: { start: number; end: number }
+}
+
+// How a sentence names a pull request: `#418` in the agent's own repository, `acme/infra#77`
+// from any other. The same rule as `prName` in lib/pr.ts, over the search's own fields.
+const searchPrName = (pr: SearchPullRequest) =>
+  pr.own_repo ? `#${pr.number}` : `${pr.owner_repo}#${pr.number}`
+
+// The line an agent row adds under a search, or null when it needs none: it does not match, or
+// it matched by name, branch or location. The highlight sits on the name the line gives: the
+// part the query spells, or all of it when the query named it another way, as an address does.
+// The Rust twin is `match_line` in dux-core's agent_search.rs, over the shared fixture.
+export function agentMatchLine(fields: AgentSearchFields, query: string): MatchLine | null {
+  const reason = matchReason(fields, query)
+  if (reason === null || reason.kind === "fields") return null
+  const prose =
+    reason.kind === "pull_request"
+      ? pullRequestMatchProse(searchPrName(reason.first), reason.first.hidden, reason.more)
+      : reason.kind === "own_repository"
+        ? ownRepositoryMatchProse(reason.repository.owner_repo)
+        : pullRequestRepositoryMatchProse(reason.repository.owner_repo)
+  const lead = prose.findIndex((segment) => typeof segment !== "string")
+  const name = prose[lead] as { name: string }
+  const start = Array.from(proseText(prose.slice(0, lead))).length
+  const within = matchCharRange(name.name, query) ?? {
+    start: 0,
+    end: Array.from(name.name).length,
+  }
+  return { prose, highlight: { start: start + within.start, end: start + within.end } }
+}
+
+const searchPullRequest = (pr: PrView, hidden: boolean): SearchPullRequest => ({
   host: pr.host ?? "",
   owner_repo: pr.owner_repo ?? "",
   number: pr.number,
+  hidden,
+  own_repo: pr.own_repo !== false,
 })
 
 // How an agent row matches a raw query. `location` is whatever the row's second line shows, so
@@ -155,16 +231,29 @@ export function sessionSearchMatch(
   location: string,
   query: string,
 ): AgentMatch | null {
-  return matchAgent(
-    {
-      title: session.title,
-      branch: workspaceBranchName(session.workspace),
-      location,
-      own_repo: session.own_repository ?? null,
-      prs: [...(session.prs ?? []), ...(session.prs_hidden ?? [])].map(searchPullRequest),
-    },
-    query,
-  )
+  return matchAgent(sessionSearchFields(session, location), query)
+}
+
+// The line an agent row adds under a search; see `agentMatchLine`.
+export function sessionMatchLine(
+  session: SessionView,
+  location: string,
+  query: string,
+): MatchLine | null {
+  return agentMatchLine(sessionSearchFields(session, location), query)
+}
+
+function sessionSearchFields(session: SessionView, location: string): AgentSearchFields {
+  return {
+    title: session.title,
+    branch: workspaceBranchName(session.workspace),
+    location,
+    own_repo: session.own_repository ?? null,
+    prs: [
+      ...(session.prs ?? []).map((pr) => searchPullRequest(pr, false)),
+      ...(session.prs_hidden ?? []).map((pr) => searchPullRequest(pr, true)),
+    ],
+  }
 }
 
 export function matchesSessionQuery(

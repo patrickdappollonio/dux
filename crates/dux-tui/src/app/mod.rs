@@ -8560,9 +8560,7 @@ impl App {
     /// the shared core rule `dux_core::agent_search::match_agent`; `None` hides
     /// it. With filter mode off or an empty query every session matches.
     fn agent_search_matches(&self) -> Vec<Option<dux_core::agent_search::AgentMatch>> {
-        use dux_core::agent_search::{
-            AgentMatch, AgentSearchFields, SearchPullRequest, SearchRepository,
-        };
+        use dux_core::agent_search::AgentMatch;
         let everything = || vec![Some(AgentMatch::Direct); self.engine.sessions.len()];
         let query = match &self.agent_filter {
             Some(input) => input.text.as_str(),
@@ -8575,38 +8573,46 @@ impl App {
             .sessions
             .iter()
             .map(|session| {
-                let location = agent_search_location(&self.engine, session);
-                // Every row the agent has, the hidden ones included.
-                let pull_requests: Vec<SearchPullRequest<'_>> = self
-                    .engine
-                    .agent_prs
-                    .get(&session.id)
-                    .map_or(&[][..], Vec::as_slice)
-                    .iter()
-                    .map(|pr| SearchPullRequest {
-                        repository: SearchRepository {
-                            host: &pr.host,
-                            owner_repo: &pr.owner_repo,
-                        },
-                        number: pr.number,
-                    })
-                    .collect();
-                let own_repo = self.engine.search_repository(&session.id);
-                dux_core::agent_search::match_agent(
-                    &AgentSearchFields {
-                        title: session.title.as_deref(),
-                        branch_name: session.branch_name(),
-                        location: location.as_deref(),
-                        own_repo: own_repo.map(|own| SearchRepository {
-                            host: &own.host,
-                            owner_repo: &own.owner_repo,
-                        }),
-                        pull_requests: &pull_requests,
-                    },
-                    query,
-                )
+                self.with_agent_search_fields(session, |fields| {
+                    dux_core::agent_search::match_agent(fields, query)
+                })
             })
             .collect()
+    }
+
+    /// The line `session`'s row adds under the live filter, saying what matched
+    /// when it was a pull request or a repository; `None` with no filter, or
+    /// when the row matched by name, branch or location.
+    pub(crate) fn agent_search_line(
+        &self,
+        session: &AgentSession,
+    ) -> Option<dux_core::agent_search::MatchLine> {
+        let query = self.agent_filter.as_ref()?.text.as_str();
+        self.with_agent_search_fields(session, |fields| {
+            dux_core::agent_search::match_line(fields, query)
+        })
+    }
+
+    /// Run `with` on everything the filter searches `session` by.
+    fn with_agent_search_fields<T>(
+        &self,
+        session: &AgentSession,
+        with: impl FnOnce(&dux_core::agent_search::AgentSearchFields<'_>) -> T,
+    ) -> T {
+        use dux_core::agent_search::{AgentSearchFields, SearchRepository};
+        let location = agent_search_location(&self.engine, session);
+        let pull_requests = self.engine.search_pull_requests(&session.id);
+        let own_repo = self.engine.search_repository(&session.id);
+        with(&AgentSearchFields {
+            title: session.title.as_deref(),
+            branch_name: session.branch_name(),
+            location: location.as_deref(),
+            own_repo: own_repo.map(|own| SearchRepository {
+                host: &own.host,
+                owner_repo: &own.owner_repo,
+            }),
+            pull_requests: &pull_requests,
+        })
     }
 
     /// Count the inactive (Detached/Exited) agents that are currently VISIBLE

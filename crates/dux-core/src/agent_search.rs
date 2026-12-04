@@ -6,7 +6,10 @@
 //! tests below share vectors with it. A query matches case-insensitively as a
 //! substring against a small set of fields per row kind; an empty or whitespace
 //! query matches everything. An agent is also found by its pull requests and
-//! repositories: see [`match_agent`].
+//! repositories: see [`match_agent`]. When that is how a row matched, [`match_line`]
+//! says so in the words its extra line shows.
+
+use crate::prose::Prose;
 
 /// Normalize a raw query: trimmed and lowercased. An empty result means "match
 /// everything".
@@ -62,6 +65,23 @@ pub struct SearchPullRequest<'a> {
     pub repository: SearchRepository<'a>,
     /// Its number.
     pub number: u64,
+    /// The agent keeps it out of sight.
+    pub hidden: bool,
+    /// It lives in the agent's own repository, so a sentence names it by its
+    /// number alone.
+    pub in_own_repository: bool,
+}
+
+impl SearchPullRequest<'_> {
+    /// How a sentence names it: `#418` in the agent's own repository,
+    /// `acme/infra#77` from any other.
+    fn name(&self) -> String {
+        if self.in_own_repository {
+            format!("#{}", self.number)
+        } else {
+            format!("{}#{}", self.repository.owner_repo, self.number)
+        }
+    }
 }
 
 /// Everything an agent row is searched by.
@@ -75,8 +95,83 @@ pub struct AgentSearchFields<'a> {
     pub location: Option<&'a str>,
     /// The agent's own repository, once dux has read it.
     pub own_repo: Option<SearchRepository<'a>>,
-    /// Every pull request the agent has, hidden ones included.
+    /// Every pull request the agent has, in its order, hidden ones included.
     pub pull_requests: &'a [SearchPullRequest<'a>],
+}
+
+/// Why an agent matched a search.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MatchReason<'a> {
+    /// Its name, branch or location, or the query is empty.
+    Fields,
+    /// Its pull requests, by number or address: the first that matched, a
+    /// shown one before a hidden one, and how many more matched.
+    PullRequest {
+        /// The one the line names.
+        first: SearchPullRequest<'a>,
+        /// How many others matched too.
+        more: usize,
+    },
+    /// Its own repository.
+    OwnRepository(SearchRepository<'a>),
+    /// Only a pull request from this repository.
+    PullRequestRepository(SearchRepository<'a>),
+}
+
+impl MatchReason<'_> {
+    /// Where the list ranks an agent that matched this way.
+    pub fn rank(self) -> AgentMatch {
+        match self {
+            Self::Fields | Self::PullRequest { .. } | Self::OwnRepository(_) => AgentMatch::Direct,
+            Self::PullRequestRepository(_) => AgentMatch::OnlyByPullRequestRepository,
+        }
+    }
+}
+
+/// The extra line an agent row shows when the search found it through a pull
+/// request or a repository, which the row does not otherwise show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MatchLine {
+    /// What matched, in words.
+    pub prose: Prose,
+    /// The characters of [`Prose::plain`] the search lights up: start
+    /// inclusive, end exclusive, counted in chars.
+    pub highlight: (usize, usize),
+}
+
+/// The line an agent row adds under a search, or `None` when the row needs
+/// none: it does not match, or it matched by name, branch or location.
+///
+/// The highlight sits on the name the line gives: the part of it the query
+/// spells, or all of it when the query named it another way, as an address
+/// does.
+pub fn match_line(fields: &AgentSearchFields<'_>, query: &str) -> Option<MatchLine> {
+    let reason = match_reason(fields, query)?;
+    let (lead, named) = match reason {
+        MatchReason::Fields => return None,
+        MatchReason::PullRequest { first, .. } => ("Pull request ", first.name()),
+        MatchReason::OwnRepository(own) => ("Works in ", own.owner_repo.to_string()),
+        MatchReason::PullRequestRepository(repository) => (
+            "Has a pull request from ",
+            repository.owner_repo.to_string(),
+        ),
+    };
+    let named = crate::bidi::strip_bidi_controls(&named);
+    let (from, to) = match_char_range(&named, query).unwrap_or((0, named.chars().count()));
+    let start = lead.chars().count();
+    let mut prose = Prose::new().text(lead).name(named);
+    if let MatchReason::PullRequest { first, more } = reason {
+        if first.hidden {
+            prose.push_text(", hidden");
+        }
+        if more > 0 {
+            prose.push_text(format!(", and {more} more"));
+        }
+    }
+    Some(MatchLine {
+        prose,
+        highlight: (start + from, start + to),
+    })
 }
 
 /// How an agent matched a search. Sorting a list by it keeps the usual order
@@ -113,36 +208,62 @@ pub fn rank_by_match<T>(rows: &mut [T], how: impl Fn(&T) -> AgentMatch) -> bool 
 /// or without the scheme when the host has a dot) matches that repository
 /// exactly; any other text matches as part of `owner/repo`.
 pub fn match_agent(fields: &AgentSearchFields<'_>, query: &str) -> Option<AgentMatch> {
+    match_reason(fields, query).map(MatchReason::rank)
+}
+
+/// Why an agent row matches a raw query, by [`match_agent`]'s rule, or `None`
+/// when it does not. When several reasons hold, the first of these wins: its
+/// name, branch or location, a pull request, its own repository, a pull
+/// request's repository.
+pub fn match_reason<'a>(fields: &AgentSearchFields<'a>, query: &str) -> Option<MatchReason<'a>> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
-        return Some(AgentMatch::Direct);
+        return Some(MatchReason::Fields);
     }
     if let Some(digits) = trimmed.strip_prefix('#').filter(|d| is_digits(d)) {
-        return number_starts_with(fields.pull_requests, digits).then_some(AgentMatch::Direct);
+        return pull_request_reason(fields.pull_requests, |pr| {
+            pr.number.to_string().starts_with(digits)
+        });
+    }
+    if matches_session(fields.title, fields.branch_name, fields.location, trimmed) {
+        return Some(MatchReason::Fields);
     }
     let lowered = normalize_query(trimmed);
     let address = parse_address(trimmed);
-    let own_repo_hit = fields.own_repo.is_some_and(|own| {
-        lower_contains(own.owner_repo, &lowered)
-            || matches!(&address, Some(Address::Repository(wanted)) if wanted.names(own))
+    let by_pull_request = pull_request_reason(fields.pull_requests, |pr| {
+        (is_digits(trimmed) && pr.number.to_string().starts_with(trimmed))
+            || matches!(&address, Some(Address::PullRequest { repository, number })
+                if pr.number.to_string() == *number && repository.names(pr.repository))
     });
-    let direct = matches_session(fields.title, fields.branch_name, fields.location, trimmed)
-        || own_repo_hit
-        || (is_digits(trimmed) && number_starts_with(fields.pull_requests, trimmed))
-        || fields.pull_requests.iter().any(|pr| match &address {
-            Some(Address::PullRequest { repository, number }) => {
-                pr.number.to_string() == *number && repository.names(pr.repository)
-            }
-            _ => false,
-        });
-    if direct {
-        return Some(AgentMatch::Direct);
+    if by_pull_request.is_some() {
+        return by_pull_request;
     }
-    let through_pull_request = fields.pull_requests.iter().any(|pr| {
-        lower_contains(pr.repository.owner_repo, &lowered)
-            || matches!(&address, Some(Address::Repository(wanted)) if wanted.names(pr.repository))
-    });
-    through_pull_request.then_some(AgentMatch::OnlyByPullRequestRepository)
+    let repository_hit = |repository: SearchRepository<'_>| {
+        lower_contains(repository.owner_repo, &lowered)
+            || matches!(&address, Some(Address::Repository(wanted)) if wanted.names(repository))
+    };
+    if let Some(own) = fields.own_repo.filter(|own| repository_hit(*own)) {
+        return Some(MatchReason::OwnRepository(own));
+    }
+    fields
+        .pull_requests
+        .iter()
+        .find(|pr| repository_hit(pr.repository))
+        .map(|pr| MatchReason::PullRequestRepository(pr.repository))
+}
+
+/// The reason naming the first of `pull_requests` that `hit` accepts, a shown
+/// one before a hidden one, or `None` when it accepts none.
+fn pull_request_reason<'a>(
+    pull_requests: &[SearchPullRequest<'a>],
+    hit: impl Fn(&SearchPullRequest<'a>) -> bool,
+) -> Option<MatchReason<'a>> {
+    let matched: Vec<&SearchPullRequest<'a>> = pull_requests.iter().filter(|pr| hit(pr)).collect();
+    let first = matched.iter().min_by_key(|pr| pr.hidden)?;
+    Some(MatchReason::PullRequest {
+        first: **first,
+        more: matched.len() - 1,
+    })
 }
 
 fn is_digits(text: &str) -> bool {
@@ -151,12 +272,6 @@ fn is_digits(text: &str) -> bool {
 
 fn lower_contains(field: &str, lowered_query: &str) -> bool {
     field.to_lowercase().contains(lowered_query)
-}
-
-fn number_starts_with(pull_requests: &[SearchPullRequest<'_>], digits: &str) -> bool {
-    pull_requests
-        .iter()
-        .any(|pr| pr.number.to_string().starts_with(digits))
 }
 
 /// A repository a query names; `host` is `None` when the text gave none.
@@ -403,15 +518,24 @@ mod tests {
         ));
     }
 
-    /// Shared with `lib/agentSearch.test.ts`: both surfaces find the same
-    /// agents for a query and list them in the same order.
-    #[test]
-    fn the_shared_agent_search_fixture_holds() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/agent_search_cross_language.json");
-        let source = std::fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-        let parsed: serde_json::Value = serde_json::from_str(&source).expect("valid JSON");
+    /// A fixture repository: its host and `owner/repo`.
+    type FixtureRepository = (String, String);
+    /// A fixture pull request: its repository, number, hidden flag and
+    /// own-repository flag.
+    type FixturePullRequest = (FixtureRepository, u64, bool, bool);
+    /// A fixture agent: id, title, branch, location, own repository and pull
+    /// requests.
+    type FixtureAgent = (
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<FixtureRepository>,
+        Vec<FixturePullRequest>,
+    );
+
+    /// The agents of the shared search fixture.
+    fn fixture_agents(parsed: &serde_json::Value) -> Vec<FixtureAgent> {
         let text = |value: &serde_json::Value| value.as_str().map(str::to_string);
         let repository = |value: &serde_json::Value| {
             (
@@ -422,7 +546,7 @@ mod tests {
                     .to_string(),
             )
         };
-        let agents: Vec<_> = parsed["agents"]
+        parsed["agents"]
             .as_array()
             .expect("an agents array")
             .iter()
@@ -431,7 +555,14 @@ mod tests {
                     .as_array()
                     .expect("a prs array")
                     .iter()
-                    .map(|pr| (repository(pr), pr["number"].as_u64().expect("a number")))
+                    .map(|pr| {
+                        (
+                            repository(pr),
+                            pr["number"].as_u64().expect("a number"),
+                            pr["hidden"].as_bool().expect("a hidden flag"),
+                            pr["own_repo"].as_bool().expect("an own_repo flag"),
+                        )
+                    })
                     .collect();
                 (
                     text(&agent["id"]).expect("an id"),
@@ -442,7 +573,20 @@ mod tests {
                     prs,
                 )
             })
-            .collect();
+            .collect()
+    }
+
+    /// Shared with `lib/agentSearch.test.ts`: both surfaces find the same
+    /// agents for a query, list them in the same order, and give each row the
+    /// same line saying what matched.
+    #[test]
+    fn the_shared_agent_search_fixture_holds() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/agent_search_cross_language.json");
+        let source = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        let parsed: serde_json::Value = serde_json::from_str(&source).expect("valid JSON");
+        let agents = fixture_agents(&parsed);
         assert_eq!(
             parsed["reorder_refused"].as_str(),
             Some(REORDER_REFUSED_DURING_SEARCH)
@@ -459,15 +603,20 @@ mod tests {
         };
         for case in cases {
             let query = case["query"].as_str().expect("a query");
+            let mut lines = serde_json::Map::new();
             let mut found: Vec<(AgentMatch, String)> = agents
                 .iter()
                 .filter_map(|(id, title, branch, location, own, prs)| {
                     let pull_requests: Vec<SearchPullRequest<'_>> = prs
                         .iter()
-                        .map(|((host, owner_repo), number)| SearchPullRequest {
-                            repository: SearchRepository { host, owner_repo },
-                            number: *number,
-                        })
+                        .map(
+                            |((host, owner_repo), number, hidden, own)| SearchPullRequest {
+                                repository: SearchRepository { host, owner_repo },
+                                number: *number,
+                                hidden: *hidden,
+                                in_own_repository: *own,
+                            },
+                        )
                         .collect();
                     let fields = AgentSearchFields {
                         title: title.as_deref(),
@@ -478,6 +627,15 @@ mod tests {
                             .map(|(host, owner_repo)| SearchRepository { host, owner_repo }),
                         pull_requests: &pull_requests,
                     };
+                    if let Some(line) = match_line(&fields, query) {
+                        lines.insert(
+                            id.clone(),
+                            serde_json::json!({
+                                "segments": line.prose.to_json(),
+                                "highlight": [line.highlight.0, line.highlight.1],
+                            }),
+                        );
+                    }
                     match_agent(&fields, query).map(|how| (how, id.clone()))
                 })
                 .collect();
@@ -495,6 +653,11 @@ mod tests {
                 split(AgentMatch::OnlyByPullRequestRepository),
                 ids(&case["after"]),
                 "{what}"
+            );
+            assert_eq!(
+                serde_json::Value::Object(lines),
+                case["lines"],
+                "the lines for {what}"
             );
         }
     }

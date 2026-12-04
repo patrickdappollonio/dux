@@ -579,6 +579,32 @@ describe("FlatAgentList search by repository", () => {
       Node.DOCUMENT_POSITION_FOLLOWING
     expect(zetaFirst).toBeTruthy()
   })
+
+  // The row's text, and the text of its search line's highlight.
+  const row = (id: string) => document.querySelector(`[data-sidebar-row="agent:${id}"]`)
+
+  it("says on a line of its own what a row was found through, with the match lit", () => {
+    mockState = searching("infra")
+    render(<FlatAgentList handlers={handlers} />)
+    expect(row("zeta")?.textContent).toContain("Works in acme/infra")
+    expect(row("alpha")?.textContent).toContain("Has a pull request from acme/infra")
+    const lit = [...(row("alpha")?.querySelectorAll("mark") ?? [])].map((m) => m.textContent)
+    expect(lit).toEqual(["infra"])
+  })
+
+  it("names a hidden pull request as hidden", () => {
+    mockState = searching("#4190")
+    render(<FlatAgentList handlers={handlers} />)
+    expect(row("alpha")?.textContent).toContain("Pull request #4190, hidden")
+  })
+
+  it("adds no line to a row found by its name", () => {
+    mockState = searching("alpha")
+    render(<FlatAgentList handlers={handlers} />)
+    expect(row("alpha")?.textContent).not.toContain("Pull request")
+    expect(row("alpha")?.textContent).not.toContain("Has a pull request")
+    expect(row("alpha")?.textContent).not.toContain("Works in")
+  })
 })
 
 // The agent row never prints the agent's branch, not even when the branch has

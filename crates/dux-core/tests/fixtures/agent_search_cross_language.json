@@ -1,5 +1,5 @@
 {
-  "note": "Which agents an agent-list search finds and in what order. Agents are listed in their usual list order; `first` names the matches that keep that order at the top, `after` the ones found only through a pull request from a matching repository, which follow in their usual order. `prs` holds every pull request an agent has, shown or hidden. `reorder_refused` is what both surfaces say when they refuse to reorder the list while a search shows agents out of their usual order. Read by `the_shared_agent_search_fixture_holds` in crates/dux-core/src/agent_search.rs and by lib/agentSearch.test.ts.",
+  "note": "Which agents an agent-list search finds and in what order. Agents are listed in their usual list order; `first` names the matches that keep that order at the top, `after` the ones found only through a pull request from a matching repository, which follow in their usual order. `prs` holds every pull request an agent has, the shown ones first, each marked `hidden` or not and `own_repo` when it is in the agent's own repository. `lines` gives, for each agent found that a search found through a pull request or a repository rather than its name, branch or location, the line its row adds: the sentence as segments and the characters of it that the search lights up (start inclusive, end exclusive, in characters); an agent not listed adds no line. `reorder_refused` is what both surfaces say when they refuse to reorder the list while a search shows agents out of their usual order. Read by `the_shared_agent_search_fixture_holds` in crates/dux-core/src/agent_search.rs and by lib/agentSearch.test.ts.",
   "reorder_refused": "Nothing was reordered, because this search lists some agents out of their usual order. Clear the search, then reorder the list.",
   "agents": [
     {
@@ -8,7 +8,7 @@
       "branch": "ingress-418",
       "location": "infra",
       "own_repo": { "host": "github.com", "owner_repo": "acme/infra" },
-      "prs": [{ "host": "github.com", "owner_repo": "acme/infra", "number": 418 }]
+      "prs": [{ "host": "github.com", "owner_repo": "acme/infra", "number": 418, "hidden": false, "own_repo": true }]
     },
     {
       "id": "web-with-infra-pr",
@@ -17,8 +17,8 @@
       "location": "web",
       "own_repo": { "host": "github.com", "owner_repo": "acme/web" },
       "prs": [
-        { "host": "github.com", "owner_repo": "acme/web", "number": 12 },
-        { "host": "github.com", "owner_repo": "acme/infra", "number": 4190 }
+        { "host": "github.com", "owner_repo": "acme/web", "number": 12, "hidden": false, "own_repo": true },
+        { "host": "github.com", "owner_repo": "acme/infra", "number": 4190, "hidden": false, "own_repo": false }
       ]
     },
     {
@@ -35,7 +35,9 @@
       "branch": "main-418-fix",
       "location": "billing",
       "own_repo": { "host": "git.corp.example", "owner_repo": "acme/infra" },
-      "prs": [{ "host": "git.corp.example", "owner_repo": "acme/infra", "number": 418 }]
+      "prs": [
+        { "host": "git.corp.example", "owner_repo": "acme/infra", "number": 418, "hidden": false, "own_repo": true }
+      ]
     },
     {
       "id": "not-synced",
@@ -60,158 +62,284 @@
       "location": "tools",
       "own_repo": { "host": "ghe", "owner_repo": "corp/tools" },
       "prs": []
+    },
+    {
+      "id": "release",
+      "title": "Release prep",
+      "branch": "release",
+      "location": "site",
+      "own_repo": { "host": "github.com", "owner_repo": "globex/site" },
+      "prs": [
+        { "host": "github.com", "owner_repo": "globex/site", "number": 123, "hidden": false, "own_repo": true },
+        { "host": "github.com", "owner_repo": "globex/site", "number": 118, "hidden": true, "own_repo": true }
+      ]
     }
   ],
   "cases": [
     {
       "what": "an empty query finds everything in its usual order",
       "query": "  ",
-      "first": ["infra-own", "web-with-infra-pr", "infra-second", "enterprise", "not-synced", "standalone", "dotless-host"],
-      "after": []
+      "first": [
+        "infra-own",
+        "web-with-infra-pr",
+        "infra-second",
+        "enterprise",
+        "not-synced",
+        "standalone",
+        "dotless-host",
+        "release"
+      ],
+      "after": [],
+      "lines": {}
     },
     {
       "what": "a name still matches as before",
       "query": "LOGIN",
       "first": ["web-with-infra-pr"],
-      "after": []
+      "after": [],
+      "lines": {}
     },
     {
       "what": "a folder still matches as before",
       "query": "scratch",
       "first": ["standalone"],
-      "after": []
+      "after": [],
+      "lines": {}
     },
     {
       "what": "digits find pull requests whose number starts with them, and names and branches that hold them",
       "query": "418",
       "first": ["infra-own", "enterprise"],
-      "after": []
+      "after": [],
+      "lines": {}
     },
     {
       "what": "a shorter prefix narrows less while typing",
       "query": "41",
       "first": ["infra-own", "web-with-infra-pr", "enterprise"],
-      "after": []
+      "after": [],
+      "lines": {
+        "web-with-infra-pr": {
+          "segments": ["Pull request ", { "name": "acme/infra#4190", "quoted": false }],
+          "highlight": [24, 26]
+        }
+      }
     },
     {
       "what": "a leading # matches pull request numbers only, never a branch that holds the digits",
       "query": "#419",
       "first": ["web-with-infra-pr"],
-      "after": []
+      "after": [],
+      "lines": {
+        "web-with-infra-pr": {
+          "segments": ["Pull request ", { "name": "acme/infra#4190", "quoted": false }],
+          "highlight": [23, 27]
+        }
+      }
     },
     {
       "what": "a # number matches by prefix",
       "query": "#1",
-      "first": ["web-with-infra-pr"],
-      "after": []
+      "first": ["web-with-infra-pr", "release"],
+      "after": [],
+      "lines": {
+        "web-with-infra-pr": {
+          "segments": ["Pull request ", { "name": "#12", "quoted": false }],
+          "highlight": [13, 15]
+        },
+        "release": {
+          "segments": ["Pull request ", { "name": "#123", "quoted": false }, ", and 1 more"],
+          "highlight": [13, 15]
+        }
+      }
+    },
+    {
+      "what": "a hidden pull request is named as hidden",
+      "query": "#118",
+      "first": ["release"],
+      "after": [],
+      "lines": {
+        "release": {
+          "segments": ["Pull request ", { "name": "#118", "quoted": false }, ", hidden"],
+          "highlight": [13, 17]
+        }
+      }
     },
     {
       "what": "a pasted pull request address names one pull request on one host",
       "query": "https://github.com/acme/infra/pull/418",
       "first": ["infra-own"],
-      "after": []
+      "after": [],
+      "lines": {
+        "infra-own": { "segments": ["Pull request ", { "name": "#418", "quoted": false }], "highlight": [13, 17] }
+      }
     },
     {
       "what": "a pull request address keeps its number under a trailing route, a query string and an anchor",
       "query": "https://github.com/ACME/Infra/pull/4190/files?w=1#issuecomment-55",
       "first": ["web-with-infra-pr"],
-      "after": []
+      "after": [],
+      "lines": {
+        "web-with-infra-pr": {
+          "segments": ["Pull request ", { "name": "acme/infra#4190", "quoted": false }],
+          "highlight": [13, 28]
+        }
+      }
     },
     {
       "what": "a pull request number in an address is exact, not a prefix",
       "query": "https://github.com/acme/infra/pull/41",
       "first": [],
-      "after": []
+      "after": [],
+      "lines": {}
     },
     {
       "what": "a pull request address on another host finds the agent there",
       "query": "https://git.corp.example/acme/infra/pull/418",
       "first": ["enterprise"],
-      "after": []
+      "after": [],
+      "lines": {
+        "enterprise": { "segments": ["Pull request ", { "name": "#418", "quoted": false }], "highlight": [13, 17] }
+      }
     },
     {
       "what": "the short form names no host, so it matches the pull request on any host",
       "query": "acme/infra#418",
       "first": ["infra-own", "enterprise"],
-      "after": []
+      "after": [],
+      "lines": {
+        "infra-own": { "segments": ["Pull request ", { "name": "#418", "quoted": false }], "highlight": [13, 17] },
+        "enterprise": { "segments": ["Pull request ", { "name": "#418", "quoted": false }], "highlight": [13, 17] }
+      }
     },
     {
       "what": "the short form's number is exact, not a prefix",
       "query": "acme/infra#41",
       "first": [],
-      "after": []
+      "after": [],
+      "lines": {}
     },
     {
       "what": "a query with a space matches as plain text",
       "query": "Web app",
       "first": ["web-with-infra-pr"],
-      "after": []
+      "after": [],
+      "lines": {}
     },
     {
       "what": "an address followed by more words is plain text, not an address",
       "query": "github.com/acme/infra ingress",
       "first": [],
-      "after": []
+      "after": [],
+      "lines": {}
     },
     {
       "what": "an address without a scheme whose host has no dot is plain text, not an address",
       "query": "ghe/corp/tools",
       "first": [],
-      "after": []
+      "after": [],
+      "lines": {}
     },
     {
       "what": "a path that looks like an address without a scheme still matches as plain text",
       "query": "~/work/scratch",
       "first": ["standalone"],
-      "after": []
+      "after": [],
+      "lines": {}
     },
     {
       "what": "part of a repository name finds its agents and name matches first, and agents with only a pull request from it after",
       "query": "infra",
       "first": ["infra-own", "infra-second", "enterprise", "not-synced"],
-      "after": ["web-with-infra-pr"]
+      "after": ["web-with-infra-pr"],
+      "lines": {
+        "enterprise": { "segments": ["Works in ", { "name": "acme/infra", "quoted": false }], "highlight": [14, 19] },
+        "web-with-infra-pr": {
+          "segments": ["Has a pull request from ", { "name": "acme/infra", "quoted": false }],
+          "highlight": [29, 34]
+        }
+      }
     },
     {
       "what": "an owner with its slash matches every repository of that owner",
       "query": "acme/",
       "first": ["infra-own", "web-with-infra-pr", "infra-second", "enterprise"],
-      "after": []
+      "after": [],
+      "lines": {
+        "infra-own": { "segments": ["Works in ", { "name": "acme/infra", "quoted": false }], "highlight": [9, 14] },
+        "web-with-infra-pr": {
+          "segments": ["Works in ", { "name": "acme/web", "quoted": false }],
+          "highlight": [9, 14]
+        },
+        "infra-second": { "segments": ["Works in ", { "name": "Acme/Infra", "quoted": false }], "highlight": [9, 14] },
+        "enterprise": { "segments": ["Works in ", { "name": "acme/infra", "quoted": false }], "highlight": [9, 14] }
+      }
     },
     {
       "what": "a whole repository name matches without regard to case",
       "query": "ACME/INFRA",
       "first": ["infra-own", "infra-second", "enterprise"],
-      "after": ["web-with-infra-pr"]
+      "after": ["web-with-infra-pr"],
+      "lines": {
+        "infra-own": { "segments": ["Works in ", { "name": "acme/infra", "quoted": false }], "highlight": [9, 19] },
+        "infra-second": { "segments": ["Works in ", { "name": "Acme/Infra", "quoted": false }], "highlight": [9, 19] },
+        "enterprise": { "segments": ["Works in ", { "name": "acme/infra", "quoted": false }], "highlight": [9, 19] },
+        "web-with-infra-pr": {
+          "segments": ["Has a pull request from ", { "name": "acme/infra", "quoted": false }],
+          "highlight": [24, 34]
+        }
+      }
     },
     {
       "what": "a pasted repository address matches that repository on that host only",
       "query": "https://github.com/acme/infra/issues?q=is%3Aopen",
       "first": ["infra-own", "infra-second"],
-      "after": ["web-with-infra-pr"]
+      "after": ["web-with-infra-pr"],
+      "lines": {
+        "infra-own": { "segments": ["Works in ", { "name": "acme/infra", "quoted": false }], "highlight": [9, 19] },
+        "infra-second": { "segments": ["Works in ", { "name": "Acme/Infra", "quoted": false }], "highlight": [9, 19] },
+        "web-with-infra-pr": {
+          "segments": ["Has a pull request from ", { "name": "acme/infra", "quoted": false }],
+          "highlight": [24, 34]
+        }
+      }
     },
     {
       "what": "a repository address without a scheme is read the same way",
       "query": "github.com/acme/infra",
       "first": ["infra-own", "infra-second"],
-      "after": ["web-with-infra-pr"]
+      "after": ["web-with-infra-pr"],
+      "lines": {
+        "infra-own": { "segments": ["Works in ", { "name": "acme/infra", "quoted": false }], "highlight": [9, 19] },
+        "infra-second": { "segments": ["Works in ", { "name": "Acme/Infra", "quoted": false }], "highlight": [9, 19] },
+        "web-with-infra-pr": {
+          "segments": ["Has a pull request from ", { "name": "acme/infra", "quoted": false }],
+          "highlight": [24, 34]
+        }
+      }
     },
     {
       "what": "a repository address with .git names the same repository",
       "query": "https://git.corp.example/acme/infra.git",
       "first": ["enterprise"],
-      "after": []
+      "after": [],
+      "lines": {
+        "enterprise": { "segments": ["Works in ", { "name": "acme/infra", "quoted": false }], "highlight": [9, 19] }
+      }
     },
     {
       "what": "text found in both a repository and a location matches each agent once, in its usual order",
       "query": "web",
       "first": ["web-with-infra-pr", "not-synced"],
-      "after": []
+      "after": [],
+      "lines": {}
     },
     {
       "what": "nothing matches unrelated text",
       "query": "zzz",
       "first": [],
-      "after": []
+      "after": [],
+      "lines": {}
     }
   ]
 }

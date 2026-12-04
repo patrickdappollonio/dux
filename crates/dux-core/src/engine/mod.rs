@@ -5319,6 +5319,37 @@ impl Engine {
             .or_else(|| self.checkout_repos.get(session_id))
     }
 
+    /// Every pull request `session_id` has, as the agent list's search reads
+    /// them: the shown ones in the agent's order, then the hidden ones, each
+    /// named the way the browser's view names it.
+    #[must_use]
+    pub fn search_pull_requests(
+        &self,
+        session_id: &str,
+    ) -> Vec<crate::agent_search::SearchPullRequest<'_>> {
+        let rows = self
+            .agent_prs
+            .get(session_id)
+            .map_or(&[][..], Vec::as_slice);
+        let own = pull_requests::OwnRepository::of(self.pr_own_repos.get(session_id), rows);
+        let ordered =
+            crate::pr_list::order(rows, self.pr_sort_mode(session_id), self.finished_prs());
+        let shown = ordered.visible.iter().map(|pr| (pr, false));
+        let hidden = ordered.hidden.iter().map(|pr| (pr, true));
+        shown
+            .chain(hidden)
+            .map(|(pr, hidden)| crate::agent_search::SearchPullRequest {
+                repository: crate::agent_search::SearchRepository {
+                    host: &pr.host,
+                    owner_repo: &pr.owner_repo,
+                },
+                number: pr.number,
+                hidden,
+                in_own_repository: own.holds(pr),
+            })
+            .collect()
+    }
+
     /// Read, on a worker, the repository `session_id`'s checkout names as its
     /// `origin`, for the agent list's search. Asks nothing of GitHub. A
     /// standalone agent's folder is not read.
