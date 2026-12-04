@@ -46,7 +46,8 @@ describe("every narrow-screen touch size has its coarse-pointer twin", () => {
     "MoveEntryDialog.tsx",
     "ChangeBaseBranchDialog.tsx",
     "FolderBrowseList.tsx",
-    "MacrosDialog.tsx",
+    "ListDetailDialog.tsx",
+    "SegmentedChoice.tsx",
     "ellipsisPlacements.ts",
   ]
   for (const file of files) {
@@ -55,8 +56,10 @@ describe("every narrow-screen touch size has its coarse-pointer twin", () => {
       for (const [narrow, coarse] of [
         ["max-md:min-h-10", "pointer-coarse:min-h-10"],
         ["max-md:min-h-11", "pointer-coarse:min-h-11"],
+        ["max-md:h-10", "pointer-coarse:h-10"],
         ["max-md:size-10", "pointer-coarse:size-10"],
         ["max-md:size-11", "pointer-coarse:size-11"],
+        ["max-md:after:block", "pointer-coarse:after:block"],
       ]) {
         for (const cls of classStringsWith(src, narrow)) {
           expect(cls, `${narrow} without ${coarse}`).toContain(coarse)
@@ -64,6 +67,12 @@ describe("every narrow-screen touch size has its coarse-pointer twin", () => {
       }
     })
   }
+
+  it("SegmentedChoice.tsx carries both narrow height and hit-area classes to guard", () => {
+    const src = read("SegmentedChoice.tsx")
+    expect(classStringsWith(src, "max-md:h-10").length).toBeGreaterThan(0)
+    expect(classStringsWith(src, "max-md:after:block").length).toBeGreaterThan(0)
+  })
 
   it("keeps the picker rows tall for a finger at any width and compact only for a mouse", () => {
     expect(
@@ -80,7 +89,7 @@ describe("every narrow-screen touch size has its coarse-pointer twin", () => {
 
 describe("controls that had no touch size at all", () => {
   const cases: [string, string, string, string[]][] = [
-    ["MacrosDialog.tsx", "onClick={() => showProblem(shownProblem.key)}", "<Button", BUTTON_FLOOR],
+    ["ListDetailDialog.tsx", "onClick={() => showProblem(problem.key)}", "<Button", BUTTON_FLOOR],
     ["OfflineOverlay.tsx", "onClick={reconnect}", "<Button", BUTTON_FLOOR],
     ["ChunkBoundary.tsx", "onClick={() => location.reload()}", "<Button", BUTTON_FLOOR],
     ["terminal/partPieces.tsx", "plainBounce(props.ptyRef.current", "<Button", BUTTON_FLOOR],

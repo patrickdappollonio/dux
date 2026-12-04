@@ -156,7 +156,7 @@ const ADOPTERS = [
   "components/NewAgentPickerDialog.tsx",
   "components/WorktreesDialog.tsx",
   "components/PullRequestsDialog.tsx",
-  "components/MacrosDialog.tsx",
+  "components/ListDetailDialog.tsx",
 ]
 
 describe("the lists that moved onto ScrollList still use it", () => {

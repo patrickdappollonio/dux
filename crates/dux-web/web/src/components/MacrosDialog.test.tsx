@@ -97,6 +97,7 @@ function installStubs() {
 }
 installStubs()
 const { MacrosDialog } = await import("./MacrosDialog")
+const { listDetailDragId } = await import("./listDetailState")
 const { openModals } = await import("@/lib/modalHistory")
 
 const seedMacros: MacroView[] = [
@@ -146,8 +147,8 @@ async function endDrag(activeKey: number, overKey: number | null) {
   expect(handler).toBeDefined()
   await act(async () => {
     handler!({
-      active: { id: `macro-${activeKey}` },
-      over: overKey === null ? null : { id: `macro-${overKey}` },
+      active: { id: listDetailDragId(activeKey) },
+      over: overKey === null ? null : { id: listDetailDragId(overKey) },
     } as DragEndEvent)
   })
 }
@@ -593,6 +594,24 @@ describe("MacrosDialog editor", () => {
     render(<MacrosDialog />)
     expect(listedNames()).toEqual(["Review", "Build", "Deploy"])
     expect(screen.queryByText(/unsaved change/)).toBeNull()
+  })
+
+  it("moves desktop focus from Close to Search macros once bootstrap finishes loading", async () => {
+    mockState = {
+      macrosDialogOpen: true,
+      macrosDraft: null,
+      macrosConflict: null,
+      macrosDraftEpoch: 0,
+      bootstrap: null,
+    } as unknown as DuxState
+    const { rerender } = render(<MacrosDialog />)
+    await settle()
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Close" }))
+
+    seed(seedMacros, { draft: null })
+    rerender(<MacrosDialog />)
+    await settle()
+    expect(document.activeElement).toBe(screen.getByLabelText("Search macros"))
   })
 })
 

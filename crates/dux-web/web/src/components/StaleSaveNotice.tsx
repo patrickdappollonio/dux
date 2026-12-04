@@ -21,7 +21,7 @@ export function StaleSaveNotice({
 }) {
   return (
     <Notice
-      // The Macros dialog finds the box by this when it decides where focus
+      // ListDetailDialog finds the box by this when it decides where focus
       // may stay.
       data-stale-save=""
       shape="box"

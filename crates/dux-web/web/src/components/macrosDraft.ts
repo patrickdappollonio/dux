@@ -126,19 +126,6 @@ export function matchesFilter(surface: MacroSurface, filter: MacroFilter): boole
   return filter === "all" || macroMatchesSurface(surface, filter)
 }
 
-export function filterCounts(items: DraftMacro[]): Record<MacroFilter, number> {
-  return {
-    all: items.length,
-    agent: items.filter((item) => matchesFilter(item.surface, "agent")).length,
-    terminal: items.filter((item) => matchesFilter(item.surface, "terminal")).length,
-  }
-}
-
-// The search, normalized as the highlight's needle: trimmed and lowercased.
-export function searchNeedle(query: string): string {
-  return query.trim().toLowerCase()
-}
-
 export function matchesSearch(item: MacroView, needle: string): boolean {
   if (needle === "") return true
   return item.name.toLowerCase().includes(needle) || item.text.toLowerCase().includes(needle)
