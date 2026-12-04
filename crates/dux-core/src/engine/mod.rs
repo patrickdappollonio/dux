@@ -8087,6 +8087,7 @@ impl Engine {
             session.updated_at = updated_at;
             session.last_focused_tab = last_focused_tab;
         }
+        self.sync_missing_provider_warning();
         Ok(MakeTabFirstOutcome::Moved)
     }
 

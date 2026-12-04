@@ -1342,3 +1342,38 @@ fn a_startup_reopen_with_a_missing_provider_adds_no_warning_of_its_own() {
     engine.providers.remove(&slot);
     assert!(warnings.is_empty(), "{warnings:?}");
 }
+
+/// Making an extra tab on a missing provider the agent's first tab changes
+/// what is missing a provider (the agent now, not a tab of it), so the one
+/// warning says so at once, and a later unrelated check repeats nothing.
+#[test]
+fn making_a_tab_on_a_missing_provider_the_first_tab_updates_the_warning() {
+    let (mut engine, _tmp) = test_engine();
+    let session = sample_session("s1", "p1", "feat/x");
+    engine.session_store.create_session(&session).unwrap();
+    engine.sessions.push(session);
+    let tab = AgentTab {
+        id: "tab-1".to_string(),
+        session_id: "s1".to_string(),
+        provider: ProviderKind::new("ghost"),
+        sort_order: 1,
+        created_at: chrono::Utc::now(),
+    };
+    engine.session_store.insert_agent_tab(&tab).unwrap();
+    engine.agent_tabs.insert(TabId::new(tab.id.clone()), tab);
+    engine.reconcile_missing_providers();
+    let first = drain_poller_warnings(&mut engine);
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert!(first[0].starts_with("A tab"), "{first:?}");
+
+    engine.make_tab_first("s1", "tab-1").expect("make it first");
+    let moved = drain_poller_warnings(&mut engine);
+    assert_eq!(moved.len(), 1, "{moved:?}");
+    assert!(moved[0].starts_with("Agent"), "{moved:?}");
+
+    engine.reconcile_missing_providers();
+    assert!(
+        drain_poller_warnings(&mut engine).is_empty(),
+        "nothing changed since"
+    );
+}
