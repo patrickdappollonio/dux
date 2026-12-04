@@ -1,6 +1,7 @@
 import type { LucideIcon } from "lucide-react"
 import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from "react"
 
+import { ProviderIcon } from "@/components/ProviderIcon"
 import {
   carryCueClock,
   forgetCueClock,
@@ -10,6 +11,7 @@ import {
   WORKING_BOUNCE_ANIMATION,
   WORKING_PULSE_ANIMATION,
 } from "@/hooks/use-working-cue"
+import type { ProviderMark } from "@/lib/providerMark"
 import { cn } from "@/lib/utils"
 
 // How a held look arrives once the glyph has landed: the color eases in, and
@@ -19,6 +21,12 @@ import { cn } from "@/lib/utils"
 // shorthand, which would otherwise reset it to zero.
 const LANDED_LOOK_EASE =
   "transition-colors duration-200 ease-out [animation-delay:200ms]! motion-reduce:transition-none"
+
+// The glyph's source: a Lucide-style icon for a terminal or a part switch, or a
+// provider's own mark (or the robot) for a row that names a provider.
+type WorkingGlyphSource =
+  | { icon: LucideIcon; mark?: undefined }
+  | { mark: ProviderMark | null; icon?: undefined }
 
 /**
  * The one working glyph: the icon pulses while `working`, and a frame around
@@ -41,9 +49,15 @@ const LANDED_LOOK_EASE =
  * places the frame, which is the element that sits in the surrounding layout,
  * and `frameRef` hands the frame to `useWorkingPulseAnchor` so a state word
  * can pulse in step with it.
+ *
+ * The glyph is either a Lucide-style `icon` or, for a row that names a
+ * provider, a `mark` (or `null` for the robot): `ProviderIcon` draws the one
+ * the provider stands for, and it takes the same box, colour and animation as
+ * the icon it replaces.
  */
 export function WorkingGlyph({
   icon: Icon,
+  mark: markProp,
   working,
   look,
   className,
@@ -51,8 +65,7 @@ export function WorkingGlyph({
   frameRef,
   bounce = true,
   cueKey,
-}: {
-  icon: LucideIcon
+}: WorkingGlyphSource & {
   working: boolean
   look?: string
   className?: string
@@ -65,6 +78,7 @@ export function WorkingGlyph({
    * elsewhere carries on from the same frame (see `carryCueClock`). */
   cueKey?: string
 }) {
+  const mark = markProp ?? null
   const { bouncing, pulsing, landing, attachBounce, attachPulse, handlers } =
     useWorkingCue<HTMLSpanElement, SVGSVGElement>(working, { bounce })
   const [frame, setFrame] = useState<HTMLSpanElement | null>(null)
@@ -144,10 +158,18 @@ export function WorkingGlyph({
         frameClassName,
       )}
     >
-      <Icon
-        ref={attachIcon}
-        className={cn("shrink-0", className, pulsing && WORKING_PULSE_ANIMATION)}
-      />
+      {Icon !== undefined ? (
+        <Icon
+          ref={attachIcon}
+          className={cn("shrink-0", className, pulsing && WORKING_PULSE_ANIMATION)}
+        />
+      ) : (
+        <ProviderIcon
+          ref={attachIcon}
+          mark={mark}
+          className={cn("shrink-0", className, pulsing && WORKING_PULSE_ANIMATION)}
+        />
+      )}
     </span>
   )
 }

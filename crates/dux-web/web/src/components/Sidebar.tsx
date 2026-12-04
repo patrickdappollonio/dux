@@ -1,4 +1,4 @@
-import { Bot, Plus, SquareTerminal } from "lucide-react"
+import { Plus, SquareTerminal } from "lucide-react"
 import type * as React from "react"
 import { useCallback, useEffect, useRef, useState } from "react"
 
@@ -61,6 +61,8 @@ import { cn } from "@/lib/utils"
 import { useSidebarFloat } from "@/hooks/use-sidebar-float"
 import { useIsNarrowComputerLayout } from "@/hooks/use-mobile"
 import { WorkingGlyph } from "@/components/WorkingGlyph"
+import type { ConfiguredDropPaste } from "@/lib/fileDrop"
+import { providerMarkForSession } from "@/lib/providerMark"
 import type { SessionView, TerminalView } from "@/lib/types"
 import { sessionLabel } from "@/lib/agentWorkspace"
 import {
@@ -85,12 +87,14 @@ function CollapsedAgentIcon({
   changesCount,
   selected,
   hover,
+  configured,
 }: {
   session: SessionView
   projectName: string
   changesCount: number | null
   selected: boolean
   hover: RailIconHover
+  configured: ConfiguredDropPaste
 }) {
   const label = sessionLabel(session)
   const { working, dimmed, attention, typing } = agentRowVisual(
@@ -130,7 +134,7 @@ function CollapsedAgentIcon({
                 while the pulse yields at once, and the new look eases in once
                 the glyph has landed. */}
             <WorkingGlyph
-              icon={Bot}
+              mark={providerMarkForSession(configured, session)}
               working={working}
               look={
                 attention
@@ -218,6 +222,7 @@ function CollapsedAgentRail({
   selectedTarget,
   terminals,
   iconHover,
+  configured,
 }: {
   /** The list's main rows, in its order. */
   entries: RailEntry[]
@@ -226,6 +231,7 @@ function CollapsedAgentRail({
   /** Every terminal, which names the row a selected terminal is a tab of. */
   terminals: readonly TerminalView[]
   iconHover: RailIconHover
+  configured: ConfiguredDropPaste
 }) {
   // The rail scrolls on its own, so it reveals a newly selected agent too.
   const selectedKey = selectedRowKey(selectedTarget, terminals)
@@ -251,6 +257,7 @@ function CollapsedAgentRail({
                 projectName={row.projectLabel}
                 changesCount={changesCountFor(changes, row.session.id)}
                 hover={iconHover}
+                configured={configured}
                 selected={
                   selectedTarget?.kind === "agent" &&
                   selectedTarget.sessionId === row.session.id
@@ -674,6 +681,7 @@ export function AppSidebar() {
           selectedTarget={selectedTarget}
           terminals={spine?.terminals ?? []}
           iconHover={iconHover}
+          configured={bootstrap?.provider_drop_paste}
         />
       </SidebarContent>
 

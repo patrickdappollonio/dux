@@ -156,6 +156,8 @@ args = ["--some-flag"]
 resume_args = ["--continue"]
 ```
 
+In the browser, a provider that runs a tool dux recognises wears that tool's own mark instead of the robot; the match is on the program's file name, so it follows the command and not the name you gave the provider, and every other program keeps the robot.
+
 `resume_args` is your CLI's own resume flag: when dux relaunches the provider in a worktree it has already run in, it passes those args so the CLI picks its own conversation for that directory back up. dux is not reattaching to a live process, it is starting a new one that continues where the old one left off. Omit `resume_args` if your CLI doesn't support resuming; dux will just relaunch it fresh. Two tabs of the *same* provider can't both resume the one conversation, so only the first one up does; different providers in one agent each resume their own.
 
 Provider blocks carry a few more keys than these: `install_hint` (what to suggest when the command isn't on your PATH), `resume_wait_timeout_ms`, `forward_scroll`, and `web_dragdrop_paste` (how a dropped file's path is quoted for this CLI). The [docs site](https://getdux.app/docs) covers each of them, and so do the comments in your config file.

@@ -1,11 +1,11 @@
-import { Bot, Plus, SquareTerminal } from "lucide-react"
-import type { LucideIcon } from "lucide-react"
+import { Plus, SquareTerminal } from "lucide-react"
 import { useState, type ReactNode } from "react"
 
 import { IconTile } from "@/components/IconTile"
 import { ExplainedWhenDisabled } from "@/components/ExplainedWhenDisabled"
 import { Modal, useHeldWhileClosed } from "@/components/modal"
 import { HeaderButton } from "@/components/HeaderButton"
+import { ProviderIcon } from "@/components/ProviderIcon"
 import { useFoldHold } from "@/hooks/use-fold-to-fit"
 import { InlineCode } from "@/components/ui/inline-code"
 import {
@@ -16,6 +16,7 @@ import {
 import { defaultProviderForSession } from "@/lib/agentTabs"
 import { workspacePlace } from "@/lib/agentWorkspace"
 import { DEFAULT_AGENT_TABS_MAX } from "@/lib/bootstrapApi"
+import { providerMarkForProvider } from "@/lib/providerMark"
 import { FOCUS_RING } from "@/lib/focusRing"
 import { addTab, createTerminal, useDux } from "@/lib/store"
 import { cn } from "@/lib/utils"
@@ -79,6 +80,8 @@ export function StackNewDialog({
   const changesBlocked = block !== null
   const underCard = block === "other" || block === "nobody"
   const provider = defaultProviderForSession(spine, session)
+  const configured = bootstrap?.provider_drop_paste
+  const mark = providerMarkForProvider(configured, provider)
   const place = workspacePlace(session.workspace)
   const cap = bootstrap?.agent_tabs_max ?? DEFAULT_AGENT_TABS_MAX
   // Held while the close animates: the tab a press adds is in flight by then.
@@ -107,7 +110,7 @@ export function StackNewDialog({
     >
       <div className="flex flex-col gap-0.5">
         <NewRow
-          icon={Bot}
+          icon={<ProviderIcon mark={mark} />}
           title="New agent tab"
           excerpt={
             <>
@@ -118,7 +121,7 @@ export function StackNewDialog({
           onActivate={() => run(() => addTab(session.id))}
         />
         <NewRow
-          icon={SquareTerminal}
+          icon={<SquareTerminal />}
           title="New terminal tab"
           excerpt={`Opens a shell in this agent's ${place}, in its dock.`}
           disabled={changesBlocked}
@@ -130,13 +133,13 @@ export function StackNewDialog({
 }
 
 function NewRow({
-  icon: Icon,
+  icon,
   title,
   excerpt,
   disabled = false,
   onActivate,
 }: {
-  icon: LucideIcon
+  icon: ReactNode
   title: string
   excerpt: ReactNode
   disabled?: boolean
@@ -155,7 +158,7 @@ function NewRow({
       )}
     >
       <IconTile size="md" use="action">
-        <Icon />
+        {icon}
       </IconTile>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="text-sm font-medium">{title}</span>

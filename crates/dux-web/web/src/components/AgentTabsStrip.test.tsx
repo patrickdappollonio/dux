@@ -843,3 +843,50 @@ function blurWhenDisabled(button: HTMLElement) {
     setAttribute(name, value)
   }
 }
+
+describe("AgentTabsStrip provider marks", () => {
+  it("keeps the check on the default provider and draws every other provider's tool mark", async () => {
+    mockState = {
+      ...mockState,
+      bootstrap: {
+        available_providers: ["claude", "codex", "opencode", "work"],
+        provider_drop_paste: {
+          claude: { form: "bare", command_name: "claude" },
+          codex: { form: "bare", command_name: "codex" },
+          opencode: { form: "bare", command_name: "opencode" },
+          work: { form: "bare", command_name: "claude" },
+        },
+      },
+    } as unknown as DuxState
+    render(<AgentTabsStrip session={session()} activeTabId="s1" maxTabs={20} />)
+    fireEvent.click(screen.getByLabelText("Choose provider for the new agent tab"))
+    const menu = within(await screen.findByRole("menu"))
+    const item = (name: string) => menu.getByText(name).closest("[role='menuitem']")!
+    // codex is the project default.
+    expect(item("codex").querySelector("svg.lucide-check")).toBeTruthy()
+    expect(item("codex").querySelector("[data-provider-mark]")).toBeNull()
+    expect(item("claude").querySelector('[data-provider-mark="claude"]')).toBeTruthy()
+    expect(item("opencode").querySelector('[data-provider-mark="opencode"]')).toBeTruthy()
+    // The provider's own name says nothing; its program does.
+    expect(item("work").querySelector('[data-provider-mark="claude"]')).toBeTruthy()
+  })
+
+  it("draws each live tab's launched tool mark and the robot for an unknown program", () => {
+    const s = session()
+    s.tabs = [
+      {
+        ...s.tabs[0],
+        drop_paste: { form: "bare", command_name: "claude" },
+      },
+      {
+        ...s.tabs[1],
+        drop_paste: { form: "bare", command_name: "mystery" },
+      },
+    ] as unknown as SessionView["tabs"]
+    render(<AgentTabsStrip session={s} activeTabId="s1" maxTabs={20} />)
+    const tabs = document.querySelectorAll("[role='tab']")
+    expect(tabs[0].querySelector('[data-provider-mark="claude"]')).toBeTruthy()
+    expect(tabs[1].querySelector('[data-provider-mark="robot"]')).toBeTruthy()
+    expect(tabs[1].querySelector('[data-provider-mark="codex"]')).toBeNull()
+  })
+})

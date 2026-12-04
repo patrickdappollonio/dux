@@ -1,5 +1,4 @@
 import {
-  Bot,
   Check,
   ClipboardCopy,
   Cpu,
@@ -24,6 +23,7 @@ import {
 } from "lucide-react"
 
 import { MenuItemReason, MenuReasonsHead } from "@/components/MenuReason"
+import { ProviderIcon } from "@/components/ProviderIcon"
 import { useMenuReason, type MenuReasonHandle } from "@/hooks/use-menu-reason"
 import { ProjectMenuItems } from "@/components/ProjectMenuItems"
 import {
@@ -44,6 +44,8 @@ import {
   workspaceProjectId,
 } from "@/lib/agentWorkspace"
 import { DEFAULT_AGENT_TABS_MAX } from "@/lib/bootstrapApi"
+import type { ConfiguredDropPaste } from "@/lib/fileDrop"
+import { providerMarkForProvider } from "@/lib/providerMark"
 import { agentIsDetachable } from "@/lib/detachAgent"
 import {
   MENU_GROUP_LABELS,
@@ -96,6 +98,7 @@ export function AgentActionsMenu({
   const atTabCap = session.tabs.length >= tabCap
   const addingTab = createTabInFlight.includes(session.id)
   const providers = bootstrap?.available_providers ?? []
+  const configured = bootstrap?.provider_drop_paste
   const defaultProvider = defaultProviderForSession(spine, session)
   // The Project submenu names the project, whose actions affect more than this
   // agent; the tab submenu names nothing, the agent's own name being beside the
@@ -128,6 +131,7 @@ export function AgentActionsMenu({
         <AgentTabSubmenu
           sessionId={session.id}
           providers={providers}
+          configured={configured}
           defaultProvider={defaultProvider}
           tabCap={tabCap}
           atTabCap={atTabCap}
@@ -278,6 +282,7 @@ export function AgentActionsMenu({
 function AgentTabSubmenu({
   sessionId,
   providers,
+  configured,
   defaultProvider,
   tabCap,
   atTabCap,
@@ -286,6 +291,7 @@ function AgentTabSubmenu({
 }: {
   sessionId: string
   providers: string[]
+  configured: ConfiguredDropPaste
   defaultProvider: string
   tabCap: number
   atTabCap: boolean
@@ -321,7 +327,11 @@ function AgentTabSubmenu({
                 key={provider}
                 onClick={() => addTab(sessionId, provider)}
               >
-                {isDefault ? <Check /> : <Bot />}
+                {isDefault ? (
+                  <Check />
+                ) : (
+                  <ProviderIcon mark={providerMarkForProvider(configured, provider)} />
+                )}
                 {provider}
                 {isDefault ? (
                   <span className="ml-auto text-xs text-muted-foreground">

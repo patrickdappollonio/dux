@@ -34,6 +34,7 @@ import { AgentVitalsTooltip } from "@/components/AgentVitalsTooltip"
 import { MatchHighlight } from "@/components/MatchHighlight"
 import { RowStateWord } from "@/components/RowStateWord"
 import { WorkingGlyph } from "@/components/WorkingGlyph"
+import { providerMarkForSession } from "@/lib/providerMark"
 import { useWorkingPulseAnchor } from "@/hooks/use-working-cue"
 import {
   agentRowKey,
@@ -332,7 +333,7 @@ function AgentFlatRow({
     query,
   )
 
-  const { changes } = useDux()
+  const { changes, bootstrap } = useDux()
   const changesCount = changesCountFor(changes, session.id)
 
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } =
@@ -398,7 +399,7 @@ function AgentFlatRow({
                   the glyph lands at rest, and only then does the attention
                   look ease in. The label above is there at once. */}
               <WorkingGlyph
-                icon={Bot}
+                mark={providerMarkForSession(bootstrap?.provider_drop_paste, session)}
                 working={working}
                 look={
                   attention

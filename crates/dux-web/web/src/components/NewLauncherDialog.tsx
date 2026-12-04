@@ -1,8 +1,9 @@
-import { Bot, ChevronRight } from "lucide-react"
+import { ChevronRight } from "lucide-react"
 import { Fragment, useMemo, useState, type KeyboardEvent } from "react"
 
 import { IconTile } from "@/components/IconTile"
 import { MatchHighlight } from "@/components/MatchHighlight"
+import { ProviderIcon } from "@/components/ProviderIcon"
 import { Modal, ModalGroupHeading, useModalLifetime } from "@/components/modal"
 import { RowStateWord } from "@/components/RowStateWord"
 import { EmptyState } from "@/components/ui/empty"
@@ -25,6 +26,7 @@ import {
 import { stateWord } from "@/lib/flatList"
 import { FOCUS_RING, PICK_ROW } from "@/lib/focusRing"
 import { matchCharRanges } from "@/lib/searchMatch"
+import { providerMarkForSession } from "@/lib/providerMark"
 import { closeNewLauncher, createTerminal, useDux } from "@/lib/store"
 import type { RowBlock } from "@/lib/paneCover"
 import type { SessionView } from "@/lib/types"
@@ -376,6 +378,7 @@ function AgentPickRow({
   onPick: () => void
 }) {
   const name = sessionLabel(session)
+  const { bootstrap } = useDux()
   const device = useRowDriverLabel({ sessionId: session.id })
   const word = stateWord(session)
   // The same flag the sidebar row's cue fires on, so the word pulses and
@@ -400,7 +403,8 @@ function AgentPickRow({
         active && PICK_ROW,
       )}
     >
-      <Bot
+      <ProviderIcon
+        mark={providerMarkForSession(bootstrap?.provider_drop_paste, session)}
         aria-hidden="true"
         className="size-[18px] shrink-0 text-muted-foreground group-disabled:opacity-50"
       />

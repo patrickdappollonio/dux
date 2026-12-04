@@ -111,6 +111,19 @@ recreated working copy have not been measured separately for Grok.
   you run a different CLI named `grok`, set `resume_args = []` (or its own resume flags),
   because dux fills in `--continue` otherwise.
 
+## Marks in the browser
+
+The browser labels an agent with the mark of the tool it runs when dux recognises the
+program behind the provider. The match is on the program's file name, not the name you
+gave the provider block, so a provider named `work` whose command is `/opt/bin/claude`
+shows the Claude mark, while a provider running an unknown program, or one on an older
+server that does not say which program it runs, shows the robot.
+
+These marks are the trademarks of their owners. dux shows each one only to label the tool
+it belongs to, and dux is not affiliated with or endorsed by those owners. An owner who
+wants a mark removed can ask through the
+[issue tracker](https://github.com/patrickdappollonio/dux/issues) and it is removed.
+
 ## Changing any of this
 
 Every value above is a setting in the provider's `[providers.<name>]` block: the command

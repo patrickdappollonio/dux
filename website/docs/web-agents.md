@@ -341,9 +341,11 @@ use the provider's own history command.
 
 When an agent needs you (a permission prompt, a finished turn), its sidebar icon turns cyan
 and pulses, its tab-strip pill gains a small cyan dot, the browser tab title gains a count
-like `(2) dux`, and the favicon grows a small blinking cyan dot. The flag clears the moment
-you look at that agent. The whole model, and how to make sure your agents emit the signal, is
-in [Attention indicators](/docs/attention-indicators).
+like `(2) dux`, and the favicon grows a small blinking cyan dot. The sidebar icon is the
+tool's own mark when dux recognises the program the provider runs, and the robot otherwise.
+The flag clears the moment you look at that agent. The whole model, and how to make sure
+your agents emit the signal, is in
+[Attention indicators](/docs/attention-indicators).
 
 Server mode can also raise a **real browser desktop notification** when an agent asks for
 you:

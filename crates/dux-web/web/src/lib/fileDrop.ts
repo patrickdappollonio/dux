@@ -178,7 +178,7 @@ export const TERMINAL_PASTE_FORM: DragDropPasteForm = "single_quoted"
 /// The one profile that applies to a pane, or `undefined` when nothing names it.
 /// The tab's launched profile wins over config, so a config edit takes effect at
 /// that tab's next launch. A terminal has neither; see `TERMINAL_PASTE_FORM`.
-function dropPasteProfileFor(
+export function dropPasteProfileFor(
   configured: ConfiguredDropPaste,
   target: DropPasteTarget,
 ): DropPasteProfile | undefined {

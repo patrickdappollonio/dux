@@ -1,5 +1,4 @@
 import {
-  Bot,
   Diff,
   Keyboard,
   KeyboardOff,
@@ -15,6 +14,7 @@ import { SimpleTooltip } from "@/components/SimpleTooltip"
 import { WorkingGlyph } from "@/components/WorkingGlyph"
 import { Button } from "@/components/ui/button"
 import { changesSummary } from "@/lib/changesSummary"
+import { providerMarkForSession } from "@/lib/providerMark"
 import { phoneSwitch, type PartCue, type PhoneView } from "@/lib/layoutModel"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { useAgentRowWatch } from "@/lib/paneCover"
@@ -248,7 +248,7 @@ function PartSwitchButton({
   sessionId: string | undefined
 }) {
   const isMobile = useIsMobile()
-  const { spine } = useDux()
+  const { spine, bootstrap } = useDux()
   const watching = useAgentRowWatch(sessionId).watched
   const session = spine?.sessions.find((s) => s.id === sessionId)
   if (!isMobile || watching || session === undefined) return null
@@ -260,7 +260,9 @@ function PartSwitchButton({
   if (shown === null) return null
   const toTerminals = shown.shows === "terminals"
   const label = `${toTerminals ? `Show terminals (${shown.count})` : "Show the agent"}${PART_CUE_WORDS[shown.cue]}`
-  const Icon = toTerminals ? SquareTerminal : Bot
+  const source = toTerminals
+    ? { icon: SquareTerminal }
+    : { mark: providerMarkForSession(bootstrap?.provider_drop_paste, session) }
   return (
     <SimpleTooltip content={label}>
       <Button
@@ -281,7 +283,7 @@ function PartSwitchButton({
           * list, and the flap and the pill it flies into share one clock, so
           * they pulse as one. */}
         <WorkingGlyph
-          icon={Icon}
+          {...source}
           working={shown.cue === "working"}
           look={PART_CUE_LOOK[shown.cue]}
           bounce={false}

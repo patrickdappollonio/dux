@@ -1,0 +1,56 @@
+import { describe, expect, it } from "vitest"
+
+import { PROVIDER_MARK_BODIES, PROVIDER_MARK_SOURCES } from "@/components/providerMarkAssets"
+import { PROVIDER_MARK_PROGRAMS, type ProviderMark } from "@/lib/providerMark"
+
+const marks = Object.keys(PROVIDER_MARK_PROGRAMS) as ProviderMark[]
+
+// Every mark is one plain, final SVG copied from the reviewed set: a 24x24
+// viewBox, one transformed group that paints in currentColor, and nothing with
+// its own colour, style, class, id, image or gradient. The files are the source
+// of truth: the component renders the body of the copied file, not a retyped
+// copy of its path data.
+describe("provider mark files", () => {
+  it("has exactly one file for each reviewed mark", () => {
+    expect(marks).toHaveLength(18)
+    expect(Object.keys(PROVIDER_MARK_SOURCES).sort()).toEqual([...marks].sort())
+  })
+
+  it("keeps every file a plain currentColor drawing on the same 24x24 viewBox", () => {
+    for (const mark of marks) {
+      const raw = PROVIDER_MARK_SOURCES[mark]
+      expect(raw, mark).toMatch(
+        /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 24 24">/,
+      )
+      expect(raw.trimEnd().endsWith("</svg>"), mark).toBe(true)
+      expect(raw, mark).toContain('fill="currentColor"')
+      expect(raw, mark).toContain("<g transform=")
+      expect(raw.match(/<path d="/g)?.length ?? 0, mark).toBeGreaterThan(0)
+      for (const forbidden of [
+        "<image",
+        "<linearGradient",
+        "<radialGradient",
+        "<pattern",
+        "<style",
+        /\sclass=/,
+        /\sid=/,
+      ]) {
+        if (typeof forbidden === "string") {
+          expect(raw, mark).not.toContain(forbidden)
+        } else {
+          expect(raw, mark).not.toMatch(forbidden)
+        }
+      }
+    }
+  })
+
+  it("renders the copied file's body unchanged", () => {
+    for (const mark of marks) {
+      const raw = PROVIDER_MARK_SOURCES[mark]
+      const body = raw.replace(/^<svg[^>]*>/, "").replace(/<\/svg>\s*$/, "")
+      expect(PROVIDER_MARK_BODIES[mark], mark).toBe(body)
+      expect(body.startsWith("<g "), mark).toBe(true)
+      expect(body.endsWith("</g>"), mark).toBe(true)
+    }
+  })
+})

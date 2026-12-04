@@ -1,5 +1,4 @@
 import {
-  Bot,
   Check,
   ChevronDown,
   CircleStop,
@@ -21,6 +20,7 @@ import {
   TabStripButton,
 } from "@/components/TabStrip"
 import { AttentionDot } from "@/components/AttentionDot"
+import { ProviderIcon } from "@/components/ProviderIcon"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -59,6 +59,8 @@ import {
   useDux,
 } from "@/lib/store"
 import { DEFAULT_AGENT_TABS_MAX } from "@/lib/bootstrapApi"
+import type { ConfiguredDropPaste } from "@/lib/fileDrop"
+import { providerMarkForProvider, providerMarkForTab } from "@/lib/providerMark"
 import type { RowBlock } from "@/lib/paneCover"
 import { WorkingGlyph } from "@/components/WorkingGlyph"
 import type { AgentTabView, SessionView } from "@/lib/types"
@@ -89,6 +91,7 @@ export function AgentTabsStrip({
   const { bootstrap, spine, createTabInFlight, pendingTabOrder, pendingSlotTab } =
     useDux()
   const providers = bootstrap?.available_providers ?? []
+  const configured = bootstrap?.provider_drop_paste
   // The order just dragged shows at once; the server's answer replaces it.
   const shown = sessionAsShown(
     session,
@@ -125,6 +128,7 @@ export function AgentTabsStrip({
           disabled={disabled}
           newTabHint={newTabHint}
           providers={providers}
+          configured={configured}
           defaultProvider={defaultProvider}
           sessionId={session.id}
         />
@@ -143,6 +147,7 @@ export function AgentTabsStrip({
             label={labels[i]}
             active={tab.id === activeTabId}
             providers={providers}
+            configured={configured}
             pinned={tabs.length >= 2 && isFirstTab(shown, tab.id)}
             first={isFirstTab(shown, tab.id)}
             block={block}
@@ -157,12 +162,14 @@ function AddTabControls({
   disabled,
   newTabHint,
   providers,
+  configured,
   defaultProvider,
   sessionId,
 }: {
   disabled: boolean
   newTabHint: string
   providers: string[]
+  configured: ConfiguredDropPaste
   defaultProvider: string
   sessionId: string
 }) {
@@ -207,7 +214,11 @@ function AddTabControls({
                 const isDefault = p === defaultProvider
                 return (
                   <DropdownMenuItem key={p} onClick={() => addTab(sessionId, p)}>
-                    {isDefault ? <Check /> : <Bot />}
+                    {isDefault ? (
+                      <Check />
+                    ) : (
+                      <ProviderIcon mark={providerMarkForProvider(configured, p)} />
+                    )}
                     {p}
                     {isDefault ? (
                       <span className="ml-auto text-xs text-muted-foreground">
@@ -231,6 +242,7 @@ function AgentTabPill({
   label,
   active,
   providers,
+  configured,
   pinned,
   first,
   block,
@@ -240,6 +252,7 @@ function AgentTabPill({
   label: string
   active: boolean
   providers: string[]
+  configured: ConfiguredDropPaste
   /** This is the agent's first tab and the agent has two or more. */
   pinned: boolean
   /** This is the agent's first tab. */
@@ -286,7 +299,7 @@ function AgentTabPill({
       // needs-you outrank working, so either one stands the cue down.
       icon={
         <WorkingGlyph
-          icon={Bot}
+          mark={providerMarkForTab(configured, tab)}
           working={tab.working && !tab.typing && !tab.needs_attention}
           className="size-3.5"
         />
@@ -327,7 +340,11 @@ function AgentTabPill({
                       disabled={current}
                       onClick={() => void retargetTab(session.id, tab.id, p)}
                     >
-                      {current ? <Check /> : <Bot />}
+                      {current ? (
+                        <Check />
+                      ) : (
+                        <ProviderIcon mark={providerMarkForProvider(configured, p)} />
+                      )}
                       {p}
                     </DropdownMenuItem>
                   )

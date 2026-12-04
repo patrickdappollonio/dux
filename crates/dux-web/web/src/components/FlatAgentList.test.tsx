@@ -2752,3 +2752,41 @@ describe("FlatAgentList focus rings", () => {
     expect(frame.className).toContain("has-[input:focus-visible]:ring-3")
   })
 })
+
+describe("FlatAgentList provider marks", () => {
+  type Configured = Record<string, { form: string; command_name: string }>
+
+  function renderRow(session: SessionView, configured: Configured) {
+    const base = makeState("name")
+    mockState = {
+      ...base,
+      spine: { ...base.spine, sessions: [session], terminals: [] },
+      bootstrap: { provider_drop_paste: configured },
+    } as unknown as DuxState
+    const { container } = render(<FlatAgentList handlers={handlers} />)
+    return container
+  }
+
+  it("draws the program's mark for a provider named differently from its program", () => {
+    const container = renderRow(
+      makeSession({ id: "alpha", title: "Alpha", provider: "work" }),
+      { work: { form: "bare", command_name: "claude" } },
+    )
+    const row = container.querySelector('[data-sidebar-row="agent:alpha"]')!
+    const mark = row.querySelector('[data-provider-mark="claude"]')!
+    expect(mark).toBeTruthy()
+    // The mark's own group and paths are the copied file's, rendered inline.
+    expect(mark.querySelector("g[transform]")).toBeTruthy()
+    expect(mark.querySelector("path")).toBeTruthy()
+  })
+
+  it("draws the robot for a provider running an unknown program", () => {
+    const container = renderRow(
+      makeSession({ id: "alpha", title: "Alpha", provider: "work" }),
+      { work: { form: "bare", command_name: "aider" } },
+    )
+    const row = container.querySelector('[data-sidebar-row="agent:alpha"]')!
+    expect(row.querySelector('[data-provider-mark="robot"]')).toBeTruthy()
+    expect(row.querySelector('[data-provider-mark="claude"]')).toBeNull()
+  })
+})
