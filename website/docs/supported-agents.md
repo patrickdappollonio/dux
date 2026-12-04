@@ -119,6 +119,8 @@ gave the provider block, so a provider named `work` whose command is `/opt/bin/c
 shows the Claude mark, while a provider running an unknown program, or one on an older
 server that does not say which program it runs, shows the robot.
 
+![The browser workspace showing the Claude mark on the refactor-cache sidebar row beside agents wearing the fallback robot, the Claude, Codex and OpenCode marks on refactor-cache's tab strip, and the Change provider submenu listing the Codex, Copilot, Grok and OpenCode marks alongside the robot for an unknown provider.](/screens/provider-marks.png)
+
 These marks are the trademarks of their owners. dux shows each one only to label the tool
 it belongs to, and dux is not affiliated with or endorsed by those owners. An owner who
 wants a mark removed can ask through the
