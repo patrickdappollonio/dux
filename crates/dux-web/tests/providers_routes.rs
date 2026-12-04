@@ -1508,3 +1508,338 @@ async fn dormant_tab_start_with_missing_provider_completes_operation_on_ready_an
     );
     drop(fail_ws);
 }
+
+#[tokio::test]
+async fn deleting_b_while_renaming_a_to_b_moves_b_users_prunes_history_and_guards_driven_b() {
+    let initial_toml = "\
+[defaults]
+provider = \"b\"
+
+[providers.a]
+command = \"sh\"
+args = [\"-c\", \"exec cat\", \"cli-a\"]
+resume_args = [\"--continue\"]
+
+[providers.b]
+command = \"sh\"
+args = [\"-c\", \"exec cat\", \"cli-b\"]
+resume_args = [\"--continue\"]
+";
+    let h = harness_with(
+        initial_toml,
+        |store, repo| {
+            seed_project(store, repo, "p2-uses-b", Some("b"));
+            seed_session(store, repo, "s1", "agent-a", "a", vec!["a".into()]);
+            seed_session(store, repo, "s2", "agent-b", "b", vec!["b".into()]);
+            seed_session(
+                store,
+                repo,
+                "s3",
+                "agent-both",
+                "claude",
+                vec!["a".into(), "b".into()],
+            );
+            seed_tab(store, "tab-b", "s3", "b");
+        },
+        |engine| attach_live_cat(engine, "s2"),
+    );
+
+    // Firefox drives s2 (which uses b).
+    let firefox_page = "00000000000000000000000000000021";
+    let safari_page = "00000000000000000000000000000022";
+    let addr = serve_app(h.app.clone()).await;
+    let mut ws_req = format!("ws://{addr}/ws/sessions/s2/pty?page={firefox_page}")
+        .into_client_request()
+        .expect("ws request");
+    ws_req
+        .headers_mut()
+        .insert("user-agent", FIREFOX.parse().expect("ua header"));
+    let (mut ws, _) = tokio_tungstenite::connect_async(ws_req)
+        .await
+        .expect("connect ws");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Some(Ok(Message::Text(text)))) =
+            tokio::time::timeout(Duration::from_millis(200), ws.next()).await
+            && let Ok(frame) = serde_json::from_str::<Value>(&text)
+            && frame["event"] == "connected"
+        {
+            break;
+        }
+    }
+    ws.send(Message::Text(
+        r#"{"rows":30,"cols":100,"takeover":true}"#.into(),
+    ))
+    .await
+    .expect("send takeover");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let client = reqwest::Client::new();
+    let initial: Value = client
+        .get(format!("http://{addr}/api/v1/providers"))
+        .send()
+        .await
+        .expect("GET providers")
+        .json()
+        .await
+        .expect("parse json");
+
+    // Build payload: omit old `b` and rename `a -> b`.
+    let make_payload = |default_provider: Option<&str>| {
+        let mut p = save_payload_from_get(&initial);
+        let arr = p["providers"].as_array_mut().expect("providers");
+        arr.retain(|entry| entry["name"] != "b");
+        for entry in arr.iter_mut() {
+            if entry["name"] == "a" {
+                entry["name"] = json!("b");
+                entry["renamed_from"] = json!("a");
+            }
+        }
+        match default_provider {
+            Some(def) => p["default_provider"] = json!(def),
+            None => {
+                p.as_object_mut().expect("obj").remove("default_provider");
+            }
+        }
+        p
+    };
+
+    // Omitting default_provider while deleting old `b` (the current default) must be refused.
+    let resp = client
+        .put(format!("http://{addr}/api/v1/providers"))
+        .header("user-agent", FIREFOX)
+        .header("x-dux-page", firefox_page)
+        .json(&make_payload(None))
+        .send()
+        .await
+        .expect("PUT without replacement default");
+    assert_eq!(
+        resp.status(),
+        reqwest::StatusCode::BAD_REQUEST,
+        "deleting default `b` while renaming `a -> b` without naming a new default must be refused"
+    );
+
+    // Safari attempting the valid save while Firefox drives s2 (on old `b`) must get 423 Locked.
+    let resp = client
+        .put(format!("http://{addr}/api/v1/providers"))
+        .header("user-agent", SAFARI)
+        .header("x-dux-page", safari_page)
+        .json(&make_payload(Some("claude")))
+        .send()
+        .await
+        .expect("PUT from Safari");
+    assert_eq!(
+        resp.status(),
+        reqwest::StatusCode::LOCKED,
+        "deleting `b` while renaming `a -> b` must guard Firefox's driven agent `s2` with 423"
+    );
+
+    // Firefox (driver of s2) performs the save with replacement default `claude`.
+    let resp = client
+        .put(format!("http://{addr}/api/v1/providers"))
+        .header("user-agent", FIREFOX)
+        .header("x-dux-page", firefox_page)
+        .json(&make_payload(Some("claude")))
+        .send()
+        .await
+        .expect("PUT from Firefox");
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    let reply: Value = resp.json().await.expect("reply json");
+    let msg = reply["message"].as_str().unwrap_or_default();
+    assert!(
+        msg.contains("Renamed") && msg.contains("Removed") && msg.contains("claude"),
+        "reply must report both the rename and the removal+move: {msg}"
+    );
+
+    // Verify SQLite state:
+    // - p2 moved from deleted `b` to `claude`
+    // - s1 followed `a -> b` with started_providers = ["b"]
+    // - s2 moved from deleted `b` to `claude` and old `b` pruned from started_providers
+    // - s3 kept `claude`, pruned old `b`, renamed `a -> b` => started_providers = ["b"]
+    // - tab-b moved from deleted `b` to `claude`
+    let store = SessionStore::open(&h.paths.sessions_db_path).expect("open store");
+    assert_eq!(
+        store.load_projects().expect("projects")[0]
+            .default_provider
+            .as_deref(),
+        Some("claude")
+    );
+    let sessions = store.load_sessions().expect("sessions");
+    let s1 = sessions.iter().find(|s| s.id == "s1").expect("s1");
+    let s2 = sessions.iter().find(|s| s.id == "s2").expect("s2");
+    let s3 = sessions.iter().find(|s| s.id == "s3").expect("s3");
+    assert_eq!(s1.provider.as_str(), "b");
+    assert_eq!(s1.started_providers, vec!["b"]);
+    assert_eq!(s2.provider.as_str(), "claude");
+    assert!(
+        s2.started_providers.is_empty(),
+        "old `b` must be pruned from s2.started_providers: {:?}",
+        s2.started_providers
+    );
+    assert_eq!(s3.started_providers, vec!["b"]);
+    let tabs = store.load_agent_tabs().expect("tabs");
+    let tab_b = tabs.iter().find(|t| t.id == "tab-b").expect("tab-b");
+    assert_eq!(tab_b.provider.as_str(), "claude");
+    drop(ws);
+}
+
+#[tokio::test]
+async fn deleting_a_provider_prunes_its_started_providers_across_later_readdition() {
+    let initial_toml = "[providers.b]\ncommand = \"sh\"\nresume_args = [\"--continue\"]\n";
+    let h = harness_with(
+        initial_toml,
+        |store, repo| {
+            seed_project(store, repo, "api", None);
+            seed_session(store, repo, "s1", "once-ran-b", "claude", vec!["b".into()]);
+        },
+        |_| {},
+    );
+
+    let (_, initial) = get_json(&h.app, "/api/v1/providers").await;
+    let mut del = save_payload_from_get(&initial);
+    del["providers"]
+        .as_array_mut()
+        .expect("providers")
+        .retain(|p| p["name"] != "b");
+    let (status, reply) = put_json(&h.app, "/api/v1/providers", &del).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+
+    let store = SessionStore::open(&h.paths.sessions_db_path).expect("open store");
+    let s1 = store
+        .load_sessions()
+        .expect("sessions")
+        .into_iter()
+        .find(|s| s.id == "s1")
+        .expect("s1");
+    assert!(
+        s1.started_providers.is_empty(),
+        "deleting `b` must prune it from started_providers so a later provider named `b` does not falsely resume: {:?}",
+        s1.started_providers
+    );
+}
+
+#[tokio::test]
+async fn put_providers_refuses_renaming_custom_provider_onto_builtin_name() {
+    let initial_toml = "[providers.mytool]\ncommand = \"my-cli\"\n";
+    let h = harness_with(
+        initial_toml,
+        |store, repo| {
+            seed_project(store, repo, "api", Some("mytool"));
+            seed_session(store, repo, "s1", "alpha", "mytool", vec!["mytool".into()]);
+        },
+        |_| {},
+    );
+
+    let (_, initial) = get_json(&h.app, "/api/v1/providers").await;
+    let mut bad = save_payload_from_get(&initial);
+    let arr = bad["providers"].as_array_mut().expect("providers");
+    // Omit original `claude` and try to rename `mytool -> claude`.
+    arr.retain(|p| p["name"] != "claude");
+    for entry in arr.iter_mut() {
+        if entry["name"] == "mytool" {
+            entry["name"] = json!("claude");
+            entry["renamed_from"] = json!("mytool");
+        }
+    }
+
+    let (status, body) = put_json(&h.app, "/api/v1/providers", &bad).await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "renaming custom provider onto built-in `claude` must be refused: {body}"
+    );
+    let msg = body.as_str().unwrap_or_default();
+    assert!(
+        msg.contains("mytool") && msg.contains("claude") && msg.ends_with('.'),
+        "refusal should be a full sentence naming both providers: {msg}"
+    );
+
+    let (_, after) = get_json(&h.app, "/api/v1/providers").await;
+    assert_eq!(find_provider(&after, "claude")["settings"]["command"], "claude");
+    assert_eq!(find_provider(&after, "mytool")["settings"]["command"], "my-cli");
+}
+
+#[tokio::test]
+async fn put_providers_returns_409_changed_or_400_before_423_locked_when_stale_or_malformed() {
+    let initial_toml = "[providers.existing]\ncommand = \"sh\"\n";
+    let h = harness_with(
+        initial_toml,
+        |store, repo| {
+            seed_project(store, repo, "api", None);
+            seed_session(store, repo, "s1", "driven-agent", "existing", Vec::new());
+        },
+        |engine| attach_live_cat(engine, "s1"),
+    );
+
+    let firefox_page = "00000000000000000000000000000031";
+    let safari_page = "00000000000000000000000000000032";
+    let (addr, ws) = serve_and_drive_s1(h.app.clone(), firefox_page).await;
+    let client = reqwest::Client::new();
+
+    // Browser B reads V1 before Browser A adds `newtool`.
+    let v1: Value = client
+        .get(format!("http://{addr}/api/v1/providers"))
+        .send()
+        .await
+        .expect("GET v1")
+        .json()
+        .await
+        .expect("parse v1");
+
+    // Browser A adds `newtool` (moving version to V2) while still driving s1 on `existing`,
+    // and we also test Browser B editing `claude` with V1 while `s1` (driven by Firefox) would
+    // appear deleted in a malformed/stale save.
+    let mut add_new = save_payload_from_get(&v1);
+    add_new["providers"]
+        .as_array_mut()
+        .expect("providers")
+        .push(json!({ "name": "newtool", "settings": { "command": "sh" } }));
+    let resp = client
+        .put(format!("http://{addr}/api/v1/providers"))
+        .header("user-agent", FIREFOX)
+        .header("x-dux-page", firefox_page)
+        .json(&add_new)
+        .send()
+        .await
+        .expect("PUT add newtool");
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+
+    // Browser B submits an edit carrying stale version V1 (without `existing` too, simulating
+    // another device having added a provider that it now drives). Must get 409 changed, NOT 423.
+    let mut stale_save = save_payload_from_get(&v1);
+    stale_save["providers"]
+        .as_array_mut()
+        .expect("providers")
+        .retain(|p| p["name"] != "existing");
+    let resp = client
+        .put(format!("http://{addr}/api/v1/providers"))
+        .header("user-agent", SAFARI)
+        .header("x-dux-page", safari_page)
+        .json(&stale_save)
+        .send()
+        .await
+        .expect("PUT stale");
+    assert_eq!(
+        resp.status(),
+        reqwest::StatusCode::CONFLICT,
+        "stale-version save must return 409 changed instead of 423 Locked"
+    );
+    let body: Value = resp.json().await.expect("parse 409 json");
+    assert_eq!(body["error"], "changed");
+
+    // Malformed payload (`providers: []`) from Safari while Firefox drives s1 must return 400, NOT 423.
+    let resp = client
+        .put(format!("http://{addr}/api/v1/providers"))
+        .header("user-agent", SAFARI)
+        .header("x-dux-page", safari_page)
+        .json(&json!({ "providers": [] }))
+        .send()
+        .await
+        .expect("PUT malformed");
+    assert_eq!(
+        resp.status(),
+        reqwest::StatusCode::BAD_REQUEST,
+        "malformed payload must return 400 Bad Request instead of 423 Locked"
+    );
+    drop(ws);
+}

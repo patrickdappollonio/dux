@@ -1,7 +1,7 @@
 //! The SQLite session database (sessions.sqlite3): projects, agent sessions,
 //! tabs and pull-request associations, with its migrations.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
@@ -2417,9 +2417,13 @@ impl SessionStore {
         &self,
         provider_replacements: &HashMap<String, String>,
         started_renames: &HashMap<String, String>,
+        deleted_providers: &HashSet<&str>,
         updated_at: DateTime<Utc>,
     ) -> Result<()> {
-        if provider_replacements.is_empty() && started_renames.is_empty() {
+        if provider_replacements.is_empty()
+            && started_renames.is_empty()
+            && deleted_providers.is_empty()
+        {
             return Ok(());
         }
         let tx = immediate_tx(&self.conn).context("failed to begin rewriting providers")?;
@@ -2470,7 +2474,8 @@ impl SessionStore {
                     .cloned()
                     .unwrap_or_else(|| current_provider.clone());
                 let current_started = parse_started_providers(&raw_started);
-                let next_started = remap_started_providers(&current_started, started_renames);
+                let next_started =
+                    remap_started_providers(&current_started, started_renames, deleted_providers);
                 if next_provider != current_provider || next_started != current_started {
                     updates.push((
                         id,
@@ -4179,17 +4184,21 @@ fn parse_started_providers(value: &str) -> Vec<String> {
     serde_json::from_str::<Vec<String>>(value).unwrap_or_default()
 }
 
-/// Rename entries in `started` according to `renames`, preserving order and
-/// deduplicating if the target name was already recorded.
+/// Prune deleted providers and rename remaining entries in `started`,
+/// preserving order and deduplicating if the target name was already recorded.
 pub(crate) fn remap_started_providers<S: std::hash::BuildHasher>(
     started: &[String],
     renames: &HashMap<String, String, S>,
+    deleted: &HashSet<&str>,
 ) -> Vec<String> {
-    if renames.is_empty() {
+    if renames.is_empty() && deleted.is_empty() {
         return started.to_vec();
     }
     let mut out = Vec::with_capacity(started.len());
     for provider in started {
+        if deleted.contains(provider.as_str()) {
+            continue;
+        }
         let mapped = renames
             .get(provider)
             .cloned()

@@ -473,37 +473,22 @@ impl Engine {
     }
 
     /// Agent rows affected by deleting or renaming a non-built-in provider in a
-    /// whole-set provider save (including resume history on rename).
+    /// whole-set provider save (including resume history).
     pub(crate) fn agents_changed_by_provider_save(
         &self,
         entries: &[(String, Option<String>)],
     ) -> Vec<(RowKey, Reach)> {
-        let new_names: std::collections::HashSet<&str> =
-            entries.iter().map(|(name, _)| name.as_str()).collect();
-        let renamed_sources: std::collections::HashSet<&str> = entries
-            .iter()
-            .filter_map(|(name, old)| old.as_deref().filter(|old| *old != name.as_str()))
-            .filter(|old| {
-                !crate::config::is_built_in_provider(old)
-                    && self.config.providers.commands.contains_key(*old)
-            })
-            .collect();
-        let deleted: std::collections::HashSet<&str> = self
-            .config
-            .providers
-            .commands
-            .keys()
-            .map(String::as_str)
-            .filter(|old| {
-                !crate::config::is_built_in_provider(old)
-                    && !renamed_sources.contains(old)
-                    && !new_names.contains(old)
-            })
-            .collect();
-        if deleted.is_empty() && renamed_sources.is_empty() {
+        let changes = super::providers_save::classify_provider_save_changes(
+            &self.config.providers.commands,
+            entries
+                .iter()
+                .map(|(name, old)| (name.as_str(), old.as_deref())),
+        );
+        if changes.deleted.is_empty() && changes.renamed_sources.is_empty() {
             return Vec::new();
         }
-        let changed = |name: &str| deleted.contains(name) || renamed_sources.contains(name);
+        let deleted: std::collections::HashSet<&str> = changes.deleted.into_iter().collect();
+        let changed = |name: &str| deleted.contains(name) || changes.renamed_sources.contains(name);
         self.sessions
             .iter()
             .filter(|session| {
@@ -515,7 +500,7 @@ impl Engine {
                     || session
                         .started_providers
                         .iter()
-                        .any(|started| renamed_sources.contains(started.as_str()))
+                        .any(|started| changed(started.as_str()))
             })
             .map(|session| {
                 (

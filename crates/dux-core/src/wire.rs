@@ -2463,6 +2463,18 @@ impl Engine {
         // Clear the create-op correlation slot before dispatch, so the value read
         // back reflects only THIS command's create.
         self.last_created_op_id = None;
+        if let WireCommand::SaveProviders {
+            providers,
+            default_provider,
+            version,
+        } = &command
+        {
+            self.preflight_provider_save(
+                providers,
+                default_provider.as_deref(),
+                version.as_deref(),
+            )?;
+        }
         self.admit_wire_row_change(&command)?;
         self.admit_wire(&command)?;
         // The changes this dispatches to an engine method directly; the ones

@@ -233,6 +233,47 @@ fn delete_status_message(
     sentence
 }
 
+/// Existing non-built-in providers deleted or renamed by a whole-set save.
+pub(crate) struct ProviderSaveChanges<'a> {
+    pub(crate) deleted: Vec<&'a str>,
+    pub(crate) renamed_sources: HashSet<&'a str>,
+}
+
+/// Classify which existing non-built-in providers a whole-set save deletes or
+/// renames, treating rename targets as new names rather than kept identities.
+pub(crate) fn classify_provider_save_changes<'a>(
+    existing: &'a IndexMap<String, ProviderCommandConfig>,
+    entries: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
+) -> ProviderSaveChanges<'a> {
+    let mut kept_names: HashSet<&'a str> = HashSet::new();
+    let mut renamed_sources: HashSet<&'a str> = HashSet::new();
+    for (name, old) in entries {
+        match old.filter(|old| *old != name) {
+            Some(old) => {
+                if !is_built_in_provider(old) && existing.contains_key(old) {
+                    renamed_sources.insert(old);
+                }
+            }
+            None => {
+                kept_names.insert(name);
+            }
+        }
+    }
+    let deleted: Vec<&'a str> = existing
+        .keys()
+        .map(String::as_str)
+        .filter(|old| {
+            !is_built_in_provider(old)
+                && !renamed_sources.contains(old)
+                && !kept_names.contains(old)
+        })
+        .collect();
+    ProviderSaveChanges {
+        deleted,
+        renamed_sources,
+    }
+}
+
 struct ValidatedEntries<'a> {
     new_names: HashSet<&'a str>,
     renamed_from_map: HashMap<&'a str, &'a str>,
@@ -244,6 +285,7 @@ fn validate_entries<'a>(
     existing: &IndexMap<String, ProviderCommandConfig>,
 ) -> anyhow::Result<ValidatedEntries<'a>> {
     let mut new_names: HashSet<&'a str> = HashSet::with_capacity(entries.len());
+    let mut kept_names: HashSet<&'a str> = HashSet::with_capacity(entries.len());
     let mut renamed_from_map: HashMap<&'a str, &'a str> = HashMap::new();
     let mut renames: Vec<(String, String)> = Vec::new();
 
@@ -279,6 +321,13 @@ fn validate_entries<'a>(
                      \"{old}\" and edit its settings instead."
                 );
             }
+            if is_built_in_provider(&entry.name) {
+                anyhow::bail!(
+                    "Provider \"{old}\" cannot be renamed to built-in provider \"{}\". \
+                     Choose a name that is not one of dux's built-in providers and try again.",
+                    entry.name
+                );
+            }
             if !existing.contains_key(old) {
                 anyhow::bail!(
                     "Cannot rename provider \"{old}\" because it is not configured. \
@@ -292,11 +341,13 @@ fn validate_entries<'a>(
                 );
             }
             renames.push((old.to_string(), entry.name.clone()));
+        } else {
+            kept_names.insert(entry.name.as_str());
         }
     }
 
     for (built_in, _) in default_provider_commands() {
-        if !new_names.contains(built_in) {
+        if !kept_names.contains(built_in) {
             anyhow::bail!(
                 "Built-in provider \"{built_in}\" cannot be removed. Keep \"{built_in}\" \
                  in the list; you can edit its settings or put back its shipped values."
@@ -366,16 +417,16 @@ fn build_provider_save_plan(
     default_provider: Option<String>,
 ) -> anyhow::Result<ProviderSavePlan> {
     let validated = validate_entries(entries, &config.providers.commands)?;
-    let deleted: Vec<String> = config
-        .providers
-        .commands
-        .keys()
-        .filter(|old| {
-            !validated.renamed_from_map.contains_key(old.as_str())
-                && !validated.new_names.contains(old.as_str())
-        })
-        .cloned()
-        .collect();
+    let deleted: Vec<String> = classify_provider_save_changes(
+        &config.providers.commands,
+        entries
+            .iter()
+            .map(|entry| (entry.name.as_str(), entry.renamed_from.as_deref())),
+    )
+    .deleted
+    .into_iter()
+    .map(str::to_string)
+    .collect();
     let deleted_set: HashSet<&str> = deleted.iter().map(String::as_str).collect();
     let current_default = config.default_provider().as_str().to_string();
     let next_default = resolve_next_default(
@@ -434,6 +485,31 @@ fn build_provider_save_plan(
 }
 
 impl Engine {
+    /// Reject active reload, stale version, or invalid provider payloads before
+    /// row-driver checks run so stale or malformed saves never report 423 Locked.
+    pub(crate) fn preflight_provider_save(
+        &self,
+        entries: &[WireProviderEntry],
+        default_provider: Option<&str>,
+        version: Option<&str>,
+    ) -> anyhow::Result<()> {
+        if self.reloading {
+            anyhow::bail!(
+                "Configuration is reloading right now, so providers were not saved. \
+                 Wait for the reload to finish and try again."
+            );
+        }
+        if version.is_some_and(|read| read != providers_version(&self.config)) {
+            return Err(StaleSet::Providers.into());
+        }
+        let _ = build_provider_save_plan(
+            &self.config,
+            entries,
+            default_provider.map(str::to_string),
+        )?;
+        Ok(())
+    }
+
     /// Validate and persist a whole-set provider save to `config.toml` and
     /// SQLite, then adopt it into memory.
     pub(crate) fn save_providers_wire(
@@ -462,10 +538,14 @@ impl Engine {
             .save_eager(plan.candidate.clone())
             .map_err(|err| anyhow::anyhow!("saving to config failed: {err}"))?;
 
-        if (!plan.provider_replacements.is_empty() || !plan.started_renames.is_empty())
+        let deleted_set: HashSet<&str> = plan.deleted.iter().map(String::as_str).collect();
+        if (!plan.provider_replacements.is_empty()
+            || !plan.started_renames.is_empty()
+            || !deleted_set.is_empty())
             && let Err(err) = self.session_store.rewrite_providers(
                 &plan.provider_replacements,
                 &plan.started_renames,
+                &deleted_set,
                 updated_at,
             )
         {
@@ -493,6 +573,9 @@ impl Engine {
         };
 
         self.config = plan.candidate;
+        // Remap pins and drop-paste for renamed providers before adding new pins
+        // for providers deleted in the same save (e.g. delete `b` + rename `a -> b`).
+        self.rewrite_live_pins_and_drop_paste(&plan.started_renames);
         for project in &mut self.projects {
             if let Some(explicit) = project.explicit_default_provider.as_ref()
                 && let Some(replacement) = plan.provider_replacements.get(explicit.as_str())
@@ -527,10 +610,11 @@ impl Engine {
                 session.provider = ProviderKind::new(replacement);
                 touched = true;
             }
-            if !plan.started_renames.is_empty() {
+            if !plan.started_renames.is_empty() || !deleted_set.is_empty() {
                 let remapped = crate::storage::remap_started_providers(
                     &session.started_providers,
                     &plan.started_renames,
+                    &deleted_set,
                 );
                 if remapped != session.started_providers {
                     session.started_providers = remapped;
@@ -564,8 +648,6 @@ impl Engine {
                 tab.provider = ProviderKind::new(replacement);
             }
         }
-
-        self.rewrite_live_pins_and_drop_paste(&plan.started_renames);
 
         match (!plan.renames.is_empty(), !plan.deleted.is_empty()) {
             (true, true) => crate::status_text![
