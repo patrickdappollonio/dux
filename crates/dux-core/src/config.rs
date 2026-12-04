@@ -3255,6 +3255,35 @@ pub struct Config {
     /// three-way patch, can carry another writer's change dux never had).
     #[serde(skip)]
     pub source_text: SourceText,
+    /// Unconfigured `[defaults] provider` replaced on load, surfaced once on startup/reload.
+    #[serde(skip)]
+    pub missing_default_provider: MissingDefaultProvider,
+}
+
+/// Unconfigured default provider recorded during load; excluded from config equality.
+#[derive(Clone, Debug, Default)]
+pub struct MissingDefaultProvider(Option<String>);
+
+impl MissingDefaultProvider {
+    /// The missing default provider name, if load replaced one.
+    pub fn as_deref(&self) -> Option<&str> {
+        self.0.as_deref()
+    }
+
+    /// Take the recorded missing default provider name once.
+    pub fn take(&mut self) -> Option<String> {
+        self.0.take()
+    }
+
+    pub(crate) fn set(&mut self, missing: Option<String>) {
+        self.0 = missing;
+    }
+}
+
+impl PartialEq for MissingDefaultProvider {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// The text behind a [`Config`] (see [`Config::source_text`]), and whether
@@ -3285,6 +3314,7 @@ impl SourceText {
         // The base's own source is dropped, so bases never nest one inside
         // the other across saves.
         base.source_text = SourceText::default();
+        base.missing_default_provider = MissingDefaultProvider::default();
         Self {
             text: Some(std::sync::Arc::from(text)),
             written_base: Some(std::sync::Arc::new(base)),
@@ -3414,31 +3444,93 @@ impl Default for Config {
             keys: KeysConfig::default(),
             macros: MacrosConfig::default(),
             source_text: SourceText::default(),
+            missing_default_provider: MissingDefaultProvider::default(),
         }
     }
 }
 
+/// Fallback provider when `[defaults] provider` itself is not configured.
+pub const FALLBACK_PROVIDER: &str = "claude";
+
+/// Whether `name` is one of dux's shipped built-in providers.
+pub fn is_built_in_provider(name: &str) -> bool {
+    default_provider_commands()
+        .iter()
+        .any(|(built_in, _)| *built_in == name)
+}
+
+/// The shipped defaults for a built-in provider, or `None` for any other name.
+pub fn shipped_provider_config(name: &str) -> Option<ProviderCommandConfig> {
+    default_provider_commands()
+        .into_iter()
+        .find(|(built_in, _)| *built_in == name)
+        .map(|(_, cfg)| cfg)
+}
+
+fn shipped_fallback_provider_config() -> ProviderCommandConfig {
+    shipped_provider_config(FALLBACK_PROVIDER).expect("claude is always a shipped provider")
+}
+
+/// Result of resolving a provider name against the active configuration.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResolvedProvider {
+    /// The configured provider dux will actually use.
+    pub provider: crate::model::ProviderKind,
+    /// Settings for that provider.
+    pub config: ProviderCommandConfig,
+    /// The missing provider name that was replaced, if a fallback occurred.
+    pub replaced: Option<String>,
+}
+
 impl Config {
-    /// The global default provider.
+    /// The global default provider, falling back to `claude` when
+    /// `defaults.provider` is not configured.
     pub fn default_provider(&self) -> crate::model::ProviderKind {
-        crate::model::ProviderKind::from_str(&self.defaults.provider)
+        if self
+            .providers
+            .commands
+            .contains_key(&self.defaults.provider)
+        {
+            crate::model::ProviderKind::from_str(&self.defaults.provider)
+        } else {
+            crate::model::ProviderKind::from_str(FALLBACK_PROVIDER)
+        }
     }
 }
 
-/// The settings for `provider`, or a bare command of the provider's own name when it is not
-/// configured.
+/// Resolve `provider` against `config`: when it is not configured, use
+/// `[defaults] provider` (or `claude` if that is also not configured).
+pub fn resolve_provider(
+    config: &Config,
+    provider: &crate::model::ProviderKind,
+) -> ResolvedProvider {
+    if let Some(cfg) = config.providers.get(provider.as_str()) {
+        return ResolvedProvider {
+            provider: provider.clone(),
+            config: cfg.clone(),
+            replaced: None,
+        };
+    }
+    let fallback_name = config.default_provider();
+    let fallback_cfg = config
+        .providers
+        .get(fallback_name.as_str())
+        .cloned()
+        .unwrap_or_else(shipped_fallback_provider_config);
+    ResolvedProvider {
+        provider: fallback_name,
+        config: fallback_cfg,
+        replaced: Some(provider.as_str().to_string()),
+    }
+}
+
+/// The settings for `provider`, falling back through [`resolve_provider`] when
+/// `provider` is not configured.
 pub fn provider_config(
     config: &Config,
     provider: &crate::model::ProviderKind,
 ) -> ProviderCommandConfig {
-    config
-        .providers
-        .get(provider.as_str())
-        .cloned()
-        .unwrap_or_else(|| ProviderCommandConfig {
-            command: provider.as_str().to_string(),
-            ..Default::default()
-        })
+    resolve_provider(config, provider).config
 }
 
 /// Parse and validate `s` as a complete [`Config`] (the same `toml::from_str`
@@ -6209,7 +6301,30 @@ fn load_corrections(mut config: Config) -> (Config, Vec<(Vec<String>, String)>) 
         corrections.push((key_path(&["server", "tailscale"]), warning));
         config.server.tailscale = TailscaleMode::Auto.as_str().to_string();
     }
+    if let Some(warning) = default_provider_load_warning(&config) {
+        let missing = config.defaults.provider.clone();
+        corrections.push((key_path(&["defaults", "provider"]), warning));
+        config.missing_default_provider.set(Some(missing));
+        config.defaults.provider = FALLBACK_PROVIDER.to_string();
+    }
     (config, corrections)
+}
+
+fn default_provider_load_warning(config: &Config) -> Option<String> {
+    if config
+        .providers
+        .commands
+        .contains_key(&config.defaults.provider)
+    {
+        return None;
+    }
+    Some(
+        crate::provider::missing_default_provider_notice(
+            &config.defaults.provider,
+            FALLBACK_PROVIDER,
+        )
+        .to_string(),
+    )
 }
 
 /// The warning [`load_config`] emits when `ui.terminal_font_size` is outside

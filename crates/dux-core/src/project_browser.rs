@@ -410,6 +410,7 @@ pub fn load_projects<S: std::hash::BuildHasher>(
         let provider = project
             .default_provider
             .as_deref()
+            .filter(|name| config.providers.commands.contains_key(*name))
             .map_or_else(|| config.default_provider(), ProviderKind::from_str);
         let current_branch = if missing {
             String::new()

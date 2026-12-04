@@ -2023,6 +2023,44 @@ impl Engine {
         }
     }
 
+    fn missing_provider_launch_notice(
+        request: &crate::worker::AgentLaunchRequest,
+    ) -> Option<crate::status_text::StatusText> {
+        let missing = request.replaced_missing_provider.as_deref()?;
+        if matches!(request.kind, AgentLaunchKind::Create { .. }) {
+            return None;
+        }
+        let label = request.session.display_label();
+        let subject = if matches!(request.kind, AgentLaunchKind::Tab { .. }) {
+            crate::provider::MissingProviderStartSubject::Tab(&label)
+        } else {
+            crate::provider::MissingProviderStartSubject::Agent(&label)
+        };
+        Some(crate::provider::missing_provider_start_notice(
+            subject,
+            missing,
+            request.provider.as_str(),
+        ))
+    }
+
+    fn combine_reactions(first: EventReaction, second: EventReaction) -> EventReaction {
+        match (first, second) {
+            (EventReaction::Multi(mut items), EventReaction::Multi(more)) => {
+                items.extend(more);
+                EventReaction::Multi(items)
+            }
+            (EventReaction::Multi(mut items), other) => {
+                items.push(other);
+                EventReaction::Multi(items)
+            }
+            (other, EventReaction::Multi(mut items)) => {
+                items.insert(0, other);
+                EventReaction::Multi(items)
+            }
+            (a, b) => EventReaction::Multi(vec![a, b]),
+        }
+    }
+
     /// Resolve the shared create op (if one is stashed) against `outcome`, popping
     /// it from the registry. Returns the keyed final for `launch_view_with_final`.
     fn resolve_create_op(
@@ -2195,6 +2233,15 @@ impl Engine {
             .then(|| self.detach_conflicting_worktree_session(session.directory(), &session.id))
             .flatten();
         if inserted.kept() {
+            let configured = if is_slot_tab {
+                Some(&session.provider)
+            } else {
+                self.agent_tabs.get(&tab_id).map(|t| &t.provider)
+            };
+            if configured.is_some_and(|configured| *configured != request.provider) {
+                self.running_provider_pins
+                    .insert(tab_id.clone(), request.provider.clone());
+            }
             self.record_launched_drop_paste(&tab_id, &request.provider, &request.provider_config);
             if request.resume {
                 self.note_resume_launch(&tab_id);
@@ -5672,22 +5719,42 @@ impl Engine {
             } => self.process_create_agent_failed(status_op_id, message, attempted_name),
             WorkerEvent::AgentLaunchReady(boxed) => {
                 let tab_id = boxed.request.tab_id.clone();
+                let missing_notice = Self::missing_provider_launch_notice(&boxed.request);
                 let (outcome, create_final) = self.process_agent_launch_ready(*boxed);
                 self.note_restart_launch_answer(&tab_id, None);
-                Self::launch_view_with_final(
+                let missing_active = !matches!(outcome.view, AgentLaunchReadyView::SessionMissing);
+                let mut reaction = Self::launch_view_with_final(
                     EventReaction::AgentLaunchReadyView(Box::new(outcome)),
                     create_final,
-                )
+                );
+                if missing_active && let Some(notice) = missing_notice {
+                    logger::warn(&notice.to_string());
+                    reaction = Self::combine_reactions(
+                        reaction,
+                        EventReaction::Status(StatusUpdate::warning(notice)),
+                    );
+                }
+                reaction
             }
             WorkerEvent::AgentLaunchFailed(boxed) => {
                 let tab_id = boxed.request.tab_id.clone();
                 let error = boxed.message.clone();
+                let missing_notice = Self::missing_provider_launch_notice(&boxed.request);
                 let (outcome, create_final) = self.process_agent_launch_failed(*boxed);
                 self.note_restart_launch_answer(&tab_id, Some(&error));
-                Self::launch_view_with_final(
+                let missing_active = !matches!(outcome, AgentLaunchFailedOutcome::Silent);
+                let mut reaction = Self::launch_view_with_final(
                     EventReaction::AgentLaunchFailedView(Box::new(outcome)),
                     create_final,
-                )
+                );
+                if missing_active && let Some(notice) = missing_notice {
+                    logger::warn(&notice.to_string());
+                    reaction = Self::combine_reactions(
+                        EventReaction::Status(StatusUpdate::warning(notice)),
+                        reaction,
+                    );
+                }
+                reaction
             }
             WorkerEvent::ChangedFilesReady {
                 outcome,
@@ -10294,6 +10361,7 @@ mod tests {
             request: AgentLaunchRequest {
                 tab_id: session.slot_tab_id().to_owned(),
                 provider: session.provider.clone(),
+                replaced_missing_provider: None,
                 session,
                 provider_config: ProviderCommandConfig::default(),
                 env: Vec::new(),
@@ -10382,6 +10450,7 @@ mod tests {
             request: AgentLaunchRequest {
                 tab_id: tab.clone(),
                 provider: session.provider.clone(),
+                replaced_missing_provider: None,
                 session,
                 provider_config: ProviderCommandConfig::default(),
                 env: Vec::new(),
@@ -10617,6 +10686,7 @@ mod tests {
             request: AgentLaunchRequest {
                 tab_id: TabId::new(tab_id),
                 provider: session.provider.clone(),
+                replaced_missing_provider: None,
                 session,
                 provider_config: ProviderCommandConfig::default(),
                 env: Vec::new(),
@@ -11496,6 +11566,7 @@ mod tests {
         let request = AgentLaunchRequest {
             tab_id: session.slot_tab_id().to_owned(),
             provider: session.provider.clone(),
+            replaced_missing_provider: None,
             session,
             provider_config: ProviderCommandConfig::default(),
             env: Vec::new(),

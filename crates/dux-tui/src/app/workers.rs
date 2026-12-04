@@ -3966,6 +3966,7 @@ mod tests {
         let request = AgentLaunchRequest {
             tab_id: session.slot_tab_id().to_owned(),
             provider: session.provider.clone(),
+            replaced_missing_provider: None,
             session,
             provider_config: crate::config::ProviderCommandConfig {
                 command: "definitely-missing-provider-command".to_string(),

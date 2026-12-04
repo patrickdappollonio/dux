@@ -2007,7 +2007,7 @@ impl Engine {
             .to_string(),
             attention_indicator: self.config.ui.attention_indicator,
             attention_on_bell: self.config.ui.attention_on_bell,
-            global_default_provider: self.config.defaults.provider.clone(),
+            global_default_provider: self.config.default_provider().as_str().to_string(),
             welcome_screen: WelcomeScreenView::from_core(crate::welcome_screen::welcome_screen(
                 &self.paths.config_path,
             )),

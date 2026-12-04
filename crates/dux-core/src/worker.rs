@@ -496,6 +496,8 @@ pub struct AgentLaunchRequest {
     /// The effective provider for this tab. Equals `session.provider` for the
     /// session-slot tab; may differ for an extra tab that was retargeted.
     pub provider: ProviderKind,
+    /// Unconfigured provider name replaced by [`Self::provider`] on launch.
+    pub replaced_missing_provider: Option<String>,
     /// The command and arguments to run.
     pub provider_config: ProviderCommandConfig,
     /// The environment the provider runs with.

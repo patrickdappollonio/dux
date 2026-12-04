@@ -159,12 +159,14 @@ impl Engine {
         pty_size: (u16, u16),
         kind: AgentLaunchKind,
     ) -> AgentLaunchRequest {
-        let provider = tab_provider.unwrap_or_else(|| session.provider.clone());
+        let requested_provider = tab_provider.unwrap_or_else(|| session.provider.clone());
+        let resolved = crate::config::resolve_provider(&self.config, &requested_provider);
+        let provider = resolved.provider;
         // Resume is decided per-provider in one place; see `tab_resume_decision`.
         let resume = self
             .tab_resume_decision(&session, &tab_id, &provider, start)
             .is_resume();
-        let provider_config = crate::config::provider_config(&self.config, &provider);
+        let provider_config = resolved.config;
         // A standalone agent has no project to overlay, so it gets the global
         // environment, not the empty one a missed project lookup falls to.
         let env = self.session_env(&session);
@@ -172,6 +174,7 @@ impl Engine {
             session,
             tab_id,
             provider,
+            replaced_missing_provider: resolved.replaced,
             provider_config,
             env,
             identity: self.resolved_identity(),
@@ -225,22 +228,22 @@ impl Engine {
             .iter()
             .find(|s| s.id == tab.session_id)?
             .clone();
-        let provider = provider.clone();
+        let resolved = crate::config::resolve_provider(&self.config, provider);
         let resume = self.tab_resume_decision(
             &session,
             tab_id,
-            &provider,
+            &resolved.provider,
             crate::model::ConversationStart::Resume,
         );
         let status_message = if resume.is_resume() {
             format!(
                 "Resumed the {} conversation in this tab.",
-                provider.as_str()
+                resolved.provider.as_str()
             )
         } else {
             format!(
                 "Started a fresh {} conversation in this tab.",
-                provider.as_str()
+                resolved.provider.as_str()
             )
         };
         // A resumed tab relaunches and paints the prior conversation, so nothing
@@ -248,7 +251,7 @@ impl Engine {
         Some(
             self.build_tab_launch_request(
                 tab_id.to_owned(),
-                Some(provider),
+                Some(provider.clone()),
                 session,
                 resume,
                 pty_size,
@@ -1019,6 +1022,20 @@ mod tests {
         // nonexistent binary, so a wrong-provider regression is observable as a
         // launch failure instead of `providers` gaining a live entry.
         let (mut engine, tmp) = test_engine();
+        engine.config.providers.commands.insert(
+            "broken".to_string(),
+            crate::config::ProviderCommandConfig {
+                command: "dux-test-nonexistent-provider-zzz".to_string(),
+                ..Default::default()
+            },
+        );
+        engine.config.providers.commands.insert(
+            "cat".to_string(),
+            crate::config::ProviderCommandConfig {
+                command: "cat".to_string(),
+                ..Default::default()
+            },
+        );
         let mut session = sample_session("s1", "p1", "feat/x");
         session
             .workspace
@@ -1029,10 +1046,7 @@ mod tests {
         let tab = crate::model::AgentTab {
             id: "tab-1".to_string(),
             session_id: "s1".to_string(),
-            // Deliberately a nonexistent command: falls back to
-            // `provider_config`'s "command == provider name" default, which
-            // fails to spawn if this is what actually gets used.
-            provider: ProviderKind::new("dux-test-nonexistent-provider-zzz"),
+            provider: ProviderKind::new("broken"),
             sort_order: 1,
             created_at: chrono::Utc::now(),
         };
@@ -1151,13 +1165,20 @@ mod tests {
         // still asserted, where what is being observed is that the FAILED
         // relaunch released its own key.
         let (mut engine, tmp) = test_engine();
+        engine.config.providers.commands.insert(
+            "broken".to_string(),
+            crate::config::ProviderCommandConfig {
+                command: "dux-test-nonexistent-provider-zzz".to_string(),
+                ..Default::default()
+            },
+        );
         let mut session = sample_session("s1", "p1", "feat/x");
         session
             .workspace
             .as_managed_mut()
             .expect("managed test session")
             .worktree_path = tmp.path().to_string_lossy().to_string();
-        session.provider = ProviderKind::new("dux-test-nonexistent-provider-zzz");
+        session.provider = ProviderKind::new("broken");
         engine.sessions.push(session);
 
         // Everything the launch that just died had left keyed by this tab id.

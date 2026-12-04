@@ -9,7 +9,7 @@ use std::sync::mpsc::Sender;
 use chrono::Utc;
 use uuid::Uuid;
 
-use crate::config::{Config, DuxPaths, check_provider_available, provider_config};
+use crate::config::{Config, DuxPaths, check_provider_available};
 use crate::model::{
     AgentSession, AgentWorkspace, BranchProvenance, FolderWorkspace, ManagedWorkspace,
     SessionStatus,
@@ -3008,7 +3008,7 @@ fn run_create_standalone_agent_job(
         return;
     };
     let session = new_agent_session(
-        provider.clone(),
+        prepared.provider.clone(),
         AgentWorkspace::Folder(FolderWorkspace::chosen(
             folder.to_string_lossy().to_string(),
         )),
@@ -3022,7 +3022,7 @@ fn run_create_standalone_agent_job(
         "Created standalone agent ",
         q(title),
         " running ",
-        n(provider.as_str()),
+        n(prepared.provider.as_str()),
         " in ",
         q(folder_label),
         ". \
@@ -3180,7 +3180,7 @@ fn run_create_standalone_agent_in_new_folder_job(
     };
     let folder_label = crate::home_path::shorten_home(&created.path);
     let session = new_agent_session(
-        provider.clone(),
+        prepared.provider.clone(),
         AgentWorkspace::Folder(FolderWorkspace {
             folder_path: created.path.to_string_lossy().to_string(),
             origin: crate::model::FolderOrigin::CreatedByDux(created.identity),
@@ -3192,7 +3192,7 @@ fn run_create_standalone_agent_in_new_folder_job(
         "Created standalone agent ",
         q(title),
         " running ",
-        n(provider.as_str()),
+        n(prepared.provider.as_str()),
         " in ",
         q(folder_label),
         ", a new folder dux created for it. Deleting the agent can delete the folder too."
@@ -3210,10 +3210,12 @@ fn run_create_standalone_agent_in_new_folder_job(
     );
 }
 
-/// What a standalone launch needs before it touches anything: the provider's
-/// config, checked to be runnable, and the global environment.
+/// What a standalone launch needs before it touches anything: the resolved
+/// provider, checked to be runnable, and the global environment.
 struct PreparedStandaloneLaunch {
+    provider: crate::model::ProviderKind,
     provider_config: crate::config::ProviderCommandConfig,
+    replaced_missing_provider: Option<String>,
     env: Vec<(String, String)>,
 }
 
@@ -3225,11 +3227,11 @@ fn prepare_standalone_launch(
     worker_tx: &Sender<WorkerEvent>,
     create_key: &str,
 ) -> Option<PreparedStandaloneLaunch> {
-    let provider_config = provider_config(config, provider);
-    if let Err(hint) = check_provider_available(&provider_config) {
+    let resolved = crate::config::resolve_provider(config, provider);
+    if let Err(hint) = check_provider_available(&resolved.config) {
         logger::error(&format!(
             "provider {} not found for a standalone create: {hint}",
-            provider.as_str()
+            resolved.provider.as_str()
         ));
         let _ = worker_tx.send(WorkerEvent::CreateAgentFailed {
             status_op_id: create_key.to_string(),
@@ -3240,7 +3242,9 @@ fn prepare_standalone_launch(
     }
     match crate::config::resolve_agent_env(&config.env, &std::collections::BTreeMap::new()) {
         Ok(env) => Some(PreparedStandaloneLaunch {
-            provider_config,
+            provider: resolved.provider,
+            provider_config: resolved.config,
+            replaced_missing_provider: resolved.replaced,
             env,
         }),
         Err(err) => {
@@ -3285,12 +3289,31 @@ fn launch_standalone_session(
             "..."
         ],
     });
+    let missing_lead = prepared
+        .replaced_missing_provider
+        .as_deref()
+        .map(|missing| {
+            let notice = crate::provider::missing_provider_start_notice(
+                crate::provider::MissingProviderStartSubject::Agent(&session.display_label()),
+                missing,
+                session.provider.as_str(),
+            );
+            logger::warn(&notice.to_string());
+            notice
+        });
+    let status = CreateStatus::compose(
+        status_message,
+        missing_lead,
+        Vec::new(),
+        crate::statusline::QuietSurfaces::LOUD,
+    );
     // crossterm::terminal::size() returns (cols, rows).
     let (cols, rows) = term_size;
     let request = AgentLaunchRequest {
         // Create is always the session-slot tab. (Evaluated before `session` is moved.)
         tab_id: session.slot_tab_id().to_owned(),
         provider: session.provider.clone(),
+        replaced_missing_provider: None,
         // A brand-new standalone agent starts a fresh conversation; the dynamic
         // per-provider resume rule applies to later launches like any agent's.
         resume: false,
@@ -3301,9 +3324,9 @@ fn launch_standalone_session(
         pty_size: (rows, cols),
         scrollback_lines: config.ui.agent_scrollback_lines,
         kind: AgentLaunchKind::Create {
-            status_message,
-            status_warns: false,
-            status_notes: None,
+            status_message: status.message,
+            status_warns: status.warns,
+            status_notes: status.notes.map(Box::new),
             pull_request_pin: None,
             // There is no repository behind this agent. The field is only read
             // by the worktree rollback, which `owns_worktree: false` switches
@@ -3318,7 +3341,7 @@ fn launch_standalone_session(
         wants_fullscreen: false,
         // Loud: what dux does and does not do with the folder is the whole
         // point of the sentence and is nowhere on screen.
-        status_quiet: crate::statusline::QuietSurfaces::LOUD,
+        status_quiet: status.quiet,
     };
     run_agent_launch_job(request, worker_tx, gate);
 }
@@ -3372,8 +3395,12 @@ fn launch_managed_create(
         WorktreeOwnership::Preexisting
     };
     log_worktree_use(ownership, &worktree_path, &branch_name);
+    let resolved = crate::config::resolve_provider(config, &provider);
+    let effective_provider = resolved.provider;
+    let provider_cfg = resolved.config;
+    let launch_with_resume = launch_with_resume && resolved.replaced.is_none();
     let started_providers = if launch_with_resume {
-        vec![provider.as_str().to_string()]
+        vec![effective_provider.as_str().to_string()]
     } else {
         Vec::new()
     };
@@ -3393,11 +3420,26 @@ fn launch_managed_create(
         worktree_path: worktree_path.to_string_lossy().to_string(),
     };
     let session = new_agent_session(
-        provider,
+        effective_provider,
         AgentWorkspace::Managed(managed.clone()),
         title,
         started_providers,
     );
+    let status_lead = match resolved.replaced.as_deref() {
+        Some(missing) => {
+            let notice = crate::provider::missing_provider_start_notice(
+                crate::provider::MissingProviderStartSubject::Agent(&session.display_label()),
+                missing,
+                session.provider.as_str(),
+            );
+            logger::warn(&notice.to_string());
+            Some(match status_lead {
+                Some(prev) => crate::status_text![notice, " ", prev],
+                None => notice,
+            })
+        }
+        None => status_lead,
+    };
     let failed = CreateFailure {
         repo_path: &repo_path,
         ownership,
@@ -3405,7 +3447,6 @@ fn launch_managed_create(
         worker_tx,
         create_key,
     };
-    let provider_cfg = provider_config(config, &session.provider);
     if let Err(hint) = check_provider_available(&provider_cfg) {
         logger::error(&format!("provider not found for {}: {hint}", session.id));
         failed.report(&session, hint.into());
@@ -3590,6 +3631,7 @@ impl ProvisionedCreate {
             // session.provider. (Evaluated before `session` is moved.)
             tab_id: session.slot_tab_id().to_owned(),
             provider: session.provider.clone(),
+            replaced_missing_provider: None,
             session,
             provider_config: provider_cfg,
             env,
@@ -4077,9 +4119,8 @@ mod tests {
             name: "repo".to_string(),
             path: repo.to_string_lossy().to_string(),
             explicit_default_provider: None,
-            // `provider_config` falls back to the provider name as the command,
-            // so a provider literally named "cat" spawns `cat`, a harmless PTY
-            // process that stays alive on stdin, available on any Unix PATH.
+            // Configured in `drive_create_job_run_with` to run `cat`, a
+            // harmless PTY process that stays alive on stdin.
             default_provider: ProviderKind::new("cat"),
             leading_branch: Some("main".to_string()),
             auto_reopen_agents: None,
@@ -4150,11 +4191,26 @@ mod tests {
         setup(&paths);
 
         let _ = repo; // repo is referenced by the request; kept alive by caller.
+        let mut config = Config::default();
+        config.providers.commands.insert(
+            "cat".to_string(),
+            crate::config::ProviderCommandConfig {
+                command: "cat".to_string(),
+                ..Default::default()
+            },
+        );
+        config.providers.commands.insert(
+            "definitely-not-a-real-command-dux".to_string(),
+            crate::config::ProviderCommandConfig {
+                command: "definitely-not-a-real-command-dux".to_string(),
+                ..Default::default()
+            },
+        );
         let (tx, rx) = mpsc::channel();
         run_create_agent_job(
             request,
             paths,
-            &Config::default(),
+            &config,
             &tx,
             (80, 24),
             "op-1".to_string(),
@@ -4629,6 +4685,7 @@ mod tests {
             let request = AgentLaunchRequest {
                 tab_id: session.slot_tab_id().to_owned(),
                 provider: session.provider.clone(),
+                replaced_missing_provider: None,
                 resume: false,
                 session,
                 provider_config: crate::config::ProviderCommandConfig::default(),
@@ -6403,6 +6460,15 @@ mod tests {
         engine: &mut crate::engine::Engine,
         request: CreateAgentRequest,
     ) -> Vec<crate::engine::EventReaction> {
+        engine
+            .config
+            .providers
+            .commands
+            .entry("cat".to_string())
+            .or_insert_with(|| crate::config::ProviderCommandConfig {
+                command: "cat".to_string(),
+                ..Default::default()
+            });
         // A surface only creates an agent in a project it lists, and a launch
         // landing for a project the engine does not list is taken for one
         // deleted mid-create and stopped.
@@ -7733,7 +7799,14 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&broken, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        project.default_provider = ProviderKind::new(broken.to_str().unwrap());
+        engine.config.providers.commands.insert(
+            "broken".to_string(),
+            crate::config::ProviderCommandConfig {
+                command: broken.to_str().unwrap().to_string(),
+                ..Default::default()
+            },
+        );
+        project.default_provider = ProviderKind::new("broken");
         project.startup_command = Some(format!(
             "sleep 300 >/dev/null 2>&1 & echo $! > '{}'",
             pidfile.display()

@@ -1196,10 +1196,10 @@ fn a_standalone_agent_runs_the_provider_chosen_after_its_name() {
     }
 }
 
-/// A global default that is not among the configured providers is still the
-/// one a user who presses on gets, as before the question was asked.
+/// An unconfigured global default falls back to `claude` instead of
+/// appearing in the picker or running a program of its own name.
 #[test]
-fn a_standalone_agent_left_on_an_unlisted_default_runs_that_default() {
+fn a_standalone_agent_with_an_unconfigured_default_falls_back_to_claude() {
     let mut app = test_app(default_bindings());
     app.engine.config.defaults.provider = "my-wrapper".to_string();
     assert!(
@@ -1223,9 +1223,9 @@ fn a_standalone_agent_left_on_an_unlisted_default_runs_that_default() {
     }
     press(&mut app, KeyCode::Enter);
 
-    assert_eq!(planned_provider(&app), "my-wrapper");
+    assert_eq!(planned_provider(&app), "claude");
     let text = screen(&mut app);
-    assert!(text.contains("my-wrapper"), "{text}");
+    assert!(!text.contains("my-wrapper"), "{text}");
 }
 
 /// Open the provider question for a standalone agent named `name` in a new
@@ -1578,24 +1578,26 @@ fn the_default_shown_is_the_one_created_when_the_default_changes() {
     assert_eq!(planned_provider(&app), shown);
 }
 
-/// A default that is not configured cannot be sent by name, so when it
-/// changes while the question is open the create is refused rather than run
-/// on the new default.
+/// When the chosen custom provider is removed from config while the picker is
+/// open, planning the create refuses it rather than silently switching.
 #[test]
-fn an_unlisted_default_that_changes_while_asked_is_refused() {
+fn a_provider_removed_while_asked_is_refused() {
     let mut app = test_app(default_bindings());
+    app.engine.config.providers.commands.insert(
+        "my-wrapper".to_string(),
+        dux_core::config::ProviderCommandConfig {
+            command: "sh".to_string(),
+            ..Default::default()
+        },
+    );
     app.engine.config.defaults.provider = "my-wrapper".to_string();
     ask_provider_for_new_folder(&mut app, "talk-to-me");
-    let configured = app
-        .engine
+    app.engine
         .config
         .providers
         .commands
-        .keys()
-        .next()
-        .expect("a configured provider")
-        .clone();
-    app.engine.config.defaults.provider = configured;
+        .shift_remove("my-wrapper");
+    app.engine.config.defaults.provider = "claude".to_string();
 
     let refusal = app
         .planned_standalone_agent_create()

@@ -52,6 +52,8 @@ mod link_hold_and_claim_tests;
 #[cfg(test)]
 mod link_recorded_folder_removal_tests;
 #[cfg(test)]
+mod missing_provider_tests;
+#[cfg(test)]
 mod nested_folder_removal_tests;
 #[cfg(test)]
 mod project_added_during_delete_tests;
@@ -3536,6 +3538,7 @@ impl Engine {
     /// applies a reload its own way, so both call this rather than relying on
     /// the other's path.
     pub fn retune_after_config_swap(&mut self) {
+        self.reconcile_missing_providers();
         // The config just adopted is what the file holds now, so it is the
         // base the writer's three-way saves patch against: a key someone else
         // sets on disk afterwards is never undone by a save from memory.
@@ -3561,15 +3564,113 @@ impl Engine {
     }
 
     /// Re-resolve the in-memory `default_provider` for each project against
-    /// the current config. Projects with an explicit `default_provider` keep
-    /// their override; projects without one pick up the new global default.
+    /// the current config. Configured explicit overrides stand; unset or
+    /// unconfigured overrides fall back to the global default.
     pub fn refresh_project_defaults(&mut self) {
         let fallback = self.config.default_provider();
         for project in &mut self.projects {
             project.default_provider = project
                 .explicit_default_provider
-                .clone()
+                .as_ref()
+                .filter(|p| self.config.providers.commands.contains_key(p.as_str()))
+                .cloned()
                 .unwrap_or_else(|| fallback.clone());
+        }
+    }
+
+    /// Reconcile any unconfigured provider named by the global default,
+    /// projects, agents, or extra tabs against `self.config`, emitting a full
+    /// warning sentence for each fallback.
+    pub(crate) fn reconcile_missing_providers(&mut self) {
+        let from_load = self.config.missing_default_provider.take();
+        let unconfigured_default = if let Some(missing) = from_load {
+            Some((missing, true))
+        } else if !self
+            .config
+            .providers
+            .commands
+            .contains_key(&self.config.defaults.provider)
+        {
+            Some((self.config.defaults.provider.clone(), false))
+        } else {
+            None
+        };
+        if let Some((missing, already_logged)) = unconfigured_default {
+            self.config.defaults.provider = crate::config::FALLBACK_PROVIDER.to_string();
+            let notice = crate::provider::missing_default_provider_notice(
+                &missing,
+                crate::config::FALLBACK_PROVIDER,
+            );
+            if !already_logged {
+                crate::logger::warn(&notice.to_string());
+            }
+            let _ = self
+                .worker_tx
+                .send(WorkerEvent::PollerStatus(StatusUpdate::warning(notice)));
+        }
+
+        self.refresh_project_defaults();
+        let fallback = self.config.default_provider();
+        let mut notices = Vec::new();
+
+        for project in &self.projects {
+            if let Some(explicit) = &project.explicit_default_provider
+                && !self
+                    .config
+                    .providers
+                    .commands
+                    .contains_key(explicit.as_str())
+            {
+                notices.push(crate::provider::missing_project_provider_notice(
+                    &project.name,
+                    explicit.as_str(),
+                    fallback.as_str(),
+                ));
+            }
+        }
+        for session in &self.sessions {
+            if !self
+                .config
+                .providers
+                .commands
+                .contains_key(session.provider.as_str())
+            {
+                notices.push(crate::provider::missing_agent_provider_notice(
+                    &session.display_label(),
+                    session.provider.as_str(),
+                    fallback.as_str(),
+                ));
+            }
+        }
+        let mut tabs: Vec<&crate::model::AgentTab> = self.agent_tabs.values().collect();
+        tabs.sort_by(|a, b| {
+            a.session_id
+                .cmp(&b.session_id)
+                .then_with(|| a.sort_order.cmp(&b.sort_order))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        for tab in tabs {
+            if !self
+                .config
+                .providers
+                .commands
+                .contains_key(tab.provider.as_str())
+            {
+                let label = self
+                    .session_by_id(&tab.session_id)
+                    .map_or_else(|| tab.session_id.clone(), AgentSession::display_label);
+                notices.push(crate::provider::missing_tab_provider_notice(
+                    &label,
+                    tab.provider.as_str(),
+                    fallback.as_str(),
+                ));
+            }
+        }
+        for notice in notices {
+            crate::logger::warn(&notice.to_string());
+            let _ = self
+                .worker_tx
+                .send(WorkerEvent::PollerStatus(StatusUpdate::warning(notice)));
         }
     }
 
@@ -6627,11 +6728,8 @@ impl Engine {
     /// The provider a standalone create runs: `provider` when it names a
     /// configured one, the global default when it is absent.
     fn standalone_provider(&self, provider: Option<&str>) -> anyhow::Result<ProviderKind> {
-        // An override is validated against the configured provider list, the
-        // same rule `change_agent_provider_wire` applies, because this plan is
-        // reachable from an HTTP body: an unconfigured name falls back to being
-        // used AS THE COMMAND (`Config::provider_command`), so accepting one
-        // spawns whatever the caller named.
+        // Explicit provider overrides must name a configured provider, matching
+        // `change_agent_provider_wire`.
         Ok(
             match provider.map(str::trim).filter(|value| !value.is_empty()) {
                 Some(value) => {
@@ -6824,11 +6922,21 @@ impl Engine {
         session: &AgentSession,
         start: crate::model::ConversationStart,
     ) -> StatusText {
+        let resolved = crate::config::resolve_provider(&self.config, &session.provider);
+        self.agent_reconnect_status_message_for(session, &resolved.provider, start)
+    }
+
+    fn agent_reconnect_status_message_for(
+        &self,
+        session: &AgentSession,
+        provider: &ProviderKind,
+        start: crate::model::ConversationStart,
+    ) -> StatusText {
         let location = self.session_location_phrase(session);
         if start.is_resume() {
             crate::status_text![
                 "Resumed ",
-                n(session.provider.as_str()),
+                n(provider.as_str()),
                 " agent ",
                 q(session.display_label()),
                 " in ",
@@ -6838,7 +6946,7 @@ impl Engine {
         } else {
             crate::status_text![
                 "Started fresh ",
-                n(session.provider.as_str()),
+                n(provider.as_str()),
                 " session for agent ",
                 q(session.display_label()),
                 " in ",
@@ -6916,17 +7024,18 @@ impl Engine {
 
         // The one resume decision: collision-aware, used for BOTH the request and
         // the announced message. Force never resumes.
+        let resolved = crate::config::resolve_provider(&self.config, &session.provider);
         let resume = if force {
             crate::model::ConversationStart::Fresh
         } else {
             self.tab_resume_decision(
                 &session,
                 session.slot_tab_id(),
-                &session.provider,
+                &resolved.provider,
                 crate::model::ConversationStart::Resume,
             )
         };
-        let mut msg = self.agent_reconnect_status_message(&session, resume);
+        let mut msg = self.agent_reconnect_status_message_for(&session, &resolved.provider, resume);
         if let Some(detached) = &detached_label {
             msg.push(crate::status_text![
                 " Agent ",
@@ -7043,8 +7152,9 @@ impl Engine {
         session: &AgentSession,
         provider: &ProviderKind,
     ) -> bool {
-        let cfg = crate::config::provider_config(&self.config, provider);
-        cfg.supports_session_resume() && session.has_started_provider(provider)
+        let resolved = crate::config::resolve_provider(&self.config, provider);
+        resolved.config.supports_session_resume()
+            && session.has_started_provider(&resolved.provider)
     }
 
     /// The provider whose *live* conversation a tab currently owns, for
@@ -9011,6 +9121,7 @@ mod tests {
             request: crate::worker::AgentLaunchRequest {
                 tab_id: session.slot_tab_id().to_owned(),
                 provider: session.provider.clone(),
+                replaced_missing_provider: None,
                 session,
                 provider_config: crate::config::ProviderCommandConfig::default(),
                 env: Vec::new(),

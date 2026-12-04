@@ -1,0 +1,509 @@
+use std::sync::mpsc;
+
+use crate::config::{
+    Config, ProviderCommandConfig, load_config, load_config_for_reload, provider_config,
+};
+use crate::engine::test_support::{sample_project, sample_session, test_engine};
+use crate::engine::{Command, EventReaction, ReconnectMode, ReconnectPlan};
+use crate::ids::{TabId, TabIdRef};
+use crate::model::{AgentTab, ProviderKind};
+use crate::statusline::StatusTone;
+use crate::worker::{AgentLaunchKind, CreateAgentRequest, WorkerEvent};
+
+fn drain_poller_warnings(engine: &mut crate::engine::Engine) -> Vec<String> {
+    let mut warnings = Vec::new();
+    while let Ok(event) = engine.worker_rx.try_recv() {
+        if let WorkerEvent::PollerStatus(status) = event
+            && status.tone == StatusTone::Warning
+        {
+            warnings.push(status.message.to_string());
+        }
+    }
+    warnings
+}
+
+fn collect_warning_statuses(reaction: &EventReaction, out: &mut Vec<String>) {
+    match reaction {
+        EventReaction::Status(status) if status.tone == StatusTone::Warning => {
+            out.push(status.message.to_string());
+        }
+        EventReaction::Multi(items) => {
+            for item in items {
+                collect_warning_statuses(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn missing_provider_resolves_to_default_never_bare_command() {
+    let mut config = crate::test_provider::harmless_config();
+    config.defaults.provider = "codex".to_string();
+    config
+        .providers
+        .commands
+        .get_mut("codex")
+        .expect("codex configured")
+        .command = "sh".to_string();
+
+    // `echo` is a real binary on PATH, not a configured provider. Rule F must
+    // resolve it to the default provider (`codex`), never run `echo`.
+    let resolved = provider_config(&config, &ProviderKind::new("echo"));
+    assert_eq!(resolved.command, "sh");
+}
+
+#[test]
+fn missing_default_provider_falls_back_to_claude_on_load_and_reload() {
+    let (mut engine, _tmp) = test_engine();
+    let body = "[defaults]\nprovider = \"echo\"\n";
+    std::fs::write(&engine.paths.config_path, body).unwrap();
+
+    let loaded = load_config(&engine.paths).expect("load config");
+    assert_eq!(loaded.default_provider().as_str(), "claude");
+    assert_eq!(loaded.defaults.provider, "claude");
+
+    let corrections = crate::config::load_corrections_of(body);
+    assert!(
+        corrections
+            .iter()
+            .any(|(path, msg)| path == &["defaults", "provider"]
+                && msg.contains("echo")
+                && msg.contains("claude")),
+        "load corrections should name both missing default and claude: {corrections:?}"
+    );
+
+    engine.config = loaded;
+    engine.normalize_restored_sessions();
+    let boot_warnings = drain_poller_warnings(&mut engine);
+    assert!(
+        boot_warnings
+            .iter()
+            .any(|msg| msg.contains("echo") && msg.contains("claude")),
+        "boot should surface a warning naming both missing default and claude: {boot_warnings:?}"
+    );
+
+    let reloaded = load_config_for_reload(&engine.paths).expect("reload config");
+    assert_eq!(reloaded.default_provider().as_str(), "claude");
+    engine.config = reloaded;
+    engine.retune_after_config_swap();
+    let reload_warnings = drain_poller_warnings(&mut engine);
+    assert!(
+        reload_warnings
+            .iter()
+            .any(|msg| msg.contains("echo") && msg.contains("claude")),
+        "reload should surface a warning naming both missing default and claude: {reload_warnings:?}"
+    );
+}
+
+#[test]
+fn load_reconciles_missing_provider_on_project_agent_and_tab() {
+    let (mut engine, tmp) = test_engine();
+    engine.config.defaults.provider = "codex".to_string();
+
+    let mut project = sample_project("p1", tmp.path().to_str().unwrap());
+    project.name = "api".to_string();
+    project.explicit_default_provider = Some(ProviderKind::new("gone-proj"));
+    project.default_provider = ProviderKind::new("gone-proj");
+    engine.projects.push(project);
+
+    let mut session = sample_session("s1", "p1", "feat/a");
+    session.provider = ProviderKind::new("gone-agent");
+    engine.sessions.push(session);
+
+    let tab = AgentTab {
+        id: "tab-1".to_string(),
+        session_id: "s1".to_string(),
+        provider: ProviderKind::new("gone-tab"),
+        sort_order: 1,
+        created_at: chrono::Utc::now(),
+    };
+    engine.agent_tabs.insert(TabId::new(tab.id.clone()), tab);
+
+    engine.normalize_restored_sessions();
+
+    assert_eq!(engine.projects[0].default_provider.as_str(), "codex");
+    let warnings = drain_poller_warnings(&mut engine);
+    assert!(
+        warnings
+            .iter()
+            .any(|m| m.contains("api") && m.contains("gone-proj") && m.contains("codex")),
+        "missing project warning: {warnings:?}"
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|m| m.contains("s1-title") && m.contains("gone-agent") && m.contains("codex")),
+        "missing agent warning: {warnings:?}"
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|m| m.contains("s1-title") && m.contains("gone-tab") && m.contains("codex")),
+        "missing tab warning: {warnings:?}"
+    );
+}
+
+#[test]
+fn load_falls_back_to_claude_when_default_and_entity_providers_are_both_missing() {
+    let (mut engine, tmp) = test_engine();
+    engine.config.defaults.provider = "gone-default".to_string();
+
+    let mut project = sample_project("p1", tmp.path().to_str().unwrap());
+    project.name = "web".to_string();
+    project.explicit_default_provider = Some(ProviderKind::new("gone-proj"));
+    project.default_provider = ProviderKind::new("gone-proj");
+    engine.projects.push(project);
+
+    let mut session = sample_session("s1", "p1", "feat/b");
+    session.provider = ProviderKind::new("gone-agent");
+    engine.sessions.push(session);
+
+    let tab = AgentTab {
+        id: "tab-1".to_string(),
+        session_id: "s1".to_string(),
+        provider: ProviderKind::new("gone-tab"),
+        sort_order: 1,
+        created_at: chrono::Utc::now(),
+    };
+    engine.agent_tabs.insert(TabId::new(tab.id.clone()), tab);
+
+    engine.normalize_restored_sessions();
+
+    assert_eq!(engine.config.default_provider().as_str(), "claude");
+    assert_eq!(engine.projects[0].default_provider.as_str(), "claude");
+    let warnings = drain_poller_warnings(&mut engine);
+    for missing in ["gone-default", "gone-proj", "gone-agent", "gone-tab"] {
+        assert!(
+            warnings
+                .iter()
+                .any(|m| m.contains(missing) && m.contains("claude")),
+            "expected warning for {missing} falling back to claude: {warnings:?}"
+        );
+    }
+}
+
+#[test]
+fn reload_removing_custom_provider_warns_and_falls_back_for_project_agent_and_tab() {
+    let (mut engine, tmp) = test_engine();
+    engine.config.defaults.provider = "codex".to_string();
+    engine.config.providers.commands.insert(
+        "mytool".to_string(),
+        ProviderCommandConfig {
+            command: "sh".to_string(),
+            ..Default::default()
+        },
+    );
+
+    let mut project = sample_project("p1", tmp.path().to_str().unwrap());
+    project.name = "core".to_string();
+    project.explicit_default_provider = Some(ProviderKind::new("mytool"));
+    project.default_provider = ProviderKind::new("mytool");
+    engine.projects.push(project);
+
+    let mut session = sample_session("s1", "p1", "feat/c");
+    session.provider = ProviderKind::new("mytool");
+    engine.sessions.push(session);
+
+    let tab = AgentTab {
+        id: "tab-1".to_string(),
+        session_id: "s1".to_string(),
+        provider: ProviderKind::new("mytool"),
+        sort_order: 1,
+        created_at: chrono::Utc::now(),
+    };
+    engine.agent_tabs.insert(TabId::new(tab.id.clone()), tab);
+
+    // Reload a config where `mytool` was removed by hand.
+    std::fs::write(
+        &engine.paths.config_path,
+        "[defaults]\nprovider = \"codex\"\n",
+    )
+    .unwrap();
+    let reloaded = load_config_for_reload(&engine.paths).expect("reload config");
+    engine.config = reloaded;
+    engine.retune_after_config_swap();
+
+    assert_eq!(engine.projects[0].default_provider.as_str(), "codex");
+    let warnings = drain_poller_warnings(&mut engine);
+    assert!(
+        warnings
+            .iter()
+            .any(|m| m.contains("core") && m.contains("mytool") && m.contains("codex")),
+        "reload project warning: {warnings:?}"
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|m| m.contains("Agent") && m.contains("mytool") && m.contains("codex")),
+        "reload agent warning: {warnings:?}"
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|m| m.contains("tab") && m.contains("mytool") && m.contains("codex")),
+        "reload tab warning: {warnings:?}"
+    );
+}
+
+#[test]
+fn starting_an_agent_with_a_missing_provider_launches_fallback_and_warns() {
+    let (mut engine, tmp) = test_engine();
+    engine.config.defaults.provider = "codex".to_string();
+
+    let mut session = sample_session("s1", "p1", "feat/missing");
+    session
+        .workspace
+        .as_managed_mut()
+        .expect("managed session")
+        .worktree_path = tmp.path().to_string_lossy().into_owned();
+    session.provider = ProviderKind::new("echo");
+    engine.sessions.push(session);
+
+    let plan = engine
+        .reconnect_plan("s1", ReconnectMode::Normal, (24, 80))
+        .expect("reconnect plan");
+    let ReconnectPlan::Launch { request, .. } = plan else {
+        panic!("expected Launch plan");
+    };
+    assert_eq!(request.provider.as_str(), "codex");
+    assert_eq!(request.provider_config.command, "sh");
+
+    engine
+        .apply(Command::DispatchAgentLaunch { request })
+        .expect("dispatch launch");
+
+    let mut warnings = Vec::new();
+    let mut ready = false;
+    for _ in 0..200 {
+        if let Ok(event) = engine.worker_rx.try_recv() {
+            if matches!(event, WorkerEvent::AgentLaunchReady(_)) {
+                ready = true;
+            }
+            let reaction = engine.process_worker_event(event);
+            collect_warning_statuses(&reaction, &mut warnings);
+            if ready {
+                break;
+            }
+            continue;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(ready, "launch did not become ready");
+    assert_eq!(
+        engine.running_provider_for(&engine.sessions[0]).as_str(),
+        "codex"
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|m| m.contains("echo") && m.contains("codex")),
+        "expected missing-provider start warning naming echo and codex: {warnings:?}"
+    );
+}
+
+#[test]
+fn starting_a_dormant_tab_with_a_missing_provider_launches_fallback_and_warns() {
+    let (mut engine, tmp) = test_engine();
+    engine.config.defaults.provider = "gone-default".to_string();
+
+    let mut session = sample_session("s1", "p1", "feat/tab-missing");
+    session
+        .workspace
+        .as_managed_mut()
+        .expect("managed session")
+        .worktree_path = tmp.path().to_string_lossy().into_owned();
+    engine.sessions.push(session);
+
+    let tab = AgentTab {
+        id: "tab-missing".to_string(),
+        session_id: "s1".to_string(),
+        provider: ProviderKind::new("echo"),
+        sort_order: 1,
+        created_at: chrono::Utc::now(),
+    };
+    engine.agent_tabs.insert(TabId::new(tab.id.clone()), tab);
+
+    let request = engine
+        .dormant_tab_launch_request("tab-missing", (24, 80))
+        .expect("dormant tab request");
+    assert_eq!(request.provider.as_str(), "claude");
+    assert_eq!(request.provider_config.command, "sh");
+
+    engine
+        .apply(Command::DispatchAgentLaunch {
+            request: Box::new(request),
+        })
+        .expect("dispatch tab launch");
+
+    let mut warnings = Vec::new();
+    let mut ready = false;
+    for _ in 0..200 {
+        if let Ok(event) = engine.worker_rx.try_recv() {
+            if matches!(event, WorkerEvent::AgentLaunchReady(_)) {
+                ready = true;
+            }
+            let reaction = engine.process_worker_event(event);
+            collect_warning_statuses(&reaction, &mut warnings);
+            if ready {
+                break;
+            }
+            continue;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(ready, "tab launch did not become ready");
+    assert_eq!(
+        engine
+            .tab_running_provider(&engine.sessions[0], TabIdRef::new("tab-missing"))
+            .as_str(),
+        "claude"
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|m| m.contains("echo") && m.contains("claude")),
+        "expected missing-provider tab start warning naming echo and claude: {warnings:?}"
+    );
+}
+
+#[test]
+fn creating_a_standalone_agent_with_a_missing_provider_launches_fallback_and_warns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let folder = tmp.path().join("notes");
+    std::fs::create_dir_all(&folder).unwrap();
+    let paths = crate::config::DuxPaths {
+        root: tmp.path().to_path_buf(),
+        config_path: tmp.path().join("config.toml"),
+        sessions_db_path: tmp.path().join("sessions.sqlite3"),
+        worktrees_root: tmp.path().join("worktrees"),
+        lock_path: tmp.path().join("dux.lock"),
+        socket_path: tmp.path().join("dux.sock"),
+    };
+    std::fs::create_dir_all(&paths.worktrees_root).unwrap();
+    crate::storage::SessionStore::open(&paths.sessions_db_path).unwrap();
+
+    let mut config: Config = crate::test_provider::harmless_config();
+    config.defaults.provider = "codex".to_string();
+
+    let (tx, rx) = mpsc::channel();
+    crate::agent_job::run_create_agent_job(
+        CreateAgentRequest::Standalone {
+            folder,
+            title: "notes".to_string(),
+            provider: ProviderKind::new("echo"),
+        },
+        paths,
+        &config,
+        &tx,
+        (80, 24),
+        "op-standalone".to_string(),
+        crate::term_identity::TerminalIdentity::default(),
+        crate::agent_job::CreateJobRegistries::default(),
+    );
+
+    let mut ready_data = None;
+    while let Ok(event) = rx.try_recv() {
+        if let WorkerEvent::AgentLaunchReady(data) = event {
+            ready_data = Some(data);
+        }
+    }
+    let ready = ready_data.expect("standalone create should launch fallback provider");
+    assert_eq!(ready.request.provider.as_str(), "codex");
+    assert_eq!(ready.request.session.provider.as_str(), "codex");
+    assert_eq!(ready.request.provider_config.command, "sh");
+    let AgentLaunchKind::Create {
+        status_message,
+        status_warns,
+        ..
+    } = ready.request.kind
+    else {
+        panic!("expected Create launch kind");
+    };
+    assert!(status_warns, "fallback create should warn");
+    let text = status_message.to_string();
+    assert!(
+        text.contains("echo") && text.contains("codex"),
+        "create warning should name missing provider and fallback: {text}"
+    );
+}
+
+#[test]
+fn creating_a_managed_agent_with_a_missing_provider_launches_fallback_and_warns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let run_git = |args: &[&str]| {
+        let out = crate::test_git::fixture_git()
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?} failed");
+    };
+    run_git(&["init", "-b", "main"]);
+    run_git(&["config", "user.name", "test"]);
+    run_git(&["config", "user.email", "t@t"]);
+    run_git(&["commit", "--allow-empty", "-m", "init"]);
+
+    let paths = crate::config::DuxPaths {
+        root: tmp.path().to_path_buf(),
+        config_path: tmp.path().join("config.toml"),
+        sessions_db_path: tmp.path().join("sessions.sqlite3"),
+        worktrees_root: tmp.path().join("worktrees"),
+        lock_path: tmp.path().join("dux.lock"),
+        socket_path: tmp.path().join("dux.sock"),
+    };
+    std::fs::create_dir_all(&paths.worktrees_root).unwrap();
+    crate::storage::SessionStore::open(&paths.sessions_db_path).unwrap();
+
+    let mut config = crate::test_provider::harmless_config();
+    config.defaults.provider = "codex".to_string();
+
+    let mut project = sample_project("p1", repo.to_str().unwrap());
+    project.default_provider = ProviderKind::new("echo");
+
+    let (tx, rx) = mpsc::channel();
+    crate::agent_job::run_create_agent_job(
+        CreateAgentRequest::NewProject {
+            project,
+            custom_name: Some("fallback-branch".to_string()),
+            use_existing_branch: false,
+            pull_before_create: false,
+            copy_uncommitted_changes: false,
+            cloned: None,
+        },
+        paths,
+        &config,
+        &tx,
+        (80, 24),
+        "op-managed".to_string(),
+        crate::term_identity::TerminalIdentity::default(),
+        crate::agent_job::CreateJobRegistries::default(),
+    );
+
+    let mut ready_data = None;
+    while let Ok(event) = rx.try_recv() {
+        if let WorkerEvent::AgentLaunchReady(data) = event {
+            ready_data = Some(data);
+        }
+    }
+    let ready = ready_data.expect("managed create should launch fallback provider");
+    assert_eq!(ready.request.provider.as_str(), "codex");
+    assert_eq!(ready.request.session.provider.as_str(), "codex");
+    assert_eq!(ready.request.provider_config.command, "sh");
+    let AgentLaunchKind::Create {
+        status_message,
+        status_warns,
+        ..
+    } = ready.request.kind
+    else {
+        panic!("expected Create launch kind");
+    };
+    assert!(status_warns, "managed fallback create should warn");
+    let text = status_message.to_string();
+    assert!(
+        text.contains("echo") && text.contains("codex"),
+        "managed create warning should name missing provider and fallback: {text}"
+    );
+}

@@ -1460,6 +1460,7 @@ mod tests {
                 request: crate::worker::AgentLaunchRequest {
                     tab_id: tab,
                     provider: session.provider.clone(),
+                    replaced_missing_provider: None,
                     session,
                     provider_config: crate::config::ProviderCommandConfig::default(),
                     env: Vec::new(),
@@ -1547,6 +1548,7 @@ mod tests {
                 request: crate::worker::AgentLaunchRequest {
                     tab_id: tab,
                     provider: session.provider.clone(),
+                    replaced_missing_provider: None,
                     session,
                     provider_config: crate::config::ProviderCommandConfig::default(),
                     env: Vec::new(),

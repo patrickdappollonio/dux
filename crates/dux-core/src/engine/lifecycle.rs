@@ -2165,6 +2165,7 @@ impl Engine {
         // A folder dux created that the last run was to delete with its
         // agent and never did.
         self.resume_pending_folder_removals();
+        self.reconcile_missing_providers();
     }
 
     /// Classify the directory every agent lives in, one off-thread probe each.
@@ -7136,6 +7137,7 @@ mod tests {
             request: crate::worker::AgentLaunchRequest {
                 tab_id: session.slot_tab_id().to_owned(),
                 provider: session.provider.clone(),
+                replaced_missing_provider: None,
                 session,
                 provider_config: crate::config::ProviderCommandConfig::default(),
                 env: Vec::new(),
