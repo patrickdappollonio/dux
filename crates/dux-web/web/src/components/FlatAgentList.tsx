@@ -333,7 +333,7 @@ function AgentFlatRow({
     query,
   )
 
-  const { changes, bootstrap } = useDux()
+  const { changes, bootstrap, pendingSlotTab } = useDux()
   const changesCount = changesCountFor(changes, session.id)
 
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } =
@@ -399,7 +399,11 @@ function AgentFlatRow({
                   the glyph lands at rest, and only then does the attention
                   look ease in. The label above is there at once. */}
               <WorkingGlyph
-                mark={providerMarkForSession(bootstrap?.provider_drop_paste, session)}
+                mark={providerMarkForSession(
+                  bootstrap?.provider_drop_paste,
+                  session,
+                  pendingSlotTab,
+                )}
                 working={working}
                 look={
                   attention

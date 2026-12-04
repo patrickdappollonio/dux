@@ -1,9 +1,18 @@
 import { describe, expect, it } from "vitest"
 
+import lobehubLicence from "@/assets/provider-marks/LICENSE-lobehub-icons.txt?raw"
+import notice from "@/assets/provider-marks/NOTICE.md?raw"
 import { PROVIDER_MARK_BODIES, PROVIDER_MARK_SOURCES } from "@/components/providerMarkAssets"
 import { PROVIDER_MARK_PROGRAMS, type ProviderMark } from "@/lib/providerMark"
 
 const marks = Object.keys(PROVIDER_MARK_PROGRAMS) as ProviderMark[]
+
+// A fill or stroke that pins a colour instead of taking the surrounding text's.
+function ownColours(raw: string): string[] {
+  return [...raw.matchAll(/\s(?:fill|stroke)="([^"]*)"/g)]
+    .map((match) => match[1]!)
+    .filter((value) => value !== "currentColor" && value !== "none")
+}
 
 // Every mark is one plain, final SVG copied from the reviewed set: a 24x24
 // viewBox, one transformed group that paints in currentColor, and nothing with
@@ -24,6 +33,7 @@ describe("provider mark files", () => {
       )
       expect(raw.trimEnd().endsWith("</svg>"), mark).toBe(true)
       expect(raw, mark).toContain('fill="currentColor"')
+      expect(ownColours(raw), mark).toEqual([])
       expect(raw, mark).toContain("<g transform=")
       expect(raw.match(/<path d="/g)?.length ?? 0, mark).toBeGreaterThan(0)
       for (const forbidden of [
@@ -42,6 +52,23 @@ describe("provider mark files", () => {
         }
       }
     }
+  })
+
+  it("names the robot's real package and carries the LobeHub MIT licence", () => {
+    expect(notice).toContain("lucide-react")
+    expect(notice).not.toContain("lucide-static")
+    expect(notice).toContain("LICENSE-lobehub-icons.txt")
+    expect(lobehubLicence).toContain("MIT License")
+    expect(lobehubLicence).toContain("Copyright (c) 2023 LobeHub")
+  })
+
+  it("catches a file that pins a fill or stroke colour of its own", () => {
+    expect(
+      ownColours('<svg><path fill="#ffffff" stroke="rgb(0 0 0)" /></svg>'),
+    ).toEqual(["#ffffff", "rgb(0 0 0)"])
+    expect(
+      ownColours('<svg><g fill="currentColor"><path stroke="none" /></g></svg>'),
+    ).toEqual([])
   })
 
   it("renders the copied file's body unchanged", () => {

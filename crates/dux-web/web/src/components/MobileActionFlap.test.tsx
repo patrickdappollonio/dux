@@ -596,6 +596,18 @@ describe("the agent/terminals switch in the docked flap", () => {
     expect(icon().getAttribute("class")).not.toContain("working-pulse")
   })
 
+  it("draws the agent's tool mark over its terminals", () => {
+    phone()
+    mockState = withTerminals([term("t1")])
+    ;(mockState.bootstrap as NonNullable<DuxState["bootstrap"]>).provider_drop_paste = {
+      claude: { form: "bare", command_name: "claude" },
+    }
+    flap(dockTarget)
+    const toggle = screen.getByTestId("pane-part-switch")
+    expect(toggle.querySelector('[data-provider-mark="claude"]')).toBeTruthy()
+    expect(toggle.querySelector('[data-provider-mark="robot"]')).toBeNull()
+  })
+
   it("carries no dot, never bounces, and holds still for less motion", () => {
     phone()
     mockState = withTerminals([term("t1")], { working: true })

@@ -156,6 +156,30 @@ describe("providerMarkForSession", () => {
     expect(providerMarkForSession({ work: profile("auggie") }, s)).toBe("auggie")
   })
 
+  it("follows a promotion this client just performed before the session document catches up", () => {
+    const s = session({
+      id: "s1",
+      provider: "codex",
+      slot_tab_id: "old",
+      tabs: [
+        tab({ id: "old", provider: "codex", order: 0 }),
+        tab({
+          id: "new",
+          provider: "work",
+          order: 1,
+          drop_paste: profile("claude"),
+        }),
+      ],
+    })
+    const configured = { codex: profile("codex") }
+    expect(providerMarkForSession(configured, s)).toBe("codex")
+    expect(
+      providerMarkForSession(configured, s, {
+        s1: { closedTabId: "old", promotedTabId: "new" },
+      }),
+    ).toBe("claude")
+  })
+
   it("falls back to the session's own provider when no tab matches the slot", () => {
     const s = session({
       id: "s1",

@@ -871,6 +871,29 @@ describe("AgentTabsStrip provider marks", () => {
     expect(item("work").querySelector('[data-provider-mark="claude"]')).toBeTruthy()
   })
 
+  it("draws each other provider's tool mark in a tab's Change provider submenu", async () => {
+    mockState = {
+      ...mockState,
+      bootstrap: {
+        available_providers: ["claude", "codex", "opencode"],
+        provider_drop_paste: {
+          claude: { form: "bare", command_name: "claude" },
+          codex: { form: "bare", command_name: "codex" },
+          opencode: { form: "bare", command_name: "opencode" },
+        },
+      },
+    } as unknown as DuxState
+    render(<AgentTabsStrip session={session()} activeTabId="s1" maxTabs={20} />)
+    fireEvent.click(screen.getAllByLabelText("Tab actions")[0])
+    const menu = within(await screen.findByRole("menu"))
+    fireEvent.click(menu.getByText("Change provider…"))
+    const sub = document.querySelector('[data-slot="dropdown-menu-sub-content"]') as HTMLElement
+    const item = within(sub).getByText("codex").closest("[role='menuitem']")
+    expect(item).toBeTruthy()
+    expect(item!.querySelector('[data-provider-mark="codex"]')).toBeTruthy()
+    expect(item!.querySelector('[data-provider-mark="robot"]')).toBeNull()
+  })
+
   it("draws each live tab's launched tool mark and the robot for an unknown program", () => {
     const s = session()
     s.tabs = [

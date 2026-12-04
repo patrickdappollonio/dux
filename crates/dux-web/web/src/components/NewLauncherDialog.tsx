@@ -378,7 +378,7 @@ function AgentPickRow({
   onPick: () => void
 }) {
   const name = sessionLabel(session)
-  const { bootstrap } = useDux()
+  const { bootstrap, pendingSlotTab } = useDux()
   const device = useRowDriverLabel({ sessionId: session.id })
   const word = stateWord(session)
   // The same flag the sidebar row's cue fires on, so the word pulses and
@@ -404,7 +404,11 @@ function AgentPickRow({
       )}
     >
       <ProviderIcon
-        mark={providerMarkForSession(bootstrap?.provider_drop_paste, session)}
+        mark={providerMarkForSession(
+          bootstrap?.provider_drop_paste,
+          session,
+          pendingSlotTab,
+        )}
         aria-hidden="true"
         className="size-[18px] shrink-0 text-muted-foreground group-disabled:opacity-50"
       />

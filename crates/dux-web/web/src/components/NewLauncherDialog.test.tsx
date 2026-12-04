@@ -323,3 +323,26 @@ describe("NewLauncherDialog agent step", () => {
     })
   })
 })
+
+describe("NewLauncherDialog agent row provider mark", () => {
+  it("draws the agent's tool mark rather than the robot on its launcher row", () => {
+    seed({
+      projects: [{ id: "p1", name: "demo-api" }],
+      sessions: [
+        { ...managed("s1", "polish-onboarding", "p1"), provider: "claude" },
+      ],
+    })
+    state.current.bootstrap = {
+      gh_available: true,
+      provider_drop_paste: {
+        claude: { form: "bare", command_name: "claude" },
+      },
+    }
+    render(<NewLauncherDialog />)
+    fireEvent.click(row("New terminal for an agent"))
+    const agent = screen.getByText("polish-onboarding").closest("button")
+    expect(agent).toBeTruthy()
+    expect(agent!.querySelector('[data-provider-mark="claude"]')).toBeTruthy()
+    expect(agent!.querySelector('[data-provider-mark="robot"]')).toBeNull()
+  })
+})

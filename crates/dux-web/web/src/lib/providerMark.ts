@@ -1,4 +1,4 @@
-import { isFirstTab } from "@/lib/agentTabs"
+import { type PendingSlotTab, slotTabIdOf } from "@/lib/agentTabs"
 import {
   type ConfiguredDropPaste,
   type DropPasteTarget,
@@ -75,13 +75,17 @@ export function providerMarkForTab(
 /// The mark an agent stands for: its session-slot tab, the one `SessionView.provider`
 /// names, wherever that tab sits in the strip. An agent's tabs may run different
 /// providers; the row's single glyph is the slot tab's tool, so it does not
-/// change when the user looks at another tab. With no slot tab in the list yet,
-/// the session's own provider is the fallback.
+/// change when the user looks at another tab. The slot is read through
+/// `slotTabIdOf`, so a promotion this client just performed wins over a session
+/// document that has not caught up. With no slot tab in the list yet, the
+/// session's own provider is the fallback.
 export function providerMarkForSession(
   configured: ConfiguredDropPaste,
   session: SessionView,
+  pendingSlotTab: Record<string, PendingSlotTab> = {},
 ): ProviderMark | null {
-  const slot = (session.tabs ?? []).find((tab) => isFirstTab(session, tab.id))
+  const slotId = slotTabIdOf(session.id, session, pendingSlotTab)
+  const slot = (session.tabs ?? []).find((tab) => tab.id === slotId)
   if (slot !== undefined) return providerMarkForTab(configured, slot)
   return providerMarkForProvider(configured, session.provider)
 }

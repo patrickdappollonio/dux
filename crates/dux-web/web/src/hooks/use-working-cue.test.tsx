@@ -273,6 +273,20 @@ describe("useWorkingPulseAnchor", () => {
   })
 })
 
+describe("WorkingGlyph's provider mark", () => {
+  it("draws the provider's own mark instead of the robot", () => {
+    const { container } = render(<WorkingGlyph mark="claude" working={false} />)
+    expect(container.querySelector('[data-provider-mark="claude"]')).toBeTruthy()
+    expect(container.querySelector('[data-provider-mark="robot"]')).toBeNull()
+  })
+
+  it("draws the robot when the provider has no mark", () => {
+    const { container } = render(<WorkingGlyph mark={null} working={false} />)
+    expect(container.querySelector('[data-provider-mark="robot"]')).toBeTruthy()
+    expect(container.querySelector('[data-provider-mark="claude"]')).toBeNull()
+  })
+})
+
 // A look held for the landing must never be held forever: a stop that comes
 // before the bounce ever reported starting still holds it for the ease, and a
 // hidden tab cancelling that ease releases it.

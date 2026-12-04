@@ -248,7 +248,7 @@ function PartSwitchButton({
   sessionId: string | undefined
 }) {
   const isMobile = useIsMobile()
-  const { spine, bootstrap } = useDux()
+  const { spine, bootstrap, pendingSlotTab } = useDux()
   const watching = useAgentRowWatch(sessionId).watched
   const session = spine?.sessions.find((s) => s.id === sessionId)
   if (!isMobile || watching || session === undefined) return null
@@ -262,7 +262,13 @@ function PartSwitchButton({
   const label = `${toTerminals ? `Show terminals (${shown.count})` : "Show the agent"}${PART_CUE_WORDS[shown.cue]}`
   const source = toTerminals
     ? { icon: SquareTerminal }
-    : { mark: providerMarkForSession(bootstrap?.provider_drop_paste, session) }
+    : {
+        mark: providerMarkForSession(
+          bootstrap?.provider_drop_paste,
+          session,
+          pendingSlotTab,
+        ),
+      }
   return (
     <SimpleTooltip content={label}>
       <Button

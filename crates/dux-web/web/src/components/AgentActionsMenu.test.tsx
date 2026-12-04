@@ -722,3 +722,24 @@ describe("AgentActionsMenu recreate-working-copy entry", () => {
     expect(screen.queryByText("Recreate working copy…")).toBeNull()
   })
 })
+
+describe("AgentActionsMenu provider marks", () => {
+  it("draws each non-default provider's tool mark in the New agent tab submenu", async () => {
+    const session = makeSession({ id: "s1" })
+    seed(session, true)
+    ;(mockState.bootstrap as NonNullable<DuxState["bootstrap"]>).available_providers = [
+      "claude",
+      "codex",
+    ]
+    ;(mockState.bootstrap as NonNullable<DuxState["bootstrap"]>).provider_drop_paste = {
+      claude: { form: "bare", command_name: "claude" },
+      codex: { form: "bare", command_name: "codex" },
+    }
+    await openMenu(session)
+    fireEvent.click(screen.getByText("New agent tab…"))
+    const item = screen.getByText("codex").closest('[role="menuitem"]')
+    expect(item).toBeTruthy()
+    expect(item!.querySelector('[data-provider-mark="codex"]')).toBeTruthy()
+    expect(item!.querySelector('[data-provider-mark="robot"]')).toBeNull()
+  })
+})

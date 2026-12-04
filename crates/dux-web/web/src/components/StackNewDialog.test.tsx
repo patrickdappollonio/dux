@@ -30,6 +30,25 @@ function seed(workspace: unknown) {
 }
 
 describe("StackNewDialog", () => {
+  it("draws the default provider's tool mark on the New agent tab row", () => {
+    const session = seed({
+      kind: "managed",
+      project_id: "p1",
+      branch_name: "b",
+      worktree_path: "/w",
+    })
+    mockState.bootstrap = {
+      provider_drop_paste: {
+        claude: { form: "bare", command_name: "claude" },
+      },
+    } as NonNullable<DuxState["bootstrap"]>
+    render(<StackNewDialog session={session} open onClose={() => {}} />)
+    const row = screen.getByText("New agent tab").closest("button")
+    expect(row).toBeTruthy()
+    expect(row!.querySelector('[data-provider-mark="claude"]')).toBeTruthy()
+    expect(row!.querySelector('[data-provider-mark="robot"]')).toBeNull()
+  })
+
   it("says folder for a standalone agent and worktree for a managed one", () => {
     const folder = seed({ kind: "folder", folder_path: "/home/u/notes", folder_label: "~/notes", repo_status: "no_repo" })
     const { unmount } = render(<StackNewDialog session={folder} open onClose={() => {}} />)

@@ -27,5 +27,12 @@ https://github.com/patrickdappollonio/dux/issues and it is removed.
 | `qwen.svg` | Qwen Code | Alibaba | https://cdn.jsdelivr.net/npm/simple-icons@16.39.0/icons/qwen.svg | CC0-1.0 (simple-icons package licence; the brand itself remains its owner's trademark) |
 | `vibe.svg` | Mistral Vibe | Mistral AI | https://cdn.jsdelivr.net/npm/simple-icons@16.39.0/icons/mistralai.svg | CC0-1.0 (simple-icons package licence; the brand itself remains its owner's trademark) |
 
-The robot shown for every other provider is Lucide's bot icon, from
-https://unpkg.com/lucide-static@0.460.0/icons/bot.svg, under the ISC licence.
+The files the table sources from the MIT-licensed
+`@lobehub/icons-static-svg` 1.107.0 package come from it; its copyright and
+permission notice is copied beside them in `LICENSE-lobehub-icons.txt`.
+
+The robot shown for every other provider is Lucide's `Bot` icon, drawn by the
+`lucide-react` package (`^1.17.0` in `package.json`, installed as 1.17.0,
+https://www.npmjs.com/package/lucide-react), under the ISC licence; that
+licence also carries the Feather MIT notice for the portions of Lucide that
+come from Feather.

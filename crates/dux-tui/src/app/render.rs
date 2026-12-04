@@ -889,10 +889,9 @@ pub(crate) fn left_row_to_item(offset: usize, heights: &[u16], area_height: u16)
 }
 
 /// Cut a row's search line to `max_w` display columns without losing the match:
-/// the window slides so the whole lit range stays, and every side the window
-/// hides ends in `…`. A line that fits is returned unchanged. When the match
-/// itself cannot share the width with a mark, it is cut at its end and stays
-/// lit; at one column only the mark is left.
+/// the window slides so as much of the lit range as fits stays, and every side
+/// it hides ends in `…`. A line that fits is returned unchanged. When even one
+/// lit glyph cannot sit between two marks, a single `…` says the line is cut.
 ///
 /// Measured in grapheme clusters (the unit the buffer draws), so a wide glyph or
 /// an emoji sequence is never split or overcounted. The returned range is a
@@ -932,100 +931,81 @@ fn cut_search_match_line(
     let h_end = (0..=clusters.len())
         .find(|&index| char_start[index] >= he)
         .unwrap_or(clusters.len());
-    let h_start_col = column_start[h_start];
-    let h_end_col = column_start[h_end];
-    let match_cols = h_end_col - h_start_col;
 
-    // The match alone is wider than the line: show its start, lit, and mark the
-    // cut at the end. Nothing before it can fit beside it.
-    if match_cols >= max_w {
-        return cut_match_alone(&clusters, &char_start, h_start, hs, he, max_w);
-    }
-
-    let tail_hidden = h_end < clusters.len();
-    // Keep the line's own beginning while the match still fits beside the mark
-    // the hidden tail needs.
-    if h_end_col + usize::from(tail_hidden) <= max_w {
-        let budget = max_w - usize::from(tail_hidden);
-        let mut end = 0;
-        let mut used = 0;
-        while end < clusters.len() {
-            let width = cluster_width(clusters[end]);
-            if used + width > budget {
+    // For each start no later than the match, take the furthest end that fits
+    // with a mark for each side it hides, and keep the window that shows the
+    // most of the match, then the most text. Starts are visited in order, so a
+    // tie keeps the earliest (the line's own beginning) window.
+    let cluster_count = clusters.len();
+    let mut best: Option<(usize, usize, usize, usize)> = None;
+    let mut end = h_start;
+    for start in 0..=h_start {
+        if end < start {
+            end = start;
+        }
+        while end < cluster_count {
+            let next = end + 1;
+            let width = column_start[next] - column_start[start]
+                + usize::from(start > 0)
+                + usize::from(next < cluster_count);
+            if width > max_w {
                 break;
             }
-            used += width;
-            end += 1;
+            end = next;
         }
-        let mut out: String = clusters[..end].concat();
-        if end < clusters.len() {
-            out.push_str(ELLIPSIS);
+        if end < h_start {
+            continue;
         }
-        return (out, (hs, he));
+        let width = column_start[end] - column_start[start]
+            + usize::from(start > 0)
+            + usize::from(end < cluster_count);
+        if width > max_w {
+            continue;
+        }
+        let match_end = end.min(h_end);
+        let match_visible = if match_end > h_start {
+            column_start[match_end] - column_start[h_start]
+        } else {
+            0
+        };
+        let visible = column_start[end] - column_start[start];
+        let better = match best {
+            None => true,
+            Some((_, _, best_match, best_visible)) => {
+                (match_visible, visible) > (best_match, best_visible)
+            }
+        };
+        if better {
+            best = Some((start, end, match_visible, visible));
+        }
     }
 
-    // Slide the window right just enough to hold the match, paying for a mark
-    // on each side only when both sides are actually hidden.
-    let both_marks = tail_hidden && match_cols > 0 && match_cols + 2 <= max_w;
-    let budget = max_w - if both_marks { 2 } else { 1 };
-    let needed = h_end_col.saturating_sub(budget);
-    let start = (0..=h_start)
-        .find(|&index| column_start[index] >= needed)
-        .unwrap_or(h_start);
-    let mut end = h_end;
-    let mut used = column_start[h_end] - column_start[start];
-    while end < clusters.len() {
-        let width = cluster_width(clusters[end]);
-        if used + width > budget {
-            break;
-        }
-        used += width;
-        end += 1;
+    let (start, end, _, visible) = best.unwrap_or((h_start, h_start, 0, 0));
+    if visible == 0 {
+        return (ELLIPSIS.to_string(), (0, 0));
     }
-    let mut out = String::from(ELLIPSIS);
-    out.push_str(&clusters[start..end].concat());
-    if end < clusters.len() && used + 2 <= max_w {
+
+    let mut out = String::new();
+    if start > 0 {
         out.push_str(ELLIPSIS);
     }
-    let start_char = char_start[start];
+    out.push_str(&clusters[start..end].concat());
+    if end < cluster_count {
+        out.push_str(ELLIPSIS);
+    }
+
+    let offset = usize::from(start > 0);
+    let visible_from = char_start[start];
+    let visible_to = char_start[end];
+    let lit_from = hs.clamp(visible_from, visible_to);
+    let lit_to = he.clamp(lit_from, visible_to);
     (
         out,
         (
-            1 + hs - start_char,
-            1 + he.min(char_start[end]) - start_char,
+            offset + lit_from - visible_from,
+            offset + lit_to - visible_from,
         ),
     )
-}
-
-/// The match out of [`cut_search_match_line`] when it is wider than the line:
-/// its first whole clusters, lit, then the mark. `max_w` is at least two.
-fn cut_match_alone(
-    clusters: &[&str],
-    char_start: &[usize],
-    h_start: usize,
-    hs: usize,
-    he: usize,
-    max_w: usize,
-) -> (String, (usize, usize)) {
-    let budget = max_w - 1;
-    let mut end = h_start;
-    let mut used = 0;
-    while end < clusters.len() {
-        let width = cluster_width(clusters[end]);
-        if used + width > budget {
-            break;
-        }
-        used += width;
-        end += 1;
-    }
-    if end == h_start {
-        return (ELLIPSIS.to_string(), (0, 0));
-    }
-    let mut out: String = clusters[h_start..end].concat();
-    let lit_from = hs - char_start[h_start];
-    let lit_to = he.min(char_start[end]) - char_start[h_start];
-    out.push_str(ELLIPSIS);
-    (out, (lit_from, lit_to))
 }
 
 /// Split `label` into up to three spans around a matched CHAR range
@@ -20290,8 +20270,8 @@ mod tests {
         let app = app_searching_through("very", repo, repo);
         let (text, cells) = row_search_line(&app, 32);
         assert_eq!(
-            text, "  …e/feature-infra-cleanup-very…",
-            "a match in the middle is framed by marks on both sides"
+            text, "  …ature-infra-cleanup-very-long",
+            "the tail that fits stays instead of being hidden behind a mark"
         );
         assert_lit(&cells, &text, "very", app.theme.search_match_fg);
     }
@@ -20307,12 +20287,17 @@ mod tests {
     #[test]
     fn a_search_line_too_narrow_for_the_match_and_a_mark_still_lights_what_it_can() {
         let app = app_searching_through("infra", "acme/web", "acme/infra");
-        let (text, cells) = row_search_line(&app, 4);
+        let (text, cells) = row_search_line(&app, 5);
         assert_eq!(
-            text, "  i…",
-            "one lit character survives beside the mark when that is all that fits"
+            text, "  …i…",
+            "one lit character survives between the marks when that is all that fits"
         );
         assert_lit(&cells, &text, "i", app.theme.search_match_fg);
+        let (text, _) = row_search_line(&app, 4);
+        assert_eq!(
+            text, "  …",
+            "below one lit glyph and two marks only a mark is left"
+        );
     }
 
     #[test]
@@ -20320,7 +20305,7 @@ mod tests {
         let app = app_searching_through("日本", "Ägypten/日本語", "Ägypten/日本語");
         let (text, cells) = row_search_line(&app, 18);
         assert_eq!(
-            text, "  …n Ägypten/日本…",
+            text, "  … Ägypten/日本語",
             "wide glyphs are kept whole and measured in columns"
         );
         assert_lit(&cells, &text, "日本", app.theme.search_match_fg);
@@ -24816,11 +24801,11 @@ mod tests {
         let line = "Has a pull request from acme/infra";
         assert_eq!(
             cut_search_match_line(line, (29, 34), 3),
-            ("in…".to_string(), (0, 2))
+            ("…i…".to_string(), (1, 2))
         );
         assert_eq!(
             cut_search_match_line(line, (29, 34), 2),
-            ("i…".to_string(), (0, 1))
+            ("…".to_string(), (0, 0))
         );
         // One column names the cut and nothing else.
         assert_eq!(
@@ -24852,6 +24837,93 @@ mod tests {
         let (cut, (from, to)) = cut_search_match_line(line, (8, 10), 6);
         let chars: Vec<char> = cut.chars().collect();
         assert_eq!(chars[from..to].iter().collect::<String>(), "日本");
+    }
+
+    #[test]
+    fn a_search_line_cut_marks_the_tail_it_hides_after_a_late_match() {
+        assert_eq!(
+            cut_search_match_line("Pull request #4190, hidden", (13, 18), 6),
+            ("…#419…".to_string(), (1, 5))
+        );
+    }
+
+    #[test]
+    fn a_search_line_cut_marks_the_head_it_hides_before_a_match_as_wide_as_the_line() {
+        assert_eq!(
+            cut_search_match_line("Works in acme/my-very-long-repository", (14, 37), 23),
+            ("…my-very-long-reposito…".to_string(), (1, 22))
+        );
+    }
+
+    #[test]
+    fn a_search_line_cut_keeps_a_wide_match_whole_one_side_at_a_time() {
+        assert_eq!(
+            cut_search_match_line("Ägypten/日本語", (8, 10), 5),
+            ("…/日…".to_string(), (2, 3))
+        );
+    }
+
+    #[test]
+    fn a_search_line_cut_marks_every_side_it_hides_at_every_width() {
+        let lines = [
+            ("Pull request #4190, hidden", (13usize, 18usize)),
+            ("Ägypten/日本語", (8, 10)),
+            ("Works in acme/my-very-long-repository", (14, 37)),
+            ("Has a pull request from acme/infra", (29, 34)),
+            ("abcdefghij-infra-klmnopqrst", (11, 16)),
+            ("pull request from a very long repository", (0, 4)),
+        ];
+        for (line, highlight) in lines {
+            for max in 1..=40 {
+                let (cut, (from, to)) = cut_search_match_line(line, highlight, max);
+                assert!(
+                    display_width(&cut) <= max,
+                    "{line:?} at {max}: {cut:?} draws {}",
+                    display_width(&cut)
+                );
+                let chars: Vec<char> = cut.chars().collect();
+                assert!(
+                    from <= to && to <= chars.len(),
+                    "{line:?} at {max}: lit {from}..{to} outside {cut:?}"
+                );
+                let keeps_head = chars.first() != Some(&'…');
+                let keeps_tail = chars.last() != Some(&'…');
+                let inner_from = usize::from(!keeps_head);
+                let inner_to = chars.len() - usize::from(!keeps_tail);
+                let inner: String = if inner_from < inner_to {
+                    chars[inner_from..inner_to].iter().collect()
+                } else {
+                    String::new()
+                };
+                if inner.is_empty() {
+                    // Too narrow for even one lit glyph between two marks.
+                    assert_eq!(cut, ELLIPSIS, "{line:?} at {max}");
+                    continue;
+                }
+                if keeps_head {
+                    assert!(
+                        line.starts_with(&inner),
+                        "{line:?} at {max}: hides the head of {cut:?}"
+                    );
+                } else {
+                    assert!(
+                        !line.starts_with(&inner),
+                        "{line:?} at {max}: marks a head it kept in {cut:?}"
+                    );
+                }
+                if keeps_tail {
+                    assert!(
+                        line.ends_with(&inner),
+                        "{line:?} at {max}: hides the tail of {cut:?}"
+                    );
+                } else {
+                    assert!(
+                        !line.ends_with(&inner),
+                        "{line:?} at {max}: marks a tail it kept in {cut:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

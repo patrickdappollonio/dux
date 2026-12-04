@@ -61,6 +61,7 @@ import { cn } from "@/lib/utils"
 import { useSidebarFloat } from "@/hooks/use-sidebar-float"
 import { useIsNarrowComputerLayout } from "@/hooks/use-mobile"
 import { WorkingGlyph } from "@/components/WorkingGlyph"
+import type { PendingSlotTab } from "@/lib/agentTabs"
 import type { ConfiguredDropPaste } from "@/lib/fileDrop"
 import { providerMarkForSession } from "@/lib/providerMark"
 import type { SessionView, TerminalView } from "@/lib/types"
@@ -88,6 +89,7 @@ function CollapsedAgentIcon({
   selected,
   hover,
   configured,
+  pendingSlotTab,
 }: {
   session: SessionView
   projectName: string
@@ -95,6 +97,7 @@ function CollapsedAgentIcon({
   selected: boolean
   hover: RailIconHover
   configured: ConfiguredDropPaste
+  pendingSlotTab: Record<string, PendingSlotTab>
 }) {
   const label = sessionLabel(session)
   const { working, dimmed, attention, typing } = agentRowVisual(
@@ -134,7 +137,7 @@ function CollapsedAgentIcon({
                 while the pulse yields at once, and the new look eases in once
                 the glyph has landed. */}
             <WorkingGlyph
-              mark={providerMarkForSession(configured, session)}
+              mark={providerMarkForSession(configured, session, pendingSlotTab)}
               working={working}
               look={
                 attention
@@ -223,6 +226,7 @@ function CollapsedAgentRail({
   terminals,
   iconHover,
   configured,
+  pendingSlotTab,
 }: {
   /** The list's main rows, in its order. */
   entries: RailEntry[]
@@ -232,6 +236,7 @@ function CollapsedAgentRail({
   terminals: readonly TerminalView[]
   iconHover: RailIconHover
   configured: ConfiguredDropPaste
+  pendingSlotTab: Record<string, PendingSlotTab>
 }) {
   // The rail scrolls on its own, so it reveals a newly selected agent too.
   const selectedKey = selectedRowKey(selectedTarget, terminals)
@@ -258,6 +263,7 @@ function CollapsedAgentRail({
                 changesCount={changesCountFor(changes, row.session.id)}
                 hover={iconHover}
                 configured={configured}
+                pendingSlotTab={pendingSlotTab}
                 selected={
                   selectedTarget?.kind === "agent" &&
                   selectedTarget.sessionId === row.session.id
@@ -682,6 +688,7 @@ export function AppSidebar() {
           terminals={spine?.terminals ?? []}
           iconHover={iconHover}
           configured={bootstrap?.provider_drop_paste}
+          pendingSlotTab={dux.pendingSlotTab}
         />
       </SidebarContent>
 

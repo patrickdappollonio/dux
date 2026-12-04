@@ -2429,3 +2429,28 @@ describe("USER-LOCKED: working glyph bounces with the pulse and settles at rest 
     expect(withLook(), LOCKED).toBeTruthy()
   })
 })
+
+describe("AppSidebar collapsed rail provider mark", () => {
+  it("draws the agent's tool mark rather than the robot on its rail icon", () => {
+    mockState = makeState({
+      spine: makeSessionSpine(1),
+      bootstrap: {
+        title: "dux",
+        dux_version: "v1",
+        available_providers: ["claude"],
+        provider_drop_paste: {
+          claude: { form: "bare", command_name: "claude" },
+        },
+      },
+      createTabInFlight: [],
+    })
+    render(
+      <SidebarProvider>
+        <AppSidebar />
+      </SidebarProvider>,
+    )
+    const rail = screen.getByTestId("collapsed-agent-rail")
+    expect(rail.querySelector('[data-provider-mark="claude"]')).toBeTruthy()
+    expect(rail.querySelector('[data-provider-mark="robot"]')).toBeNull()
+  })
+})
