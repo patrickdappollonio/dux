@@ -857,6 +857,30 @@ command = \"true\"
     assert!(before.trim_end().ends_with("# notes on mytool"), "{disk}");
 }
 
+/// A file-drop paste value dux cannot read shows as `bare`; saving the provider
+/// as shown writes `bare` in its place, so the file says what dux does.
+#[tokio::test]
+async fn put_providers_saving_bare_replaces_an_unreadable_paste_value_in_the_file() {
+    let initial_toml = "\
+[providers.mytool]
+command = \"true\"
+web_dragdrop_paste = \"bogus\"
+";
+    let h = harness_with(initial_toml, |_, _| {}, |_| {});
+    let (_, initial) = get_json(&h.app, "/api/v1/providers").await;
+    assert_eq!(
+        find_provider(&initial, "mytool")["settings"]["web_dragdrop_paste"],
+        "bare"
+    );
+    let payload = save_payload_from_get(&initial);
+
+    let (status, reply) = put_json(&h.app, "/api/v1/providers", &payload).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+
+    let disk = std::fs::read_to_string(&h.paths.config_path).expect("read config");
+    assert!(!disk.contains("bogus"), "{disk}");
+}
+
 #[tokio::test]
 async fn put_providers_deletes_in_use_provider_and_moves_projects_agents_and_tabs_to_default() {
     let initial_toml = r#"
