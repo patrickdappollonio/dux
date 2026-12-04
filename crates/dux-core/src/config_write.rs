@@ -451,7 +451,7 @@ pub(crate) fn patch_config_file_three_way(
     let _lock = ConfigFileLock::acquire(config_path)?;
     let raw = fs::read_to_string(config_path)
         .with_context(|| format!("failed to read {}", config_path.display()))?;
-    patch_text_three_way_unlocked(config_path, &raw, base, ours, durability)
+    patch_text_three_way_unlocked(config_path, &raw, base, ours, &[], durability)
 }
 
 /// [`patch_config_file_three_way`] for a caller holding the lock that has
@@ -461,6 +461,7 @@ fn patch_text_three_way_unlocked(
     raw: &str,
     base: Option<SaveBase<'_>>,
     ours: &Config,
+    provider_renames: &[(String, String)],
     durability: Durability,
 ) -> Result<String> {
     let mut doc: DocumentMut = raw.parse().map_err(|e: toml_edit::TomlError| {
@@ -470,6 +471,7 @@ fn patch_text_three_way_unlocked(
             crate::config::describe_toml_edit_error(raw, &e)
         )
     })?;
+    rename_provider_sections(&mut doc, provider_renames);
     apply_patches_three_way(&mut doc, base, ours);
     let text = doc.to_string();
     check_auth_added_by(config_path, Some(raw), &text, "write")?;
@@ -491,12 +493,36 @@ pub fn save_config_three_way(
     ours: &Config,
     durability: Durability,
 ) -> Result<String> {
+    save_config_three_way_renaming(config_path, base, ours, &[], durability)
+}
+
+/// [`save_config_three_way`] for a save that renames providers: each
+/// `[providers.<old>]` section of the file, with its comments, its keys added
+/// by hand and its place, is given its new name first, in the same write.
+///
+/// # Errors
+///
+/// As [`save_config_three_way`].
+pub(crate) fn save_config_three_way_renaming(
+    config_path: &Path,
+    base: Option<SaveBase<'_>>,
+    ours: &Config,
+    provider_renames: &[(String, String)],
+    durability: Durability,
+) -> Result<String> {
     // Whether the file exists is decided under the lock that the write holds,
     // so a file another writer creates meanwhile is patched, never replaced
     // by the template.
     let _lock = ConfigFileLock::acquire(config_path)?;
     match fs::read_to_string(config_path) {
-        Ok(raw) => patch_text_three_way_unlocked(config_path, &raw, base, ours, durability),
+        Ok(raw) => patch_text_three_way_unlocked(
+            config_path,
+            &raw,
+            base,
+            ours,
+            provider_renames,
+            durability,
+        ),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let text = render_config_documented(ours);
             check_auth_added_by(config_path, None, &text, "write")?;
@@ -731,6 +757,24 @@ fn union_arrays(seen: &mut toml_edit::ArrayOfTables, written: &toml_edit::ArrayO
         match matched.and_then(|index| seen.get_mut(index)) {
             Some(seen_entry) => union_tables(seen_entry, entry, Level::Nested),
             None => seen.push(entry.clone()),
+        }
+    }
+}
+
+/// Move each `[providers.<old>]` section to `<new>`, all taken out before any
+/// is put back so two providers can swap names. A section whose new name the
+/// file already has is dropped, as a removal would drop it.
+fn rename_provider_sections(doc: &mut DocumentMut, renames: &[(String, String)]) {
+    let Some(providers) = doc.get_mut("providers").and_then(Item::as_table_mut) else {
+        return;
+    };
+    let moved: Vec<(&str, Item)> = renames
+        .iter()
+        .filter_map(|(old, new)| Some((new.as_str(), providers.remove(old)?)))
+        .collect();
+    for (new, section) in moved {
+        if !providers.contains_key(new) {
+            providers.insert(new, section);
         }
     }
 }
@@ -5889,6 +5933,41 @@ second_note = \"nowhere to go\"
                 "{after}"
             );
         }
+    }
+
+    /// Two providers that swap names in one save each keep their own section,
+    /// comments included, under the other's old name.
+    #[test]
+    fn providers_swapping_names_keep_their_own_sections() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.toml");
+        let text = "[providers.a]\n# about a\ncommand = \"run-a\"\n\n[providers.b]\n# about b\ncommand = \"run-b\"\n";
+        let base = base_and_file(&path, text);
+        let mut ours = base.clone();
+        let a = ours.providers.commands.shift_remove("a").expect("a");
+        let b = ours.providers.commands.shift_remove("b").expect("b");
+        ours.providers.commands.insert("b".to_string(), a);
+        ours.providers.commands.insert("a".to_string(), b);
+        save_config_three_way_renaming(
+            &path,
+            Some(SaveBase::read(&base)),
+            &ours,
+            &[
+                ("a".to_string(), "b".to_string()),
+                ("b".to_string(), "a".to_string()),
+            ],
+            Durability::NoFsync,
+        )
+        .expect("save");
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            after.contains("[providers.b]\n# about a\ncommand = \"run-a\""),
+            "{after}"
+        );
+        assert!(
+            after.contains("[providers.a]\n# about b\ncommand = \"run-b\""),
+            "{after}"
+        );
     }
 
     /// A pure reorder of an ordered table is a change and is written.

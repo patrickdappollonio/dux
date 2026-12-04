@@ -7,7 +7,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::config::Config;
-use crate::config_write::{Durability, SaveBase, save_config_three_way, union_seen};
+use crate::config_write::{Durability, SaveBase, save_config_three_way_renaming, union_seen};
 use crate::worker::WorkerEvent;
 
 const QUIET_WINDOW: Duration = Duration::from_millis(250);
@@ -27,6 +27,8 @@ enum WriteMsg {
         /// Its place among every save, lazy ones included.
         seq: u64,
         config: Box<Config>,
+        /// Providers this save renames, old name to new.
+        provider_renames: Vec<(String, String)>,
         reply: SyncSender<Result<(), String>>,
     },
     Flush(SyncSender<()>),
@@ -98,6 +100,7 @@ impl LazySlot {
         &self,
         tx: &Sender<WriteMsg>,
         config: Config,
+        provider_renames: Vec<(String, String)>,
         reply: SyncSender<Result<(), String>>,
     ) -> bool {
         let mut state = self.lock();
@@ -106,6 +109,7 @@ impl LazySlot {
         tx.send(WriteMsg::Eager {
             seq,
             config: Box::new(config),
+            provider_renames,
             reply,
         })
         .is_ok()
@@ -268,8 +272,26 @@ impl ConfigWriteQueue {
     /// Fails when the writer thread is gone, does not answer within its timeout, or the save itself
     /// fails.
     pub fn save_eager(&self, config: Config) -> Result<(), String> {
+        self.save_eager_renaming_providers(config, Vec::new())
+    }
+
+    /// [`Self::save_eager`] for a save that renames providers, old name to
+    /// new: each renamed provider's section keeps its comments, its keys
+    /// added by hand and its place in the file, under the new name.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::save_eager`].
+    pub fn save_eager_renaming_providers(
+        &self,
+        config: Config,
+        provider_renames: Vec<(String, String)>,
+    ) -> Result<(), String> {
         let (reply, rx) = mpsc::sync_channel(1);
-        if !self.lazy.send_eager(&self.tx, config, reply) {
+        if !self
+            .lazy
+            .send_eager(&self.tx, config, provider_renames, reply)
+        {
             return Err("config writer thread is gone; config was not saved".into());
         }
         match rx.recv_timeout(EAGER_TIMEOUT) {
@@ -693,7 +715,12 @@ fn handle_writer_input(
         Ok(None) => flush_pending(path, state, status_lane),
         Err(WriterDisconnected) => return WriterControl::Stop,
         Ok(Some(WriteMsg::Lazy)) => state.take_lazy(lazy),
-        Ok(Some(WriteMsg::Eager { seq, config, reply })) => {
+        Ok(Some(WriteMsg::Eager {
+            seq,
+            config,
+            provider_renames,
+            reply,
+        })) => {
             // A lazy save newer than this one stays pending: it was taken
             // from the slot ahead of this eager message, after being made.
             if state
@@ -710,8 +737,14 @@ fn handle_writer_input(
                 let _ = reply.send(Ok(()));
                 return WriterControl::Continue;
             }
-            let result = save_against_base(path, state.base.as_ref(), &config, Durability::Fsync)
-                .map_err(|e| format!("{e:#}"));
+            let result = save_against_base(
+                path,
+                state.base.as_ref(),
+                &config,
+                &provider_renames,
+                Durability::Fsync,
+            )
+            .map_err(|e| format!("{e:#}"));
             match &result {
                 Ok(text) => {
                     state.record_write(*config, text);
@@ -810,9 +843,16 @@ fn save_against_base(
     path: &std::path::Path,
     base: Option<&Base>,
     config: &Config,
+    provider_renames: &[(String, String)],
     durability: Durability,
 ) -> anyhow::Result<String> {
-    save_config_three_way(path, base.map(Base::as_save_base), config, durability)
+    save_config_three_way_renaming(
+        path,
+        base.map(Base::as_save_base),
+        config,
+        provider_renames,
+        durability,
+    )
 }
 
 /// The base after a save wrote `config` as `written`.
@@ -840,7 +880,7 @@ fn flush_pending(
     if seq < state.written_seq {
         return;
     }
-    let result = save_against_base(path, state.base.as_ref(), &cfg, Durability::NoFsync);
+    let result = save_against_base(path, state.base.as_ref(), &cfg, &[], Durability::NoFsync);
     let result = match result {
         Ok(text) => {
             state.record_write(cfg, &text);
@@ -1433,6 +1473,7 @@ mod tests {
             q.tx.send(WriteMsg::Eager {
                 seq,
                 config: Box::new(with_env("V", value)),
+                provider_renames: Vec::new(),
                 reply,
             })
             .unwrap();
@@ -1463,7 +1504,10 @@ mod tests {
         let q = ConfigWriteQueue::new(path.clone());
         let held = crate::config_write::ConfigFileLock::acquire(&path).unwrap();
         let (reply, answer) = mpsc::sync_channel(1);
-        assert!(q.lazy.send_eager(&q.tx, Config::default(), reply));
+        assert!(
+            q.lazy
+                .send_eager(&q.tx, Config::default(), Vec::new(), reply)
+        );
         let guard = q.quiesce();
         assert!(!guard.is_acknowledged());
         drop(held);
@@ -1488,7 +1532,10 @@ mod tests {
         let held = crate::config_write::ConfigFileLock::acquire(&path).unwrap();
         // An eager save the writer takes first and then waits on the lock in.
         let (reply, answer) = mpsc::sync_channel(1);
-        assert!(q.lazy.send_eager(&q.tx, Config::default(), reply));
+        assert!(
+            q.lazy
+                .send_eager(&q.tx, Config::default(), Vec::new(), reply)
+        );
         for i in 0..300 {
             let mut cfg = Config::default();
             cfg.env.insert("N".into(), i.to_string());

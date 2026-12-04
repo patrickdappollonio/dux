@@ -717,7 +717,10 @@ impl Engine {
             None
         };
 
-        if let Err(err) = self.config_writer.save_eager(plan.candidate.clone()) {
+        if let Err(err) = self
+            .config_writer
+            .save_eager_renaming_providers(plan.candidate.clone(), plan.renames.clone())
+        {
             drop(tx);
             return Err(PersistenceError(format!(
                 "Could not save provider settings because writing config.toml failed ({err}). \
@@ -731,17 +734,29 @@ impl Engine {
             && let Err(err) = commit(tx)
         {
             // Memory still holds the settings from before this save, so saving
-            // it again puts back what this save wrote, and nothing else: a
-            // preference change still waiting to be written is in both. Memory
-            // never held the comments or unknown keys of the sections this save
-            // removed, so those do not come back.
-            return match self.config_writer.save_eager(self.config.clone()) {
+            // it again, the renames undone, puts back what this save wrote, and
+            // nothing else: a preference change still waiting to be written is
+            // in both. Memory never held the comments or unknown keys of the
+            // sections this save removed, so those do not come back.
+            let undo_renames = plan
+                .renames
+                .iter()
+                .map(|(old, new)| (new.clone(), old.clone()))
+                .collect();
+            let removed_note = if plan.deleted.is_empty() {
+                ""
+            } else {
+                ", but the sections of the providers this save removed came back without any \
+                 comments or keys added by hand inside them"
+            };
+            return match self
+                .config_writer
+                .save_eager_renaming_providers(self.config.clone(), undo_renames)
+            {
                 Ok(()) => Err(PersistenceError(format!(
                     "Could not save provider settings because committing stored provider \
                      references failed ({err:#}). The provider settings in config.toml were \
-                     put back, but the sections of the providers this save removed or renamed \
-                     came back without any comments or keys added by hand inside them. Check \
-                     disk space and permissions, then try again."
+                     put back{removed_note}. Check disk space and permissions, then try again."
                 ))
                 .into()),
                 Err(restore_err) => Err(PersistenceError(format!(
@@ -1650,7 +1665,7 @@ mod tests {
             .expect("dispatch");
 
         let mut reloaded = engine.config.clone();
-        reloaded.providers.commands.remove("mytool");
+        reloaded.providers.commands.shift_remove("mytool");
         engine.apply_reloaded_config(reloaded).expect("reload");
         wait_for_launch(&mut engine);
 

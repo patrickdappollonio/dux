@@ -802,6 +802,61 @@ command = \"true\"
     assert!(disk.contains("[providers.kept]"), "{disk}");
 }
 
+/// A rename keeps the provider's section as the file has it: the comments
+/// above and inside it, a key added by hand and where it sits, under the new
+/// name, with only what the save changed written into it.
+#[tokio::test]
+async fn put_providers_rename_keeps_the_sections_comments_and_hand_added_keys() {
+    let initial_toml = "\
+# keep header
+[providers.kept]
+command = \"sh\"
+
+# notes on mytool
+[providers.mytool]
+# the command line
+command = \"true\" # inline note
+my_own_key = \"hand added\"
+
+[providers.last]
+command = \"true\"
+";
+    let h = harness_with(initial_toml, |_, _| {}, |_| {});
+    let (_, initial) = get_json(&h.app, "/api/v1/providers").await;
+    let mut payload = save_payload_from_get(&initial);
+    for provider in payload["providers"].as_array_mut().expect("providers") {
+        if provider["name"] == "mytool" {
+            provider["name"] = json!("mytool_v2");
+            provider["renamed_from"] = json!("mytool");
+            provider["settings"]["args"] = json!(["--verbose"]);
+        }
+    }
+
+    let (status, reply) = put_json(&h.app, "/api/v1/providers", &payload).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+
+    let disk = std::fs::read_to_string(&h.paths.config_path).expect("read config");
+    assert!(!disk.contains("[providers.mytool]"), "{disk}");
+    let section = disk
+        .split("[providers.mytool_v2]")
+        .nth(1)
+        .and_then(|rest| rest.split("[providers.last]").next())
+        .unwrap_or_else(|| panic!("the renamed section sits where mytool was: {disk}"));
+    for kept in [
+        "# the command line",
+        "command = \"true\" # inline note",
+        "my_own_key = \"hand added\"",
+        "--verbose",
+    ] {
+        assert!(section.contains(kept), "{kept} in {section}\n---\n{disk}");
+    }
+    let before = disk
+        .split("[providers.mytool_v2]")
+        .next()
+        .expect("text before the section");
+    assert!(before.trim_end().ends_with("# notes on mytool"), "{disk}");
+}
+
 #[tokio::test]
 async fn put_providers_deletes_in_use_provider_and_moves_projects_agents_and_tabs_to_default() {
     let initial_toml = r#"
