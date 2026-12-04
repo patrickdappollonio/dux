@@ -1627,4 +1627,44 @@ mod tests {
         assert_eq!(engine.sessions.len(), 1, "the agent was created");
         assert_eq!(engine.sessions[0].provider.as_str(), "mytool2");
     }
+
+    /// A launch that lands after a reload removed its provider runs the removed
+    /// one: a provider added later under the same name is not what it runs.
+    #[test]
+    fn a_launch_that_lands_after_a_reload_removed_its_provider_runs_the_removed_one() {
+        let (mut engine, tmp) = engine_with_mytool();
+        let mut session = sample_session("s1", "p1", "feat/late");
+        session.workspace.as_managed_mut().unwrap().worktree_path =
+            tmp.path().to_string_lossy().into_owned();
+        session.provider = ProviderKind::new("mytool");
+        engine.session_store.create_session(&session).unwrap();
+        engine.sessions.push(session);
+        let ReconnectPlan::Launch { request, .. } = engine
+            .reconnect_plan("s1", ReconnectMode::Normal, (24, 80))
+            .expect("reconnect plan")
+        else {
+            panic!("expected a launch");
+        };
+        engine
+            .apply(crate::engine::Command::DispatchAgentLaunch { request })
+            .expect("dispatch");
+
+        let mut reloaded = engine.config.clone();
+        reloaded.providers.commands.remove("mytool");
+        engine.apply_reloaded_config(reloaded).expect("reload");
+        wait_for_launch(&mut engine);
+
+        let mut entries = wire_entries_from_config(&engine.config);
+        let mut fresh = entries[0].clone();
+        fresh.name = "mytool".to_string();
+        fresh.is_new = true;
+        entries.push(fresh);
+        save_wire(&mut engine, entries).expect("add a new mytool");
+
+        let slot = engine.sessions[0].slot_tab_id().to_owned();
+        assert!(
+            engine.tab_runs_a_removed_provider(slot.as_ref_id()),
+            "the tab runs the removed mytool, not the new one"
+        );
+    }
 }

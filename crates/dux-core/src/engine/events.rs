@@ -2788,11 +2788,24 @@ impl Engine {
                 command_name: provider_config.command_file_name(),
             },
         );
+        // A reload that removed the provider while this launch was in flight
+        // found no live tab to retire, so the launch retires itself, as
+        // `Engine::pin_removed_provider_configs` would have.
+        let retired = !self
+            .config
+            .providers
+            .commands
+            .contains_key(provider.as_str());
+        if retired {
+            self.running_provider_pins
+                .entry(tab_id.to_owned())
+                .or_insert_with(|| provider.clone());
+        }
         self.pinned_provider_configs.insert(
             tab_id.to_owned(),
             crate::engine::PinnedProviderConfig {
                 config: provider_config.clone(),
-                retired: false,
+                retired,
             },
         );
     }
