@@ -170,6 +170,91 @@ pub fn missing_provider_start_notice(
     }
 }
 
+/// Short clause for a missing default provider in a multi-item warning.
+pub fn missing_default_provider_clause(
+    missing: &str,
+    fallback: &str,
+) -> crate::status_text::StatusText {
+    let trimmed = missing.trim();
+    if trimmed.is_empty() {
+        crate::status_text!["The default provider is empty (using ", n(fallback), ")"]
+    } else {
+        crate::status_text![
+            "Default provider ",
+            n(trimmed),
+            " is not configured (using ",
+            n(fallback),
+            ")"
+        ]
+    }
+}
+
+/// Short clause for a project's missing default provider in a multi-item warning.
+pub fn missing_project_provider_clause(
+    project_name: &str,
+    missing: &str,
+    fallback: &str,
+) -> crate::status_text::StatusText {
+    crate::status_text![
+        "Project ",
+        q(project_name),
+        " names ",
+        n(missing),
+        " (using ",
+        n(fallback),
+        ")"
+    ]
+}
+
+/// Short clause for an agent's missing provider in a multi-item warning.
+pub fn missing_agent_provider_clause(
+    agent_label: &str,
+    missing: &str,
+    fallback: &str,
+) -> crate::status_text::StatusText {
+    crate::status_text![
+        "Agent ",
+        q(agent_label),
+        " names ",
+        n(missing),
+        " (using ",
+        n(fallback),
+        ")"
+    ]
+}
+
+/// Short clause for an extra tab's missing provider in a multi-item warning.
+pub fn missing_tab_provider_clause(
+    agent_label: &str,
+    missing: &str,
+    fallback: &str,
+) -> crate::status_text::StatusText {
+    crate::status_text![
+        "A tab on agent ",
+        q(agent_label),
+        " names ",
+        n(missing),
+        " (using ",
+        n(fallback),
+        ")"
+    ]
+}
+
+/// Combined warning sentence when multiple missing providers are found in one pass.
+pub fn missing_providers_summary_notice(
+    clauses: Vec<crate::status_text::StatusText>,
+) -> crate::status_text::StatusText {
+    let mut out = crate::status_text::StatusText::new();
+    for (idx, clause) in clauses.into_iter().enumerate() {
+        if idx > 0 {
+            out.push("; ");
+        }
+        out.push(clause);
+    }
+    out.push(". Change those providers or add them back to your config.");
+    out
+}
+
 #[cfg(test)]
 mod refusal_tests {
     use super::provider_not_configured;

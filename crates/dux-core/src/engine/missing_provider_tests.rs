@@ -83,16 +83,29 @@ fn missing_default_provider_falls_back_to_claude_on_load_and_reload() {
         "boot should surface a warning naming both missing default and claude: {boot_warnings:?}"
     );
 
+    // Reloading the same unchanged broken default must NOT repeat the warning.
     let reloaded = load_config_for_reload(&engine.paths).expect("reload config");
     assert_eq!(reloaded.default_provider().as_str(), "claude");
     engine.config = reloaded;
+    engine.retune_after_config_swap();
+    let unchanged_warnings = drain_poller_warnings(&mut engine);
+    assert!(
+        unchanged_warnings.is_empty(),
+        "unchanged reload should not repeat the missing-default warning: {unchanged_warnings:?}"
+    );
+
+    // Changing `[defaults] provider` to a different missing provider warns again.
+    std::fs::write(&engine.paths.config_path, "[defaults]\nprovider = \"other-missing\"\n").unwrap();
+    let changed = load_config_for_reload(&engine.paths).expect("reload changed default");
+    assert_eq!(changed.default_provider().as_str(), "claude");
+    engine.config = changed;
     engine.retune_after_config_swap();
     let reload_warnings = drain_poller_warnings(&mut engine);
     assert!(
         reload_warnings
             .iter()
-            .any(|msg| msg.contains("echo") && msg.contains("claude")),
-        "reload should surface a warning naming both missing default and claude: {reload_warnings:?}"
+            .any(|msg| msg.contains("other-missing") && msg.contains("claude")),
+        "reload with a newly missing default should warn naming it and claude: {reload_warnings:?}"
     );
 }
 
@@ -199,6 +212,19 @@ fn reload_removing_custom_provider_warns_and_falls_back_for_project_agent_and_ta
     project.name = "core".to_string();
     project.explicit_default_provider = Some(ProviderKind::new("mytool"));
     project.default_provider = ProviderKind::new("mytool");
+    engine
+        .session_store
+        .upsert_project(&crate::config::ProjectConfig {
+            id: project.id.clone(),
+            path: project.path.clone(),
+            name: Some(project.name.clone()),
+            default_provider: Some("mytool".to_string()),
+            leading_branch: None,
+            auto_reopen_agents: None,
+            startup_command: None,
+            env: std::collections::BTreeMap::new(),
+        })
+        .unwrap();
     engine.projects.push(project);
 
     let mut session = sample_session("s1", "p1", "feat/c");
@@ -773,5 +799,253 @@ fn reconnect_with_missing_provider_matching_default_omits_contradictory_divergen
     assert!(
         !text.contains("Note: this agent uses echo"),
         "reconnect status must not append contradictory divergence note naming missing echo: {text}"
+    );
+}
+
+#[test]
+fn unwatched_web_boot_preserves_all_missing_provider_warnings_after_replay_window() {
+    let (mut engine, tmp) = test_engine();
+    engine.config.defaults.provider = "gone-default".to_string();
+
+    let mut project = sample_project("p1", tmp.path().to_str().unwrap());
+    project.name = "web".to_string();
+    project.explicit_default_provider = Some(ProviderKind::new("gone-proj"));
+    project.default_provider = ProviderKind::new("gone-proj");
+    engine.projects.push(project);
+
+    let mut session = sample_session("s1", "p1", "feat/b");
+    session.provider = ProviderKind::new("gone-agent");
+    engine.sessions.push(session);
+
+    let tab = AgentTab {
+        id: "tab-1".to_string(),
+        session_id: "s1".to_string(),
+        provider: ProviderKind::new("gone-tab"),
+        sort_order: 1,
+        created_at: chrono::Utc::now(),
+    };
+    engine.agent_tabs.insert(TabId::new(tab.id.clone()), tab);
+
+    engine.normalize_restored_sessions();
+
+    // Drive `KeyedStatusController` in `Emit` mode with nobody connected (`mark_unwatched`),
+    // then advance past `FINAL_REPLAY_WINDOW` and verify every missing provider reaches the
+    // first connecting browser via `take_late_finals()`.
+    let t0 = std::time::Instant::now();
+    let mut controller = crate::statusline::KeyedStatusController::emitting_finals();
+    while let Ok(event) = engine.worker_rx.try_recv() {
+        if let WorkerEvent::PollerStatus(status) = event {
+            controller.set(t0, status.key.clone(), status.tone, status.message);
+            controller.mark_unwatched(status.key.as_deref());
+        }
+    }
+    let _ = controller.tick(
+        t0 + crate::statusline::FINAL_REPLAY_WINDOW + std::time::Duration::from_secs(1),
+        crate::statusline::BUSY_TIMEOUT,
+    );
+    let late = controller.take_late_finals();
+    let combined: String = late
+        .iter()
+        .map(|s| s.message.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for missing in ["gone-default", "gone-proj", "gone-agent", "gone-tab"] {
+        assert!(
+            combined.contains(missing) && combined.contains("claude"),
+            "late finals after unwatched boot must keep {missing} -> claude, got: {late:?}"
+        );
+    }
+}
+
+#[test]
+fn unrelated_and_deferred_reloads_do_not_repeat_or_double_emit_missing_provider_warnings() {
+    let (mut engine, tmp) = test_engine();
+    engine.config.defaults.provider = "codex".to_string();
+    engine.config.providers.commands.insert(
+        "mytool".to_string(),
+        ProviderCommandConfig {
+            command: "sh".to_string(),
+            ..Default::default()
+        },
+    );
+
+    let mut project = sample_project("p1", tmp.path().to_str().unwrap());
+    project.name = "core".to_string();
+    project.explicit_default_provider = Some(ProviderKind::new("mytool"));
+    project.default_provider = ProviderKind::new("mytool");
+    engine
+        .session_store
+        .upsert_project(&crate::config::ProjectConfig {
+            id: project.id.clone(),
+            path: project.path.clone(),
+            name: Some(project.name.clone()),
+            default_provider: Some("mytool".to_string()),
+            leading_branch: None,
+            auto_reopen_agents: None,
+            startup_command: None,
+            env: std::collections::BTreeMap::new(),
+        })
+        .unwrap();
+    engine.projects.push(project);
+
+    let mut session = sample_session("s1", "p1", "feat/c");
+    session.provider = ProviderKind::new("mytool");
+    engine.sessions.push(session);
+
+    let tab = AgentTab {
+        id: "tab-1".to_string(),
+        session_id: "s1".to_string(),
+        provider: ProviderKind::new("mytool"),
+        sort_order: 1,
+        created_at: chrono::Utc::now(),
+    };
+    engine.agent_tabs.insert(TabId::new(tab.id.clone()), tab);
+
+    // Reload removing `mytool` while a deferred command is queued (forces the pre-swap +
+    // ApplyReloadedConfig two-step reload path through the real reload worker).
+    std::fs::write(
+        &engine.paths.config_path,
+        "[defaults]\nprovider = \"codex\"\n",
+    )
+    .unwrap();
+    engine.apply(Command::ReloadConfig).expect("start reload");
+    let mut env = std::collections::BTreeMap::new();
+    env.insert("DEFERRED_KEY".to_string(), "1".to_string());
+    engine
+        .apply(Command::PersistGlobalEnv { env })
+        .expect("queue deferred config change");
+    let reload_event = {
+        let mut found = None;
+        for _ in 0..300 {
+            if let Ok(event) = engine.worker_rx.try_recv() {
+                if matches!(event, WorkerEvent::ConfigReloadReady(_)) {
+                    found = Some(event);
+                    break;
+                }
+                continue;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        found.expect("ConfigReloadReady from worker")
+    };
+    let reaction = engine.process_worker_event(reload_event);
+    // Surface applies the returned ApplyReloadedConfig and retunes again.
+    let EventReaction::Multi(parts) = reaction else {
+        panic!("expected Multi reaction for deferred reload");
+    };
+    let surfaced = parts
+        .into_iter()
+        .find_map(|r| match r {
+            EventReaction::ApplyReloadedConfig(cfg) => Some(*cfg),
+            _ => None,
+        })
+        .expect("deferred reload must surface ApplyReloadedConfig");
+    engine.config = surfaced;
+    engine.retune_after_config_swap();
+
+    let warnings = drain_poller_warnings(&mut engine);
+    assert_eq!(
+        warnings.len(),
+        1,
+        "deferred reload must emit missing-provider warning once, not twice: {warnings:?}"
+    );
+    assert!(
+        warnings[0].contains("core")
+            && warnings[0].contains("mytool")
+            && warnings[0].contains("claude"),
+        "expected missing mytool warning: {warnings:?}"
+    );
+
+    // Unrelated reload (only [ui] changed, same fallback `claude`): must emit ZERO repeat warnings.
+    std::fs::write(
+        &engine.paths.config_path,
+        "[defaults]\nprovider = \"claude\"\n\n[ui]\ncopy_on_select = false\n",
+    )
+    .unwrap();
+    let unrelated = load_config_for_reload(&engine.paths).expect("unrelated reload");
+    engine.config = unrelated;
+    engine.retune_after_config_swap();
+    let repeat = drain_poller_warnings(&mut engine);
+    assert!(
+        repeat.is_empty(),
+        "unrelated reload must not repeat already-warned missing providers: {repeat:?}"
+    );
+
+    // Changing the fallback (`defaults.provider` -> `opencode`) changes what each thing uses,
+    // so it warns again with the new fallback.
+    std::fs::write(
+        &engine.paths.config_path,
+        "[defaults]\nprovider = \"opencode\"\n",
+    )
+    .unwrap();
+    let new_fallback = load_config_for_reload(&engine.paths).expect("new fallback reload");
+    engine.config = new_fallback;
+    engine.retune_after_config_swap();
+    let changed = drain_poller_warnings(&mut engine);
+    assert_eq!(
+        changed.len(),
+        1,
+        "changing fallback provider should warn once with the new fallback: {changed:?}"
+    );
+    assert!(
+        changed[0].contains("mytool") && changed[0].contains("opencode"),
+        "expected updated fallback opencode: {changed:?}"
+    );
+}
+
+#[test]
+fn slot_tab_resume_fallback_with_missing_provider_does_not_emit_second_warning() {
+    let (mut engine, tmp) = test_engine();
+    engine.config.defaults.provider = "codex".to_string();
+
+    let mut session = sample_session("s1", "p1", "feat/fallback");
+    session
+        .workspace
+        .as_managed_mut()
+        .expect("managed session")
+        .worktree_path = tmp.path().to_string_lossy().into_owned();
+    session.provider = ProviderKind::new("echo");
+    session.started_providers = vec!["codex".to_string()];
+    let slot_id = session.slot_tab_id().to_owned();
+    engine.sessions.push(session);
+    // Simulate a live slot tab that launched with fallback `codex` (already pinned)
+    // and is in the resume-fallback window.
+    engine
+        .running_provider_pins
+        .insert(slot_id.clone(), ProviderKind::new("codex"));
+    engine
+        .resume_fallback_candidates
+        .insert(slot_id.clone(), std::time::Instant::now());
+
+    let outcome = engine.retry_resume_fallback(
+        slot_id.as_str(),
+        (24, 80),
+        "Started a fresh codex session.".into(),
+    );
+    assert!(
+        matches!(outcome, crate::engine::ResumeFallbackOutcome::Retried { .. }),
+        "expected Retried outcome"
+    );
+
+    let mut warnings = Vec::new();
+    let mut ready = false;
+    for _ in 0..200 {
+        if let Ok(event) = engine.worker_rx.try_recv() {
+            if matches!(event, WorkerEvent::AgentLaunchReady(_)) {
+                ready = true;
+            }
+            let reaction = engine.process_worker_event(event);
+            collect_warning_statuses(&reaction, &mut warnings);
+            if ready {
+                break;
+            }
+            continue;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(ready, "resume fallback launch did not become ready");
+    assert!(
+        warnings.is_empty(),
+        "resume fallback retry on the same start must not emit a second missing-provider warning: {warnings:?}"
     );
 }

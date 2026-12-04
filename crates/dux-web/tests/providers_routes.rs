@@ -1916,3 +1916,81 @@ resume_args = [\"--continue\"]
     );
     drop(events_ws);
 }
+
+#[tokio::test]
+async fn boot_with_multiple_missing_providers_preserves_every_warning_and_skips_unrelated_reload() {
+    let initial_toml = "[defaults]\nprovider = \"gone-default\"\n";
+    let h = harness_with(
+        initial_toml,
+        |store, repo| {
+            seed_project(store, repo, "web", Some("gone-proj"));
+            seed_session(store, repo, "s1", "broken-agent", "gone-agent", Vec::new());
+            seed_tab(store, "tab-1", "s1", "gone-tab");
+        },
+        |_| {},
+    );
+    let addr = serve_app(h.app.clone()).await;
+    // Let the engine actor drain startup worker events while watchers == 0.
+    tokio::time::sleep(Duration::from_millis(250)).await;
+
+    let mut events_ws = connect_events_ws(addr).await;
+    let boot_frames = collect_status_frames(&mut events_ws, Duration::from_millis(400)).await;
+    let boot_warnings: String = boot_frames
+        .iter()
+        .filter(|f| f["event"] == "status" && f["tone"] == "warning")
+        .filter_map(|f| f["message"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for missing in ["gone-default", "gone-proj", "gone-agent", "gone-tab"] {
+        assert!(
+            boot_warnings.contains(missing) && boot_warnings.contains("claude"),
+            "first browser connecting after unwatched boot must receive warning for {missing} -> claude, got: {boot_frames:?}"
+        );
+    }
+
+    // Unrelated config edit (`[ui] copy_on_select = false`) + reload must NOT repeat warnings.
+    std::fs::write(
+        &h.paths.config_path,
+        "[defaults]\nprovider = \"gone-default\"\n\n[ui]\ncopy_on_select = false\n",
+    )
+    .expect("write unrelated config edit");
+    let client = reqwest::Client::new();
+    let accepted = client
+        .post(format!("http://{addr}/api/v1/config/reload?operation=1"))
+        .json(&json!({}))
+        .send()
+        .await
+        .expect("POST reload");
+    assert_eq!(accepted.status(), reqwest::StatusCode::ACCEPTED);
+    let op: Value = accepted.json().await.expect("parse reload op");
+    let op_id = op["id"].as_str().expect("op id");
+    let finished: Value = client
+        .get(format!("http://{addr}/api/v1/operations/{op_id}?wait_seconds=5"))
+        .send()
+        .await
+        .expect("GET reload op")
+        .json()
+        .await
+        .expect("parse finished reload op");
+    assert_eq!(finished["state"], "succeeded", "{finished}");
+
+    let reload_frames = collect_status_frames(&mut events_ws, Duration::from_millis(400)).await;
+    let repeated: Vec<&Value> = reload_frames
+        .iter()
+        .filter(|f| {
+            f["event"] == "status"
+                && f["tone"] == "warning"
+                && f["message"].as_str().is_some_and(|m| {
+                    m.contains("gone-default")
+                        || m.contains("gone-proj")
+                        || m.contains("gone-agent")
+                        || m.contains("gone-tab")
+                })
+        })
+        .collect();
+    assert!(
+        repeated.is_empty(),
+        "unrelated reload must not repeat missing-provider warnings: {repeated:?}"
+    );
+    drop(events_ws);
+}

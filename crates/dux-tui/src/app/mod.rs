@@ -5810,6 +5810,7 @@ impl App {
             reloaded_projects: None,
             providers: HashMap::new(),
             running_provider_pins: HashMap::new(),
+            missing_provider_warnings: dux_core::engine::MissingProviderWarnings::default(),
             launched_drop_paste: HashMap::default(),
             companion_terminals: HashMap::new(),
             terminal_rows: dux_core::model::TerminalRows::default(),

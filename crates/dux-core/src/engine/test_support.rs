@@ -82,6 +82,7 @@ pub(crate) fn test_engine_at(root: &std::path::Path) -> Engine {
         reloaded_projects: None,
         providers: HashMap::new(),
         running_provider_pins: HashMap::new(),
+        missing_provider_warnings: crate::engine::MissingProviderWarnings::default(),
         launched_drop_paste: HashMap::new(),
         companion_terminals: HashMap::new(),
         terminal_rows: crate::model::TerminalRows::default(),

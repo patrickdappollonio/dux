@@ -193,6 +193,7 @@ pub(crate) fn test_app(bindings: RuntimeBindings) -> App {
         reloaded_projects: None,
         providers: std::collections::HashMap::new(),
         running_provider_pins: std::collections::HashMap::new(),
+        missing_provider_warnings: dux_core::engine::MissingProviderWarnings::default(),
         launched_drop_paste: HashMap::default(),
         companion_terminals: std::collections::HashMap::new(),
         terminal_rows: dux_core::model::TerminalRows::default(),

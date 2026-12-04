@@ -3335,7 +3335,6 @@ impl SourceText {
         // The base's own source is dropped, so bases never nest one inside
         // the other across saves.
         base.source_text = SourceText::default();
-        base.missing_default_provider = MissingDefaultProvider::default();
         Self {
             text: Some(std::sync::Arc::from(text)),
             written_base: Some(std::sync::Arc::new(base)),

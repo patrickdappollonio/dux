@@ -430,6 +430,34 @@ pub(crate) fn project_persistence_lane(db_path: &Path) -> PathBuf {
 /// See [`Engine::serve_memory`].
 pub(crate) type ServeMemory = Arc<std::sync::OnceLock<Arc<dyn std::any::Any + Send + Sync>>>;
 
+/// Status key for load/reload missing-provider warnings so one combined notice
+/// survives unwatched web boot and clears once every reference is resolved.
+pub const MISSING_PROVIDERS_STATUS_KEY: &str = "missing-providers";
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum MissingProviderTarget {
+    Default,
+    Project(String),
+    Agent(String),
+    Tab(TabId),
+}
+
+/// Tracks which default, project, agent, or tab missing-provider warnings have
+/// already been surfaced so unchanged entries do not repeat on reload.
+#[derive(Clone, Debug, Default)]
+pub struct MissingProviderWarnings {
+    warned: HashMap<MissingProviderTarget, (String, String)>,
+}
+
+struct MissingProviderFinding {
+    target: MissingProviderTarget,
+    missing: String,
+    fallback: String,
+    full_notice: StatusText,
+    short_clause: StatusText,
+    already_logged: bool,
+}
+
 /// The workspace's state and the one place every change to it is made, shared
 /// by both surfaces.
 pub struct Engine {
@@ -536,6 +564,9 @@ pub struct Engine {
     /// showing what's actually running until the user exits and relaunches
     /// the agent. Cleared whenever the PTY is torn down.
     pub running_provider_pins: HashMap<TabId, ProviderKind>,
+    /// Already-warned missing-provider references, keyed by target and
+    /// `(missing, fallback)` pair so reloads speak only when something changes.
+    pub missing_provider_warnings: MissingProviderWarnings,
     /// What each LIVE tab's process launched with, as far as a dropped file's
     /// path is concerned: the paste FORM and the COMMAND that identifies the CLI
     /// receiving it. Keyed by tab id.
@@ -3578,40 +3609,47 @@ impl Engine {
         }
     }
 
-    /// Fall back to the default provider (or `claude`) for any unconfigured
-    /// provider on defaults, projects, agents, or tabs, warning for each.
-    pub(crate) fn reconcile_missing_providers(&mut self) {
-        let from_load = self.config.missing_default_provider.take();
-        let unconfigured_default = if let Some(missing) = from_load {
-            Some((missing, true))
+    fn collect_missing_providers(&self) -> Vec<MissingProviderFinding> {
+        let mut findings = Vec::new();
+        if let Some(missing) = self.config.missing_default_provider.as_deref() {
+            findings.push(MissingProviderFinding {
+                target: MissingProviderTarget::Default,
+                missing: missing.to_string(),
+                fallback: crate::config::FALLBACK_PROVIDER.to_string(),
+                full_notice: crate::provider::missing_default_provider_notice(
+                    missing,
+                    crate::config::FALLBACK_PROVIDER,
+                ),
+                short_clause: crate::provider::missing_default_provider_clause(
+                    missing,
+                    crate::config::FALLBACK_PROVIDER,
+                ),
+                already_logged: true,
+            });
         } else if !self
             .config
             .providers
             .commands
             .contains_key(&self.config.defaults.provider)
         {
-            Some((self.config.defaults.provider.clone(), false))
-        } else {
-            None
-        };
-        if let Some((missing, already_logged)) = unconfigured_default {
-            self.config.defaults.provider = crate::config::FALLBACK_PROVIDER.to_string();
-            let notice = crate::provider::missing_default_provider_notice(
-                &missing,
-                crate::config::FALLBACK_PROVIDER,
-            );
-            if !already_logged {
-                crate::logger::warn(&notice.to_string());
-            }
-            let _ = self
-                .worker_tx
-                .send(WorkerEvent::PollerStatus(StatusUpdate::warning(notice)));
+            let missing = self.config.defaults.provider.clone();
+            findings.push(MissingProviderFinding {
+                target: MissingProviderTarget::Default,
+                missing: missing.clone(),
+                fallback: crate::config::FALLBACK_PROVIDER.to_string(),
+                full_notice: crate::provider::missing_default_provider_notice(
+                    &missing,
+                    crate::config::FALLBACK_PROVIDER,
+                ),
+                short_clause: crate::provider::missing_default_provider_clause(
+                    &missing,
+                    crate::config::FALLBACK_PROVIDER,
+                ),
+                already_logged: false,
+            });
         }
 
-        self.refresh_project_defaults();
         let fallback = self.config.default_provider();
-        let mut notices = Vec::new();
-
         for project in &self.projects {
             if let Some(explicit) = &project.explicit_default_provider
                 && !self
@@ -3620,11 +3658,22 @@ impl Engine {
                     .commands
                     .contains_key(explicit.as_str())
             {
-                notices.push(crate::provider::missing_project_provider_notice(
-                    &project.name,
-                    explicit.as_str(),
-                    fallback.as_str(),
-                ));
+                findings.push(MissingProviderFinding {
+                    target: MissingProviderTarget::Project(project.id.clone()),
+                    missing: explicit.as_str().to_string(),
+                    fallback: fallback.as_str().to_string(),
+                    full_notice: crate::provider::missing_project_provider_notice(
+                        &project.name,
+                        explicit.as_str(),
+                        fallback.as_str(),
+                    ),
+                    short_clause: crate::provider::missing_project_provider_clause(
+                        &project.name,
+                        explicit.as_str(),
+                        fallback.as_str(),
+                    ),
+                    already_logged: false,
+                });
             }
         }
         for session in &self.sessions {
@@ -3634,11 +3683,23 @@ impl Engine {
                 .commands
                 .contains_key(session.provider.as_str())
             {
-                notices.push(crate::provider::missing_agent_provider_notice(
-                    &session.display_label(),
-                    session.provider.as_str(),
-                    fallback.as_str(),
-                ));
+                let label = session.display_label();
+                findings.push(MissingProviderFinding {
+                    target: MissingProviderTarget::Agent(session.id.clone()),
+                    missing: session.provider.as_str().to_string(),
+                    fallback: fallback.as_str().to_string(),
+                    full_notice: crate::provider::missing_agent_provider_notice(
+                        &label,
+                        session.provider.as_str(),
+                        fallback.as_str(),
+                    ),
+                    short_clause: crate::provider::missing_agent_provider_clause(
+                        &label,
+                        session.provider.as_str(),
+                        fallback.as_str(),
+                    ),
+                    already_logged: false,
+                });
             }
         }
         let mut tabs: Vec<&crate::model::AgentTab> = self.agent_tabs.values().collect();
@@ -3658,18 +3719,105 @@ impl Engine {
                 let label = self
                     .session_by_id(&tab.session_id)
                     .map_or_else(|| tab.session_id.clone(), AgentSession::display_label);
-                notices.push(crate::provider::missing_tab_provider_notice(
-                    &label,
-                    tab.provider.as_str(),
-                    fallback.as_str(),
-                ));
+                findings.push(MissingProviderFinding {
+                    target: MissingProviderTarget::Tab(TabId::new(tab.id.clone())),
+                    missing: tab.provider.as_str().to_string(),
+                    fallback: fallback.as_str().to_string(),
+                    full_notice: crate::provider::missing_tab_provider_notice(
+                        &label,
+                        tab.provider.as_str(),
+                        fallback.as_str(),
+                    ),
+                    short_clause: crate::provider::missing_tab_provider_clause(
+                        &label,
+                        tab.provider.as_str(),
+                        fallback.as_str(),
+                    ),
+                    already_logged: false,
+                });
             }
         }
-        for notice in notices {
-            crate::logger::warn(&notice.to_string());
-            let _ = self
-                .worker_tx
-                .send(WorkerEvent::PollerStatus(StatusUpdate::warning(notice)));
+        findings
+    }
+
+    /// Forget previously warned missing-provider entries that are now resolved
+    /// and withdraw the standing warning if none remain.
+    pub(crate) fn prune_resolved_missing_provider_warnings(&mut self) {
+        if self.missing_provider_warnings.warned.is_empty() {
+            return;
+        }
+        let active: HashMap<MissingProviderTarget, (String, String)> = self
+            .collect_missing_providers()
+            .into_iter()
+            .map(|f| (f.target, (f.missing, f.fallback)))
+            .collect();
+        self.missing_provider_warnings
+            .warned
+            .retain(|target, pair| active.get(target) == Some(pair));
+        if self.missing_provider_warnings.warned.is_empty() {
+            let _ = self.worker_tx.send(WorkerEvent::PollerStatusWithdrawn(
+                MISSING_PROVIDERS_STATUS_KEY.to_string(),
+            ));
+        }
+    }
+
+    /// Fall back to the default provider (or `claude`) for any unconfigured
+    /// provider on defaults, projects, agents, or tabs, warning once per change.
+    pub(crate) fn reconcile_missing_providers(&mut self) {
+        if self.config.missing_default_provider.as_deref().is_none()
+            && !self
+                .config
+                .providers
+                .commands
+                .contains_key(&self.config.defaults.provider)
+        {
+            let missing = self.config.defaults.provider.clone();
+            self.config.missing_default_provider.set(Some(missing));
+            self.config.defaults.provider = crate::config::FALLBACK_PROVIDER.to_string();
+        }
+        self.refresh_project_defaults();
+
+        let findings = self.collect_missing_providers();
+        let had_warned = !self.missing_provider_warnings.warned.is_empty();
+        let active: HashMap<MissingProviderTarget, (String, String)> = findings
+            .iter()
+            .map(|f| (f.target.clone(), (f.missing.clone(), f.fallback.clone())))
+            .collect();
+        self.missing_provider_warnings
+            .warned
+            .retain(|target, pair| active.get(target) == Some(pair));
+
+        let mut fresh = Vec::new();
+        for finding in findings {
+            let pair = (finding.missing.clone(), finding.fallback.clone());
+            if self.missing_provider_warnings.warned.get(&finding.target) != Some(&pair) {
+                self.missing_provider_warnings
+                    .warned
+                    .insert(finding.target.clone(), pair);
+                fresh.push(finding);
+            }
+        }
+
+        for finding in &fresh {
+            if !finding.already_logged {
+                crate::logger::warn(&finding.full_notice.to_string());
+            }
+        }
+        if fresh.len() == 1 {
+            let notice = fresh.into_iter().next().expect("single finding").full_notice;
+            let _ = self.worker_tx.send(WorkerEvent::PollerStatus(
+                StatusUpdate::warning(notice).with_key(MISSING_PROVIDERS_STATUS_KEY),
+            ));
+        } else if fresh.len() > 1 {
+            let clauses = fresh.into_iter().map(|f| f.short_clause).collect();
+            let summary = crate::provider::missing_providers_summary_notice(clauses);
+            let _ = self.worker_tx.send(WorkerEvent::PollerStatus(
+                StatusUpdate::warning(summary).with_key(MISSING_PROVIDERS_STATUS_KEY),
+            ));
+        } else if had_warned && self.missing_provider_warnings.warned.is_empty() {
+            let _ = self.worker_tx.send(WorkerEvent::PollerStatusWithdrawn(
+                MISSING_PROVIDERS_STATUS_KEY.to_string(),
+            ));
         }
     }
 
@@ -7444,6 +7592,7 @@ impl Engine {
                 .entry(updated.slot_tab_id().to_owned())
                 .or_insert_with(|| previous.clone());
         }
+        self.prune_resolved_missing_provider_warnings();
 
         // The resume decision is asked of a TAB, compared against this session's
         // sibling tab ids: the tab being retargeted is the session-slot one.
@@ -8005,6 +8154,7 @@ impl Engine {
                 .entry(tab_id_ref.to_owned())
                 .or_insert_with(|| previous.clone());
         }
+        self.prune_resolved_missing_provider_warnings();
 
         // Resume eligibility for an extra tab retarget follows the same rule
         // as an actual launch: the newly-selected provider must be

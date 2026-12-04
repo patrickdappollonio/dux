@@ -2027,7 +2027,10 @@ impl Engine {
         request: &crate::worker::AgentLaunchRequest,
     ) -> Option<crate::status_text::StatusText> {
         let missing = request.replaced_missing_provider.as_deref()?;
-        if matches!(request.kind, AgentLaunchKind::Create { .. }) {
+        if matches!(
+            request.kind,
+            AgentLaunchKind::Create { .. } | AgentLaunchKind::ResumeFallback { .. }
+        ) {
             return None;
         }
         let label = request.session.display_label();
@@ -2688,6 +2691,7 @@ impl Engine {
                     project.explicit_default_provider.clone_from(provider);
                 }
                 self.refresh_project_defaults();
+                self.prune_resolved_missing_provider_warnings();
                 ProjectPersistenceView::DefaultProviderUpdated {
                     project_name: project_name.clone(),
                     provider: provider.clone(),
