@@ -39735,8 +39735,8 @@ cyan = "#00ffff"
             id: "project-2".to_string(),
             name: "pinned".to_string(),
             path: app.engine.paths.root.join("pinned").display().to_string(),
-            explicit_default_provider: Some(ProviderKind::from_str("gemini")),
-            default_provider: ProviderKind::from_str("gemini"),
+            explicit_default_provider: Some(ProviderKind::from_str("opencode")),
+            default_provider: ProviderKind::from_str("opencode"),
             leading_branch: Some("main".to_string()),
             auto_reopen_agents: None,
             startup_command: None,
@@ -39752,7 +39752,7 @@ cyan = "#00ffff"
                 id: pinned.id.clone(),
                 path: pinned.path.clone(),
                 name: Some(pinned.name.clone()),
-                default_provider: Some("gemini".to_string()),
+                default_provider: Some("opencode".to_string()),
                 leading_branch: Some("main".to_string()),
                 auto_reopen_agents: None,
                 startup_command: None,
@@ -39801,7 +39801,7 @@ cyan = "#00ffff"
             .iter()
             .find(|project| project.id == "project-2")
             .expect("project-2 config");
-        assert_eq!(pinned_cfg.default_provider.as_deref(), Some("gemini"));
+        assert_eq!(pinned_cfg.default_provider.as_deref(), Some("opencode"));
 
         let project = app
             .engine
