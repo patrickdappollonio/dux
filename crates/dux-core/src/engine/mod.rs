@@ -661,6 +661,10 @@ pub struct Engine {
     /// `reap_terminating_ptys` drains the waits; `sweep_recreate_restarts`
     /// starts the tabs.
     pub pending_tab_restarts: Vec<lifecycle::PendingTabRestart>,
+    /// Each project default-provider change still being written, by project
+    /// id and the provider it names, until its completion is applied: a
+    /// provider save must not remove or rename that provider meanwhile.
+    pub pending_project_provider_updates: Vec<(String, Option<ProviderKind>)>,
     /// Agents whose branch drifted onto a branch dux could not save, by
     /// session id, with that branch: the drift is reported once until it saves
     /// or moves again, rather than on every branch check.
@@ -3271,6 +3275,15 @@ impl Engine {
         action: ProjectPersistenceAction,
         status_op_id: Option<String>,
     ) {
+        if let ProjectPersistenceAction::UpdateDefaultProvider {
+            project_id,
+            provider,
+            ..
+        } = &action
+        {
+            self.pending_project_provider_updates
+                .push((project_id.clone(), provider.clone()));
+        }
         let db_path = self.paths.sessions_db_path.clone();
         // Taken here, on the engine thread, in the order the changes are
         // asked for; a worker that never runs gives its turn up.

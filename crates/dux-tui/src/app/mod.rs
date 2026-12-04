@@ -5826,6 +5826,7 @@ impl App {
             pending_folder_removals: Vec::new(),
             pending_detachments: Vec::new(),
             pending_tab_restarts: Vec::new(),
+            pending_project_provider_updates: Vec::new(),
             unsaved_branch_drifts: std::collections::HashMap::new(),
             gh_status: crate::model::GhStatus::Unknown,
             gh_probe: GhProbeState::default(),

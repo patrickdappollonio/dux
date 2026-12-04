@@ -501,6 +501,18 @@ impl Engine {
                         .started_providers
                         .iter()
                         .any(|started| is_affected(started.as_str()))
+                    || self
+                        .tab_ids_for_session(&session.id)
+                        .iter()
+                        .filter_map(|tab| self.running_provider_pins.get(tab))
+                        .any(|pinned| is_affected(pinned.as_str()))
+                    || self.pending_tab_restarts.iter().any(|restart| {
+                        restart.session_id == session.id
+                            && restart
+                                .tabs
+                                .iter()
+                                .any(|(_, provider)| is_affected(provider.as_str()))
+                    })
             })
             .map(|session| {
                 (

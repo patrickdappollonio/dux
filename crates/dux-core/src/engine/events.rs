@@ -2637,6 +2637,18 @@ impl Engine {
         result: Result<(), String>,
         status_op_id: Option<String>,
     ) -> ProjectPersistenceOutcome {
+        if let ProjectPersistenceAction::UpdateDefaultProvider {
+            project_id,
+            provider,
+            ..
+        } = &action
+            && let Some(at) = self
+                .pending_project_provider_updates
+                .iter()
+                .position(|(id, named)| id == project_id && named == provider)
+        {
+            self.pending_project_provider_updates.remove(at);
+        }
         if let Err(error) = result {
             return ProjectPersistenceOutcome {
                 action,

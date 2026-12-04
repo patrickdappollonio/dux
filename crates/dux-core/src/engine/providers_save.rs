@@ -510,16 +510,45 @@ impl Engine {
         let affected = |name: &str| {
             deleted_set.contains(name) || plan.provider_replacements.contains_key(name)
         };
+        if let Some((project_id, _)) = self
+            .pending_project_provider_updates
+            .iter()
+            .find(|(_, provider)| provider.as_ref().is_some_and(|p| affected(p.as_str())))
+        {
+            let name = self
+                .projects
+                .iter()
+                .find(|project| &project.id == project_id)
+                .map_or_else(|| project_id.clone(), |project| project.name.clone());
+            anyhow::bail!(
+                "The default provider of project \"{name}\" is being saved right now, so \
+                 providers cannot be renamed or removed yet. Wait for it to finish and try again."
+            );
+        }
+        // A launch starts its configured provider, or the fallback when that is
+        // not configured, or the provider a restart pinned for it.
+        let launching_affected = |tab_id: &TabIdRef, configured: &ProviderKind| {
+            self.is_in_flight(&super::InFlightKey::AgentLaunch(tab_id.to_owned()))
+                && (affected(configured.as_str())
+                    || affected(
+                        crate::config::resolve_provider(&self.config, configured)
+                            .provider
+                            .as_str(),
+                    )
+                    || self
+                        .running_provider_pins
+                        .get(tab_id)
+                        .is_some_and(|pinned| affected(pinned.as_str())))
+        };
         for session in &self.sessions {
-            let slot_affected = affected(session.provider.as_str())
-                || session
-                    .started_providers
-                    .iter()
-                    .any(|started| affected(started.as_str()));
-            if slot_affected
-                && self.is_in_flight(&super::InFlightKey::AgentLaunch(
-                    session.slot_tab_id().to_owned(),
-                ))
+            let history_affected = session
+                .started_providers
+                .iter()
+                .any(|started| affected(started.as_str()));
+            let slot = session.slot_tab_id();
+            if launching_affected(slot, &session.provider)
+                || (history_affected
+                    && self.is_in_flight(&super::InFlightKey::AgentLaunch(slot.to_owned())))
             {
                 anyhow::bail!(
                     "Agent \"{}\" is starting right now, so its provider cannot be renamed or \
@@ -529,9 +558,7 @@ impl Engine {
             }
         }
         for tab in self.agent_tabs.values() {
-            if affected(tab.provider.as_str())
-                && self.is_in_flight(&super::InFlightKey::AgentLaunch(TabId::new(tab.id.clone())))
-            {
+            if launching_affected(TabIdRef::new(&tab.id), &tab.provider) {
                 let label = self.session_by_id(&tab.session_id).map_or_else(
                     || tab.session_id.clone(),
                     crate::model::AgentSession::display_label,
@@ -1323,6 +1350,122 @@ mod tests {
             !session.started_providers.iter().any(|p| p == "mytool"),
             "nothing started the new mytool: {:?}",
             session.started_providers
+        );
+    }
+
+    fn engine_with_mytool() -> (Engine, crate::test_scratch::ScratchDir) {
+        let (mut engine, tmp) = test_engine();
+        engine
+            .config
+            .providers
+            .commands
+            .insert("mytool".to_string(), cat_provider(false, None, None));
+        (engine, tmp)
+    }
+
+    fn without_mytool(engine: &Engine) -> Vec<WireProviderEntry> {
+        let mut entries = wire_entries_from_config(&engine.config);
+        entries.retain(|entry| entry.name != "mytool");
+        entries
+    }
+
+    #[test]
+    fn a_save_waits_for_a_project_default_still_being_written_with_that_provider() {
+        let (mut engine, tmp) = engine_with_mytool();
+        let project = crate::engine::test_support::sample_project(
+            "p1",
+            tmp.path().to_str().expect("utf-8 path"),
+        );
+        engine
+            .session_store
+            .upsert_project(&crate::config::ProjectConfig {
+                id: project.id.clone(),
+                path: project.path.clone(),
+                name: Some(project.name.clone()),
+                default_provider: None,
+                leading_branch: None,
+                auto_reopen_agents: None,
+                startup_command: None,
+                env: std::collections::BTreeMap::new(),
+            })
+            .unwrap();
+        engine.projects.push(project);
+        engine
+            .apply(crate::engine::Command::PersistProject {
+                action: Box::new(
+                    crate::worker::ProjectPersistenceAction::UpdateDefaultProvider {
+                        project_id: "p1".to_string(),
+                        project_name: "p1-name".to_string(),
+                        provider: Some(ProviderKind::new("mytool")),
+                        global_default: engine.config.default_provider(),
+                    },
+                ),
+                status_op_id: None,
+            })
+            .expect("start the project save");
+
+        let refused = engine.save_providers_wire(&without_mytool(&engine), None, None);
+        assert!(
+            refused.is_err(),
+            "deleting mytool while a project default naming it is being saved must wait"
+        );
+    }
+
+    #[test]
+    fn a_save_waits_for_a_launch_falling_back_to_the_provider_it_removes() {
+        let (mut engine, _tmp) = engine_with_mytool();
+        engine.config.defaults.provider = "mytool".to_string();
+        let mut session = sample_session("s1", "p1", "feat/ghost");
+        session.provider = ProviderKind::new("ghost");
+        let slot = session.slot_tab_id().to_owned();
+        engine.sessions.push(session);
+        engine.mark_in_flight(crate::engine::InFlightKey::AgentLaunch(slot));
+
+        let refused =
+            engine.save_providers_wire(&without_mytool(&engine), Some("claude".to_string()), None);
+        assert!(
+            refused.is_err(),
+            "a launch of ghost is starting mytool, so mytool cannot be removed yet"
+        );
+    }
+
+    #[test]
+    fn a_restart_waiting_to_start_a_removed_provider_counts_as_a_change_to_its_agent() {
+        let (mut engine, _tmp) = engine_with_mytool();
+        let session = sample_session("s1", "p1", "feat/restart");
+        let slot = session.slot_tab_id().to_owned();
+        engine.sessions.push(session);
+        let op = crate::engine::status_op("Recreating...")
+            .resolve_in_handler(|_| crate::engine::Final::info("done"));
+        engine
+            .pending_tab_restarts
+            .push(crate::engine::lifecycle::PendingTabRestart {
+                session_id: "s1".to_string(),
+                op,
+                branch: crate::working_copy::RecreatedBranch::RecreatedFrom(
+                    "feat/restart".to_string(),
+                ),
+                live: crate::working_copy::RunningTabs::default(),
+                pending_ids: std::collections::HashSet::new(),
+                tabs: vec![(slot, ProviderKind::new("mytool"))],
+                forced: false,
+                grace_seconds: 5,
+                stopped: std::collections::HashSet::new(),
+                agent_deleted: false,
+                report: crate::working_copy::TabRestartReport::default(),
+                dispatched: false,
+                launching: HashMap::new(),
+                resuming: HashMap::new(),
+            });
+        let entries: Vec<(String, Option<String>)> = without_mytool(&engine)
+            .into_iter()
+            .map(|entry| (entry.name, entry.renamed_from))
+            .collect();
+        let rows = engine.agents_changed_by_provider_save(&entries);
+        assert_eq!(
+            rows.len(),
+            1,
+            "the restart would start mytool, so the save changes agent s1"
         );
     }
 }
