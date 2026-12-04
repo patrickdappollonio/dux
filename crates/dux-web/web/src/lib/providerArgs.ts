@@ -6,10 +6,9 @@ export type SplitArgLineResult =
   | { ok: false; quote: "'" | '"' | "\\" }
 
 /**
- * Split one line of command arguments using POSIX-style quoting: whitespace
- * separates tokens outside quotes; single quotes take every character
- * literally; double quotes keep spaces and apostrophes and unescape `\"` and
- * `\\`; a backslash outside quotes escapes the next character.
+ * Split one line of command arguments with POSIX-style quoting: single quotes
+ * are literal, double quotes unescape `\"`, `\\`, `\$`, and `` \` ``, and a
+ * backslash outside quotes escapes the next character.
  */
 export function splitArgLine(line: string): SplitArgLineResult {
   const args: string[] = []
@@ -32,7 +31,7 @@ export function splitArgLine(line: string): SplitArgLineResult {
       } else if (ch === "\\") {
         if (i + 1 >= line.length) return { ok: false, quote: '"' }
         const next = line[i + 1]
-        if (next === '"' || next === "\\") {
+        if (next === '"' || next === "\\" || next === "$" || next === "`") {
           current += next
           i++
         } else {

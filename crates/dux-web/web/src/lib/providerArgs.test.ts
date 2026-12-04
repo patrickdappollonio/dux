@@ -28,6 +28,11 @@ describe("splitArgLine", () => {
       ok: true,
       args: ["--prompt", 'say "hi" to \\world'],
     })
+    // POSIX double-quote escapes also unescape \$ and \`.
+    expect(splitArgLine('"\\$HOME" "\\`date\\`"')).toEqual({
+      ok: true,
+      args: ["$HOME", "`date`"],
+    })
     // Non-escape backslashes inside double quotes stay literal (e.g. regexes or paths).
     expect(splitArgLine('"foo\\nbar"')).toEqual({
       ok: true,
@@ -115,6 +120,7 @@ describe("formatArgLine", () => {
       ["both 'single' and \"double\""],
       ["a\\b", "c\\d e"],
       ["$HOME/my file"],
+      ["\\$HOME", "\\`date\\`"],
       ["", "--flag", ""],
     ]
     for (const args of cases) {
