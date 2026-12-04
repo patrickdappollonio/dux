@@ -102,23 +102,29 @@ export function ConfirmDeleteProvider({
   onConfirm: (nextDefaultKey: number | null) => void
   finalFocus: () => HTMLElement | boolean
 }) {
-  const provider = useHeldWhileClosed(live !== null, live)
-  const isDefault = useHeldWhileClosed(live !== null, liveIsDefault)
+  const isOpen = live !== null
+  const provider = useHeldWhileClosed(isOpen, live)
+  const isDefault = useHeldWhileClosed(isOpen, liveIsDefault)
+  const heldCandidates = useHeldWhileClosed(isOpen, candidates)
+  const heldDefaultName = useHeldWhileClosed(isOpen, defaultProviderName)
 
-  // Reset the replacement default picker whenever a new delete prompt opens.
-  const openKey = live?.key ?? null
-  const [prevOpenKey, setPrevOpenKey] = useState<number | null>(openKey)
+  // Reset the replacement picker on open, not on close, so the chosen value stays steady while fading out.
+  const [wasOpen, setWasOpen] = useState(isOpen)
+  const [openedKey, setOpenedKey] = useState<number | null>(live?.key ?? null)
   const [pickedKey, setPickedKey] = useState<number | null>(null)
-  if (openKey !== prevOpenKey) {
-    setPrevOpenKey(openKey)
+  if (isOpen && (!wasOpen || live.key !== openedKey)) {
+    setWasOpen(true)
+    setOpenedKey(live.key)
     setPickedKey(null)
+  } else if (!isOpen && wasOpen) {
+    setWasOpen(false)
   }
 
   const displayName = provider ? provider.name.trim() || provider.originName || "" : ""
   const inUse = provider !== null && isProviderInUse(provider.usage, isDefault)
   const pickedCandidate =
-    pickedKey === null ? null : (candidates.find((c) => c.key === pickedKey) ?? null)
-  const targetDefaultName = isDefault ? (pickedCandidate?.name ?? null) : defaultProviderName
+    pickedKey === null ? null : (heldCandidates.find((c) => c.key === pickedKey) ?? null)
+  const targetDefaultName = isDefault ? (pickedCandidate?.name ?? null) : heldDefaultName
 
   const projectNames = provider?.usage.projects.map((p) => p.name) ?? []
   const agentNames = provider?.usage.agents.map((a) => a.name) ?? []
@@ -170,9 +176,13 @@ export function ConfirmDeleteProvider({
       onClose={onCancel}
       title="Delete this provider?"
       description={
-        <>
-          <InlineCode>{displayName}</InlineCode> is currently in use:
-        </>
+        displayName !== "" ? (
+          <>
+            <InlineCode>{displayName}</InlineCode> is currently in use:
+          </>
+        ) : (
+          "This untitled provider is currently in use:"
+        )
       }
       cancelLabel="Cancel"
       confirm={{
@@ -234,7 +244,7 @@ export function ConfirmDeleteProvider({
                   </SelectValue>
                 </SelectTrigger>
                 <SelectContent>
-                  {candidates.map((candidate) => (
+                  {heldCandidates.map((candidate) => (
                     <SelectItem key={candidate.key} value={String(candidate.key)}>
                       {candidate.name}
                     </SelectItem>

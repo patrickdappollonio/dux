@@ -1,4 +1,4 @@
-import { useCallback, useRef } from "react"
+import { useCallback, useId, useRef } from "react"
 import type { ReactNode } from "react"
 import { Copy, RotateCcw, Trash2, TriangleAlert } from "lucide-react"
 
@@ -520,6 +520,7 @@ function ProviderFields({
   onChange: (patch: DraftProviderPatch) => void
 }) {
   const errors = providerFieldErrors(item, allItems)
+  const waitUnitId = useId()
   const firstErrorField = showErrors
     ? (FOCUS_ERROR_ORDER.find((field) => errors[field] !== undefined) ?? null)
     : null
@@ -659,6 +660,7 @@ function ProviderFields({
         control="single"
         label="Wait for a reopened session"
         help="If a reopened session shows nothing for this long, dux stops it and starts a new one."
+        describedBy={waitUnitId}
         changed={changedFor("resume_wait_timeout_ms")}
         notes={[{ words: "0 means no limit." }, ...shippedNotesFor(item, "resume_wait_timeout_ms")]}
         error={
@@ -680,7 +682,9 @@ function ProviderFields({
               onChange={(e) => onChange({ resumeWaitTimeoutText: e.target.value })}
               className={cn("w-24 tabular-nums", LIST_DETAIL_CONTROL_HEIGHT)}
             />
-            <span className="text-xs text-muted-foreground">milliseconds</span>
+            <span id={waitUnitId} className="text-xs text-muted-foreground">
+              milliseconds
+            </span>
           </div>
         )}
       </FormGroup>

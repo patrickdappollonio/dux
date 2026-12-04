@@ -441,6 +441,13 @@ describe("ProvidersDialog form fields, shell quoting and validation", () => {
     // Plain text + inputMode="numeric" avoids real browsers turning `-`, `1.` or `1e` into empty badInput values.
     expect(waitInput.type).toBe("text")
     expect(waitInput.inputMode).toBe("numeric")
+    // Screen readers hear the unit ("milliseconds") through aria-describedby.
+    const describedText = (waitInput.getAttribute("aria-describedby") ?? "")
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((id) => document.getElementById(id)?.textContent ?? "")
+      .join(" ")
+    expect(describedText).toContain("milliseconds")
 
     for (const bad of ["-", "-50", "1.5", "1e"]) {
       await change(waitInput, bad)
@@ -791,6 +798,63 @@ describe("ProvidersDialog built-in and custom actions", () => {
     await click(screen.getByRole("button", { name: "Save" }))
     const req = buildSaveRequest(saveProvidersMock.mock.calls[0][0])
     expect(req.default_provider).toBe("codex")
+  })
+
+  it("avoids an empty chip when deleting an untitled replacement default and holds the picked default while closing", async () => {
+    const snap = makeSnapshot({ default_provider: "aider" })
+    snap.providers[0].usage.is_default = false
+    snap.providers[2].usage.is_default = true
+    seed({}, snap)
+
+    render(<ProvidersDialog />)
+    await settle()
+
+    // Create a new provider "temp", delete aider picking "temp" as replacement default, then clear "temp"'s name.
+    await click(screen.getByRole("button", { name: "New" }))
+    await settle()
+    await change(screen.getByLabelText("Name"), "temp")
+    await change(screen.getByLabelText("Command"), "temp-cli")
+
+    await click(row("aider"))
+    await click(screen.getByRole("button", { name: "Actions for aider" }))
+    await click(await screen.findByRole("menuitem", { name: "Delete…" }))
+    const aiderConfirm = await screen.findByRole("dialog", { name: "Delete this provider?" })
+    await click(within(aiderConfirm).getByRole("combobox", { name: "New default provider" }))
+    await pickOption(await screen.findByRole("option", { name: "temp" }))
+    await click(within(aiderConfirm).getByRole("button", { name: "Delete" }))
+    await settle()
+
+    await click(row("temp"))
+    await change(screen.getByLabelText("Name"), "")
+    await click(screen.getByRole("button", { name: "Actions for this provider" }))
+    await click(await screen.findByRole("menuitem", { name: "Delete…" }))
+    const untitledConfirm = await screen.findByRole("dialog", { name: "Delete this provider?" })
+    expect(untitledConfirm.textContent).toContain("This untitled provider is currently in use:")
+    const emptyChips = Array.from(
+      untitledConfirm.querySelectorAll('[data-slot="inline-code"]'),
+    ).filter((el) => (el.textContent ?? "").trim() === "")
+    expect(emptyChips).toHaveLength(0)
+
+    // Pick "codex" as the next default and confirm while simulating a CSS close animation:
+    // the dialog must hold "codex" and "moves to codex." instead of flickering back to the placeholder.
+    await click(within(untitledConfirm).getByRole("combobox", { name: "New default provider" }))
+    await pickOption(await screen.findByRole("option", { name: "codex" }))
+    expect(untitledConfirm.textContent).toContain("moves to codex.")
+
+    const origGetAnimations = Element.prototype.getAnimations
+    Element.prototype.getAnimations = () => [{ finished: new Promise(() => {}) } as Animation]
+    try {
+      await click(within(untitledConfirm).getByRole("button", { name: "Delete" }))
+      const closingConfirm = screen.getByRole("dialog", {
+        name: "Delete this provider?",
+        hidden: true,
+      })
+      expect(closingConfirm.textContent).toContain("moves to codex.")
+      expect(closingConfirm.textContent).not.toContain("Choose a provider…")
+      expect(closingConfirm.textContent).not.toContain("new default provider you pick here")
+    } finally {
+      Element.prototype.getAnimations = origGetAnimations
+    }
   })
 })
 
