@@ -1,6 +1,7 @@
 // An agent with one tab and one terminal and the strips hidden: the divider is
 // a thin line with a grip, and the layout buttons float in a pill on its right end.
 const {
+  api,
   agents,
   clearToasts,
   dockTerminals,
@@ -15,6 +16,9 @@ module.exports = {
   file: "web-terminal-dock-hidden-strips.png",
   viewport: "desktop",
   async shoot(page, { after }) {
+    // The preview volume keeps the config it was first seeded with, which may
+    // still say the old side; a fresh install has the banner on top.
+    await api("PATCH", "/api/v1/config/settings", { ui: { pr_banner_position: "top" } })
     const by = await agents()
     const id = by["fix-login-redirect"].id
     after(await dockTerminals(id, 1))

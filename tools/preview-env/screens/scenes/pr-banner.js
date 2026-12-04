@@ -1,6 +1,7 @@
 // The pull-request banner: the wide link to the pull request it shows, and the
 // counter, arrows and list button at its end that step through the others.
 const {
+  api,
   agents,
   clearToasts,
   expectBanner,
@@ -15,6 +16,9 @@ module.exports = {
   file: "pr-banner.png",
   viewport: "desktop",
   async shoot(page) {
+    // The preview volume keeps the config it was first seeded with, which may
+    // still say the old side; a fresh install has the banner on top.
+    await api("PATCH", "/api/v1/config/settings", { ui: { pr_banner_position: "top" } })
     const by = await agents()
     await goto(page, `#/agent/${by["fix-login-redirect"].id}`)
     await takeOver(page)

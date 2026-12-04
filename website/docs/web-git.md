@@ -169,7 +169,7 @@ time: its number, its state and its title, color-coded (open is green, draft is 
 merged is purple, closed is red). Clicking the strip opens that pull request in a new tab.
 You can move the banner above or below the terminal in **Preferences** (the cog menu).
 
-![A green strip under the terminal showing pull request 123, its open state and its title, with "1 of 3", two arrows and a ⋯ button at its right end.](/screens/pr-banner.png)
+![A green strip above the terminal showing pull request 123, its open state and its title, with "1 of 3", two arrows and a ⋯ button at its right end.](/screens/pr-banner.png)
 
 The right end of the strip holds its controls, which are not part of the link:
 
@@ -226,7 +226,7 @@ below the agent's terminal that shows one pull request with a count such as "1/3
 steps it to the next one while the agent pane is not taking your typing; while it is,
 Ctrl-n goes to the agent, where shells and most CLIs use it for their history.
 
-![The terminal UI with its pull-request band under the agent's terminal, showing pull request 123, its title, 1/3 and Ctrl-n next.](/screens/tui-pr-band.png)
+![The terminal UI with its pull-request band above the agent's terminal, showing pull request 123, its title, 1/3 and Ctrl-n next.](/screens/tui-pr-band.png)
 
 ![The terminal UI's Pull Requests picker: the open pull request and the attached draft under Open, newest first, the merged one under Merged and closed, and the keys for each action along its top.](/screens/tui-pull-requests-modal.png)
 

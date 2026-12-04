@@ -1,6 +1,7 @@
 // The three-pane desktop workspace: the sidebar, a working agent's terminal,
 // and its changed files.
 const {
+  api,
   SIDEBAR_ORDER,
   agents,
   clearToasts,
@@ -18,6 +19,9 @@ module.exports = {
   file: "web-workspace-layout.png",
   viewport: "desktop",
   async shoot(page) {
+    // The preview volume keeps the config it was first seeded with, which may
+    // still say the old side; a fresh install has the banner on top.
+    await api("PATCH", "/api/v1/config/settings", { ui: { pr_banner_position: "top" } })
     const by = await agents()
     // A fixture that has been streaming for minutes fills the pane with test
     // batches; five seconds is a session that just came up.
