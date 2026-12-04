@@ -1843,3 +1843,76 @@ async fn put_providers_returns_409_changed_or_400_before_423_locked_when_stale_o
     );
     drop(ws);
 }
+
+#[tokio::test]
+async fn ws_subscribe_launch_with_missing_provider_colliding_with_live_fallback_tab_is_fresh_and_loud()
+{
+    let initial_toml = "\
+[defaults]
+provider = \"codex\"
+
+[providers.codex]
+command = \"sh\"
+args = [\"-c\", \"exec cat\"]
+resume_args = [\"--continue\"]
+";
+    let h = harness_with(
+        initial_toml,
+        |store, repo| {
+            seed_project(store, repo, "api", None);
+            seed_session(
+                store,
+                repo,
+                "s1",
+                "collide-ws",
+                "echo",
+                vec!["codex".into()],
+            );
+            seed_tab(store, "tab-codex", "s1", "codex");
+        },
+        |engine| {
+            let worktree = engine.sessions[0].directory().to_string();
+            let pty = dux_core::pty::PtyClient::spawn_with_env(
+                "cat",
+                &[],
+                Path::new(&worktree),
+                24,
+                80,
+                100,
+                &[],
+            )
+            .expect("spawn live codex tab");
+            engine
+                .providers
+                .insert(dux_core::ids::TabId::new("tab-codex"), pty);
+        },
+    );
+
+    let addr = serve_app(h.app.clone()).await;
+    let mut events_ws = connect_events_ws(addr).await;
+    let _ = collect_status_frames(&mut events_ws, Duration::from_millis(250)).await;
+
+    // Opening the PTY WebSocket on dormant slot tab s1 triggers `launch_agent`.
+    let page = "00000000000000000000000000000041";
+    let mut ws_req = format!("ws://{addr}/ws/sessions/s1/pty?page={page}")
+        .into_client_request()
+        .expect("ws req");
+    ws_req
+        .headers_mut()
+        .insert("user-agent", FIREFOX.parse().expect("ua"));
+    let (_pty_ws, _) = tokio_tungstenite::connect_async(ws_req)
+        .await
+        .expect("connect pty ws");
+
+    let frames = collect_status_frames(&mut events_ws, Duration::from_millis(1200)).await;
+    assert!(
+        frames.iter().any(|f| {
+            f["event"] == "status"
+                && f["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("Started fresh codex session"))
+        }),
+        "colliding fallback launch must emit loud 'Started fresh codex session' toast, not quiet 'Resumed': {frames:?}"
+    );
+    drop(events_ws);
+}

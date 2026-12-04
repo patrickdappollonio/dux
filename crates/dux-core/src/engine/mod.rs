@@ -6923,7 +6923,7 @@ impl Engine {
         self.agent_reconnect_status_message_for(session, &resolved.provider, start)
     }
 
-    fn agent_reconnect_status_message_for(
+    pub(crate) fn agent_reconnect_status_message_for(
         &self,
         session: &AgentSession,
         provider: &ProviderKind,
@@ -7079,13 +7079,14 @@ impl Engine {
         })
     }
 
-    /// The note a reconnect adds when the agent's provider is not its project's
-    /// default, or `None` when they agree or the agent has no project.
+    /// The note a reconnect adds when the agent's effective provider is not its
+    /// project's default, or `None` when they agree or the agent has no project.
     fn provider_divergence_note(&self, session: &AgentSession) -> Option<StatusText> {
         let project = session
             .project_id()
             .and_then(|project_id| self.projects.iter().find(|p| p.id == project_id))?;
-        if project.default_provider == session.provider {
+        let effective = crate::config::resolve_provider(&self.config, &session.provider).provider;
+        if project.default_provider == effective {
             return None;
         }
         let provider_label = if self.project_uses_explicit_default_provider(&project.id) {
@@ -7095,7 +7096,7 @@ impl Engine {
         };
         Some(crate::status_text![
             " Note: this agent uses ",
-            n(session.provider.as_str()),
+            n(effective.as_str()),
             format!(". Your {} is ", provider_label),
             n(project.default_provider.as_str()),
             "."
@@ -7171,6 +7172,21 @@ impl Engine {
             .map_or_else(|| session.provider.clone(), |t| t.provider.clone())
     }
 
+    /// Effective provider for collision checks on a live or launching tab:
+    /// pinned or running tabs keep their live provider, while an unpinned
+    /// in-flight launch resolves its configured provider through Rule F.
+    fn tab_effective_live_provider(
+        &self,
+        session: &AgentSession,
+        tab_id: &TabIdRef,
+    ) -> ProviderKind {
+        let running = self.tab_running_provider(session, tab_id);
+        if self.running_provider_pins.contains_key(tab_id) || self.providers.contains_key(tab_id) {
+            return running;
+        }
+        crate::config::resolve_provider(&self.config, &running).provider
+    }
+
     /// The single source of truth for "does this tab launch resume?". Resume is
     /// per-provider: it holds only when the caller requested it, the effective
     /// `provider` is resume-eligible for this session, and no OTHER live or
@@ -7188,17 +7204,25 @@ impl Engine {
         requested: crate::model::ConversationStart,
     ) -> crate::model::ConversationStart {
         use crate::model::ConversationStart;
-        if !requested.is_resume() || !self.should_resume_provider(session, provider) {
+        if !requested.is_resume() {
+            return ConversationStart::Fresh;
+        }
+        let resolved = crate::config::resolve_provider(&self.config, provider);
+        if !resolved.config.supports_session_resume()
+            || !session.has_started_provider(&resolved.provider)
+        {
             return ConversationStart::Fresh;
         }
         let others_same_provider = self.tab_ids_for_session(&session.id).into_iter().any(|id| {
             id != tab_id
                 && self.tab_is_live(id.as_ref_id())
-                && self.tab_running_provider(session, &id) == *provider
+                && self.tab_effective_live_provider(session, &id) == resolved.provider
         });
         // A tab a working-copy recreate is about to start again is getting the
         // conversation back, though its old process is still shutting down.
-        if !others_same_provider && !self.restart_will_resume(&session.id, tab_id, provider) {
+        if !others_same_provider
+            && !self.restart_will_resume(&session.id, tab_id, &resolved.provider)
+        {
             ConversationStart::Resume
         } else {
             ConversationStart::Fresh

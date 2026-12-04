@@ -687,3 +687,91 @@ fn startup_auto_reopen_failure_with_missing_provider_emits_web_followup_warning(
         followup.statuses
     );
 }
+
+#[test]
+fn tab_resume_decision_detects_collision_against_resolved_fallback_provider() {
+    let (mut engine, tmp) = test_engine();
+    engine.config.defaults.provider = "codex".to_string();
+    engine
+        .config
+        .providers
+        .commands
+        .get_mut("codex")
+        .expect("codex")
+        .resume_args = Some(vec!["--continue".to_string()]);
+
+    let mut session = sample_session("s1", "p1", "feat/collide");
+    session
+        .workspace
+        .as_managed_mut()
+        .expect("managed session")
+        .worktree_path = tmp.path().to_string_lossy().into_owned();
+    session.provider = ProviderKind::new("echo");
+    session.started_providers = vec!["codex".to_string()];
+    engine.sessions.push(session.clone());
+
+    let extra_tab = AgentTab {
+        id: "tab-codex".to_string(),
+        session_id: "s1".to_string(),
+        provider: ProviderKind::new("codex"),
+        sort_order: 1,
+        created_at: chrono::Utc::now(),
+    };
+    engine
+        .agent_tabs
+        .insert(TabId::new(extra_tab.id.clone()), extra_tab);
+    engine.mark_in_flight(crate::engine::InFlightKey::AgentLaunch(TabId::new(
+        "tab-codex",
+    )));
+
+    let decision = engine.tab_resume_decision(
+        &session,
+        session.slot_tab_id(),
+        &session.provider,
+        crate::model::ConversationStart::Resume,
+    );
+    assert_eq!(
+        decision,
+        crate::model::ConversationStart::Fresh,
+        "unresolved missing provider `echo` falling back to `codex` must detect live sibling `codex` collision"
+    );
+}
+
+#[test]
+fn reconnect_with_missing_provider_matching_default_omits_contradictory_divergence_note() {
+    let (mut engine, tmp) = test_engine();
+    engine.config.defaults.provider = "codex".to_string();
+
+    let mut project = sample_project("p1", tmp.path().to_str().unwrap());
+    project.default_provider = ProviderKind::new("codex");
+    project.explicit_default_provider = None;
+    engine.projects.push(project);
+
+    let mut session = sample_session("s1", "p1", "feat/no-diverge");
+    session
+        .workspace
+        .as_managed_mut()
+        .expect("managed session")
+        .worktree_path = tmp.path().to_string_lossy().into_owned();
+    session.provider = ProviderKind::new("echo");
+    engine.sessions.push(session);
+
+    let plan = engine
+        .reconnect_plan("s1", ReconnectMode::Normal, (24, 80))
+        .expect("reconnect plan");
+    let ReconnectPlan::Launch { request, .. } = plan else {
+        panic!("expected Launch plan");
+    };
+    let AgentLaunchKind::Reconnect { status_message } = request.kind else {
+        panic!("expected Reconnect launch kind");
+    };
+    let text = status_message.to_string();
+    assert!(
+        text.contains("Started fresh codex session"),
+        "expected fallback provider codex in status: {text}"
+    );
+    assert!(
+        !text.contains("Note: this agent uses echo"),
+        "reconnect status must not append contradictory divergence note naming missing echo: {text}"
+    );
+}

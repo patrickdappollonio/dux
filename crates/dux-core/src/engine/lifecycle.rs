@@ -3088,12 +3088,15 @@ impl Engine {
         tab_id: &TabIdRef,
         provider: &crate::model::ProviderKind,
     ) -> bool {
+        let target = crate::config::resolve_provider(&self.config, provider).provider;
         self.pending_tab_restarts.iter().any(|restart| {
             restart.session_id == session_id
                 && !restart.dispatched
                 && !restart.agent_deleted
                 && restart.tabs.iter().any(|(id, running)| {
-                    id != tab_id && running == provider && !restart.stopped.contains(id)
+                    id != tab_id
+                        && crate::config::resolve_provider(&self.config, running).provider == target
+                        && !restart.stopped.contains(id)
                 })
         })
     }
@@ -3151,13 +3154,15 @@ impl Engine {
         pty_size: (u16, u16),
     ) -> Option<(crate::worker::AgentLaunchRequest, bool)> {
         if let Some(session) = self.session_for_slot_tab(tab_id).cloned() {
+            let resolved = crate::config::resolve_provider(&self.config, provider);
             let resume = self.tab_resume_decision(
                 &session,
                 session.slot_tab_id(),
-                provider,
+                &resolved.provider,
                 crate::model::ConversationStart::Resume,
             );
-            let status_message = self.agent_reconnect_status_message(&session, resume);
+            let status_message =
+                self.agent_reconnect_status_message_for(&session, &resolved.provider, resume);
             let request = self
                 .build_tab_launch_request(
                     session.slot_tab_id().to_owned(),
