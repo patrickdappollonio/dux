@@ -397,9 +397,14 @@ describe("settingsDescriptors", () => {
     delete bare.compose_bar
     delete bare.mobile_accessory_bar
     delete bare.auto_reopen_agents
+    delete bare.pr_banner_position
     const byKey = Object.fromEntries(
       allSettingDescriptors().map((d) => [d.key, d.read(bare as Bootstrap)]),
     )
+    expect(byKey["ui.pr_banner_position"]).toBe("top")
+    expect(
+      allSettingDescriptors().find((d) => d.key === "ui.pr_banner_position")?.default,
+    ).toBe("top")
     expect(byKey["ui.attention_indicator"]).toBe(true)
     expect(byKey["ui.attention_on_bell"]).toBe(true)
     expect(byKey["defaults.provider"]).toBe("claude")

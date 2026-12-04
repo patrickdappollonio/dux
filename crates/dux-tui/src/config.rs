@@ -970,7 +970,7 @@ fn config_schema() -> Vec<ConfigEntry> {
         ConfigEntry::Field {
             key: "pr_banner_position",
             comment: Some(CommentSource::Static(
-                "# Position of the PR banner in the agent pane: \"top\" or \"bottom\". Default \"top\". Anything\n# else shows it at the top, with a note in dux.log.\n# Toggle at runtime from the TUI command palette, or the web UI's\n# Preferences dialog.",
+                "# Position of the PR banner in the agent pane: \"top\" or \"bottom\". Default\n# \"top\". Anything else shows it at the top, with a note in dux.log.\n# Toggle at runtime from the TUI command palette, or the web UI's\n# Preferences dialog.",
             )),
             value_fn: |c| FieldValue::Str(c.ui.pr_banner_position.clone()),
         },
