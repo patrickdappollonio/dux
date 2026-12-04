@@ -29,12 +29,6 @@ enum WriteMsg {
         config: Box<Config>,
         reply: SyncSender<Result<(), String>>,
     },
-    /// Rollback restore of raw `config.toml` bytes after a post-write DB commit error.
-    RestoreRaw {
-        raw: Option<String>,
-        config: Box<Config>,
-        reply: SyncSender<Result<(), String>>,
-    },
     Flush(SyncSender<()>),
     Pause(SyncSender<()>),
     /// End a barrier. A lazy save no newer than `discard_through` was made
@@ -296,36 +290,6 @@ impl ConfigWriteQueue {
                             .into(),
                     )
                 }
-            }
-        }
-    }
-
-    /// Restore exact pre-write `config.toml` bytes (or remove if newly created)
-    /// and reset the writer base after a post-write commit failure.
-    pub(crate) fn restore_raw_eager(
-        &self,
-        raw: Option<String>,
-        config: Config,
-    ) -> Result<(), String> {
-        let (reply, rx) = mpsc::sync_channel(1);
-        if self
-            .tx
-            .send(WriteMsg::RestoreRaw {
-                raw,
-                config: Box::new(config),
-                reply,
-            })
-            .is_err()
-        {
-            return Err("config writer thread is gone; config could not be restored".into());
-        }
-        match rx.recv_timeout(EAGER_TIMEOUT) {
-            Ok(res) => res,
-            Err(RecvTimeoutError::Disconnected) => {
-                Err("config writer thread died; config could not be restored".into())
-            }
-            Err(RecvTimeoutError::Timeout) => {
-                Err("config restore timed out (disk may be stalled)".into())
             }
         }
     }
@@ -757,27 +721,6 @@ fn handle_writer_input(
             }
             let _ = reply.send(result.map(|_| ()));
         }
-        Ok(Some(WriteMsg::RestoreRaw { raw, config, reply })) => {
-            let result: Result<(), String> = match raw {
-                Some(ref text) => {
-                    crate::config_write::write_config_atomic(path, text, Durability::Fsync)
-                        .map_err(|e| format!("{e:#}"))
-                }
-                None => match std::fs::remove_file(path) {
-                    Ok(()) => Ok(()),
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                    Err(err) => Err(format!("failed to remove {}: {err}", path.display())),
-                },
-            };
-            if result.is_ok() {
-                if let Some(text) = raw {
-                    state.record_write(*config, &text);
-                } else {
-                    state.base = base_of_loaded(&config);
-                }
-            }
-            let _ = reply.send(result);
-        }
         // Each of these writes every lazy save made before it, so it takes
         // the slot itself: the notice of the save in it may still be on its
         // way, or may have come for an older save.
@@ -846,7 +789,7 @@ fn run_paused_writer(
             }
             Ok(WriteMsg::Shutdown) | Err(_) => return None,
             Ok(WriteMsg::Lazy) => {}
-            Ok(WriteMsg::Eager { reply, .. } | WriteMsg::RestoreRaw { reply, .. }) => {
+            Ok(WriteMsg::Eager { reply, .. }) => {
                 let _ = reply.send(Err("config busy (reload in progress); retry".into()));
             }
             Ok(WriteMsg::Flush(ack)) => {

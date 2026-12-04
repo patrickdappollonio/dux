@@ -610,11 +610,21 @@ impl Engine {
     }
 
     /// Stage SQLite updates inside an uncommitted transaction before writing
-    /// `config.toml`, then commit; restores raw `config.toml` if commit fails.
+    /// `config.toml`, then commit; writes the previous settings back to
+    /// `config.toml` if the commit fails.
     fn persist_provider_save(
         &self,
         plan: &ProviderSavePlan,
         updated_at: DateTime<Utc>,
+    ) -> anyhow::Result<()> {
+        self.persist_provider_save_with(plan, updated_at, |tx| tx.commit())
+    }
+
+    fn persist_provider_save_with(
+        &self,
+        plan: &ProviderSavePlan,
+        updated_at: DateTime<Utc>,
+        commit: impl FnOnce(rusqlite::Transaction<'_>) -> rusqlite::Result<()>,
     ) -> anyhow::Result<()> {
         let deleted_set: HashSet<&str> = plan.deleted.iter().map(String::as_str).collect();
         let needs_db = !plan.provider_replacements.is_empty()
@@ -642,24 +652,6 @@ impl Engine {
             None
         };
 
-        let raw_before = if tx.is_some() {
-            match std::fs::read_to_string(&self.paths.config_path) {
-                Ok(text) => Some(text),
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-                Err(err) => {
-                    drop(tx);
-                    return Err(PersistenceError(format!(
-                        "Could not save provider settings because reading config.toml failed \
-                         ({err}). Nothing was changed in config.toml or the session database. \
-                         Check file permissions and try again."
-                    ))
-                    .into());
-                }
-            }
-        } else {
-            None
-        };
-
         if let Err(err) = self.config_writer.save_eager(plan.candidate.clone()) {
             drop(tx);
             return Err(PersistenceError(format!(
@@ -671,23 +663,24 @@ impl Engine {
         }
 
         if let Some(tx) = tx
-            && let Err(err) = tx.commit()
+            && let Err(err) = commit(tx)
         {
-            return match self
-                .config_writer
-                .restore_raw_eager(raw_before, self.config.clone())
-            {
+            // Memory still holds the settings from before this save, so saving
+            // it again puts back what this save wrote, and nothing else: a
+            // preference change still waiting to be written is in both.
+            return match self.config_writer.save_eager(self.config.clone()) {
                 Ok(()) => Err(PersistenceError(format!(
                     "Could not save provider settings because committing stored provider \
-                     references failed ({err:#}). config.toml was restored, so nothing was \
-                     changed. Check disk space and permissions, then try again."
+                     references failed ({err:#}). The provider settings in config.toml were \
+                     put back, so nothing was changed. Check disk space and permissions, then \
+                     try again."
                 ))
                 .into()),
                 Err(restore_err) => Err(PersistenceError(format!(
                     "Could not save provider settings because committing stored provider \
-                     references failed ({err:#}), and restoring config.toml also failed \
-                     ({restore_err}). Check config.toml and reload configuration before trying \
-                     again."
+                     references failed ({err:#}), and putting the provider settings in \
+                     config.toml back also failed ({restore_err}). Check config.toml and reload \
+                     configuration before trying again."
                 ))
                 .into()),
             };
@@ -1052,6 +1045,51 @@ mod tests {
         assert!(
             engine.providers.contains_key(&slot_id),
             "live mytool tab must stay alive"
+        );
+    }
+
+    #[test]
+    fn a_failed_commit_keeps_preference_changes_still_waiting_to_be_written() {
+        let (mut engine, tmp) = test_engine();
+        engine.config.providers.commands.insert(
+            "mytool".to_string(),
+            ProviderCommandConfig {
+                command: "true".to_string(),
+                ..Default::default()
+            },
+        );
+        let mut session = sample_session("s1", "p1", "feat/commit");
+        session.workspace.as_managed_mut().unwrap().worktree_path =
+            tmp.path().to_string_lossy().into_owned();
+        session.provider = ProviderKind::new("mytool");
+        engine.session_store.create_session(&session).unwrap();
+        engine.sessions.push(session);
+        engine
+            .config_writer
+            .save_eager(engine.config.clone())
+            .expect("write the starting config");
+
+        let toggled = !engine.config.ui.copy_on_select;
+        engine.config.ui.copy_on_select = toggled;
+        engine.config_writer.save_lazy(engine.config.clone());
+
+        let mut delete = wire_entries_from_config(&engine.config);
+        delete.retain(|entry| entry.name != "mytool");
+        let plan = build_provider_save_plan(&engine.config, &delete, None).expect("plan");
+        let refused = engine
+            .persist_provider_save_with(&plan, Utc::now(), |_| Err(rusqlite::Error::InvalidQuery));
+        assert!(refused.is_err(), "a failed commit must fail the save");
+        engine.config_writer.flush();
+
+        let text = std::fs::read_to_string(&engine.paths.config_path).expect("read config");
+        let on_disk = crate::config::config_from_text_as_written(&text).expect("parse config");
+        assert_eq!(
+            on_disk.ui.copy_on_select, toggled,
+            "a preference waiting to be written must survive the rollback:\n{text}"
+        );
+        assert!(
+            on_disk.providers.commands.contains_key("mytool"),
+            "the rollback must put the deleted provider back:\n{text}"
         );
     }
 }
