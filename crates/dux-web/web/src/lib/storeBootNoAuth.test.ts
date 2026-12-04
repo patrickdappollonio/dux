@@ -9,8 +9,8 @@ import "./store"
 
 // Asserts that the store boots directly into the workspace with no /api/me
 // round-trip and no login step. The server is trusted-local (no auth gate), so
-// the boot function connects the events socket and fetches bootstrap+spine
-// immediately, synchronously, at module load.
+// the boot function connects the events socket and fetches bootstrap+spine as
+// soon as the gate's public status answer says no sign-in is needed.
 
 const requestedUrls: string[] = []
 
@@ -75,8 +75,11 @@ afterEach(async () => {
 describe("no-auth boot", () => {
   it("settles booted=true without any /api/me request", async () => {
     const mod = await import("./store")
-    // booted is set synchronously at module load, so no vi.waitFor needed.
-    expect(mod.getSnapshot().booted).toBe(true)
+    // Boot runs once the gate's status answer lands, which is a real fetch, so
+    // wait for it rather than assume it finishes before the import settles.
+    await vi.waitFor(() => {
+      expect(mod.getSnapshot().booted).toBe(true)
+    })
     // Boot does issue requests: without this, a boot that fetched nothing at
     // all would satisfy the "no /api/me" check below and prove nothing.
     await vi.waitFor(() => {
@@ -88,9 +91,11 @@ describe("no-auth boot", () => {
 
   it("connects the events socket at boot (no login step)", async () => {
     await import("./store")
-    // The boot() function calls eventsSocket.connect() synchronously,
-    // which constructs a WebSocket.
-    expect(FakeWebSocket.instances.length).toBeGreaterThan(0)
+    // The boot() function calls eventsSocket.connect() right after it settles
+    // `booted`, and nothing else here triggers a connection.
+    await vi.waitFor(() => {
+      expect(FakeWebSocket.instances.length).toBeGreaterThan(0)
+    })
   })
 
   it("initiates bootstrap and spine fetches at boot", async () => {
