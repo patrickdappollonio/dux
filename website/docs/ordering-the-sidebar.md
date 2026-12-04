@@ -60,14 +60,13 @@ on a phone and in the terminal UI alike:
   agents with a pull request from it.
 
 Every pull request an agent has counts, including the ones hidden on the agent. When an
-agent's name, branch, project or folder did not match and a pull request or a repository
-did, its row grows
-one dimmer line that says what matched, with the matching text picked out: `Pull request #418`
-(with `, hidden` when it is hidden on the agent, and `, and 1 more` when several match),
-`Works in acme/infra`, or `Has a pull request from acme/infra`. A pull request from another
-repository is named with that repository, such as `acme/infra#77`. When a
-repository matches, the agents working in it come first and the agents that only have a pull
-request from it come after them. While a search has moved agents out of their usual order
+agent's name, branch, project or folder did not match and a pull request or a repository did,
+its row grows one dimmer line that says what matched, with the matching text picked out:
+`Pull request #418` (with `, hidden` when it is hidden on the agent, and `, and 1 more` when
+several match), `Works in acme/infra`, or `Has a pull request from acme/infra`. A pull request
+from another repository also names that repository, such as `Pull request #77 from acme/infra`.
+When a repository matches, the agents working in it come first and the agents that only have a
+pull request from it come after them. While a search has moved agents out of their usual order
 like this, dragging or moving a row changes nothing and dux tells you why: clear the search
 first, then reorder the list.
 

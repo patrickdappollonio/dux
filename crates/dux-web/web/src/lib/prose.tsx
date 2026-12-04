@@ -216,9 +216,16 @@ export function terminalRunningProse(command: string, tab: string | null): Prose
 // request or a repository. The terminal UI builds the same segments
 // (`dux_core::agent_search::match_line`), and the shared search fixture pins them.
 
-/** "Pull request <name>", then ", hidden" and ", and <more> more" when they apply. */
-export function pullRequestMatchProse(name: string, hidden: boolean, more: number): Prose {
-  return prose`Pull request ${chip(name)}${hidden ? ", hidden" : ""}${more > 0 ? `, and ${more} more` : ""}`
+/** "Pull request #<number>", then " from <repository>" when it is from another repository,
+ * then ", hidden" and ", and <more> more" when they apply. */
+export function pullRequestMatchProse(
+  number: number,
+  fromRepository: string | null,
+  hidden: boolean,
+  more: number,
+): Prose {
+  const from = fromRepository === null ? prose`` : prose` from ${chip(fromRepository)}`
+  return prose`Pull request ${chip(`#${number}`)}${from}${hidden ? ", hidden" : ""}${more > 0 ? `, and ${more} more` : ""}`
 }
 
 /** "Works in <repository>". */

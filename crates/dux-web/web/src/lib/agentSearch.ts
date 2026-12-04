@@ -187,21 +187,22 @@ export interface MatchLine {
   highlight: { start: number; end: number }
 }
 
-// How a sentence names a pull request: `#418` in the agent's own repository, `acme/infra#77`
-// from any other. The same rule as `prName` in lib/pr.ts, over the search's own fields.
-const searchPrName = (pr: SearchPullRequest) =>
-  pr.own_repo ? `#${pr.number}` : `${pr.owner_repo}#${pr.number}`
-
 // The line an agent row adds under a search, or null when it needs none: it does not match, or
-// it matched by name, branch or location. The highlight sits on the name the line gives: the
-// part the query spells, or all of it when the query named it another way, as an address does.
+// it matched by name, branch or location. The highlight sits on the first name the line gives,
+// a pull request's `#N` or a repository: the part the query spells, or all of it when the query
+// named it another way, as an address does.
 // The Rust twin is `match_line` in dux-core's agent_search.rs, over the shared fixture.
 export function agentMatchLine(fields: AgentSearchFields, query: string): MatchLine | null {
   const reason = matchReason(fields, query)
   if (reason === null || reason.kind === "fields") return null
   const prose =
     reason.kind === "pull_request"
-      ? pullRequestMatchProse(searchPrName(reason.first), reason.first.hidden, reason.more)
+      ? pullRequestMatchProse(
+          reason.first.number,
+          reason.first.own_repo ? null : reason.first.owner_repo,
+          reason.first.hidden,
+          reason.more,
+        )
       : reason.kind === "own_repository"
         ? ownRepositoryMatchProse(reason.repository.owner_repo)
         : pullRequestRepositoryMatchProse(reason.repository.owner_repo)

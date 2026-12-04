@@ -72,18 +72,6 @@ pub struct SearchPullRequest<'a> {
     pub in_own_repository: bool,
 }
 
-impl SearchPullRequest<'_> {
-    /// How a sentence names it: `#418` in the agent's own repository,
-    /// `acme/infra#77` from any other.
-    fn name(&self) -> String {
-        if self.in_own_repository {
-            format!("#{}", self.number)
-        } else {
-            format!("{}#{}", self.repository.owner_repo, self.number)
-        }
-    }
-}
-
 /// Everything an agent row is searched by.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AgentSearchFields<'a> {
@@ -142,14 +130,14 @@ pub struct MatchLine {
 /// The line an agent row adds under a search, or `None` when the row needs
 /// none: it does not match, or it matched by name, branch or location.
 ///
-/// The highlight sits on the name the line gives: the part of it the query
-/// spells, or all of it when the query named it another way, as an address
-/// does.
+/// The highlight sits on the first name the line gives, a pull request's `#N`
+/// or a repository: the part of it the query spells, or all of it when the
+/// query named it another way, as an address does.
 pub fn match_line(fields: &AgentSearchFields<'_>, query: &str) -> Option<MatchLine> {
     let reason = match_reason(fields, query)?;
     let (lead, named) = match reason {
         MatchReason::Fields => return None,
-        MatchReason::PullRequest { first, .. } => ("Pull request ", first.name()),
+        MatchReason::PullRequest { first, .. } => ("Pull request ", format!("#{}", first.number)),
         MatchReason::OwnRepository(own) => ("Works in ", own.owner_repo.to_string()),
         MatchReason::PullRequestRepository(repository) => (
             "Has a pull request from ",
@@ -161,6 +149,10 @@ pub fn match_line(fields: &AgentSearchFields<'_>, query: &str) -> Option<MatchLi
     let start = lead.chars().count();
     let mut prose = Prose::new().text(lead).name(named);
     if let MatchReason::PullRequest { first, more } = reason {
+        if !first.in_own_repository {
+            prose.push_text(" from ");
+            prose.push_name(first.repository.owner_repo);
+        }
         if first.hidden {
             prose.push_text(", hidden");
         }

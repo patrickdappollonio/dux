@@ -1,5 +1,5 @@
 {
-  "note": "Which agents an agent-list search finds and in what order. Agents are listed in their usual list order; `first` names the matches that keep that order at the top, `after` the ones found only through a pull request from a matching repository, which follow in their usual order. `prs` holds every pull request an agent has, the shown ones first, each marked `hidden` or not and `own_repo` when it is in the agent's own repository. `lines` gives, for each agent found that a search found through a pull request or a repository rather than its name, branch or location, the line its row adds: the sentence as segments and the characters of it that the search lights up (start inclusive, end exclusive, in characters); an agent not listed adds no line. `reorder_refused` is what both surfaces say when they refuse to reorder the list while a search shows agents out of their usual order. Read by `the_shared_agent_search_fixture_holds` in crates/dux-core/src/agent_search.rs and by lib/agentSearch.test.ts.",
+  "note": "Which agents an agent-list search finds and in what order. Agents are listed in their usual list order; `first` names the matches that keep that order at the top, `after` the ones found only through a pull request from a matching repository, which follow in their usual order. `prs` holds every pull request an agent has, shown and hidden in any order, each marked `hidden` or not and `own_repo` when it is in the agent's own repository. `lines` gives, for each agent found that a search found through a pull request or a repository rather than its name, branch or location, the line its row adds: the sentence as segments and the characters of it that the search lights up (start inclusive, end exclusive, in characters); an agent not listed adds no line. `reorder_refused` is what both surfaces say when they refuse to reorder the list while a search shows agents out of their usual order. Read by `the_shared_agent_search_fixture_holds` in crates/dux-core/src/agent_search.rs and by lib/agentSearch.test.ts.",
   "reorder_refused": "Nothing was reordered, because this search lists some agents out of their usual order. Clear the search, then reorder the list.",
   "agents": [
     {
@@ -73,6 +73,35 @@
         { "host": "github.com", "owner_repo": "globex/site", "number": 123, "hidden": false, "own_repo": true },
         { "host": "github.com", "owner_repo": "globex/site", "number": 118, "hidden": true, "own_repo": true }
       ]
+    },
+    {
+      "id": "hidden-first",
+      "title": "API",
+      "branch": "api",
+      "location": "api",
+      "own_repo": { "host": "github.com", "owner_repo": "globex/api" },
+      "prs": [
+        { "host": "github.com", "owner_repo": "globex/api", "number": 551, "hidden": true, "own_repo": true },
+        { "host": "github.com", "owner_repo": "globex/api", "number": 552, "hidden": false, "own_repo": true }
+      ]
+    },
+    {
+      "id": "digits-in-repository",
+      "title": "Version two",
+      "branch": "bump",
+      "location": "app",
+      "own_repo": { "host": "github.com", "owner_repo": "initech/app" },
+      "prs": [{ "host": "github.com", "owner_repo": "initech/v2", "number": 27, "hidden": false, "own_repo": false }]
+    },
+    {
+      "id": "unicode",
+      "title": "Unicode",
+      "branch": "intl",
+      "location": "intl",
+      "own_repo": { "host": "github.com", "owner_repo": "Ägypten/日本語" },
+      "prs": [
+        { "host": "github.com", "owner_repo": "ткань/ре\u202eпо", "number": 9, "hidden": false, "own_repo": false }
+      ]
     }
   ],
   "cases": [
@@ -87,7 +116,10 @@
         "not-synced",
         "standalone",
         "dotless-host",
-        "release"
+        "release",
+        "hidden-first",
+        "digits-in-repository",
+        "unicode"
       ],
       "after": [],
       "lines": {}
@@ -120,8 +152,8 @@
       "after": [],
       "lines": {
         "web-with-infra-pr": {
-          "segments": ["Pull request ", { "name": "acme/infra#4190", "quoted": false }],
-          "highlight": [24, 26]
+          "segments": ["Pull request ", { "name": "#4190", "quoted": false }, " from ", { "name": "acme/infra", "quoted": false }],
+          "highlight": [14, 16]
         }
       }
     },
@@ -132,8 +164,8 @@
       "after": [],
       "lines": {
         "web-with-infra-pr": {
-          "segments": ["Pull request ", { "name": "acme/infra#4190", "quoted": false }],
-          "highlight": [23, 27]
+          "segments": ["Pull request ", { "name": "#4190", "quoted": false }, " from ", { "name": "acme/infra", "quoted": false }],
+          "highlight": [13, 17]
         }
       }
     },
@@ -181,8 +213,8 @@
       "after": [],
       "lines": {
         "web-with-infra-pr": {
-          "segments": ["Pull request ", { "name": "acme/infra#4190", "quoted": false }],
-          "highlight": [13, 28]
+          "segments": ["Pull request ", { "name": "#4190", "quoted": false }, " from ", { "name": "acme/infra", "quoted": false }],
+          "highlight": [13, 18]
         }
       }
     },
@@ -333,6 +365,87 @@
       "first": ["web-with-infra-pr", "not-synced"],
       "after": [],
       "lines": {}
+    },
+    {
+      "what": "a shown pull request is named before a hidden one, whichever the agent lists first",
+      "query": "#55",
+      "first": ["hidden-first"],
+      "after": [],
+      "lines": {
+        "hidden-first": {
+          "segments": ["Pull request ", { "name": "#552", "quoted": false }, ", and 1 more"],
+          "highlight": [13, 16]
+        }
+      }
+    },
+    {
+      "what": "plain digits light the pull request's number, never the same digits in its repository's name",
+      "query": "2",
+      "first": ["digits-in-repository"],
+      "after": [],
+      "lines": {
+        "digits-in-repository": {
+          "segments": ["Pull request ", { "name": "#27", "quoted": false }, " from ", { "name": "initech/v2", "quoted": false }],
+          "highlight": [14, 15]
+        }
+      }
+    },
+    {
+      "what": "a # number lights the # and the digits typed",
+      "query": "#2",
+      "first": ["digits-in-repository"],
+      "after": [],
+      "lines": {
+        "digits-in-repository": {
+          "segments": ["Pull request ", { "name": "#27", "quoted": false }, " from ", { "name": "initech/v2", "quoted": false }],
+          "highlight": [13, 15]
+        }
+      }
+    },
+    {
+      "what": "the short form lights the whole number",
+      "query": "initech/v2#27",
+      "first": ["digits-in-repository"],
+      "after": [],
+      "lines": {
+        "digits-in-repository": {
+          "segments": ["Pull request ", { "name": "#27", "quoted": false }, " from ", { "name": "initech/v2", "quoted": false }],
+          "highlight": [13, 16]
+        }
+      }
+    },
+    {
+      "what": "a repository name with characters of several bytes is lit by characters",
+      "query": "日本",
+      "first": ["unicode"],
+      "after": [],
+      "lines": {
+        "unicode": { "segments": ["Works in ", { "name": "Ägypten/日本語", "quoted": false }], "highlight": [17, 19] }
+      }
+    },
+    {
+      "what": "a repository name loses its right-to-left control in the line",
+      "query": "ткань",
+      "first": [],
+      "after": ["unicode"],
+      "lines": {
+        "unicode": {
+          "segments": ["Has a pull request from ", { "name": "ткань/репо", "quoted": false }],
+          "highlight": [24, 29]
+        }
+      }
+    },
+    {
+      "what": "a pull request from a repository whose name has a right-to-left control names it without the control",
+      "query": "#9",
+      "first": ["unicode"],
+      "after": [],
+      "lines": {
+        "unicode": {
+          "segments": ["Pull request ", { "name": "#9", "quoted": false }, " from ", { "name": "ткань/репо", "quoted": false }],
+          "highlight": [13, 15]
+        }
+      }
     },
     {
       "what": "nothing matches unrelated text",

@@ -598,6 +598,18 @@ describe("FlatAgentList search by repository", () => {
     expect(row("alpha")?.textContent).toContain("Pull request #4190, hidden")
   })
 
+  it("names a pull request from another repository by its number, then the repository", () => {
+    const state = searching("#4190")
+    state.spine!.sessions[0].prs_hidden = [
+      { ...state.spine!.sessions[0].prs_hidden![0], own_repo: false },
+    ]
+    mockState = state
+    render(<FlatAgentList handlers={handlers} />)
+    expect(row("alpha")?.textContent).toContain("Pull request #4190 from acme/infra, hidden")
+    const lit = [...(row("alpha")?.querySelectorAll("mark") ?? [])].map((m) => m.textContent)
+    expect(lit).toEqual(["#4190"])
+  })
+
   it("adds no line to a row found by its name", () => {
     mockState = searching("alpha")
     render(<FlatAgentList handlers={handlers} />)
