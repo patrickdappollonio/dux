@@ -618,87 +618,187 @@ describe("FlatAgentList search by repository", () => {
     expect(row("alpha")?.textContent).not.toContain("Works in")
   })
 
-  const classes = (element: Element | null) =>
-    element?.getAttribute("class")?.split(/\s+/) ?? []
-
-  // The highlight sits outside every part that truncates, so a narrow row can only
-  // take text from beside the match, never the match itself.
-  const markOf = (id: string) => {
-    const mark = row(id)?.querySelector("mark")
-    expect(mark).not.toBeNull()
-    return mark as HTMLElement
+  const searchLineOf = (id: string) => {
+    const line = row(id)?.querySelector('[data-slot="row-search-line"]')
+    expect(line).not.toBeNull()
+    return line as HTMLElement
   }
 
-  it("keeps the lit text out of the parts that truncate", () => {
-    // A match at the end: everything before it is one truncatable run.
-    mockState = searching("infra")
-    render(<FlatAgentList handlers={handlers} />)
-    const mark = markOf("alpha")
-    expect(mark.textContent).toBe("infra")
-    expect(mark.closest(".truncate, .overflow-hidden")).toBe(mark)
-    expect(classes(mark)).toEqual(
-      expect.arrayContaining(["shrink-0", "max-w-full", "overflow-hidden", "text-ellipsis"]),
+  // Stand-in layout for jsdom: reports `boxWidth` on the search line and feeds
+  // Canvas measureText from `widthOf`, plus a controllable ResizeObserver so
+  // width changes exercise the live re-measure path.
+  function stubSearchLineLayout(
+    initialWidth: number,
+    widthOf: (sample: string) => number = (sample) => Array.from(sample).length * 10,
+  ) {
+    let boxWidth = initialWidth
+    const callbacks: ResizeObserverCallback[] = []
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        private readonly cb: ResizeObserverCallback
+        constructor(cb: ResizeObserverCallback) {
+          this.cb = cb
+          callbacks.push(cb)
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
     )
-    const before = mark.previousElementSibling
-    expect(classes(before)).toEqual(
-      expect.arrayContaining(["overflow-hidden", "text-ellipsis", "whitespace-pre"]),
-    )
-    expect(before?.textContent).toBe("Has a pull request from acme/")
-    expect(mark.nextElementSibling).toBeNull()
-    const outer = classes(mark.parentElement)
-    expect(outer).toContain("flex")
-    expect(outer).not.toContain("truncate")
-    expect(outer).not.toContain("overflow-hidden")
-  })
-
-  it("leaves a match at the start beside truncatable text that keeps its spaces", () => {
-    mockState = searching("#4190")
-    render(<FlatAgentList handlers={handlers} />)
-    const mark = markOf("alpha")
-    expect(mark.textContent).toBe("#4190")
-    expect(mark.closest(".truncate, .overflow-hidden")).toBe(mark)
-    const before = mark.previousElementSibling
-    const after = mark.nextElementSibling
-    expect(before?.textContent).toBe("Pull request ")
-    expect(after?.textContent).toBe(", hidden")
-    // white-space: pre is what keeps the spaces either side of the split from
-    // being trimmed at the flex item's edge.
-    expect(classes(before)).toContain("whitespace-pre")
-    expect(classes(after)).toContain("whitespace-pre")
-  })
-
-  it("can truncate both sides of a match in the middle", () => {
-    mockState = searching("acme")
-    render(<FlatAgentList handlers={handlers} />)
-    const mark = markOf("alpha")
-    expect(mark.textContent).toBe("acme")
-    expect(mark.closest(".truncate, .overflow-hidden")).toBe(mark)
-    expect(mark.previousElementSibling?.textContent).toBe("Has a pull request from ")
-    expect(mark.nextElementSibling?.textContent).toBe("/infra")
-    for (const side of [mark.previousElementSibling, mark.nextElementSibling]) {
-      expect(classes(side)).toEqual(
-        expect.arrayContaining(["overflow-hidden", "text-ellipsis"]),
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.getAttribute("data-slot") === "row-search-line") {
+          return {
+            x: 0,
+            y: 0,
+            top: 0,
+            left: 0,
+            bottom: 16,
+            right: boxWidth,
+            width: boxWidth,
+            height: 16,
+            toJSON: () => ({}),
+          } as DOMRect
+        }
+        return {
+          x: 0,
+          y: 0,
+          top: 0,
+          left: 0,
+          bottom: 0,
+          right: 0,
+          width: 0,
+          height: 0,
+          toJSON: () => ({}),
+        } as DOMRect
+      })
+    const ctxSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockImplementation(
+        () =>
+          ({
+            font: "",
+            letterSpacing: "0px",
+            measureText: (sample: string) => ({ width: widthOf(sample) }),
+          }) as unknown as CanvasRenderingContext2D,
       )
+    return {
+      resize(nextWidth: number) {
+        boxWidth = nextWidth
+        act(() => {
+          for (const cb of callbacks) cb([], {} as ResizeObserver)
+        })
+      },
+      restore() {
+        rectSpy.mockRestore()
+        ctxSpy.mockRestore()
+        vi.unstubAllGlobals()
+        installStubs()
+      },
+    }
+  }
+
+  it("cuts a late match from the far left so adjacent words and the lit match stay whole", () => {
+    // 30 columns at 10px each against the 34-char "Has a pull request from acme/infra".
+    const layout = stubSearchLineLayout(300)
+    try {
+      mockState = searching("infra")
+      render(<FlatAgentList handlers={handlers} />)
+      const line = searchLineOf("alpha")
+      expect(line.textContent).toBe("… pull request from acme/infra")
+      expect(line.querySelector("mark")?.textContent).toBe("infra")
+    } finally {
+      layout.restore()
     }
   })
 
-  it("splits a match of characters several bytes wide into whole code points", () => {
-    const state = makeState("name")
-    state.spine!.sessions = [
-      makeSession({
-        id: "unicode",
-        title: "Unicode",
-        own_repository: { host: "github.com", owner_repo: "Ägypten/日本語" },
-      }),
-    ]
-    ;(state as unknown as { agentSearch: string }).agentSearch = "日本"
-    mockState = state
-    render(<FlatAgentList handlers={handlers} />)
-    const mark = markOf("unicode")
-    expect(mark.textContent).toBe("日本")
-    expect(mark.closest(".truncate, .overflow-hidden")).toBe(mark)
-    expect(mark.previousElementSibling?.textContent).toBe("Works in Ägypten/")
-    expect(mark.nextElementSibling?.textContent).toBe("語")
+  it("keeps the start whole and cuts only the tail for an early match, even in a proportional font", () => {
+    // Give "P" a wider advance than "…", so a naive width-maximizing cut could be
+    // tempted to drop the leading "P" to pack a wider character at the tail.
+    const proportional = (sample: string) =>
+      Array.from(sample).reduce((sum, ch) => sum + (ch === "P" ? 14 : ch === "…" ? 8 : 10), 0)
+    const layout = stubSearchLineLayout(260, proportional)
+    try {
+      const state = searching("#4190")
+      state.spine!.sessions[0].prs_hidden = [
+        { ...state.spine!.sessions[0].prs_hidden![0], own_repo: false },
+      ]
+      mockState = state
+      render(<FlatAgentList handlers={handlers} />)
+      const line = searchLineOf("alpha")
+      expect(line.textContent?.startsWith("Pull request #4190 ")).toBe(true)
+      expect(line.textContent?.endsWith("…")).toBe(true)
+      expect(line.textContent?.startsWith("…")).toBe(false)
+      expect(line.querySelector("mark")?.textContent).toBe("#4190")
+    } finally {
+      layout.restore()
+    }
+  })
+
+  it("marks both hidden sides around a match in the middle and leaves a line that fits unchanged", () => {
+    const layout = stubSearchLineLayout(200)
+    try {
+      const state = makeState("name")
+      state.spine!.sessions = [
+        makeSession({
+          id: "mid",
+          title: "Mid",
+          prs: [
+            {
+              host: "github.com",
+              owner_repo: "acme/platform-infra-service",
+              number: 77,
+              state: "open",
+              draft: false,
+              title: "PR",
+              url: "https://github.com/acme/platform-infra-service/pull/77",
+              own_repo: false,
+            },
+          ],
+        }),
+      ]
+      ;(state as unknown as { agentSearch: string }).agentSearch = "platform"
+      mockState = state
+      render(<FlatAgentList handlers={handlers} />)
+      const line = searchLineOf("mid")
+      expect(line.textContent?.startsWith("…")).toBe(true)
+      expect(line.textContent?.endsWith("…")).toBe(true)
+      expect(line.querySelector("mark")?.textContent).toBe("platform")
+
+      // Widening the row enough to fit restores the full uncut sentence.
+      layout.resize(800)
+      expect(line.textContent).toBe("Has a pull request from acme/platform-infra-service")
+      expect(line.querySelector("mark")?.textContent).toBe("platform")
+    } finally {
+      layout.restore()
+    }
+  })
+
+  it("keeps wide multi-byte characters whole when cutting around a CJK match", () => {
+    const cjkWidth = (sample: string) =>
+      Array.from(sample).reduce((sum, ch) => sum + (/[\u3000-\u9fff]/.test(ch) ? 20 : 10), 0)
+    // "Works in Ägypten/日本語" is 17*10 + 3*20 = 230px; 60px fits "…日本…" (10+20+20+10).
+    const layout = stubSearchLineLayout(60, cjkWidth)
+    try {
+      const state = makeState("name")
+      state.spine!.sessions = [
+        makeSession({
+          id: "unicode",
+          title: "Unicode",
+          own_repository: { host: "github.com", owner_repo: "Ägypten/日本語" },
+        }),
+      ]
+      ;(state as unknown as { agentSearch: string }).agentSearch = "日本"
+      mockState = state
+      render(<FlatAgentList handlers={handlers} />)
+      const line = searchLineOf("unicode")
+      expect(line.textContent).toBe("…日本…")
+      expect(line.querySelector("mark")?.textContent).toBe("日本")
+    } finally {
+      layout.restore()
+    }
   })
 })
 

@@ -26,7 +26,7 @@ import {
   TriangleAlert,
 } from "lucide-react"
 import type { ComponentProps, CSSProperties, ReactNode } from "react"
-import { useRef, useState } from "react"
+import { useLayoutEffect, useRef, useState } from "react"
 
 import { Badge } from "@/components/ui/badge"
 import { EllipsisMenuTrigger } from "@/components/EllipsisMenuTrigger"
@@ -250,34 +250,253 @@ function RowName({
   )
 }
 
+const SEARCH_LINE_ELLIPSIS = "…"
+const graphemeSegmenter =
+  typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
+    ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
+    : null
+
+function splitGraphemes(text: string): string[] {
+  if (graphemeSegmenter) {
+    return Array.from(graphemeSegmenter.segment(text), (segment) => segment.segment)
+  }
+  return Array.from(text)
+}
+
+interface CutSearchLine {
+  text: string
+  highlight: { start: number; end: number } | null
+}
+
+// Cut a search match line to `maxWidth` without losing its lit characters: the
+// window slides to keep as much of the match as fits, marks every side it hides
+// with `…`, keeps the start whole for early matches and the tail whole for late
+// ones, and leaves a line that fits untouched. Mirrors `cut_search_match_line`
+// in `crates/dux-tui/src/app/render.rs`.
+function cutSearchMatchLine(
+  text: string,
+  highlight: { start: number; end: number },
+  maxWidth: number,
+  measure: (sample: string) => number,
+): CutSearchLine {
+  const clusters = splitGraphemes(text)
+  const charStart: number[] = new Array(clusters.length + 1)
+  let charCount = 0
+  for (let i = 0; i < clusters.length; i++) {
+    charStart[i] = charCount
+    charCount += Array.from(clusters[i]).length
+  }
+  charStart[clusters.length] = charCount
+
+  const hs = Math.min(Math.max(highlight.start, 0), charCount)
+  const he = Math.min(Math.max(highlight.end, hs), charCount)
+  const fullHighlight = hs < he ? { start: hs, end: he } : null
+
+  if (maxWidth <= 0) return { text: "", highlight: null }
+  if (measure(text) <= maxWidth) return { text, highlight: fullHighlight }
+  if (measure(SEARCH_LINE_ELLIPSIS) > maxWidth) return { text: "", highlight: null }
+
+  const n = clusters.length
+  let hStart = n
+  for (let i = 0; i < n; i++) {
+    if (charStart[i + 1] > hs) {
+      hStart = i
+      break
+    }
+  }
+  let hEnd = n
+  for (let i = 0; i <= n; i++) {
+    if (charStart[i] >= he) {
+      hEnd = i
+      break
+    }
+  }
+
+  const candidate = (start: number, end: number) =>
+    (start > 0 ? SEARCH_LINE_ELLIPSIS : "") +
+    clusters.slice(start, end).join("") +
+    (end < n ? SEARCH_LINE_ELLIPSIS : "")
+  const fits = (start: number, end: number) => measure(candidate(start, end)) <= maxWidth
+
+  let best: { start: number; end: number; matchVisible: number; hiddenSides: number } | null = null
+  let end = hStart
+
+  for (let start = 0; start <= hStart; start++) {
+    if (end < start) end = start
+    while (end > start && !fits(start, end)) end--
+    while (end < n && fits(start, end + 1)) end++
+    if (end <= start) continue
+    if (hStart < hEnd && end <= hStart) continue
+
+    const matchVisible = hStart < hEnd ? Math.min(end, hEnd) - hStart : 0
+    const hiddenSides = (start > 0 ? 1 : 0) + (end < n ? 1 : 0)
+    // Maximize lit graphemes kept, then minimize hidden sides so an early match
+    // keeps the start whole and a late match keeps the end whole; ties keep the
+    // earliest start, matching the terminal UI's window choice.
+    const better =
+      best === null ||
+      matchVisible > best.matchVisible ||
+      (matchVisible === best.matchVisible && hiddenSides < best.hiddenSides)
+    if (better) {
+      best = { start, end, matchVisible, hiddenSides }
+    }
+  }
+
+  if (best === null) {
+    return { text: SEARCH_LINE_ELLIPSIS, highlight: null }
+  }
+
+  const out = candidate(best.start, best.end)
+  const offset = best.start > 0 ? 1 : 0
+  const visibleFrom = charStart[best.start]
+  const visibleTo = charStart[best.end]
+  const litFrom = Math.min(Math.max(hs, visibleFrom), visibleTo)
+  const litTo = Math.min(Math.max(he, litFrom), visibleTo)
+  return {
+    text: out,
+    highlight:
+      litFrom < litTo
+        ? { start: offset + litFrom - visibleFrom, end: offset + litTo - visibleFrom }
+        : null,
+  }
+}
+
+let searchLineCanvas: HTMLCanvasElement | null = null
+
+function measureTextForElement(el: HTMLElement): ((sample: string) => number) | null {
+  if (typeof document === "undefined") return null
+  if (!searchLineCanvas) searchLineCanvas = document.createElement("canvas")
+  let ctx: CanvasRenderingContext2D | null
+  try {
+    ctx = searchLineCanvas.getContext("2d")
+  } catch {
+    return null
+  }
+  if (!ctx) return null
+  const style = getComputedStyle(el)
+  const font =
+    style.font || `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`
+  if (font.trim()) ctx.font = font
+  if ("letterSpacing" in ctx) {
+    ctx.letterSpacing =
+      style.letterSpacing && style.letterSpacing !== "normal" ? style.letterSpacing : "0px"
+  }
+  const measureCtx = ctx
+  return (sample: string) => measureCtx.measureText(sample).width
+}
+
+function sameCut(a: CutSearchLine | null, b: CutSearchLine | null): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return (
+    a.text === b.text &&
+    a.highlight?.start === b.highlight?.start &&
+    a.highlight?.end === b.highlight?.end
+  )
+}
+
 // The line an agent row adds when the search found it through a pull request or a
 // repository, which the row does not otherwise show: dimmer than line two, with the
-// matched characters lit the way the name's are. The match never shrinks and the text
-// on either side truncates with its own ellipsis, so a narrow row cuts around the
-// match instead of cutting the match away.
+// matched characters lit through the shared MatchHighlight. Measured against the
+// rendered box width so a narrow row cuts around the match instead of letting CSS
+// ellipsis drop the words beside the match or the match itself.
 function RowSearchLine({ line }: { line: MatchLine }) {
-  const chars = Array.from(proseText(line.prose))
-  const from = Math.min(Math.max(line.highlight.start, 0), chars.length)
-  const to = Math.min(Math.max(line.highlight.end, from), chars.length)
-  // white-space: pre keeps a space that sits on a split boundary from being
-  // trimmed at the flex item's edge.
+  const fullText = proseText(line.prose)
+  const fullStart = line.highlight.start
+  const fullEnd = line.highlight.end
+  const fullKey = `${fullStart}:${fullEnd}:${fullText}`
+  const ref = useRef<HTMLSpanElement | null>(null)
+  const tightenRef = useRef({ key: "", slack: 0, tries: 0 })
+  const [measured, setMeasured] = useState<{ key: string; cut: CutSearchLine } | null>(null)
+
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    let cancelled = false
+
+    const recompute = () => {
+      if (cancelled) return
+      const available = el.getBoundingClientRect().width
+      const measure = available > 0 ? measureTextForElement(el) : null
+      if (!measure) {
+        setMeasured(null)
+        return
+      }
+      tightenRef.current = { key: fullKey, slack: 0, tries: 0 }
+      const cut = cutSearchMatchLine(fullText, { start: fullStart, end: fullEnd }, available, measure)
+      setMeasured((prev) =>
+        prev && prev.key === fullKey && sameCut(prev.cut, cut) ? prev : { key: fullKey, cut },
+      )
+    }
+
+    recompute()
+
+    const observer =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(recompute)
+    observer?.observe(el)
+
+    // Bundled web fonts can finish loading after first layout and widen or narrow
+    // glyphs, so re-measure once font metrics settle.
+    if (typeof document !== "undefined" && document.fonts?.ready) {
+      void document.fonts.ready.then(recompute)
+    }
+
+    return () => {
+      cancelled = true
+      observer?.disconnect()
+    }
+  }, [fullKey, fullText, fullStart, fullEnd])
+
+  // Sub-pixel rounding or an inline <mark> boundary can leave the rendered run
+  // 1px wider than Canvas measured; tighten the budget so CSS truncation never
+  // clips the lit text or adds a second ellipsis.
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el || !measured || measured.key !== fullKey) return
+    if (measured.cut.text === "" || measured.cut.text === SEARCH_LINE_ELLIPSIS) return
+    const overflow = el.scrollWidth - el.clientWidth
+    if (overflow <= 0 || el.clientWidth <= 0) return
+    const t = tightenRef.current
+    if (t.key !== fullKey) {
+      t.key = fullKey
+      t.slack = 0
+      t.tries = 0
+    }
+    if (t.tries >= 3) return
+    const available = el.getBoundingClientRect().width
+    const measure = available > 0 ? measureTextForElement(el) : null
+    if (!measure) return
+    t.tries += 1
+    t.slack += overflow + 1
+    const cut = cutSearchMatchLine(
+      fullText,
+      { start: fullStart, end: fullEnd },
+      Math.max(0, available - t.slack),
+      measure,
+    )
+    setMeasured((prev) =>
+      prev && prev.key === fullKey && sameCut(prev.cut, cut) ? prev : { key: fullKey, cut },
+    )
+  }, [fullKey, fullText, fullStart, fullEnd, measured])
+
+  const shown: CutSearchLine =
+    measured && measured.key === fullKey
+      ? measured.cut
+      : {
+          text: fullText,
+          highlight: fullStart < fullEnd ? { start: fullStart, end: fullEnd } : null,
+        }
+
   return (
-    <span className="flex min-w-0 text-xs text-muted-foreground opacity-70">
-      {from > 0 ? (
-        <span className="min-w-0 overflow-hidden whitespace-pre text-ellipsis">
-          {chars.slice(0, from).join("")}
-        </span>
-      ) : null}
-      {from < to ? (
-        <mark className="max-w-full shrink-0 overflow-hidden whitespace-pre text-ellipsis rounded-[2px] bg-dux-search-match text-dux-search-match-foreground">
-          {chars.slice(from, to).join("")}
-        </mark>
-      ) : null}
-      {to < chars.length ? (
-        <span className="min-w-0 overflow-hidden whitespace-pre text-ellipsis">
-          {chars.slice(to).join("")}
-        </span>
-      ) : null}
+    <span
+      ref={ref}
+      data-slot="row-search-line"
+      className="min-w-0 truncate text-xs text-muted-foreground opacity-70"
+    >
+      <MatchHighlight
+        text={shown.text}
+        ranges={shown.highlight ? [shown.highlight] : []}
+      />
     </span>
   )
 }
