@@ -3817,16 +3817,16 @@ impl Engine {
             // The one keyed warning replaces the one before it, both on screen
             // and in what waits for a browser that has not connected yet, so it
             // names everything still missing rather than only what is new.
-            let notice = if findings.len() == 1 {
-                findings
-                    .into_iter()
-                    .next()
-                    .expect("single finding")
-                    .full_notice
-            } else {
-                crate::provider::missing_providers_summary_notice(
-                    findings.into_iter().map(|f| f.short_clause).collect(),
-                )
+            let mut findings = findings;
+            let notice = match findings.pop() {
+                Some(only) if findings.is_empty() => only.full_notice,
+                last => crate::provider::missing_providers_summary_notice(
+                    findings
+                        .into_iter()
+                        .chain(last)
+                        .map(|f| f.short_clause)
+                        .collect(),
+                ),
             };
             let _ = self.worker_tx.send(WorkerEvent::PollerStatus(
                 StatusUpdate::warning(notice).with_key(MISSING_PROVIDERS_STATUS_KEY),

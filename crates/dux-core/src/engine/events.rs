@@ -2238,13 +2238,6 @@ impl Engine {
         if inserted.kept() {
             self.pin_launched_provider_if_different(&session, &tab_id, &request.provider);
             self.record_launched_drop_paste(&tab_id, &request.provider, &request.provider_config);
-            self.pinned_provider_configs.insert(
-                tab_id.clone(),
-                crate::engine::PinnedProviderConfig {
-                    config: request.provider_config.clone(),
-                    retired: false,
-                },
-            );
             if request.resume {
                 self.note_resume_launch(&tab_id);
             }
@@ -2379,13 +2372,6 @@ impl Engine {
             .flatten();
         if inserted.kept() {
             self.record_launched_drop_paste(&tab_id, &request.provider, &request.provider_config);
-            self.pinned_provider_configs.insert(
-                tab_id.clone(),
-                crate::engine::PinnedProviderConfig {
-                    config: request.provider_config.clone(),
-                    retired: false,
-                },
-            );
         }
         self.sessions.insert(0, session.clone());
         // Correlate this create op with the session it just produced so a REST
@@ -2789,7 +2775,8 @@ impl Engine {
     /// with, and one name cannot carry both. It also still answers after the
     /// user renames or removes the tab's `[providers.<name>]` block. Both halves
     /// come from the exact [`ProviderCommandConfig`] the launch used, never
-    /// re-read from the current config, which is the whole point. Retired by
+    /// re-read from the current config, which is the whole point. The whole
+    /// settings are kept too ([`Engine::pinned_provider_configs`]). Retired by
     /// [`Engine::clear_tab_runtime`] when the process goes.
     fn record_launched_drop_paste(
         &mut self,
@@ -2803,6 +2790,13 @@ impl Engine {
                 provider: provider.as_str().to_string(),
                 form: provider_config.resolved_web_dragdrop_paste(),
                 command_name: provider_config.command_file_name(),
+            },
+        );
+        self.pinned_provider_configs.insert(
+            tab_id.to_owned(),
+            crate::engine::PinnedProviderConfig {
+                config: provider_config.clone(),
+                retired: false,
             },
         );
     }

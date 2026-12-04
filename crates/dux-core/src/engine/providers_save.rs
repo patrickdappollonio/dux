@@ -667,14 +667,14 @@ impl Engine {
         plan: &ProviderSavePlan,
         updated_at: DateTime<Utc>,
     ) -> anyhow::Result<()> {
-        self.persist_provider_save_with(plan, updated_at, |tx| tx.commit())
+        self.persist_provider_save_with(plan, updated_at, rusqlite::Transaction::commit)
     }
 
-    fn persist_provider_save_with(
-        &self,
+    fn persist_provider_save_with<'s>(
+        &'s self,
         plan: &ProviderSavePlan,
         updated_at: DateTime<Utc>,
-        commit: impl FnOnce(rusqlite::Transaction<'_>) -> rusqlite::Result<()>,
+        commit: impl FnOnce(rusqlite::Transaction<'s>) -> rusqlite::Result<()>,
     ) -> anyhow::Result<()> {
         let deleted_set: HashSet<&str> = plan.deleted.iter().map(String::as_str).collect();
         let needs_db = !plan.provider_replacements.is_empty()
@@ -1151,14 +1151,15 @@ mod tests {
     }
 
     fn cat_provider(
-        resume: bool,
+        resume_args: &[&str],
         timeout_ms: Option<u64>,
         forward_scroll: Option<bool>,
     ) -> ProviderCommandConfig {
         ProviderCommandConfig {
             command: "sh".to_string(),
             args: vec!["-c".to_string(), "exec cat".to_string()],
-            resume_args: resume.then(|| vec!["--continue".to_string()]),
+            resume_args: (!resume_args.is_empty())
+                .then(|| resume_args.iter().map(ToString::to_string).collect()),
             resume_wait_timeout_ms: timeout_ms,
             forward_scroll,
             ..Default::default()
@@ -1214,7 +1215,7 @@ mod tests {
             config
                 .providers
                 .commands
-                .insert("mytool".to_string(), cat_provider(false, None, Some(true)));
+                .insert("mytool".to_string(), cat_provider(&[], None, Some(true)));
         });
         let slot = engine.sessions[0].slot_tab_id().to_owned();
 
@@ -1239,14 +1240,14 @@ mod tests {
     #[test]
     fn recreate_classifies_a_tab_by_what_it_runs_after_its_provider_is_replaced() {
         let (mut engine, _tmp) = launched_agent(|config| {
+            config.providers.commands.insert(
+                "mytool".to_string(),
+                cat_provider(&["--continue"], None, None),
+            );
             config
                 .providers
                 .commands
-                .insert("mytool".to_string(), cat_provider(true, None, None));
-            config
-                .providers
-                .commands
-                .insert("other".to_string(), cat_provider(false, None, None));
+                .insert("other".to_string(), cat_provider(&[], None, None));
         });
         let mut replace = wire_entries_from_config(&engine.config);
         replace.retain(|entry| entry.name != "mytool");
@@ -1277,10 +1278,10 @@ mod tests {
                 .get_mut("opencode")
                 .expect("opencode")
                 .resume_wait_timeout_ms = Some(3000);
-            config
-                .providers
-                .commands
-                .insert("mytool".to_string(), cat_provider(true, None, None));
+            config.providers.commands.insert(
+                "mytool".to_string(),
+                cat_provider(&["--continue"], None, None),
+            );
         });
         let slot = engine.sessions[0].slot_tab_id().to_owned();
         engine.resume_fallback_candidates.insert(
@@ -1303,14 +1304,14 @@ mod tests {
     #[test]
     fn a_resume_fallback_after_a_provider_is_replaced_starts_the_provider_its_uses_moved_to() {
         let (mut engine, _tmp) = launched_agent(|config| {
+            config.providers.commands.insert(
+                "mytool".to_string(),
+                cat_provider(&["--continue"], Some(1), None),
+            );
             config
                 .providers
                 .commands
-                .insert("mytool".to_string(), cat_provider(true, Some(1), None));
-            config
-                .providers
-                .commands
-                .insert("other".to_string(), cat_provider(false, None, None));
+                .insert("other".to_string(), cat_provider(&[], None, None));
         });
         let tab = crate::model::AgentTab {
             id: "tab-1".to_string(),
@@ -1384,7 +1385,7 @@ mod tests {
             .config
             .providers
             .commands
-            .insert("mytool".to_string(), cat_provider(false, None, None));
+            .insert("mytool".to_string(), cat_provider(&[], None, None));
         (engine, tmp)
     }
 
