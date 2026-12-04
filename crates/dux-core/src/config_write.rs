@@ -2818,9 +2818,12 @@ fn patch_providers(doc: &mut DocumentMut, providers: &ProvidersConfig) {
 }
 
 /// Keep an unrepaired load-corrected default equal to the file's raw value
-/// during three-way diffing so unrelated saves leave disk untouched.
+/// during three-way diffing so unrelated saves leave disk untouched. A default
+/// no longer holding the stand-in was chosen since, and is written.
 fn restore_unrepaired_default_provider(doc: &mut DocumentMut, config: &Config) {
-    if let Some(raw_missing) = config.missing_default_provider.as_deref() {
+    if let Some(raw_missing) = config.missing_default_provider.as_deref()
+        && config.defaults.provider == crate::config::FALLBACK_PROVIDER
+    {
         ensure_table(doc, "defaults")["provider"] = toml_edit::value(raw_missing);
     }
 }

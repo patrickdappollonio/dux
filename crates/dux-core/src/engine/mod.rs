@@ -3728,7 +3728,7 @@ impl Engine {
 
     /// Forget previously warned missing-provider entries that are now resolved
     /// and withdraw the standing warning if none remain.
-    pub(crate) fn prune_resolved_missing_provider_warnings(&mut self) {
+    pub fn prune_resolved_missing_provider_warnings(&mut self) {
         if self.missing_provider_warnings.warned.is_empty() {
             return;
         }
@@ -3749,7 +3749,7 @@ impl Engine {
 
     /// Fall back to the default provider (or `claude`) for any unconfigured
     /// provider on defaults, projects, agents, or tabs, warning once per change.
-    pub(crate) fn reconcile_missing_providers(&mut self) {
+    pub fn reconcile_missing_providers(&mut self) {
         if self.config.missing_default_provider.as_deref().is_none()
             && !self
                 .config
@@ -3773,36 +3773,36 @@ impl Engine {
             .warned
             .retain(|target, pair| active.get(target) == Some(pair));
 
-        let mut fresh = Vec::new();
-        for finding in findings {
+        let mut any_fresh = false;
+        for finding in &findings {
             let pair = (finding.missing.clone(), finding.fallback.clone());
             if self.missing_provider_warnings.warned.get(&finding.target) != Some(&pair) {
                 self.missing_provider_warnings
                     .warned
                     .insert(finding.target.clone(), pair);
-                fresh.push(finding);
+                any_fresh = true;
+                if !finding.already_logged {
+                    crate::logger::warn(&finding.full_notice.to_string());
+                }
             }
         }
-
-        for finding in &fresh {
-            if !finding.already_logged {
-                crate::logger::warn(&finding.full_notice.to_string());
-            }
-        }
-        if fresh.len() == 1 {
-            let notice = fresh
-                .into_iter()
-                .next()
-                .expect("single finding")
-                .full_notice;
+        if any_fresh {
+            // The one keyed warning replaces the one before it, both on screen
+            // and in what waits for a browser that has not connected yet, so it
+            // names everything still missing rather than only what is new.
+            let notice = if findings.len() == 1 {
+                findings
+                    .into_iter()
+                    .next()
+                    .expect("single finding")
+                    .full_notice
+            } else {
+                crate::provider::missing_providers_summary_notice(
+                    findings.into_iter().map(|f| f.short_clause).collect(),
+                )
+            };
             let _ = self.worker_tx.send(WorkerEvent::PollerStatus(
                 StatusUpdate::warning(notice).with_key(MISSING_PROVIDERS_STATUS_KEY),
-            ));
-        } else if fresh.len() > 1 {
-            let clauses = fresh.into_iter().map(|f| f.short_clause).collect();
-            let summary = crate::provider::missing_providers_summary_notice(clauses);
-            let _ = self.worker_tx.send(WorkerEvent::PollerStatus(
-                StatusUpdate::warning(summary).with_key(MISSING_PROVIDERS_STATUS_KEY),
             ));
         } else if had_warned && self.missing_provider_warnings.warned.is_empty() {
             let _ = self.worker_tx.send(WorkerEvent::PollerStatusWithdrawn(
@@ -7791,6 +7791,7 @@ impl Engine {
         if self.agent_tabs.remove(TabIdRef::new(tab_id)).is_none() {
             return false;
         }
+        self.prune_resolved_missing_provider_warnings();
         // The row is gone, so nothing will ever read this tab's recorded verdict
         // again; keeping it would be one leaked entry per closed tab on a
         // long-running server.
@@ -8114,6 +8115,7 @@ impl Engine {
         self.begin_close_provider(TabIdRef::new(tab_id), label, Some(owner));
         self.clear_tab_runtime(TabIdRef::new(tab_id));
         self.agent_tabs.remove(TabIdRef::new(tab_id));
+        self.prune_resolved_missing_provider_warnings();
         // Closing this tab may have removed the agent's last live process (its
         // session-slot tab already dormant). No tab is privileged, so recompute:
         // the agent detaches once nothing of it is live/launching. `any_tab_active`

@@ -3637,27 +3637,37 @@ impl App {
             return;
         };
         self.prompt = PromptState::None;
-        if selected.is_current {
+        // The stand-in for an unconfigured default reads as current, yet
+        // choosing it is what repairs the file.
+        let repairing = self
+            .engine
+            .config
+            .missing_default_provider
+            .as_deref()
+            .is_some();
+        if selected.is_current && !repairing {
             self.set_info(format!(
                 "{} is already the global default provider. Pick a different one to change it.",
                 selected.provider.as_str(),
             ));
             return;
         }
-        let previous = self.engine.config.defaults.provider.clone();
-        self.engine.config.defaults.provider = selected.provider.as_str().to_string();
+        let previous = self.engine.config.clone();
+        self.engine
+            .config
+            .set_default_provider(selected.provider.as_str());
         if let Err(err) = self
             .engine
             .config_writer
             .save_eager(self.engine.config.clone())
         {
-            self.engine.config.defaults.provider = previous;
+            self.engine.config = previous;
             self.set_error(format!(
                 "Couldn't persist the global default provider change: {err}"
             ));
             return;
         }
-        self.engine.refresh_project_defaults();
+        self.engine.reconcile_missing_providers();
         self.rebuild_left_items();
         self.set_info(format!(
             "Global default provider changed to {}. New agents in projects without a project-specific override will use it; existing agents keep their current provider. Use \"change-project-default-provider\" to override one project or \"change-agent-provider\" to switch an existing worktree.",

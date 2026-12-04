@@ -3521,6 +3521,13 @@ impl Config {
             crate::model::ProviderKind::from_str(FALLBACK_PROVIDER)
         }
     }
+
+    /// Set `[defaults] provider` as the user chose it, which also settles a
+    /// default that load replaced because it was not configured.
+    pub fn set_default_provider(&mut self, provider: impl Into<String>) {
+        self.defaults.provider = provider.into();
+        self.missing_default_provider.set(None);
+    }
 }
 
 /// Resolve `provider` against `config`: when it is not configured, use

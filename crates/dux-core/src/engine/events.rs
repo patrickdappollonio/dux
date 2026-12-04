@@ -2667,6 +2667,7 @@ impl Engine {
                 // orphaned with no sidebar row and no owner to route through.
                 self.begin_close_project_terminals(project_id);
                 self.projects.retain(|p| p.id != *project_id);
+                self.prune_resolved_missing_provider_warnings();
                 ProjectPersistenceView::Removed {
                     project_name: project_name.clone(),
                 }
@@ -2677,6 +2678,7 @@ impl Engine {
             } => {
                 self.begin_close_project_terminals(project_id);
                 self.projects.retain(|p| p.id != *project_id);
+                self.prune_resolved_missing_provider_warnings();
                 ProjectPersistenceView::Deleted {
                     project_name: project_name.clone(),
                 }
@@ -2945,6 +2947,7 @@ impl Engine {
             self.clear_terminal_runtime(terminal_id);
         }
         self.agent_tabs.retain(|_, t| t.session_id != session.id);
+        self.prune_resolved_missing_provider_warnings();
         // Drop the PR runtime state with the session: an in-flight PR check's
         // late result is separately guarded at `PrStatusReady`, and the store
         // rows go with the session row, so anything left here would be pure

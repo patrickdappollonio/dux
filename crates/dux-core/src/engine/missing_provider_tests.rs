@@ -929,9 +929,30 @@ fn seed_missing_mytool_engine() -> (crate::engine::Engine, crate::test_scratch::
     (engine, tmp)
 }
 
+/// A reload surface that reads `config.toml` through the real loader, as the
+/// web server's does.
+#[derive(Debug)]
+struct FileReloadSurface;
+
+impl crate::engine::ConfigSurface for FileReloadSurface {
+    fn start_surface(&self) -> crate::config::Surface {
+        crate::config::Surface::DuxServer
+    }
+
+    fn reload(&self, paths: crate::config::DuxPaths, worker_tx: mpsc::Sender<WorkerEvent>) {
+        let guard = crate::engine::ReloadCompletionGuard::new(worker_tx);
+        guard.complete(load_config_for_reload(&paths).map_err(|error| error.to_string()));
+    }
+
+    fn recover_render(&self, config: &Config) -> String {
+        crate::config_write::render_config_plain(config)
+    }
+}
+
 #[test]
 fn unrelated_and_deferred_reloads_do_not_repeat_or_double_emit_missing_provider_warnings() {
     let (mut engine, _tmp) = seed_missing_mytool_engine();
+    engine.surface = Box::new(FileReloadSurface);
 
     // Reload removing `mytool` while a deferred command is queued (forces the pre-swap +
     // ApplyReloadedConfig two-step reload path through the real reload worker).
@@ -984,14 +1005,14 @@ fn unrelated_and_deferred_reloads_do_not_repeat_or_double_emit_missing_provider_
     assert!(
         warnings[0].contains("core")
             && warnings[0].contains("mytool")
-            && warnings[0].contains("claude"),
-        "expected missing mytool warning: {warnings:?}"
+            && warnings[0].contains("codex"),
+        "expected missing mytool warning falling back to the file's codex: {warnings:?}"
     );
 
-    // Unrelated reload (only [ui] changed, same fallback `claude`): must emit ZERO repeat warnings.
+    // Unrelated reload (only [ui] changed, same fallback `codex`): must emit ZERO repeat warnings.
     std::fs::write(
         &engine.paths.config_path,
-        "[defaults]\nprovider = \"claude\"\n\n[ui]\ncopy_on_select = false\n",
+        "[defaults]\nprovider = \"codex\"\n\n[ui]\ncopy_on_select = false\n",
     )
     .unwrap();
     let unrelated = load_config_for_reload(&engine.paths).expect("unrelated reload");
@@ -1082,5 +1103,56 @@ fn slot_tab_resume_fallback_with_missing_provider_does_not_emit_second_warning()
     assert!(
         warnings.is_empty(),
         "resume fallback retry on the same start must not emit a second missing-provider warning: {warnings:?}"
+    );
+}
+
+fn drain_withdrawals(engine: &mut crate::engine::Engine) -> Vec<String> {
+    let mut keys = Vec::new();
+    while let Ok(event) = engine.worker_rx.try_recv() {
+        if let WorkerEvent::PollerStatusWithdrawn(key) = event {
+            keys.push(key);
+        }
+    }
+    keys
+}
+
+#[test]
+fn removing_the_last_tab_or_agent_naming_a_missing_provider_withdraws_the_warning() {
+    let (mut engine, _tmp) = test_engine();
+    let session = sample_session("s1", "p1", "feat/x");
+    engine.session_store.create_session(&session).unwrap();
+    engine.sessions.push(session);
+    let tab = AgentTab {
+        id: "tab-1".to_string(),
+        session_id: "s1".to_string(),
+        provider: ProviderKind::new("ghost"),
+        sort_order: 1,
+        created_at: chrono::Utc::now(),
+    };
+    engine.session_store.insert_agent_tab(&tab).unwrap();
+    engine.agent_tabs.insert(TabId::new(tab.id.clone()), tab);
+    engine.reconcile_missing_providers();
+    assert_eq!(drain_poller_warnings(&mut engine).len(), 1);
+
+    engine.close_tab("s1", "tab-1").expect("close the tab");
+    assert_eq!(
+        drain_withdrawals(&mut engine),
+        vec![crate::engine::MISSING_PROVIDERS_STATUS_KEY.to_string()],
+        "closing the only tab naming a missing provider must withdraw the warning"
+    );
+
+    let mut ghost_agent = sample_session("s2", "p1", "feat/y");
+    ghost_agent.provider = ProviderKind::new("ghost");
+    engine.session_store.create_session(&ghost_agent).unwrap();
+    engine.sessions.push(ghost_agent);
+    engine.reconcile_missing_providers();
+    assert_eq!(drain_poller_warnings(&mut engine).len(), 1);
+    engine
+        .finish_delete_session_memory("s2")
+        .expect("the agent is deleted");
+    assert_eq!(
+        drain_withdrawals(&mut engine),
+        vec![crate::engine::MISSING_PROVIDERS_STATUS_KEY.to_string()],
+        "deleting the only agent naming a missing provider must withdraw the warning"
     );
 }

@@ -2403,3 +2403,149 @@ async fn put_providers_refuses_delete_or_rename_while_affected_launch_or_create_
         "in-flight create refusal should be a full sentence: {msg}"
     );
 }
+
+async fn patch_json(app: &axum::Router, uri: &str, payload: &Value) -> (StatusCode, Value) {
+    let body = serde_json::to_vec(payload).expect("serialize PATCH body");
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(uri)
+                .header("content-type", "application/json")
+                .body(Body::from(body))
+                .expect("build PATCH request"),
+        )
+        .await
+        .expect("execute PATCH");
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .expect("read PATCH body");
+    let value = serde_json::from_slice(&bytes)
+        .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()));
+    (status, value)
+}
+
+#[tokio::test]
+async fn settings_patch_repairs_a_broken_default_to_claude_and_withdraws_its_warning() {
+    let h = harness_with("[defaults]\nprovider = \"ghost\"\n", |_, _| {}, |_| {});
+    let addr = serve_app(h.app.clone()).await;
+    let mut events_ws = connect_events_ws(addr).await;
+    let _ = collect_status_frames(&mut events_ws, Duration::from_millis(300)).await;
+
+    let (status, reply) = patch_json(
+        &h.app,
+        "/api/v1/config/settings",
+        &json!({ "defaults": { "provider": "claude" } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let raw = std::fs::read_to_string(&h.paths.config_path).expect("read config.toml");
+    assert!(
+        raw.contains("provider = \"claude\"") && !raw.contains("\"ghost\""),
+        "choosing claude in Preferences must repair the broken default on disk:\n{raw}"
+    );
+    let frames = collect_status_frames(&mut events_ws, Duration::from_millis(400)).await;
+    assert!(
+        frames
+            .iter()
+            .any(|f| f["event"] == "status_cleared" && f["key"] == "missing-providers"),
+        "repairing the default must withdraw the missing-provider warning: {frames:?}"
+    );
+}
+
+async fn reload_config_and_wait(addr: SocketAddr) {
+    let client = reqwest::Client::new();
+    let accepted = client
+        .post(format!("http://{addr}/api/v1/config/reload?operation=1"))
+        .json(&json!({}))
+        .send()
+        .await
+        .expect("POST reload");
+    assert_eq!(accepted.status(), reqwest::StatusCode::ACCEPTED);
+    let op: Value = accepted.json().await.expect("parse reload op");
+    let op_id = op["id"].as_str().expect("op id");
+    let finished: Value = client
+        .get(format!(
+            "http://{addr}/api/v1/operations/{op_id}?wait_seconds=5"
+        ))
+        .send()
+        .await
+        .expect("GET reload op")
+        .json()
+        .await
+        .expect("parse finished reload op");
+    assert_eq!(finished["state"], "succeeded", "{finished}");
+}
+
+fn warning_text(frames: &[Value]) -> String {
+    frames
+        .iter()
+        .filter(|f| f["event"] == "status" && f["tone"] == "warning")
+        .filter_map(|f| f["message"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[tokio::test]
+async fn missing_provider_warnings_raised_at_boot_and_a_later_reload_all_reach_a_late_browser() {
+    let h = harness_with(
+        "[providers.mytool]\ncommand = \"true\"\n",
+        |store, repo| {
+            seed_project(store, repo, "web", None);
+            seed_session(store, repo, "s1", "broken-agent", "gone-agent", Vec::new());
+            seed_tab(store, "tab-1", "s1", "mytool");
+        },
+        |_| {},
+    );
+    let addr = serve_app(h.app.clone()).await;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    std::fs::write(&h.paths.config_path, "[defaults]\nprovider = \"claude\"\n")
+        .expect("remove mytool");
+    reload_config_and_wait(addr).await;
+
+    let mut events_ws = connect_events_ws(addr).await;
+    let frames = collect_status_frames(&mut events_ws, Duration::from_millis(400)).await;
+    let warnings = warning_text(&frames);
+    for missing in ["gone-agent", "mytool"] {
+        assert!(
+            warnings.contains(missing),
+            "a browser connecting after boot and a reload must be told about {missing}: {frames:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn saving_a_new_default_updates_rather_than_withdraws_a_standing_missing_provider_warning() {
+    let h = harness_with(
+        "[defaults]\nprovider = \"claude\"\n",
+        |store, repo| {
+            seed_project(store, repo, "web", None);
+            seed_session(store, repo, "s1", "broken-agent", "ghost", Vec::new());
+        },
+        |_| {},
+    );
+    let addr = serve_app(h.app.clone()).await;
+    let mut events_ws = connect_events_ws(addr).await;
+    let _ = collect_status_frames(&mut events_ws, Duration::from_millis(300)).await;
+
+    let (_, initial) = get_json(&h.app, "/api/v1/providers").await;
+    let mut save = save_payload_from_get(&initial);
+    save["default_provider"] = json!("codex");
+    let (status, reply) = put_json(&h.app, "/api/v1/providers", &save).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+
+    let frames = collect_status_frames(&mut events_ws, Duration::from_millis(400)).await;
+    assert!(
+        !frames
+            .iter()
+            .any(|f| f["event"] == "status_cleared" && f["key"] == "missing-providers"),
+        "ghost is still missing, so its warning must not be withdrawn: {frames:?}"
+    );
+    let warnings = warning_text(&frames);
+    assert!(
+        warnings.contains("ghost") && warnings.contains("codex"),
+        "the warning must now name the new fallback: {frames:?}"
+    );
+}

@@ -2252,8 +2252,7 @@ impl SettingsDefaultsPatch {
             config.defaults.enable_randomized_pet_name_by_default = value;
         }
         if let Some(value) = self.default_provider {
-            config.defaults.provider = value;
-            config.missing_default_provider.set(None);
+            config.set_default_provider(value);
         }
     }
 }
@@ -3183,9 +3182,17 @@ impl Engine {
         // with only the patched fields touched, so every other field compares
         // equal by construction. Keep it a whole-struct compare: a field-by-field
         // chain goes stale the moment a field is added.
-        if candidate == self.config {
+        // Config equality ignores a default that load replaced, so settling one
+        // (choosing `claude` over it) is compared on its own.
+        if candidate == self.config
+            && candidate.missing_default_provider.as_deref()
+                == self.config.missing_default_provider.as_deref()
+        {
             return Ok(info(WireStatus::new("info", "Settings unchanged.")));
         }
+        let default_changed = candidate.defaults.provider != self.config.defaults.provider
+            || candidate.missing_default_provider.as_deref()
+                != self.config.missing_default_provider.as_deref();
 
         // Persist eagerly so a disk failure is surfaced before the endpoint
         // replies; only commit to the running config once the write succeeds.
@@ -3204,6 +3211,9 @@ impl Engine {
             .save_eager(candidate.clone())
             .map_err(|err| anyhow::anyhow!("saving to config failed: {err}"))?;
         self.config = candidate;
+        if default_changed {
+            self.reconcile_missing_providers();
+        }
         // The Preferences dialog the patch came from shows every value it just
         // wrote, so the answer is kept for the caller and raises no toast.
         Ok(info(

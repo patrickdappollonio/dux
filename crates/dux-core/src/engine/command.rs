@@ -1975,6 +1975,7 @@ impl Engine {
     pub(crate) fn remove_project_from_runtime(&mut self, project_id: &str) {
         self.begin_close_project_terminals(project_id);
         self.projects.retain(|project| project.id != project_id);
+        self.prune_resolved_missing_provider_warnings();
     }
 
     fn apply_project_persistence(

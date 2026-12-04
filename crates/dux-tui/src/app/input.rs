@@ -39482,13 +39482,13 @@ cyan = "#00ffff"
         let mut app = test_app(default_bindings());
         app.engine.config.defaults.provider = "codex".to_string();
 
-        // project-2 pins itself to "gemini" and must not be touched.
+        // project-2 pins itself to "opencode" and must not be touched.
         let pinned = Project {
             id: "project-2".to_string(),
             name: "pinned".to_string(),
             path: app.engine.paths.root.join("pinned").display().to_string(),
-            explicit_default_provider: Some(ProviderKind::from_str("gemini")),
-            default_provider: ProviderKind::from_str("gemini"),
+            explicit_default_provider: Some(ProviderKind::from_str("opencode")),
+            default_provider: ProviderKind::from_str("opencode"),
             leading_branch: Some("main".to_string()),
             auto_reopen_agents: None,
             startup_command: None,
@@ -39504,7 +39504,7 @@ cyan = "#00ffff"
                 id: pinned.id.clone(),
                 path: pinned.path.clone(),
                 name: Some(pinned.name.clone()),
-                default_provider: Some("gemini".to_string()),
+                default_provider: Some("opencode".to_string()),
                 leading_branch: Some("main".to_string()),
                 auto_reopen_agents: None,
                 startup_command: None,
@@ -39550,7 +39550,7 @@ cyan = "#00ffff"
             .iter()
             .find(|project| project.id == "project-2")
             .expect("pinned project present");
-        assert_eq!(pinned.default_provider.as_str(), "gemini");
+        assert_eq!(pinned.default_provider.as_str(), "opencode");
 
         // Existing sessions are untouched: the provider is frozen at creation.
         assert_eq!(app.engine.sessions[0].provider, original_session_provider);
@@ -39561,6 +39561,61 @@ cyan = "#00ffff"
                 .text()
                 .contains("Global default provider changed to claude")
         );
+    }
+
+    #[test]
+    fn change_default_provider_after_booting_with_an_unconfigured_default_writes_the_file() {
+        let mut app = test_app(default_bindings());
+        std::fs::write(
+            &app.engine.paths.config_path,
+            "[defaults]\nprovider = \"gone\"\n",
+        )
+        .expect("write broken default");
+        app.engine.config =
+            dux_core::config::load_config_for_reload(&app.engine.paths).expect("load config");
+        app.engine.retune_after_config_swap();
+        assert_eq!(
+            app.engine.config.missing_default_provider.as_deref(),
+            Some("gone")
+        );
+
+        let pick = |app: &mut App, name: &str| {
+            app.open_change_default_provider_prompt();
+            match &mut app.prompt {
+                PromptState::ChangeDefaultProvider(prompt) => {
+                    prompt.selected = prompt
+                        .options
+                        .iter()
+                        .position(|option| option.provider.as_str() == name)
+                        .expect("option present");
+                }
+                other => panic!("expected change-default-provider prompt, got {other:?}"),
+            }
+            app.apply_change_default_provider();
+        };
+
+        pick(&mut app, "codex");
+        let on_disk = std::fs::read_to_string(&app.engine.paths.config_path).expect("read");
+        assert!(
+            on_disk.contains("provider = \"codex\"") && !on_disk.contains("\"gone\""),
+            "choosing codex must replace the broken default on disk:\n{on_disk}"
+        );
+
+        std::fs::write(
+            &app.engine.paths.config_path,
+            "[defaults]\nprovider = \"gone\"\n",
+        )
+        .expect("write broken default again");
+        app.engine.config =
+            dux_core::config::load_config_for_reload(&app.engine.paths).expect("reload config");
+        app.engine.retune_after_config_swap();
+        pick(&mut app, "claude");
+        let on_disk = std::fs::read_to_string(&app.engine.paths.config_path).expect("read");
+        assert!(
+            on_disk.contains("provider = \"claude\"") && !on_disk.contains("\"gone\""),
+            "choosing claude must repair the broken default on disk:\n{on_disk}"
+        );
+        assert_eq!(app.engine.config.missing_default_provider.as_deref(), None);
     }
 
     #[test]

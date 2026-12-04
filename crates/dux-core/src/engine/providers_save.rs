@@ -785,7 +785,7 @@ impl Engine {
             }
         }
 
-        self.prune_resolved_missing_provider_warnings();
+        self.reconcile_missing_providers();
 
         match (!plan.renames.is_empty(), !plan.deleted.is_empty()) {
             (true, true) => crate::status_text![
