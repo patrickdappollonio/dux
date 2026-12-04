@@ -2287,8 +2287,10 @@ impl Engine {
         tab_id: &TabId,
         launched: &crate::model::ProviderKind,
     ) {
+        // The live agent, not the launch's snapshot: a retarget may have landed
+        // while the launch was in flight.
         let configured = if self.is_slot_tab_of(SessionIdRef::new(&session.id), tab_id) {
-            Some(&session.provider)
+            self.session_by_id(&session.id).map(|live| &live.provider)
         } else {
             self.agent_tabs.get(tab_id).map(|t| &t.provider)
         };
@@ -10441,6 +10443,53 @@ mod tests {
             running_pid,
             "the live child must survive a launch that landed on top of it"
         );
+    }
+
+    /// An agent retargeted while its launch is in flight runs what the launch
+    /// started, and the pin says so: the comparison is with the agent as it is
+    /// when the launch lands, not as it was when the launch began.
+    #[test]
+    fn a_launch_pins_what_it_started_when_the_agent_was_retargeted_meanwhile() {
+        let (mut engine, _tmp) = test_engine();
+        let dir = tempfile::tempdir().expect("dir");
+        let session = sample_session("s1", "project-1", "feat/x");
+        let tab = session.slot_tab_id().to_owned();
+        engine.session_store.create_session(&session).unwrap();
+        engine.sessions.push(session.clone());
+        engine
+            .change_agent_provider("s1", &crate::model::ProviderKind::new("codex"))
+            .expect("retarget mid-launch");
+        let client =
+            crate::pty::PtyClient::spawn_with_env("cat", &[], dir.path(), 24, 80, 100, &[])
+                .expect("spawn cat");
+        let data = AgentLaunchReadyData {
+            spawn_ticket: None,
+            request: AgentLaunchRequest {
+                tab_id: tab.clone(),
+                provider: session.provider.clone(),
+                replaced_missing_provider: None,
+                session,
+                provider_config: ProviderCommandConfig::default(),
+                env: Vec::new(),
+                identity: crate::term_identity::TerminalIdentity::default(),
+                resume: false,
+                pty_size: (24, 80),
+                scrollback_lines: 1000,
+                kind: AgentLaunchKind::Reconnect {
+                    status_message: crate::status_text::StatusText::default(),
+                },
+                wants_fullscreen: false,
+                status_quiet: QuietSurfaces::LOUD,
+            },
+            client,
+        };
+        let _ = engine.process_agent_launch_ready(data);
+        let pinned = engine
+            .running_provider_pins
+            .get(tab.as_ref_id())
+            .map(|p| p.as_str().to_string());
+        engine.providers.remove(tab.as_ref_id());
+        assert_eq!(pinned.as_deref(), Some("claude"));
     }
 
     /// A launch whose client is DROPPED arms no resume-fallback candidate. The
