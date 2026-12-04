@@ -3652,6 +3652,18 @@ impl App {
             ));
             return;
         }
+        if !self
+            .engine
+            .config
+            .providers
+            .commands
+            .contains_key(selected.provider.as_str())
+        {
+            self.set_error(dux_core::provider::provider_not_configured(
+                selected.provider.as_str(),
+            ));
+            return;
+        }
         let previous = self.engine.config.clone();
         self.engine
             .config
@@ -6335,7 +6347,7 @@ mod tests {
             pending_folder_removals: Vec::new(),
             pending_detachments: Vec::new(),
             pending_tab_restarts: Vec::new(),
-            pending_project_provider_updates: Vec::new(),
+            project_writes_in_flight: 0,
             unsaved_branch_drifts: std::collections::HashMap::new(),
             gh_status: crate::model::GhStatus::Unknown,
             gh_probe: GhProbeState::default(),
@@ -6793,7 +6805,7 @@ mod tests {
             pending_folder_removals: Vec::new(),
             pending_detachments: Vec::new(),
             pending_tab_restarts: Vec::new(),
-            pending_project_provider_updates: Vec::new(),
+            project_writes_in_flight: 0,
             unsaved_branch_drifts: std::collections::HashMap::new(),
             gh_status: crate::model::GhStatus::Unknown,
             gh_probe: GhProbeState::default(),

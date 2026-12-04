@@ -209,22 +209,7 @@ impl Engine {
             WireCommand::PersistGlobalEnv { .. }
             | WireCommand::SetGlobalEnvVar { .. }
             | WireCommand::RemoveGlobalEnvVar { .. } => Some(Self::whole(InFlightKey::GlobalEnv)),
-            WireCommand::SaveProviders { providers, .. } => {
-                let pairs: Vec<(String, Option<String>, bool)> = providers
-                    .iter()
-                    .map(|p| (p.name.clone(), p.renamed_from.clone(), p.is_new))
-                    .collect();
-                let mut wants = vec![Hold::exclusive(InFlightKey::ProviderList)];
-                for (row, _) in self.agents_changed_by_provider_save(&pairs) {
-                    if let crate::pty_owners::RowKey::Agent(session_id) = row {
-                        wants.push(Hold::shared(InFlightKey::Agent(session_id)));
-                    }
-                }
-                Some(Admission {
-                    wants: wants.clone(),
-                    takes: wants,
-                })
-            }
+            WireCommand::SaveProviders { .. } => Some(Self::whole(InFlightKey::ProviderList)),
             _ => None,
         }
     }

@@ -1036,6 +1036,71 @@ async fn put_providers_delete_respects_row_driver_guard() {
     drop(ws);
 }
 
+/// A running tab still on a deleted provider's name is not the new provider
+/// added under that name: changing the new one does not ask the device
+/// driving that tab's agent.
+#[tokio::test]
+async fn a_tab_running_a_deleted_provider_is_not_changed_by_saves_of_a_new_provider_of_that_name() {
+    let h = harness_with(
+        "[providers.mytool]\ncommand = \"sh\"\n",
+        |store, repo| {
+            seed_project(store, repo, "api", None);
+            seed_session(store, repo, "s1", "driven-agent", "mytool", Vec::new());
+        },
+        |engine| attach_live_cat(engine, "s1"),
+    );
+    let firefox_page = "00000000000000000000000000000001";
+    let safari_page = "00000000000000000000000000000002";
+    let (addr, ws) = serve_and_drive_s1(h.app.clone(), firefox_page).await;
+    let client = reqwest::Client::new();
+    let get = || async {
+        client
+            .get(format!("http://{addr}/api/v1/providers"))
+            .send()
+            .await
+            .expect("GET providers")
+            .json::<Value>()
+            .await
+            .expect("parse json")
+    };
+
+    let mut replace = save_payload_from_get(&get().await);
+    let providers = replace["providers"].as_array_mut().expect("providers");
+    providers.retain(|p| p["name"] != "mytool");
+    providers.push(json!({ "name": "mytool", "is_new": true, "settings": { "command": "true" } }));
+    let resp = client
+        .put(format!(
+            "http://{addr}/api/v1/providers?force_connected=true"
+        ))
+        .header("user-agent", SAFARI)
+        .header("x-dux-page", safari_page)
+        .json(&replace)
+        .send()
+        .await
+        .expect("PUT replace mytool");
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+
+    let mut rename = save_payload_from_get(&get().await);
+    for entry in rename["providers"].as_array_mut().expect("providers") {
+        if entry["name"] == "mytool" {
+            entry["name"] = json!("mytool2");
+            entry["renamed_from"] = json!("mytool");
+        }
+    }
+    let resp = client
+        .put(format!("http://{addr}/api/v1/providers"))
+        .header("user-agent", SAFARI)
+        .header("x-dux-page", safari_page)
+        .json(&rename)
+        .send()
+        .await
+        .expect("PUT rename new mytool");
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    assert_eq!(status, reqwest::StatusCode::OK, "{body}");
+    drop(ws);
+}
+
 fn assert_renamed_persisted(paths: &DuxPaths, expected: &str) {
     let store = SessionStore::open(&paths.sessions_db_path).expect("open store");
     assert_eq!(
@@ -2325,83 +2390,98 @@ async fn put_providers_config_write_failure_returns_500_full_sentence_and_rolls_
     );
 }
 
+fn assert_busy_refusal(status: StatusCode, body: &Value, what: &str) {
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{what}: {body}");
+    let msg = body.as_str().unwrap_or_default();
+    assert!(
+        msg.starts_with("dux is busy with another change")
+            && msg.ends_with("try again in a moment."),
+        "{what}: the refusal must be the busy sentence: {msg}"
+    );
+}
+
+/// A save that renames or deletes a provider is refused with one busy sentence
+/// while anything changes an agent, a tab or a project, whichever provider that
+/// involves, and writes nothing; a save that only edits a provider goes ahead.
 #[tokio::test]
-async fn put_providers_refuses_delete_or_rename_while_affected_launch_or_create_is_in_flight() {
-    // Case A: in-flight AgentLaunch on an agent using `mytool` blocks renaming `mytool`,
-    // while an unrelated settings edit on `claude` still succeeds.
-    let h_launch = harness_with(
-        "[providers.mytool]\ncommand = \"sh\"\n",
-        |store, repo| {
-            seed_project(store, repo, "api", None);
-            seed_session(store, repo, "s1", "launching-agent", "mytool", Vec::new());
-        },
-        |engine| {
-            engine.mark_in_flight(dux_core::engine::InFlightKey::AgentLaunch(
-                dux_core::ids::TabId::new("s1-slot"),
-            ));
-        },
-    );
-
-    let (_, initial) = get_json(&h_launch.app, "/api/v1/providers").await;
-    let mut rename = save_payload_from_get(&initial);
-    for entry in rename["providers"].as_array_mut().expect("providers") {
-        if entry["name"] == "mytool" {
-            entry["name"] = json!("mytool_v2");
-            entry["renamed_from"] = json!("mytool");
+async fn put_providers_refuses_a_rename_or_delete_while_agent_tab_or_project_work_is_in_flight() {
+    use dux_core::engine::InFlightKey;
+    use dux_core::operations::{Hold, OperationKind};
+    let toml = "[providers.mytool]\ncommand = \"sh\"\n";
+    type Busy = fn(&mut dux_core::engine::Engine);
+    let cases: [(&str, Busy); 4] = [
+        ("a launch of a tab using another provider", |engine| {
+            engine.mark_in_flight(InFlightKey::AgentLaunch(dux_core::ids::TabId::new(
+                "unrelated-slot",
+            )));
+        }),
+        ("an agent being created", |engine| {
+            engine.mark_in_flight(InFlightKey::CreateAgent);
+        }),
+        ("a followed project removal", |engine| {
+            engine.open_operation("op-remove", OperationKind::ProjectRemove);
+            engine
+                .operations
+                .admit(
+                    Some("op-remove"),
+                    &[],
+                    &[Hold::exclusive(InFlightKey::Project("p-other".to_string()))],
+                )
+                .expect("hold the project");
+        }),
+        ("a followed tab close", |engine| {
+            engine.open_operation("op-close", OperationKind::TabClose);
+            engine
+                .operations
+                .admit(
+                    Some("op-close"),
+                    &[],
+                    &[Hold::exclusive(InFlightKey::Tab(
+                        dux_core::ids::TabId::new("t-other"),
+                    ))],
+                )
+                .expect("hold the tab");
+        }),
+    ];
+    for (what, make_busy) in cases {
+        let h = harness_with(
+            toml,
+            |store, repo| {
+                seed_project(store, repo, "api", Some("mytool"));
+                seed_session(store, repo, "s1", "agent-one", "mytool", Vec::new());
+            },
+            make_busy,
+        );
+        let (_, initial) = get_json(&h.app, "/api/v1/providers").await;
+        let mut rename = save_payload_from_get(&initial);
+        for entry in rename["providers"].as_array_mut().expect("providers") {
+            if entry["name"] == "mytool" {
+                entry["name"] = json!("mytool_v2");
+                entry["renamed_from"] = json!("mytool");
+            }
         }
-    }
-    let (status, body) = put_json(&h_launch.app, "/api/v1/providers", &rename).await;
-    assert_eq!(
-        status,
-        StatusCode::BAD_REQUEST,
-        "renaming provider of an agent mid-launch must be refused: {body}"
-    );
-    let msg = body.as_str().unwrap_or_default();
-    assert!(
-        msg.contains("launching-agent") && msg.ends_with('.'),
-        "in-flight launch refusal should be a full sentence naming the agent: {msg}"
-    );
+        let (status, body) = put_json(&h.app, "/api/v1/providers", &rename).await;
+        assert_busy_refusal(status, &body, what);
 
-    let mut edit_claude = save_payload_from_get(&initial);
-    for entry in edit_claude["providers"].as_array_mut().expect("providers") {
-        if entry["name"] == "claude" {
-            entry["settings"]["args"] = json!(["--verbose"]);
+        let mut delete = save_payload_from_get(&initial);
+        delete["providers"]
+            .as_array_mut()
+            .expect("providers")
+            .retain(|p| p["name"] != "mytool");
+        let (status, body) = put_json(&h.app, "/api/v1/providers", &delete).await;
+        assert_busy_refusal(status, &body, what);
+        let raw = std::fs::read_to_string(&h.paths.config_path).expect("read config");
+        assert!(raw.contains("[providers.mytool]"), "{what}: {raw}");
+
+        let mut edit = save_payload_from_get(&initial);
+        for entry in edit["providers"].as_array_mut().expect("providers") {
+            if entry["name"] == "mytool" {
+                entry["settings"]["args"] = json!(["--verbose"]);
+            }
         }
+        let (status, body) = put_json(&h.app, "/api/v1/providers", &edit).await;
+        assert_eq!(status, StatusCode::OK, "{what}: an edit goes ahead: {body}");
     }
-    let (status, body) = put_json(&h_launch.app, "/api/v1/providers", &edit_claude).await;
-    assert_eq!(
-        status,
-        StatusCode::OK,
-        "unrelated edit should succeed: {body}"
-    );
-
-    // Case B: in-flight CreateAgent blocks deleting a custom provider.
-    let h_create = harness_with(
-        "[providers.mytool]\ncommand = \"sh\"\n",
-        |store, repo| {
-            seed_project(store, repo, "api", None);
-        },
-        |engine| {
-            engine.mark_in_flight(dux_core::engine::InFlightKey::CreateAgent);
-        },
-    );
-    let (_, initial) = get_json(&h_create.app, "/api/v1/providers").await;
-    let mut del = save_payload_from_get(&initial);
-    del["providers"]
-        .as_array_mut()
-        .expect("providers")
-        .retain(|p| p["name"] != "mytool");
-    let (status, body) = put_json(&h_create.app, "/api/v1/providers", &del).await;
-    assert_eq!(
-        status,
-        StatusCode::BAD_REQUEST,
-        "deleting a provider while an agent is being created must be refused: {body}"
-    );
-    let msg = body.as_str().unwrap_or_default();
-    assert!(
-        msg.chars().next().is_some_and(char::is_uppercase) && msg.ends_with('.'),
-        "in-flight create refusal should be a full sentence: {msg}"
-    );
 }
 
 async fn patch_json(app: &axum::Router, uri: &str, payload: &Value) -> (StatusCode, Value) {

@@ -788,6 +788,15 @@ impl Operations {
         })
     }
 
+    /// Whether an open record holds, in any mode, a key `matches` accepts.
+    pub fn any_holds(&self, matches: impl Fn(&crate::engine::InFlightKey) -> bool) -> bool {
+        self.with(|registry| {
+            registry.records.values().any(|record| {
+                record.end.is_none() && record.holds.iter().any(|hold| matches(&hold.key))
+            })
+        })
+    }
+
     /// Note that the create the engine started under the status key `key` holds
     /// the one-create-at-a-time guard, until [`Self::clear_create_guard`].
     pub fn set_create_guard(&self, key: &str) {

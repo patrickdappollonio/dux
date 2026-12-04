@@ -1983,6 +1983,13 @@ impl Engine {
         action: ProjectPersistenceAction,
         status_op_id: Option<String>,
     ) -> anyhow::Result<EventReaction> {
+        if let ProjectPersistenceAction::UpdateDefaultProvider {
+            provider: Some(provider),
+            ..
+        } = &action
+        {
+            self.require_configured_provider(provider)?;
+        }
         match action {
             ProjectPersistenceAction::Add {
                 project,

@@ -1156,3 +1156,95 @@ fn removing_the_last_tab_or_agent_naming_a_missing_provider_withdraws_the_warnin
         "deleting the only agent naming a missing provider must withdraw the warning"
     );
 }
+
+/// Every change that writes a provider's name onto a project or an agent is
+/// checked against the configured providers in the turn that applies it, so a
+/// provider removed since the client looked is never written.
+#[test]
+fn writing_an_unconfigured_provider_onto_a_project_or_agent_is_refused_in_the_engine() {
+    let (mut engine, tmp) = test_engine();
+    engine
+        .projects
+        .push(sample_project("p1", tmp.path().to_str().unwrap()));
+    let session = sample_session("s1", "p1", "feat/one");
+    engine.session_store.create_session(&session).unwrap();
+    engine.sessions.push(session);
+    let sentence = crate::provider::provider_not_configured("ghost");
+
+    let refused = engine
+        .dispatch_project_setting(crate::wire::WireCommand::UpdateProjectProvider {
+            project_id: "p1".to_string(),
+            provider: Some("ghost".to_string()),
+        })
+        .expect_err("a project default naming an unconfigured provider");
+    assert_eq!(refused.to_string(), sentence);
+    assert_eq!(
+        engine.project_writes_in_flight, 0,
+        "nothing was handed over"
+    );
+
+    let refused = engine
+        .change_agent_provider("s1", &ProviderKind::new("ghost"))
+        .map(|_| ())
+        .expect_err("an agent provider naming an unconfigured provider");
+    assert_eq!(refused.to_string(), sentence);
+    assert_eq!(engine.sessions[0].provider.as_str(), "claude");
+}
+
+/// A live tab still running a removed provider under its old name does not own
+/// the conversation of the provider that has that name now, so a sibling tab
+/// of that provider resumes it.
+#[test]
+fn a_tab_running_a_removed_provider_does_not_block_resuming_the_new_one_of_that_name() {
+    let (mut engine, tmp) = test_engine();
+    engine.config.providers.commands.insert(
+        "mytool".to_string(),
+        ProviderCommandConfig {
+            command: "sh".to_string(),
+            resume_args: Some(vec!["--continue".to_string()]),
+            ..Default::default()
+        },
+    );
+    let mut session = sample_session("s1", "p1", "feat/one");
+    session
+        .workspace
+        .as_managed_mut()
+        .expect("managed session")
+        .worktree_path = tmp.path().to_string_lossy().into_owned();
+    session.provider = ProviderKind::new("claude");
+    session.started_providers = vec!["mytool".to_string()];
+    let slot = session.slot_tab_id().to_owned();
+    engine.sessions.push(session.clone());
+    let pty = crate::pty::PtyClient::spawn_with_env("cat", &[], tmp.path(), 24, 80, 100, &[])
+        .expect("spawn live cat");
+    engine.providers.insert(slot.clone(), pty);
+    engine
+        .running_provider_pins
+        .insert(slot.clone(), ProviderKind::new("mytool"));
+    engine.pinned_provider_configs.insert(
+        slot.clone(),
+        crate::engine::PinnedProviderConfig {
+            config: ProviderCommandConfig::default(),
+            retired: true,
+        },
+    );
+    engine.agent_tabs.insert(
+        TabId::new("tab-mytool"),
+        AgentTab {
+            id: "tab-mytool".to_string(),
+            session_id: "s1".to_string(),
+            provider: ProviderKind::new("mytool"),
+            sort_order: 1,
+            created_at: chrono::Utc::now(),
+        },
+    );
+
+    let decision = engine.tab_resume_decision(
+        &session,
+        TabIdRef::new("tab-mytool"),
+        &ProviderKind::new("mytool"),
+        crate::model::ConversationStart::Resume,
+    );
+    engine.providers.remove(&slot);
+    assert_eq!(decision, crate::model::ConversationStart::Resume);
+}

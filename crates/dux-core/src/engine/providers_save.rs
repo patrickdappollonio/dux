@@ -22,6 +22,11 @@ use super::Engine;
 
 const MAX_NAMED_IN_SUMMARY: usize = 3;
 
+/// The refusal of a save that removes or renames a provider while dux is busy
+/// with an agent, a tab or a project.
+pub(crate) const PROVIDER_SAVE_BUSY: &str = "dux is busy with another change to an agent, a tab or a \
+     project right now, so the provider settings were not saved; try again in a moment.";
+
 fn build_provider_config(
     name: &str,
     settings: &WireProviderSettings,
@@ -519,80 +524,41 @@ fn build_provider_save_plan(
 }
 
 impl Engine {
+    /// A save that removes or renames a provider runs alone: it is refused
+    /// while anything that changes an agent, a tab or a project is still in
+    /// flight, on either surface, and it is applied within one engine turn, so
+    /// nothing else starts while it is.
     fn ensure_no_in_flight_provider_conflict(&self, plan: &ProviderSavePlan) -> anyhow::Result<()> {
         if plan.deleted.is_empty() && plan.renames.is_empty() {
             return Ok(());
         }
-        if self.is_in_flight(&super::InFlightKey::CreateAgent) {
-            anyhow::bail!(
-                "An agent is being created right now, so providers cannot be renamed or removed \
-                 yet. Wait for it to finish starting and try again."
-            );
-        }
-        let deleted_set: HashSet<&str> = plan.deleted.iter().map(String::as_str).collect();
-        let affected = |name: &str| {
-            deleted_set.contains(name) || plan.provider_replacements.contains_key(name)
-        };
-        if let Some((project_id, _)) = self
-            .pending_project_provider_updates
-            .iter()
-            .find(|(_, provider)| provider.as_ref().is_some_and(|p| affected(p.as_str())))
-        {
-            let name = self
-                .projects
-                .iter()
-                .find(|project| &project.id == project_id)
-                .map_or_else(|| project_id.clone(), |project| project.name.clone());
-            anyhow::bail!(
-                "The default provider of project \"{name}\" is being saved right now, so \
-                 providers cannot be renamed or removed yet. Wait for it to finish and try again."
-            );
-        }
-        // A launch starts its configured provider, or the fallback when that is
-        // not configured, or the provider a restart pinned for it.
-        let launching_affected = |tab_id: &TabIdRef, configured: &ProviderKind| {
-            self.is_in_flight(&super::InFlightKey::AgentLaunch(tab_id.to_owned()))
-                && (affected(configured.as_str())
-                    || affected(
-                        crate::config::resolve_provider(&self.config, configured)
-                            .provider
-                            .as_str(),
-                    )
-                    || self
-                        .running_provider_pins
-                        .get(tab_id)
-                        .is_some_and(|pinned| affected(pinned.as_str())))
-        };
-        for session in &self.sessions {
-            let history_affected = session
-                .started_providers
-                .iter()
-                .any(|started| affected(started.as_str()));
-            let slot = session.slot_tab_id();
-            if launching_affected(slot, &session.provider)
-                || (history_affected
-                    && self.is_in_flight(&super::InFlightKey::AgentLaunch(slot.to_owned())))
-            {
-                anyhow::bail!(
-                    "Agent \"{}\" is starting right now, so its provider cannot be renamed or \
-                     removed yet. Wait for it to finish starting and try again.",
-                    session.display_label()
-                );
-            }
-        }
-        for tab in self.agent_tabs.values() {
-            if launching_affected(TabIdRef::new(&tab.id), &tab.provider) {
-                let label = self.session_by_id(&tab.session_id).map_or_else(
-                    || tab.session_id.clone(),
-                    crate::model::AgentSession::display_label,
-                );
-                anyhow::bail!(
-                    "A tab on agent \"{label}\" is starting right now, so its provider cannot be \
-                     renamed or removed yet. Wait for it to finish starting and try again."
-                );
-            }
+        if self.agent_work_in_flight() {
+            anyhow::bail!("{PROVIDER_SAVE_BUSY}");
         }
         Ok(())
+    }
+
+    /// Whether an agent, a tab or a project is being created, started,
+    /// restarted, checked out again, removed or closed, or a project setting
+    /// is still being written.
+    fn agent_work_in_flight(&self) -> bool {
+        use super::InFlightKey;
+        self.operations.any_holds(|key| {
+            matches!(
+                key,
+                InFlightKey::Agent(_) | InFlightKey::Tab(_) | InFlightKey::Project(_)
+            )
+        }) || self.in_flight.iter().any(|key| {
+            matches!(
+                key,
+                InFlightKey::CreateAgent
+                    | InFlightKey::AgentLaunch(_)
+                    | InFlightKey::RecreateWorkingCopy(_)
+            )
+        }) || !self.pending_tab_restarts.is_empty()
+            || self.project_writes_in_flight > 0
+            || !self.closing_sessions.is_empty()
+            || !self.pending_deletions.is_empty()
     }
 
     /// Reject active reload, stale version, or invalid provider payloads before
@@ -820,14 +786,6 @@ impl Engine {
             }
         }
 
-        for restart in &mut self.pending_tab_restarts {
-            for (_, provider) in &mut restart.tabs {
-                if let Some(replacement) = plan.provider_replacements.get(provider.as_str()) {
-                    *provider = ProviderKind::new(replacement);
-                }
-            }
-        }
-
         self.reconcile_missing_providers();
 
         match (!plan.renames.is_empty(), !plan.deleted.is_empty()) {
@@ -977,76 +935,6 @@ mod tests {
                 }
             })
             .collect()
-    }
-
-    #[test]
-    fn save_providers_updates_pending_tab_restarts_on_rename_and_delete() {
-        let (mut engine, tmp) = test_engine();
-        engine.config.providers.commands.insert(
-            "mytool".to_string(),
-            ProviderCommandConfig {
-                command: "sh".to_string(),
-                args: vec!["-c".to_string(), "exec cat".to_string()],
-                ..Default::default()
-            },
-        );
-        let mut session = sample_session("s1", "p1", "feat/recreate");
-        session.workspace.as_managed_mut().unwrap().worktree_path =
-            tmp.path().to_string_lossy().into_owned();
-        session.provider = ProviderKind::new("mytool");
-        let slot_id = session.slot_tab_id().to_owned();
-        engine.session_store.create_session(&session).unwrap();
-        engine.sessions.push(session);
-
-        let op = crate::engine::status_op("Recreating...")
-            .resolve_in_handler(|_| crate::engine::Final::info("done"));
-        engine
-            .pending_tab_restarts
-            .push(crate::engine::lifecycle::PendingTabRestart {
-                session_id: "s1".to_string(),
-                op,
-                branch: crate::working_copy::RecreatedBranch::RecreatedFrom(
-                    "feat/recreate".to_string(),
-                ),
-                live: crate::working_copy::RunningTabs::default(),
-                pending_ids: std::collections::HashSet::from([slot_id.as_str().to_string()]),
-                tabs: vec![(slot_id.clone(), ProviderKind::new("mytool"))],
-                forced: false,
-                grace_seconds: 5,
-                stopped: std::collections::HashSet::new(),
-                agent_deleted: false,
-                report: crate::working_copy::TabRestartReport::default(),
-                dispatched: false,
-                launching: HashMap::new(),
-                resuming: HashMap::new(),
-            });
-
-        let mut rename = wire_entries_from_config(&engine.config);
-        for entry in &mut rename {
-            if entry.name == "mytool" {
-                entry.name = "mytool_v2".to_string();
-                entry.renamed_from = Some("mytool".to_string());
-            }
-        }
-        engine
-            .save_providers_wire(&rename, None, None)
-            .expect("rename succeeds");
-        assert_eq!(
-            engine.pending_tab_restarts[0].tabs[0].1.as_str(),
-            "mytool_v2",
-            "pending_tab_restarts must follow provider rename"
-        );
-
-        let mut delete = wire_entries_from_config(&engine.config);
-        delete.retain(|entry| entry.name != "mytool_v2");
-        engine
-            .save_providers_wire(&delete, Some("claude".to_string()), None)
-            .expect("delete succeeds");
-        assert_eq!(
-            engine.pending_tab_restarts[0].tabs[0].1.as_str(),
-            "claude",
-            "pending_tab_restarts must move to replacement default on delete"
-        );
     }
 
     #[test]
@@ -1395,103 +1283,90 @@ mod tests {
         entries
     }
 
+    /// A save that removes or renames a provider is refused, with the busy
+    /// sentence, while anything that changes an agent, a tab or a project is in
+    /// flight, whatever provider it involves; a save that only edits is not.
     #[test]
-    fn a_save_waits_for_a_project_default_still_being_written_with_that_provider() {
-        let (mut engine, tmp) = engine_with_mytool();
-        let project = crate::engine::test_support::sample_project(
-            "p1",
-            tmp.path().to_str().expect("utf-8 path"),
-        );
-        engine
-            .session_store
-            .upsert_project(&crate::config::ProjectConfig {
-                id: project.id.clone(),
-                path: project.path.clone(),
-                name: Some(project.name.clone()),
-                default_provider: None,
-                leading_branch: None,
-                auto_reopen_agents: None,
-                startup_command: None,
-                env: std::collections::BTreeMap::new(),
-            })
-            .unwrap();
-        engine.projects.push(project);
-        engine
-            .apply(crate::engine::Command::PersistProject {
-                action: Box::new(
-                    crate::worker::ProjectPersistenceAction::UpdateDefaultProvider {
-                        project_id: "p1".to_string(),
-                        project_name: "p1-name".to_string(),
-                        provider: Some(ProviderKind::new("mytool")),
-                        global_default: engine.config.default_provider(),
-                    },
-                ),
-                status_op_id: None,
-            })
-            .expect("start the project save");
+    fn a_rename_or_delete_waits_for_any_agent_tab_or_project_work_and_an_edit_does_not() {
+        use crate::engine::InFlightKey;
+        use crate::operations::{Hold, OperationKind};
+        let busy: Vec<(&str, Box<dyn Fn(&mut Engine)>)> = vec![
+            (
+                "an agent being created",
+                Box::new(|e: &mut Engine| {
+                    e.mark_in_flight(InFlightKey::CreateAgent);
+                }),
+            ),
+            (
+                "an unrelated tab launching",
+                Box::new(|e: &mut Engine| {
+                    e.mark_in_flight(InFlightKey::AgentLaunch(TabId::new("other-slot")));
+                }),
+            ),
+            (
+                "a working copy being checked out again",
+                Box::new(|e: &mut Engine| {
+                    e.mark_in_flight(InFlightKey::RecreateWorkingCopy("other".to_string()));
+                }),
+            ),
+            (
+                "a project setting being written",
+                Box::new(|e: &mut Engine| e.project_writes_in_flight = 1),
+            ),
+            (
+                "an agent being removed",
+                Box::new(|e: &mut Engine| {
+                    e.closing_sessions.insert("other".to_string());
+                }),
+            ),
+            (
+                "a followed project removal",
+                Box::new(|e: &mut Engine| {
+                    e.open_operation("op-remove", OperationKind::ProjectRemove);
+                    e.operations
+                        .admit(
+                            Some("op-remove"),
+                            &[],
+                            &[Hold::exclusive(InFlightKey::Project("p9".to_string()))],
+                        )
+                        .unwrap();
+                }),
+            ),
+            (
+                "a followed tab close",
+                Box::new(|e: &mut Engine| {
+                    e.open_operation("op-close", OperationKind::TabClose);
+                    e.operations
+                        .admit(
+                            Some("op-close"),
+                            &[],
+                            &[Hold::exclusive(InFlightKey::Tab(TabId::new("t9")))],
+                        )
+                        .unwrap();
+                }),
+            ),
+        ];
+        for (what, make_busy) in busy {
+            let (mut engine, _tmp) = engine_with_mytool();
+            make_busy(&mut engine);
+            let refused = engine
+                .save_providers_wire(&without_mytool(&engine), None, None)
+                .expect_err(what);
+            assert_eq!(refused.to_string(), PROVIDER_SAVE_BUSY, "{what}");
+            assert!(
+                engine.config.providers.commands.contains_key("mytool"),
+                "{what}"
+            );
 
-        let refused = engine.save_providers_wire(&without_mytool(&engine), None, None);
-        assert!(
-            refused.is_err(),
-            "deleting mytool while a project default naming it is being saved must wait"
-        );
-    }
-
-    #[test]
-    fn a_save_waits_for_a_launch_falling_back_to_the_provider_it_removes() {
-        let (mut engine, _tmp) = engine_with_mytool();
-        engine.config.defaults.provider = "mytool".to_string();
-        let mut session = sample_session("s1", "p1", "feat/ghost");
-        session.provider = ProviderKind::new("ghost");
-        let slot = session.slot_tab_id().to_owned();
-        engine.sessions.push(session);
-        engine.mark_in_flight(crate::engine::InFlightKey::AgentLaunch(slot));
-
-        let refused =
-            engine.save_providers_wire(&without_mytool(&engine), Some("claude".to_string()), None);
-        assert!(
-            refused.is_err(),
-            "a launch of ghost is starting mytool, so mytool cannot be removed yet"
-        );
-    }
-
-    #[test]
-    fn a_restart_waiting_to_start_a_removed_provider_counts_as_a_change_to_its_agent() {
-        let (mut engine, _tmp) = engine_with_mytool();
-        let session = sample_session("s1", "p1", "feat/restart");
-        let slot = session.slot_tab_id().to_owned();
-        engine.sessions.push(session);
-        let op = crate::engine::status_op("Recreating...")
-            .resolve_in_handler(|_| crate::engine::Final::info("done"));
-        engine
-            .pending_tab_restarts
-            .push(crate::engine::lifecycle::PendingTabRestart {
-                session_id: "s1".to_string(),
-                op,
-                branch: crate::working_copy::RecreatedBranch::RecreatedFrom(
-                    "feat/restart".to_string(),
-                ),
-                live: crate::working_copy::RunningTabs::default(),
-                pending_ids: std::collections::HashSet::new(),
-                tabs: vec![(slot, ProviderKind::new("mytool"))],
-                forced: false,
-                grace_seconds: 5,
-                stopped: std::collections::HashSet::new(),
-                agent_deleted: false,
-                report: crate::working_copy::TabRestartReport::default(),
-                dispatched: false,
-                launching: HashMap::new(),
-                resuming: HashMap::new(),
-            });
-        let entries: Vec<(String, Option<String>, bool)> = without_mytool(&engine)
-            .into_iter()
-            .map(|entry| (entry.name, entry.renamed_from, entry.is_new))
-            .collect();
-        let rows = engine.agents_changed_by_provider_save(&entries);
-        assert_eq!(
-            rows.len(),
-            1,
-            "the restart would start mytool, so the save changes agent s1"
-        );
+            let mut edit = wire_entries_from_config(&engine.config);
+            for entry in &mut edit {
+                if entry.name == "mytool" {
+                    entry.settings.args = vec!["--verbose".to_string()];
+                }
+            }
+            engine
+                .save_providers_wire(&edit, None, None)
+                .unwrap_or_else(|error| panic!("an edit during {what}: {error}"));
+        }
     }
 }

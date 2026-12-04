@@ -661,10 +661,9 @@ pub struct Engine {
     /// `reap_terminating_ptys` drains the waits; `sweep_recreate_restarts`
     /// starts the tabs.
     pub pending_tab_restarts: Vec<lifecycle::PendingTabRestart>,
-    /// Each project default-provider change still being written, by project
-    /// id and the provider it names, until its completion is applied: a
-    /// provider save must not remove or rename that provider meanwhile.
-    pub pending_project_provider_updates: Vec<(String, Option<ProviderKind>)>,
+    /// Project changes handed to the project-persistence worker whose
+    /// completion has not been applied yet.
+    pub project_writes_in_flight: usize,
     /// Agents whose branch drifted onto a branch dux could not save, by
     /// session id, with that branch: the drift is reported once until it saves
     /// or moves again, rather than on every branch check.
@@ -3275,15 +3274,7 @@ impl Engine {
         action: ProjectPersistenceAction,
         status_op_id: Option<String>,
     ) {
-        if let ProjectPersistenceAction::UpdateDefaultProvider {
-            project_id,
-            provider,
-            ..
-        } = &action
-        {
-            self.pending_project_provider_updates
-                .push((project_id.clone(), provider.clone()));
-        }
+        self.project_writes_in_flight += 1;
         let db_path = self.paths.sessions_db_path.clone();
         // Taken here, on the engine thread, in the order the changes are
         // asked for; a worker that never runs gives its turn up.
@@ -7289,11 +7280,7 @@ impl Engine {
         session: &AgentSession,
         tab_id: &TabIdRef,
     ) -> ProviderKind {
-        if !self
-            .pinned_provider_configs
-            .get(tab_id)
-            .is_some_and(|pinned| pinned.retired)
-        {
+        if !self.tab_runs_a_removed_provider(tab_id) {
             return self.tab_running_provider(session, tab_id);
         }
         if self.is_slot_tab(session, tab_id) {
@@ -7302,6 +7289,35 @@ impl Engine {
         self.agent_tabs
             .get(tab_id)
             .map_or_else(|| session.provider.clone(), |tab| tab.provider.clone())
+    }
+
+    /// Refuse `provider` unless it is configured, with the sentence every
+    /// surface shows for it.
+    pub(crate) fn require_configured_provider(
+        &self,
+        provider: &ProviderKind,
+    ) -> anyhow::Result<()> {
+        if !self
+            .config
+            .providers
+            .commands
+            .contains_key(provider.as_str())
+        {
+            anyhow::bail!(
+                "{}",
+                crate::provider::provider_not_configured(provider.as_str())
+            );
+        }
+        Ok(())
+    }
+
+    /// Whether the process live in `tab_id` runs a provider that has since been
+    /// removed: the name it runs under is no longer that provider's, even when
+    /// a provider of that name exists again.
+    pub(crate) fn tab_runs_a_removed_provider(&self, tab_id: &TabIdRef) -> bool {
+        self.pinned_provider_configs
+            .get(tab_id)
+            .is_some_and(|pinned| pinned.retired)
     }
 
     /// Mark live tabs whose running provider was removed as retired, keeping
@@ -7466,6 +7482,7 @@ impl Engine {
         let others_same_provider = self.tab_ids_for_session(&session.id).into_iter().any(|id| {
             id != tab_id
                 && self.tab_is_live(id.as_ref_id())
+                && !self.tab_runs_a_removed_provider(id.as_ref_id())
                 && self.tab_effective_live_provider(session, &id) == resolved.provider
         });
         // A tab a working-copy recreate is about to start again is getting the
@@ -7665,6 +7682,7 @@ impl Engine {
         session_id: &str,
         provider: &ProviderKind,
     ) -> anyhow::Result<ChangeAgentProviderOutcome> {
+        self.require_configured_provider(provider)?;
         let index = self
             .sessions
             .iter()
@@ -8223,18 +8241,7 @@ impl Engine {
             return self.change_agent_provider(session_id, provider);
         }
         let tab_id_ref = TabIdRef::new(tab_id);
-
-        if !self
-            .config
-            .providers
-            .commands
-            .contains_key(provider.as_str())
-        {
-            anyhow::bail!(
-                "{}",
-                crate::provider::provider_not_configured(provider.as_str())
-            );
-        }
+        self.require_configured_provider(provider)?;
 
         let running = self.providers.contains_key(tab_id_ref);
         // Persist first: read the previous value read-only and verify ownership,
@@ -14510,7 +14517,7 @@ mod tests {
         // A second swap while still running must NOT overwrite the pin: the PTY
         // is still the original provider until the user relaunches.
         engine
-            .change_agent_provider("s1", &ProviderKind::new("gemini"))
+            .change_agent_provider("s1", &ProviderKind::new("opencode"))
             .expect("second swap while running");
         assert_eq!(
             engine

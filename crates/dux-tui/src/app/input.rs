@@ -39646,6 +39646,37 @@ cyan = "#00ffff"
         );
     }
 
+    /// A provider removed (from a browser, say) while the picker is open is
+    /// refused on confirm rather than written as the default.
+    #[test]
+    fn change_default_provider_refuses_a_provider_removed_while_the_picker_was_open() {
+        let mut app = test_app(default_bindings());
+        app.engine.config.providers.commands.insert(
+            "mytool".to_string(),
+            dux_core::config::ProviderCommandConfig {
+                command: "sh".to_string(),
+                ..Default::default()
+            },
+        );
+        app.open_change_default_provider_prompt();
+        match &mut app.prompt {
+            PromptState::ChangeDefaultProvider(prompt) => {
+                prompt.selected = prompt
+                    .options
+                    .iter()
+                    .position(|option| option.provider.as_str() == "mytool")
+                    .expect("mytool option present");
+            }
+            other => panic!("expected change-default-provider prompt, got {other:?}"),
+        }
+        app.engine.config.providers.commands.shift_remove("mytool");
+
+        app.apply_change_default_provider();
+
+        assert_eq!(app.engine.config.defaults.provider, "claude");
+        assert!(app.status.text().contains("is not configured"));
+    }
+
     #[test]
     fn toggle_project_auto_reopen_persists_opt_out() {
         let mut app = test_app(default_bindings());
