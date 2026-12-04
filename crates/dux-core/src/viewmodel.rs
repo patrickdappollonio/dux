@@ -3464,13 +3464,13 @@ mod tests {
     fn pr_banner_position_is_projected_from_config() {
         let (mut engine, _tmp) = test_engine();
 
-        // The default config ships with the banner at the bottom.
-        assert_eq!(engine.bootstrap().pr_banner_position, "bottom");
-
-        // An explicit "top" preference projects verbatim so the web client can
-        // mirror the TUI's placement.
-        engine.config.ui.pr_banner_position = "top".to_string();
+        // The default config ships with the banner at the top.
         assert_eq!(engine.bootstrap().pr_banner_position, "top");
+
+        // An explicit "bottom" preference projects verbatim so the web client can
+        // mirror the TUI's placement.
+        engine.config.ui.pr_banner_position = "bottom".to_string();
+        assert_eq!(engine.bootstrap().pr_banner_position, "bottom");
     }
 
     #[test]

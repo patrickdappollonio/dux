@@ -228,10 +228,10 @@ pub fn effective_agent_sort(configured: &str) -> FlatSortMode {
 /// Where the pull-request banner sits in an agent's pane.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PrBannerPosition {
-    /// At the top of the pane.
-    Top,
-    /// The default.
+    /// At the top of the pane, the default.
     #[default]
+    Top,
+    /// At the bottom of the pane.
     Bottom,
 }
 
@@ -267,7 +267,7 @@ impl PrBannerPosition {
 }
 
 /// `[ui] pr_banner_position`: the position it names, and the default
-/// (bottom) for anything else.
+/// (top) for anything else.
 pub fn effective_pr_banner_position(configured: &str) -> PrBannerPosition {
     PrBannerPosition::parse(configured).unwrap_or_default()
 }
@@ -896,7 +896,7 @@ fn ui_display_corrections(
             worded(
                 PrBannerPosition::parse(position).into(),
                 "top and bottom",
-                "bottom",
+                "top",
             )
         },
     );
@@ -1485,6 +1485,16 @@ mod tests {
     fn pr_banner_position_parse_rejects_unknown() {
         assert_eq!(PrBannerPosition::parse("left"), None);
         assert_eq!(PrBannerPosition::parse(""), None);
+    }
+
+    #[test]
+    fn pr_banner_position_falls_back_to_top() {
+        assert_eq!(effective_pr_banner_position("left"), PrBannerPosition::Top);
+        assert_eq!(effective_pr_banner_position(""), PrBannerPosition::Top);
+        assert_eq!(
+            effective_pr_banner_position("bottom"),
+            PrBannerPosition::Bottom
+        );
     }
 
     /// CROSS-LANGUAGE PIN: the curated favicon color names live twice, here in

@@ -392,9 +392,9 @@ export const SETTINGS: SettingDescriptor[] = [
         { value: "bottom", label: "Bottom" },
       ],
     },
-    default: "bottom",
+    default: "top",
     writeTarget: "settings",
-    read: (b) => b.pr_banner_position ?? "bottom",
+    read: (b) => b.pr_banner_position ?? "top",
   },
   {
     key: "capabilities.hyperlinks",

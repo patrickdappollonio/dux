@@ -730,11 +730,11 @@ a time, the first in its order, with a count of how many it has.
   requests…** in the agent's ⋯ menu in the browser, list every one with ways to attach, hide,
   detach and reorder them.
 - **Which side:** `pr_banner_position` under `[ui]` is `"top"` or `"bottom"`, and the
-  default is `"bottom"`. Anything else falls back to the default.
+  default is `"top"`. Anything else falls back to the default.
 
 ```toml
 [ui]
-pr_banner_position = "bottom"
+pr_banner_position = "top"
 ```
 
 The terminal UI's `toggle-pr-banner-position` palette command and the web's Preferences
