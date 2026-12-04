@@ -1216,7 +1216,19 @@ fn take_ours_order(target: &mut Table, disk: &Table, base: Option<MergeBase<'_>>
             .cloned()
             .collect()
     };
-    if shared(&reference) != shared(&ours_order) {
+    // A key new to ours that the patch placed ahead of the end (a provider
+    // added at the top, or renamed in place) is an order change too: unsorted,
+    // it would land after every key the file already has.
+    let appended: Vec<String> = shared(&reference)
+        .into_iter()
+        .chain(
+            ours_order
+                .iter()
+                .filter(|key| !reference.contains(key))
+                .cloned(),
+        )
+        .collect();
+    if shared(&reference) != shared(&ours_order) || appended != ours_order {
         let rank = |key: &str| {
             ours_order
                 .iter()

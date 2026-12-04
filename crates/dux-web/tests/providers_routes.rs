@@ -2549,3 +2549,59 @@ async fn saving_a_new_default_updates_rather_than_withdraws_a_standing_missing_p
         "the warning must now name the new fallback: {frames:?}"
     );
 }
+
+fn provider_header_order(raw: &str) -> Vec<String> {
+    raw.lines()
+        .filter_map(|line| line.trim().strip_prefix("[providers."))
+        .filter_map(|rest| rest.strip_suffix(']'))
+        .map(str::to_string)
+        .collect()
+}
+
+#[tokio::test]
+async fn renaming_in_place_or_adding_before_the_end_keeps_the_position_in_config_toml() {
+    let initial_toml = "\
+[providers.alpha]
+command = \"sh\"
+
+[providers.beta]
+command = \"true\"
+";
+    let h = harness_with(initial_toml, |_, _| {}, |_| {});
+    let (_, initial) = get_json(&h.app, "/api/v1/providers").await;
+    let mut rename = save_payload_from_get(&initial);
+    for entry in rename["providers"].as_array_mut().expect("providers") {
+        if entry["name"] == "alpha" {
+            entry["name"] = json!("alpha2");
+            entry["renamed_from"] = json!("alpha");
+        }
+    }
+    let (status, reply) = put_json(&h.app, "/api/v1/providers", &rename).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let raw = std::fs::read_to_string(&h.paths.config_path).expect("read config");
+    let order = provider_header_order(&raw);
+    let at = |name: &str| order.iter().position(|n| n == name);
+    assert!(
+        at("alpha2") < at("beta"),
+        "a provider renamed in place must keep its slot:\n{raw}"
+    );
+
+    let (_, after_rename) = get_json(&h.app, "/api/v1/providers").await;
+    let mut add = save_payload_from_get(&after_rename);
+    add["providers"].as_array_mut().expect("providers").insert(
+        0,
+        json!({ "name": "aider", "settings": { "command": "aider" } }),
+    );
+    let (status, reply) = put_json(&h.app, "/api/v1/providers", &add).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let raw = std::fs::read_to_string(&h.paths.config_path).expect("read config");
+    let order = provider_header_order(&raw);
+    let at = |name: &str| order.iter().position(|n| n == name);
+    assert!(
+        at("aider").is_some() && at("aider") < at("alpha2"),
+        "a provider added at the top must be written at the top:\n{raw}"
+    );
+    let reloaded = dux_core::config::load_config(&h.paths).expect("reload");
+    let names: Vec<&String> = reloaded.providers.commands.keys().collect();
+    assert_eq!(names.first().map(|n| n.as_str()), Some("aider"), "{raw}");
+}
