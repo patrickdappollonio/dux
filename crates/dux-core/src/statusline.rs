@@ -1307,6 +1307,22 @@ impl KeyedStatusController {
         false
     }
 
+    /// Take back what a withdrawal on `key` still has to take down once its
+    /// entry has left the replay snapshot: under [`StatusRetention::Emit`] a
+    /// final older than [`FINAL_REPLAY_WINDOW`] is gone from `entries` yet may
+    /// still be on a page's screen, or held for the next page to connect.
+    /// Drops any held late final under `key` and answers whether a dismissal
+    /// is owed: under `Emit`, whenever `key` has no entry; a key that still has
+    /// one is [`clear`](Self::clear)'s to take down.
+    pub fn withdraw_unlisted(&mut self, key: &str) -> bool {
+        if self.entries.contains_key(key) {
+            return false;
+        }
+        self.live.retire(key);
+        self.drop_late_final_for_key(key);
+        self.retention == StatusRetention::Emit
+    }
+
     /// Expire timed-out entries.
     ///
     /// Under [`StatusRetention::Retain`]:
@@ -2688,6 +2704,28 @@ mod tests {
         let _ = c.tick(t0 + FINAL_REPLAY_WINDOW, BUSY_TIMEOUT);
         let late = c.take_late_finals();
         assert_eq!(late[0].segments.as_deref(), named().segments());
+    }
+
+    /// A warning withdrawn after it left the replay snapshot is still taken
+    /// down: a dismissal is owed to the pages showing it, and the copy held
+    /// for the next page goes too.
+    #[test]
+    fn a_warning_withdrawn_after_the_replay_window_is_still_taken_down() {
+        let t0 = Instant::now();
+        let mut c = KeyedStatusController::emitting_finals();
+        c.set_scoped(
+            t0,
+            Some("missing".into()),
+            StatusTone::Warning,
+            named(),
+            super::StatusScope::All,
+            crate::statusline::Stickiness::Dismisses,
+        );
+        c.mark_unwatched(Some("missing"));
+        let _ = c.tick(t0 + FINAL_REPLAY_WINDOW, BUSY_TIMEOUT);
+        assert!(!c.clear("missing", None), "the entry has left the snapshot");
+        assert!(c.withdraw_unlisted("missing"));
+        assert!(c.take_late_finals().is_empty());
     }
 
     #[test]

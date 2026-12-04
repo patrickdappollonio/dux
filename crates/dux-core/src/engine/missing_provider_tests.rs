@@ -1248,3 +1248,94 @@ fn a_tab_running_a_removed_provider_does_not_block_resuming_the_new_one_of_that_
     engine.providers.remove(&slot);
     assert_eq!(decision, crate::model::ConversationStart::Resume);
 }
+
+/// The one missing-provider warning names exactly what is missing a provider
+/// now: a fix of one of two agents replaces it with one naming the other, an
+/// unchanged set says nothing again, and the last fix withdraws it.
+#[test]
+fn the_missing_provider_warning_follows_the_set_of_things_missing_a_provider() {
+    let (mut engine, _tmp) = test_engine();
+    for (id, branch) in [("s1", "feat/first-agent"), ("s2", "feat/second-agent")] {
+        let mut session = sample_session(id, "p1", branch);
+        session.provider = ProviderKind::new("ghost");
+        engine.session_store.create_session(&session).unwrap();
+        engine.sessions.push(session);
+    }
+    engine.reconcile_missing_providers();
+    let first = drain_poller_warnings(&mut engine);
+    let one = engine.sessions[0].display_label();
+    let two = engine.sessions[1].display_label();
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert!(first[0].contains(&one) && first[0].contains(&two), "{first:?}");
+
+    engine.reconcile_missing_providers();
+    assert!(drain_poller_warnings(&mut engine).is_empty(), "unchanged");
+
+    engine
+        .change_agent_provider("s1", &ProviderKind::new("codex"))
+        .expect("fix s1");
+    let second = drain_poller_warnings(&mut engine);
+    assert_eq!(second.len(), 1, "{second:?}");
+    assert!(
+        !second[0].contains(&one) && second[0].contains(&two),
+        "the warning must stop naming the fixed agent: {second:?}"
+    );
+
+    engine
+        .change_agent_provider("s2", &ProviderKind::new("codex"))
+        .expect("fix s2");
+    assert_eq!(
+        drain_withdrawals(&mut engine),
+        vec![crate::engine::MISSING_PROVIDERS_STATUS_KEY.to_string()]
+    );
+}
+
+/// A start-up reopen of an agent whose provider is missing adds no unkeyed
+/// warning of its own: the load's keyed warning already names it, and a
+/// second warning would replace that one in what waits for the first browser.
+#[test]
+fn a_startup_reopen_with_a_missing_provider_adds_no_warning_of_its_own() {
+    let (mut engine, tmp) = test_engine();
+    let mut session = sample_session("s1", "p1", "feat/reopen");
+    session
+        .workspace
+        .as_managed_mut()
+        .expect("managed session")
+        .worktree_path = tmp.path().to_string_lossy().into_owned();
+    session.provider = ProviderKind::new("echo");
+    engine.sessions.push(session.clone());
+    let mut request = engine.build_agent_launch_request(
+        session,
+        crate::model::ConversationStart::Fresh,
+        (24, 80),
+        AgentLaunchKind::StartupAutoReopen,
+    );
+    assert_eq!(request.replaced_missing_provider.as_deref(), Some("echo"));
+    request.provider_config = ProviderCommandConfig {
+        command: "cat".to_string(),
+        ..Default::default()
+    };
+    engine
+        .apply(Command::DispatchAgentLaunch {
+            request: Box::new(request),
+        })
+        .expect("dispatch launch");
+    let mut warnings = Vec::new();
+    let mut ready = false;
+    for _ in 0..200 {
+        if let Ok(event) = engine.worker_rx.try_recv() {
+            ready |= matches!(event, WorkerEvent::AgentLaunchReady(_));
+            let reaction = engine.process_worker_event(event);
+            collect_warning_statuses(&reaction, &mut warnings);
+            if ready {
+                break;
+            }
+            continue;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(ready, "launch did not become ready");
+    let slot = engine.sessions[0].slot_tab_id().to_owned();
+    engine.providers.remove(&slot);
+    assert!(warnings.is_empty(), "{warnings:?}");
+}

@@ -453,11 +453,11 @@ pub struct PinnedProviderConfig {
     pub retired: bool,
 }
 
-/// Tracks which default, project, agent, or tab missing-provider warnings have
-/// already been surfaced so unchanged entries do not repeat on reload.
+/// What the one missing-provider warning names now: each target with the
+/// provider it is missing and the one used instead.
 #[derive(Clone, Debug, Default)]
 pub struct MissingProviderWarnings {
-    warned: HashMap<MissingProviderTarget, (String, String)>,
+    shown: HashSet<(MissingProviderTarget, String, String)>,
 }
 
 struct MissingProviderFinding {
@@ -3744,29 +3744,9 @@ impl Engine {
         findings
     }
 
-    /// Forget previously warned missing-provider entries that are now resolved
-    /// and withdraw the standing warning if none remain.
-    pub fn prune_resolved_missing_provider_warnings(&mut self) {
-        if self.missing_provider_warnings.warned.is_empty() {
-            return;
-        }
-        let active: HashMap<MissingProviderTarget, (String, String)> = self
-            .collect_missing_providers()
-            .into_iter()
-            .map(|f| (f.target, (f.missing, f.fallback)))
-            .collect();
-        self.missing_provider_warnings
-            .warned
-            .retain(|target, pair| active.get(target) == Some(pair));
-        if self.missing_provider_warnings.warned.is_empty() {
-            let _ = self.worker_tx.send(WorkerEvent::PollerStatusWithdrawn(
-                MISSING_PROVIDERS_STATUS_KEY.to_string(),
-            ));
-        }
-    }
-
     /// Fall back to the default provider (or `claude`) for any unconfigured
-    /// provider on defaults, projects, agents, or tabs, warning once per change.
+    /// provider on defaults, projects, agents, or tabs, and bring the one
+    /// missing-provider warning up to date.
     pub fn reconcile_missing_providers(&mut self) {
         if self.config.missing_default_provider.as_deref().is_none()
             && !self
@@ -3780,53 +3760,52 @@ impl Engine {
             self.config.defaults.provider = crate::config::FALLBACK_PROVIDER.to_string();
         }
         self.refresh_project_defaults();
+        self.sync_missing_provider_warning();
+    }
 
+    /// Keep the one keyed missing-provider warning equal to what is missing a
+    /// provider now: raised or replaced when that set changes, withdrawn when
+    /// it empties, and left alone when it is unchanged.
+    pub fn sync_missing_provider_warning(&mut self) {
         let findings = self.collect_missing_providers();
-        let had_warned = !self.missing_provider_warnings.warned.is_empty();
-        let active: HashMap<MissingProviderTarget, (String, String)> = findings
+        let current: HashSet<(MissingProviderTarget, String, String)> = findings
             .iter()
-            .map(|f| (f.target.clone(), (f.missing.clone(), f.fallback.clone())))
+            .map(|f| (f.target.clone(), f.missing.clone(), f.fallback.clone()))
             .collect();
-        self.missing_provider_warnings
-            .warned
-            .retain(|target, pair| active.get(target) == Some(pair));
-
-        let mut any_fresh = false;
+        if current == self.missing_provider_warnings.shown {
+            return;
+        }
         for finding in &findings {
-            let pair = (finding.missing.clone(), finding.fallback.clone());
-            if self.missing_provider_warnings.warned.get(&finding.target) != Some(&pair) {
-                self.missing_provider_warnings
-                    .warned
-                    .insert(finding.target.clone(), pair);
-                any_fresh = true;
-                if !finding.already_logged {
-                    crate::logger::warn(&finding.full_notice.to_string());
-                }
+            let entry = (
+                finding.target.clone(),
+                finding.missing.clone(),
+                finding.fallback.clone(),
+            );
+            if !finding.already_logged && !self.missing_provider_warnings.shown.contains(&entry) {
+                crate::logger::warn(&finding.full_notice.to_string());
             }
         }
-        if any_fresh {
-            // The one keyed warning replaces the one before it, both on screen
-            // and in what waits for a browser that has not connected yet, so it
-            // names everything still missing rather than only what is new.
-            let mut findings = findings;
-            let notice = match findings.pop() {
-                Some(only) if findings.is_empty() => only.full_notice,
-                last => crate::provider::missing_providers_summary_notice(
-                    findings
-                        .into_iter()
-                        .chain(last)
-                        .map(|f| f.short_clause)
-                        .collect(),
-                ),
-            };
-            let _ = self.worker_tx.send(WorkerEvent::PollerStatus(
-                StatusUpdate::warning(notice).with_key(MISSING_PROVIDERS_STATUS_KEY),
-            ));
-        } else if had_warned && self.missing_provider_warnings.warned.is_empty() {
-            let _ = self.worker_tx.send(WorkerEvent::PollerStatusWithdrawn(
-                MISSING_PROVIDERS_STATUS_KEY.to_string(),
-            ));
-        }
+        self.missing_provider_warnings.shown = current;
+        let mut findings = findings;
+        let notice = match findings.pop() {
+            None => {
+                let _ = self.worker_tx.send(WorkerEvent::PollerStatusWithdrawn(
+                    MISSING_PROVIDERS_STATUS_KEY.to_string(),
+                ));
+                return;
+            }
+            Some(only) if findings.is_empty() => only.full_notice,
+            Some(last) => crate::provider::missing_providers_summary_notice(
+                findings
+                    .into_iter()
+                    .chain(std::iter::once(last))
+                    .map(|f| f.short_clause)
+                    .collect(),
+            ),
+        };
+        let _ = self.worker_tx.send(WorkerEvent::PollerStatus(
+            StatusUpdate::warning(notice).with_key(MISSING_PROVIDERS_STATUS_KEY),
+        ));
     }
 
     /// Start the branch-sync poller, at most once, unless the config turns it
@@ -7712,7 +7691,7 @@ impl Engine {
                 .entry(updated.slot_tab_id().to_owned())
                 .or_insert_with(|| previous.clone());
         }
-        self.prune_resolved_missing_provider_warnings();
+        self.sync_missing_provider_warning();
 
         // The resume decision is asked of a TAB, compared against this session's
         // sibling tab ids: the tab being retargeted is the session-slot one.
@@ -7866,7 +7845,7 @@ impl Engine {
         if self.agent_tabs.remove(TabIdRef::new(tab_id)).is_none() {
             return false;
         }
-        self.prune_resolved_missing_provider_warnings();
+        self.sync_missing_provider_warning();
         // The row is gone, so nothing will ever read this tab's recorded verdict
         // again; keeping it would be one leaked entry per closed tab on a
         // long-running server.
@@ -8190,7 +8169,7 @@ impl Engine {
         self.begin_close_provider(TabIdRef::new(tab_id), label, Some(owner));
         self.clear_tab_runtime(TabIdRef::new(tab_id));
         self.agent_tabs.remove(TabIdRef::new(tab_id));
-        self.prune_resolved_missing_provider_warnings();
+        self.sync_missing_provider_warning();
         // Closing this tab may have removed the agent's last live process (its
         // session-slot tab already dormant). No tab is privileged, so recompute:
         // the agent detaches once nothing of it is live/launching. `any_tab_active`
@@ -8265,7 +8244,7 @@ impl Engine {
                 .entry(tab_id_ref.to_owned())
                 .or_insert_with(|| previous.clone());
         }
-        self.prune_resolved_missing_provider_warnings();
+        self.sync_missing_provider_warning();
 
         // Resume eligibility for an extra tab retarget follows the same rule
         // as an actual launch: the newly-selected provider must be

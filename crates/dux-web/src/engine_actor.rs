@@ -3391,9 +3391,10 @@ impl EngineService {
         for key in launch_followup.clear_keys {
             self.status.clear(key);
         }
-        // A StatusOp resolved to `Final::Clear`: dismiss the keyed toast.
+        // A StatusOp resolved to `Final::Clear`, or a warning withdrawn because
+        // what it said is over: dismiss the keyed toast.
         if let dux_core::engine::EventReaction::ClearStatus(key) = reaction {
-            self.status.clear(key.clone());
+            self.status.withdraw(key.clone());
         }
 
         // Routed: while the terminal UI drains, a save it asked for is its own
@@ -4448,6 +4449,22 @@ impl StatusEmitter {
         self.attachments.finish_key(&key);
         let generation = self.generations.get(&key).copied();
         if self.controller.clear(&key, generation) {
+            self.generations.remove(&key);
+            let _ = self.snapshot_tx.send(self.controller.snapshot());
+            let _ = self.clear_tx.send(Some(key));
+            return true;
+        }
+        false
+    }
+
+    /// [`Self::clear`] for a withdrawn warning, which may be withdrawn long
+    /// after it left the replay snapshot: it is taken down on every page that
+    /// still shows it and from what waits for the next page to connect.
+    fn withdraw(&mut self, key: String) -> bool {
+        if self.clear(key.clone()) {
+            return true;
+        }
+        if self.controller.withdraw_unlisted(&key) {
             self.generations.remove(&key);
             let _ = self.snapshot_tx.send(self.controller.snapshot());
             let _ = self.clear_tx.send(Some(key));

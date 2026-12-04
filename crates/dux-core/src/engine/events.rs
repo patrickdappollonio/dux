@@ -2027,9 +2027,14 @@ impl Engine {
         request: &crate::worker::AgentLaunchRequest,
     ) -> Option<crate::status_text::StatusText> {
         let missing = request.replaced_missing_provider.as_deref()?;
+        // A start-up reopen follows the load, whose missing-provider warning
+        // already names this agent; a second, unkeyed one would replace that
+        // warning in what waits for the first browser.
         if matches!(
             request.kind,
-            AgentLaunchKind::Create { .. } | AgentLaunchKind::ResumeFallback { .. }
+            AgentLaunchKind::Create { .. }
+                | AgentLaunchKind::ResumeFallback { .. }
+                | AgentLaunchKind::StartupAutoReopen
         ) {
             return None;
         }
@@ -2670,7 +2675,7 @@ impl Engine {
                 // orphaned with no sidebar row and no owner to route through.
                 self.begin_close_project_terminals(project_id);
                 self.projects.retain(|p| p.id != *project_id);
-                self.prune_resolved_missing_provider_warnings();
+                self.sync_missing_provider_warning();
                 ProjectPersistenceView::Removed {
                     project_name: project_name.clone(),
                 }
@@ -2681,7 +2686,7 @@ impl Engine {
             } => {
                 self.begin_close_project_terminals(project_id);
                 self.projects.retain(|p| p.id != *project_id);
-                self.prune_resolved_missing_provider_warnings();
+                self.sync_missing_provider_warning();
                 ProjectPersistenceView::Deleted {
                     project_name: project_name.clone(),
                 }
@@ -2696,7 +2701,7 @@ impl Engine {
                     project.explicit_default_provider.clone_from(provider);
                 }
                 self.refresh_project_defaults();
-                self.prune_resolved_missing_provider_warnings();
+                self.sync_missing_provider_warning();
                 ProjectPersistenceView::DefaultProviderUpdated {
                     project_name: project_name.clone(),
                     provider: provider.clone(),
@@ -2958,7 +2963,7 @@ impl Engine {
             self.clear_terminal_runtime(terminal_id);
         }
         self.agent_tabs.retain(|_, t| t.session_id != session.id);
-        self.prune_resolved_missing_provider_warnings();
+        self.sync_missing_provider_warning();
         // Drop the PR runtime state with the session: an in-flight PR check's
         // late result is separately guarded at `PrStatusReady`, and the store
         // rows go with the session row, so anything left here would be pure
