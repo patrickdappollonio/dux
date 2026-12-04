@@ -1,7 +1,10 @@
-import { Bot, Cpu, Folder, GitBranch, SquareTerminal } from "lucide-react"
+import { createElement } from "react"
+import { Cpu, Folder, GitBranch, SquareTerminal } from "lucide-react"
 import type { LucideIcon } from "lucide-react"
 
+import { ProviderIcon } from "@/components/ProviderIcon"
 import type { HeaderChipKind } from "@/lib/headerSubject"
+import type { ProviderMark } from "@/lib/providerMark"
 
 // The glyph per chip kind, shared by the desktop header row (`InsetHeader`) and
 // the phone header's two lanes (`MobileShell`) so one chip kind can never be
@@ -9,17 +12,40 @@ import type { HeaderChipKind } from "@/lib/headerSubject"
 // `lib/headerSubject.ts` because it is the only part of the chip model that
 // needs a React icon; the model itself stays free of any component import.
 //
-// Each glyph is the one dux already draws for that thing elsewhere, so the
-// header and the rest of the app teach each other rather than inventing a
-// second vocabulary. The robot deliberately does not double as the assistant:
-// it already means "an agent", and reusing it would say the agent's name and
-// the model behind it are the same kind of thing. `directory` shares the folder
-// because a directory is a folder, and the two never appear in one row.
-export const CHIP_GLYPHS: Record<HeaderChipKind, LucideIcon> = {
+// The agent chip is absent because its glyph is the agent's own tool mark,
+// which only the render knows: `HeaderChipGlyph` draws it, falling back to the
+// robot when dux cannot identify the program. The assistant keeps its own glyph
+// rather than borrowing either, so the agent's name and the model behind it are
+// not the same kind of thing. `directory` shares the folder because a directory
+// is a folder, and the two never appear in one row.
+export const CHIP_GLYPHS: Record<Exclude<HeaderChipKind, "agent">, LucideIcon> = {
   project: Folder,
-  agent: Bot,
   branch: GitBranch,
   terminal: SquareTerminal,
   assistant: Cpu,
   directory: Folder,
+}
+
+/// The one glyph a header chip draws: an agent's tool mark when it is known, the
+/// robot when it is not, and the fixed glyph for every other kind.
+export function HeaderChipGlyph({
+  kind,
+  mark,
+  className,
+}: {
+  kind: HeaderChipKind
+  mark?: ProviderMark | null
+  className?: string
+}) {
+  if (kind === "agent") {
+    return createElement(ProviderIcon, {
+      mark: mark ?? null,
+      "aria-hidden": true,
+      className,
+    })
+  }
+  return createElement(CHIP_GLYPHS[kind], {
+    "aria-hidden": true,
+    className,
+  })
 }

@@ -511,6 +511,19 @@ describe("dragDropPasteFormFor", () => {
     ).toBe("single_quoted")
   })
 
+  it("falls back to the provider map for a tab the server sent as null", () => {
+    // The server sends `drop_paste: null`, not undefined, for a tab with no
+    // live process. Treating null as a launched profile would make the pane
+    // paste `bare`, which codex ignores.
+    expect(
+      dragDropPasteFormFor(published({ codex: "single_quoted" }), {
+        kind: "agent",
+        launched: null,
+        provider: "codex",
+      }),
+    ).toBe("single_quoted")
+  })
+
   it("falls back to bare for a launched form name it does not recognize", () => {
     expect(
       dragDropPasteFormFor(published({ codex: "single_quoted" }), {

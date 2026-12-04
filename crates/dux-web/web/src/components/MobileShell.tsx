@@ -13,7 +13,7 @@ import { DockStrip } from "@/components/DockStrip"
 import { TerminalRowStrip } from "@/components/TerminalRowStrip"
 import { useTerminalRow } from "@/hooks/use-terminal-row"
 import { FlatAgentList } from "@/components/FlatAgentList"
-import { CHIP_GLYPHS } from "@/components/headerChipGlyphs"
+import { HeaderChipGlyph } from "@/components/headerChipGlyphs"
 import { FlapToggle, MobileActionFlap } from "@/components/MobileActionFlap"
 import { PhoneAgentStack } from "@/components/PhoneAgentStack"
 import { agentStackModel } from "@/components/agentStackModel"
@@ -40,6 +40,7 @@ import { topChromeHidden } from "@/lib/theater"
 import { flapMounted, flapVisible, flightAtRest, pillMounted } from "@/lib/theaterFlight"
 import { readStackMemory } from "@/lib/stackMemory"
 import { mobileHeaderLanes } from "@/lib/headerSubject"
+import { providerMarkForSession, type ProviderMark } from "@/lib/providerMark"
 import { resolveInstanceTitle } from "@/lib/instanceTitle"
 import {
   navigateUp,
@@ -294,16 +295,18 @@ function StandaloneTerminalScreen({
 }
 
 // The phone header's identity block. It renders `mobileHeaderLanes`, which
-// derives both lanes from the desktop chip model, and the shared `CHIP_GLYPHS`,
-// so a chip kind is drawn as the same glyph on both surfaces.
+// derives both lanes from the desktop chip model, and the shared
+// `HeaderChipGlyph`, so a chip kind is drawn as the same glyph on both surfaces.
 function MobileHeaderLanes({
   session,
   provider,
   projectName,
+  agentMark,
 }: {
   session: SessionView
   provider: string
   projectName?: string | null
+  agentMark: ProviderMark | null
 }) {
   const { lead, rest } = mobileHeaderLanes({
     name: sessionLabel(session),
@@ -314,21 +317,27 @@ function MobileHeaderLanes({
     folderLabel: folderWorkspace(session.workspace)?.folder_label,
     branchName: workspaceBranchName(session.workspace),
   })
-  const LeadGlyph = CHIP_GLYPHS[lead.kind]
   return (
     <>
       <div className="flex min-w-0 items-center gap-1.5">
-        <LeadGlyph className="size-3.5 shrink-0 text-muted-foreground" />
+        <HeaderChipGlyph
+          kind={lead.kind}
+          mark={agentMark}
+          className="size-3.5 shrink-0 text-muted-foreground"
+        />
         <span className="truncate text-sm leading-tight font-medium">
           {lead.value}
         </span>
       </div>
       <div className="flex min-w-0 items-center gap-2.5 text-[11px] leading-tight text-muted-foreground">
         {rest.map((chip) => {
-          const Glyph = CHIP_GLYPHS[chip.kind]
           return (
             <span key={chip.kind} className="flex min-w-0 items-center gap-1">
-              <Glyph className="size-3 shrink-0" />
+              <HeaderChipGlyph
+                kind={chip.kind}
+                mark={agentMark}
+                className="size-3 shrink-0"
+              />
               <span className="truncate">{chip.value}</span>
             </span>
           )
@@ -356,6 +365,7 @@ interface TerminalHeaderProps {
   session: SessionView
   focusedTab: AgentTabView | undefined
   projectName: string | undefined
+  agentMark: ProviderMark | null
   /// Whether the flap's show/hide takes presses (see `FlapToggle`).
   flapToggleStill: boolean
 }
@@ -377,6 +387,7 @@ function TerminalHeader({
   session,
   focusedTab,
   projectName,
+  agentMark,
   flapToggleStill,
 }: TerminalHeaderProps) {
   return (
@@ -395,6 +406,7 @@ function TerminalHeader({
           session={session}
           provider={focusedTab?.provider ?? session.provider}
           projectName={projectName}
+          agentMark={agentMark}
         />
       </div>
       {session.pr ? <HeaderPrChip session={session} /> : null}
@@ -539,6 +551,11 @@ function AgentTerminalScreen({
   const projectName = spine?.projects.find(
     (project) => project.id === workspaceProjectId(session.workspace),
   )?.name
+  const agentMark = providerMarkForSession(
+    bootstrap?.provider_drop_paste,
+    session,
+    duxState.pendingSlotTab,
+  )
   // Both strips show or neither, and only the shown part's is on screen. Under
   // the take-over card nothing says the agent has terminals to a device that
   // does not drive it: whichever part is shown, the strip is the agent's, drawn
@@ -575,6 +592,7 @@ function AgentTerminalScreen({
           session={session}
           focusedTab={model.tab}
           projectName={projectName}
+          agentMark={agentMark}
           flapToggleStill={!chromeHidden && flightAtRest(flight)}
         />
         {strip}

@@ -237,6 +237,22 @@ describe("TaskManagerDialog", () => {
     expect(screen.getAllByText("fix-auth").length).toBeGreaterThan(0)
   })
 
+  it("draws an agent row's tool mark from the agent it belongs to", async () => {
+    seed({
+      spine: { sessions: [session({ id: "s1", title: "fix-auth" })] },
+      bootstrap: {
+        provider_drop_paste: {
+          claude: { form: "bare", command_name: "claude" },
+        },
+      },
+    } as Partial<DuxState>)
+    render(<TaskManagerDialog />)
+
+    const row = await screen.findByTestId("task-row-tab:s1")
+    expect(row.querySelector('[data-provider-mark="claude"]')).toBeTruthy()
+    expect(row.querySelector('[data-provider-mark="robot"]')).toBeNull()
+  })
+
   it("dux_row_has_no_stop_control", async () => {
     seed({ spine: { sessions: [session({ id: "s1" })] } } as Partial<DuxState>)
     render(<TaskManagerDialog />)

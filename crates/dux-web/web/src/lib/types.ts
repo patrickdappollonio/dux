@@ -157,11 +157,11 @@ export interface AgentTabView {
   last_run_verdict?: TabRunVerdict | null
   /** What this tab's live process launched with, for a file dropped onto its
    * pane: the paste form and the command that identifies the receiving CLI.
-   * Absent when no process is live, falling back to `bootstrap.provider_drop_paste`
-   * by provider name. It rides the spine rather than the bootstrap document
-   * because it changes when a process launches or terminates, which is what
-   * refreshes the spine. See `dragDropPasteFormFor`. */
-  drop_paste?: DropPasteProfile
+   * Absent or null when no process is live, falling back to
+   * `bootstrap.provider_drop_paste` by provider name. It rides the spine rather
+   * than the bootstrap document because it changes when a process launches or
+   * terminates, which is what refreshes the spine. See `dragDropPasteFormFor`. */
+  drop_paste?: DropPasteProfile | null
   /** The PTY-socket connection id currently input-owning this tab's PTY, or
    * absent when nobody does. Same id space as the `pty.owner` events' `owner`
    * field and the PTY socket's own `connected` frame id, never the events-socket

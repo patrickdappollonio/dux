@@ -116,6 +116,16 @@ describe("providerMarkForTab", () => {
     expect(providerMarkForTab(configured, tab({ id: "t1", provider: "work" }))).toBe("codex")
   })
 
+  it("uses the configured profile for a dormant tab the server sent as null", () => {
+    const configured = { work: profile("codex") }
+    expect(
+      providerMarkForTab(
+        configured,
+        tab({ id: "t1", provider: "work", drop_paste: null }),
+      ),
+    ).toBe("codex")
+  })
+
   it("leaves an unknown launched program on the robot even when config names a known one", () => {
     const configured = { work: profile("codex") }
     const live = tab({
@@ -151,7 +161,14 @@ describe("providerMarkForSession", () => {
       id: "s1",
       provider: "work",
       slot_tab_id: "t1",
-      tabs: [tab({ id: "t1", provider: "work", has_live_process: false })],
+      tabs: [
+        tab({
+          id: "t1",
+          provider: "work",
+          has_live_process: false,
+          drop_paste: null,
+        }),
+      ],
     })
     expect(providerMarkForSession({ work: profile("auggie") }, s)).toBe("auggie")
   })
