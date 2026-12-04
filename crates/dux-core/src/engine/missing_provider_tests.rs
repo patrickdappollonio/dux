@@ -95,7 +95,11 @@ fn missing_default_provider_falls_back_to_claude_on_load_and_reload() {
     );
 
     // Changing `[defaults] provider` to a different missing provider warns again.
-    std::fs::write(&engine.paths.config_path, "[defaults]\nprovider = \"other-missing\"\n").unwrap();
+    std::fs::write(
+        &engine.paths.config_path,
+        "[defaults]\nprovider = \"other-missing\"\n",
+    )
+    .unwrap();
     let changed = load_config_for_reload(&engine.paths).expect("reload changed default");
     assert_eq!(changed.default_provider().as_str(), "claude");
     engine.config = changed;
@@ -538,8 +542,14 @@ fn creating_a_managed_agent_with_a_missing_provider_launches_fallback_and_warns(
     );
 }
 
-#[test]
-fn managed_create_variants_with_missing_provider_name_fallback_in_progress_and_status() {
+fn setup_managed_create_fixture() -> (
+    tempfile::TempDir,
+    crate::config::DuxPaths,
+    crate::config::Config,
+    crate::model::Project,
+    std::path::PathBuf,
+    std::path::PathBuf,
+) {
     let tmp = tempfile::tempdir().unwrap();
     let repo = tmp.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
@@ -556,11 +566,22 @@ fn managed_create_variants_with_missing_provider_name_fallback_in_progress_and_s
     run_git(&["config", "user.email", "t@t"]);
     run_git(&["commit", "--allow-empty", "-m", "init"]);
 
-    // Create a second worktree to exercise ForkSession, ExistingManagedWorktree, and ForkExternalWorktree.
     let existing_wt = tmp.path().join("existing-wt");
-    run_git(&["worktree", "add", "-b", "existing-branch", existing_wt.to_str().unwrap()]);
+    run_git(&[
+        "worktree",
+        "add",
+        "-b",
+        "existing-branch",
+        existing_wt.to_str().unwrap(),
+    ]);
     let external_wt = tmp.path().join("external-wt");
-    run_git(&["worktree", "add", "-b", "external-branch", external_wt.to_str().unwrap()]);
+    run_git(&[
+        "worktree",
+        "add",
+        "-b",
+        "external-branch",
+        external_wt.to_str().unwrap(),
+    ]);
 
     let paths = crate::config::DuxPaths {
         root: tmp.path().to_path_buf(),
@@ -578,6 +599,12 @@ fn managed_create_variants_with_missing_provider_name_fallback_in_progress_and_s
 
     let mut project = sample_project("p1", repo.to_str().unwrap());
     project.default_provider = ProviderKind::new("echo");
+    (tmp, paths, config, project, existing_wt, external_wt)
+}
+
+#[test]
+fn managed_create_variants_with_missing_provider_name_fallback_in_progress_and_status() {
+    let (_tmp, paths, config, project, existing_wt, external_wt) = setup_managed_create_fixture();
 
     let run_case = |req: CreateAgentRequest, op_id: &str| {
         let (tx, rx) = mpsc::channel();
@@ -857,8 +884,7 @@ fn unwatched_web_boot_preserves_all_missing_provider_warnings_after_replay_windo
     }
 }
 
-#[test]
-fn unrelated_and_deferred_reloads_do_not_repeat_or_double_emit_missing_provider_warnings() {
+fn seed_missing_mytool_engine() -> (crate::engine::Engine, crate::test_scratch::ScratchDir) {
     let (mut engine, tmp) = test_engine();
     engine.config.defaults.provider = "codex".to_string();
     engine.config.providers.commands.insert(
@@ -900,6 +926,12 @@ fn unrelated_and_deferred_reloads_do_not_repeat_or_double_emit_missing_provider_
         created_at: chrono::Utc::now(),
     };
     engine.agent_tabs.insert(TabId::new(tab.id.clone()), tab);
+    (engine, tmp)
+}
+
+#[test]
+fn unrelated_and_deferred_reloads_do_not_repeat_or_double_emit_missing_provider_warnings() {
+    let (mut engine, _tmp) = seed_missing_mytool_engine();
 
     // Reload removing `mytool` while a deferred command is queued (forces the pre-swap +
     // ApplyReloadedConfig two-step reload path through the real reload worker).
@@ -1023,7 +1055,10 @@ fn slot_tab_resume_fallback_with_missing_provider_does_not_emit_second_warning()
         "Started a fresh codex session.".into(),
     );
     assert!(
-        matches!(outcome, crate::engine::ResumeFallbackOutcome::Retried { .. }),
+        matches!(
+            outcome,
+            crate::engine::ResumeFallbackOutcome::Retried { .. }
+        ),
         "expected Retried outcome"
     );
 

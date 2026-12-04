@@ -488,19 +488,19 @@ impl Engine {
             return Vec::new();
         }
         let deleted: std::collections::HashSet<&str> = changes.deleted.into_iter().collect();
-        let changed = |name: &str| deleted.contains(name) || changes.renamed_sources.contains(name);
+        let is_affected =
+            |name: &str| deleted.contains(name) || changes.renamed_sources.contains(name);
         self.sessions
             .iter()
             .filter(|session| {
-                changed(session.provider.as_str())
-                    || self
-                        .agent_tabs
-                        .values()
-                        .any(|tab| tab.session_id == session.id && changed(tab.provider.as_str()))
+                is_affected(session.provider.as_str())
+                    || self.agent_tabs.values().any(|tab| {
+                        tab.session_id == session.id && is_affected(tab.provider.as_str())
+                    })
                     || session
                         .started_providers
                         .iter()
-                        .any(|started| changed(started.as_str()))
+                        .any(|started| is_affected(started.as_str()))
             })
             .map(|session| {
                 (

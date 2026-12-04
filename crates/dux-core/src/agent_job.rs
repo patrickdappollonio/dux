@@ -1193,7 +1193,7 @@ impl CreatePlanContext<'_> {
                 source_session,
                 source_label,
                 custom_name,
-            } => self.plan_fork_session(project, source_session, &source_label, custom_name),
+            } => self.plan_fork_session(project, &source_session, &source_label, custom_name),
             CreateAgentRequest::ExistingManagedWorktree {
                 project,
                 worktree_path,
@@ -1531,12 +1531,8 @@ impl CreatePlanContext<'_> {
         )?;
         let resolved_provider =
             crate::config::resolve_provider(self.config, &project.default_provider);
-        let status_message = new_project_agent_status(
-            &project,
-            &resolved_provider.provider,
-            &branch_name,
-            attach,
-        );
+        let status_message =
+            new_project_agent_status(&project, &resolved_provider.provider, &branch_name, attach);
         let pending_copy = (uncommitted == UncommittedCopy::CopyIntoAgent).then(|| PendingCopy {
             source: repo_path,
             source_desc: crate::status_text!["project ", q(project.name)],
@@ -2380,11 +2376,7 @@ impl CreatePlanContext<'_> {
             owner_repo,
             number,
         };
-        let LocalBranchJudgement {
-            head_commit,
-            validated_tip,
-            containment,
-        } = self.judge_local_branch(fetch, &resolved_name, agents)?;
+        let judgement = self.judge_local_branch(fetch, &resolved_name, agents)?;
         let busy = self.check_busy_pr_branch(
             project,
             &repo_path,
@@ -2392,8 +2384,8 @@ impl CreatePlanContext<'_> {
             head_branch,
             number,
             agents,
-            head_commit.as_deref(),
-            &containment,
+            judgement.head_commit.as_deref(),
+            &judgement.containment,
             review_copy,
             ask_id,
         );
@@ -2425,46 +2417,16 @@ impl CreatePlanContext<'_> {
         if self.refuse_occupied_folder(&project.name, &resolved_name) {
             return None;
         }
-        let local_branch_existed = git::local_branch_exists(&repo_path, &resolved_name);
-        let attach = if fresh_copy.is_none()
-            && (branch == BranchAttach::AttachExisting || local_branch_existed)
-        {
-            BranchAttach::AttachExisting
-        } else {
-            BranchAttach::CreateNew
-        };
-        if !self.announce_or_fetch_pr_branch(fetch, &project.name, &resolved_name, attach) {
-            return None;
-        }
-        // Whether the fetch minted `refs/heads/<name>` or the worktree
-        // add DWIMed it out of `origin/<name>`, dux made the local branch
-        // and it is dux's to clean up. Only a local branch that was
-        // already there is the user's and stays.
-        let branch_provenance = if local_branch_existed {
-            BranchProvenance::AttachedExisting
-        } else {
-            BranchProvenance::CreatedByDux
-        };
-        let (branch_name, worktree_path) =
-            self.create_pr_worktree(fetch, &project.name, &resolved_name, branch_provenance)?;
-        // A branch the user had is used only as it was judged, and only
-        // from inside the worktree that now holds it: git lets no other
-        // worktree check it out meanwhile, so what is read here is what the
-        // agent gets. A branch to move forward is moved here too, with its
-        // files, for the same reason.
-        let moved_forward = if attach == BranchAttach::AttachExisting && fresh_copy.is_none() {
-            self.reuse_branch_or_undo(
+        let branch_for_reuse = fresh_copy.is_none().then_some(branch);
+        let (branch_provenance, branch_name, worktree_path, moved_forward) = self
+            .provision_pr_worktree(
                 fetch,
-                &worktree_path,
+                &project.name,
                 &resolved_name,
-                head_commit.as_deref(),
-                validated_tip.as_deref(),
+                branch_for_reuse,
+                &judgement,
                 fast_forward.as_ref(),
-            )
-            .ok()?
-        } else {
-            None
-        };
+            )?;
         let (status_lead, pull_request_pin) = fresh_copy.as_ref().map_or((None, None), |copy| {
             let pin = review_copy_pin(copy, host, owner_repo, number, title, state);
             (
@@ -2507,10 +2469,62 @@ impl CreatePlanContext<'_> {
         })
     }
 
+    fn provision_pr_worktree(
+        &mut self,
+        fetch: PrFetch<'_>,
+        project_name: &str,
+        resolved_name: &str,
+        branch_for_reuse: Option<BranchAttach>,
+        judgement: &LocalBranchJudgement,
+        fast_forward: Option<&(String, String)>,
+    ) -> Option<(BranchProvenance, String, PathBuf, Option<MovedForward>)> {
+        let local_branch_existed = git::local_branch_exists(fetch.repo_path, resolved_name);
+        let attach = match branch_for_reuse {
+            Some(branch) if branch == BranchAttach::AttachExisting || local_branch_existed => {
+                BranchAttach::AttachExisting
+            }
+            _ => BranchAttach::CreateNew,
+        };
+        if !self.announce_or_fetch_pr_branch(fetch, project_name, resolved_name, attach) {
+            return None;
+        }
+        // Whether the fetch minted `refs/heads/<name>` or the worktree
+        // add DWIMed it out of `origin/<name>`, dux made the local branch
+        // and it is dux's to clean up. Only a local branch that was
+        // already there is the user's and stays.
+        let branch_provenance = if local_branch_existed {
+            BranchProvenance::AttachedExisting
+        } else {
+            BranchProvenance::CreatedByDux
+        };
+        let (branch_name, worktree_path) =
+            self.create_pr_worktree(fetch, project_name, resolved_name, branch_provenance)?;
+        // A branch the user had is used only as it was judged, and only
+        // from inside the worktree that now holds it: git lets no other
+        // worktree check it out meanwhile, so what is read here is what the
+        // agent gets. A branch to move forward is moved here too, with its
+        // files, for the same reason.
+        let moved_forward = if attach == BranchAttach::AttachExisting && branch_for_reuse.is_some()
+        {
+            self.reuse_branch_or_undo(
+                fetch,
+                &worktree_path,
+                resolved_name,
+                judgement.head_commit.as_deref(),
+                judgement.validated_tip.as_deref(),
+                fast_forward,
+            )
+            .ok()?
+        } else {
+            None
+        };
+        Some((branch_provenance, branch_name, worktree_path, moved_forward))
+    }
+
     fn plan_fork_session(
         &self,
         project: crate::model::Project,
-        source_session: Box<AgentSession>,
+        source_session: &AgentSession,
         source_label: &str,
         custom_name: Option<String>,
     ) -> Option<ManagedCreatePlan> {
