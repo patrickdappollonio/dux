@@ -2823,7 +2823,8 @@ impl Engine {
                 default_provider,
                 version,
             } => {
-                let status = self.save_providers_wire(providers, default_provider, version)?;
+                let status =
+                    self.save_providers_wire(&providers, default_provider, version.as_deref())?;
                 Ok(WireDispatch::handled(WireCommandOutcome::with_status(
                     status,
                 )))

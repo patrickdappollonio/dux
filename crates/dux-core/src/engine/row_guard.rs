@@ -59,8 +59,8 @@ pub enum RowChange {
     /// Git in this project's own checkout: the row of every agent whose
     /// folder is that checkout.
     ProjectCheckout(String),
-    /// Whole-set provider save: the row of every agent whose provider or tabs
-    /// name a non-built-in provider removed by this save.
+    /// Whole-set provider save: every agent whose provider, tabs, or resume
+    /// history (on rename) names a non-built-in provider deleted or renamed here.
     SaveProviders(Vec<(String, Option<String>)>),
     /// No driven row: a read, a new row, the list's order, config.
     NoRow,
@@ -272,13 +272,17 @@ pub fn row_change(command: &WireCommand) -> RowChange {
         | WireCommand::ToggleTabReachesAgent {}
         | WireCommand::SetTailscaleMode { .. }
         | WireCommand::SetSettings(_) => RowChange::NoRow,
-        WireCommand::SaveProviders { providers, .. } => RowChange::SaveProviders(
-            providers
-                .iter()
-                .map(|p| (p.name.clone(), p.renamed_from.clone()))
-                .collect(),
-        ),
+        WireCommand::SaveProviders { providers, .. } => provider_save_row_change(providers),
     }
+}
+
+fn provider_save_row_change(providers: &[crate::wire::WireProviderEntry]) -> RowChange {
+    RowChange::SaveProviders(
+        providers
+            .iter()
+            .map(|p| (p.name.clone(), p.renamed_from.clone()))
+            .collect(),
+    )
 }
 
 impl Engine {

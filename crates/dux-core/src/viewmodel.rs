@@ -471,7 +471,7 @@ pub struct ProviderUsageView {
 pub struct ProviderEntryView {
     /// Provider name (the `<name>` in `[providers.<name>]`).
     pub name: String,
-    /// True for dux's five built-in providers; false for user-added providers.
+    /// True for dux's built-in providers; false for user-added providers.
     pub built_in: bool,
     /// Active normalized settings in the running dux.
     pub settings: ProviderSettingsView,

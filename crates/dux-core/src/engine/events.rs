@@ -2233,15 +2233,7 @@ impl Engine {
             .then(|| self.detach_conflicting_worktree_session(session.directory(), &session.id))
             .flatten();
         if inserted.kept() {
-            let configured = if is_slot_tab {
-                Some(&session.provider)
-            } else {
-                self.agent_tabs.get(&tab_id).map(|t| &t.provider)
-            };
-            if configured.is_some_and(|configured| *configured != request.provider) {
-                self.running_provider_pins
-                    .insert(tab_id.clone(), request.provider.clone());
-            }
+            self.pin_launched_provider_if_different(&session, &tab_id, &request.provider);
             self.record_launched_drop_paste(&tab_id, &request.provider, &request.provider_config);
             if request.resume {
                 self.note_resume_launch(&tab_id);
@@ -2271,25 +2263,7 @@ impl Engine {
             self.mark_session_provider_started(&session.id, &request.provider);
         }
 
-        let view = match request.kind {
-            AgentLaunchKind::Reconnect { status_message }
-            | AgentLaunchKind::ForceReconnect { status_message }
-            // An extra-tab ready behaves like a reconnect for the view (show the
-            // surface + info); it is never resumed and never moves the
-            // session-level running state.
-            | AgentLaunchKind::Tab { status_message, .. } => {
-                AgentLaunchReadyView::Reconnect { status_message }
-            }
-            AgentLaunchKind::ResumeFallback { status_message } => {
-                AgentLaunchReadyView::ResumeFallback {
-                    session_id: session.id.clone(),
-                    status_message,
-                }
-            }
-            AgentLaunchKind::StartupAutoReopen => AgentLaunchReadyView::StartupAutoReopen,
-            AgentLaunchKind::Create { .. } => unreachable!("create launch handled above"),
-        };
-
+        let view = Self::launch_ready_view(&session.id, request.kind);
         (
             AgentLaunchReadyOutcome {
                 session,
@@ -2302,6 +2276,41 @@ impl Engine {
             },
             None,
         )
+    }
+
+    fn pin_launched_provider_if_different(
+        &mut self,
+        session: &AgentSession,
+        tab_id: &TabId,
+        launched: &crate::model::ProviderKind,
+    ) {
+        let configured = if self.is_slot_tab_of(SessionIdRef::new(&session.id), tab_id) {
+            Some(&session.provider)
+        } else {
+            self.agent_tabs.get(tab_id).map(|t| &t.provider)
+        };
+        if configured.is_some_and(|configured| configured != launched) {
+            self.running_provider_pins
+                .insert(tab_id.clone(), launched.clone());
+        }
+    }
+
+    fn launch_ready_view(session_id: &str, kind: AgentLaunchKind) -> AgentLaunchReadyView {
+        match kind {
+            AgentLaunchKind::Reconnect { status_message }
+            | AgentLaunchKind::ForceReconnect { status_message }
+            | AgentLaunchKind::Tab { status_message, .. } => {
+                AgentLaunchReadyView::Reconnect { status_message }
+            }
+            AgentLaunchKind::ResumeFallback { status_message } => {
+                AgentLaunchReadyView::ResumeFallback {
+                    session_id: session_id.to_string(),
+                    status_message,
+                }
+            }
+            AgentLaunchKind::StartupAutoReopen => AgentLaunchReadyView::StartupAutoReopen,
+            AgentLaunchKind::Create { .. } => unreachable!("create launch handled above"),
+        }
     }
 
     /// The create half of [`Self::process_agent_launch_ready`]: commit the new

@@ -3396,50 +3396,30 @@ fn launch_managed_create(
     };
     log_worktree_use(ownership, &worktree_path, &branch_name);
     let resolved = crate::config::resolve_provider(config, &provider);
-    let effective_provider = resolved.provider;
-    let provider_cfg = resolved.config;
     let launch_with_resume = launch_with_resume && resolved.replaced.is_none();
     let started_providers = if launch_with_resume {
-        vec![effective_provider.as_str().to_string()]
+        vec![resolved.provider.as_str().to_string()]
     } else {
         Vec::new()
     };
-    // Every arm of this function provisions a worktree, so the managed shape is
-    // the only one this tail can produce; the standalone path never reaches
-    // here at all.
     let managed = ManagedWorkspace {
         project_id: project.id.clone(),
         project_path: Some(project.path.clone()),
         source_branch,
-        // The agent is born on `branch_name`; record that as its immutable
-        // original branch. The branch-sync poller and intentional renames
-        // update `branch_name` later but must never touch `initial_branch`.
         initial_branch: branch_name.clone(),
         branch_provenance,
         branch_name,
         worktree_path: worktree_path.to_string_lossy().to_string(),
     };
     let session = new_agent_session(
-        effective_provider,
+        resolved.provider,
         AgentWorkspace::Managed(managed.clone()),
         title,
         started_providers,
     );
-    let status_lead = match resolved.replaced.as_deref() {
-        Some(missing) => {
-            let notice = crate::provider::missing_provider_start_notice(
-                crate::provider::MissingProviderStartSubject::Agent(&session.display_label()),
-                missing,
-                session.provider.as_str(),
-            );
-            logger::warn(&notice.to_string());
-            Some(match status_lead {
-                Some(prev) => crate::status_text![notice, " ", prev],
-                None => notice,
-            })
-        }
-        None => status_lead,
-    };
+    let provider_cfg = resolved.config;
+    let status_lead =
+        prepend_missing_provider_lead(resolved.replaced.as_deref(), &session, status_lead);
     let failed = CreateFailure {
         repo_path: &repo_path,
         ownership,
@@ -3484,6 +3464,43 @@ fn launch_managed_create(
         registry,
     }
     .launch(paths, config, worker_tx, term_size, create_key, identity);
+}
+
+fn prepend_missing_provider_lead(
+    replaced: Option<&str>,
+    session: &AgentSession,
+    status_lead: Option<crate::status_text::StatusText>,
+) -> Option<crate::status_text::StatusText> {
+    let Some(missing) = replaced else {
+        return status_lead;
+    };
+    let notice = crate::provider::missing_provider_start_notice(
+        crate::provider::MissingProviderStartSubject::Agent(&session.display_label()),
+        missing,
+        session.provider.as_str(),
+    );
+    logger::warn(&notice.to_string());
+    Some(match status_lead {
+        Some(prev) => crate::status_text![notice, " ", prev],
+        None => notice,
+    })
+}
+
+fn send_create_launch_progress(
+    worker_tx: &Sender<WorkerEvent>,
+    create_key: &str,
+    provider: &str,
+    start: crate::model::ConversationStart,
+) {
+    let launch_message = if start.is_resume() {
+        format!("Continuing {provider} in the existing worktree...")
+    } else {
+        format!("Launching {provider} in a fresh session...")
+    };
+    let _ = worker_tx.send(WorkerEvent::CreateAgentProgress {
+        status_op_id: create_key.to_string(),
+        message: launch_message.into(),
+    });
 }
 
 /// A managed create whose worktree is ready and whose provider is available,
@@ -3608,21 +3625,16 @@ impl ProvisionedCreate {
                 };
                 run_create_startup_command(paths, run, &registry, worker_tx, create_key)
             });
-        let launch_message = if launch_with_resume {
-            format!(
-                "Continuing {} in the existing worktree...",
-                session.provider.as_str()
-            )
-        } else {
-            format!(
-                "Launching {} in a fresh session...",
-                session.provider.as_str()
-            )
-        };
-        let _ = worker_tx.send(WorkerEvent::CreateAgentProgress {
-            status_op_id: create_key.to_string(),
-            message: launch_message.into(),
-        });
+        send_create_launch_progress(
+            worker_tx,
+            create_key,
+            session.provider.as_str(),
+            if launch_with_resume {
+                crate::model::ConversationStart::Resume
+            } else {
+                crate::model::ConversationStart::Fresh
+            },
+        );
         // crossterm::terminal::size() returns (cols, rows).
         let (cols, rows) = term_size;
         let birth_identity = birth_identity_of(&session, &repo_path).map(Box::new);

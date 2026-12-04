@@ -2429,6 +2429,7 @@ impl ProviderCommandConfig {
 
     /// Normalize optional defaults into concrete values so listings and form
     /// comparisons agree on untouched built-in and custom providers.
+    #[must_use]
     pub fn normalized_for_display(&self) -> Self {
         let install_hint = self
             .install_hint

@@ -3564,9 +3564,8 @@ impl Engine {
         self.spawn_branch_sync_worker();
     }
 
-    /// Re-resolve the in-memory `default_provider` for each project against
-    /// the current config. Configured explicit overrides stand; unset or
-    /// unconfigured overrides fall back to the global default.
+    /// Re-resolve each project's effective default provider against the active
+    /// config, falling back to the global default when unset or unconfigured.
     pub fn refresh_project_defaults(&mut self) {
         let fallback = self.config.default_provider();
         for project in &mut self.projects {
@@ -3579,9 +3578,8 @@ impl Engine {
         }
     }
 
-    /// Reconcile any unconfigured provider named by the global default,
-    /// projects, agents, or extra tabs against `self.config`, emitting a full
-    /// warning sentence for each fallback.
+    /// Fall back to the default provider (or `claude`) for any unconfigured
+    /// provider on defaults, projects, agents, or tabs, warning for each.
     pub(crate) fn reconcile_missing_providers(&mut self) {
         let from_load = self.config.missing_default_provider.take();
         let unconfigured_default = if let Some(missing) = from_load {
@@ -6729,8 +6727,6 @@ impl Engine {
     /// The provider a standalone create runs: `provider` when it names a
     /// configured one, the global default when it is absent.
     fn standalone_provider(&self, provider: Option<&str>) -> anyhow::Result<ProviderKind> {
-        // Explicit provider overrides must name a configured provider, matching
-        // `change_agent_provider_wire`.
         Ok(
             match provider.map(str::trim).filter(|value| !value.is_empty()) {
                 Some(value) => {

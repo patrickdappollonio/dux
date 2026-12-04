@@ -16,7 +16,7 @@ fn drain_poller_warnings(engine: &mut crate::engine::Engine) -> Vec<String> {
         if let WorkerEvent::PollerStatus(status) = event
             && status.tone == StatusTone::Warning
         {
-            warnings.push(status.message.to_string());
+            warnings.push(status.message.clone());
         }
     }
     warnings
@@ -25,7 +25,7 @@ fn drain_poller_warnings(engine: &mut crate::engine::Engine) -> Vec<String> {
 fn collect_warning_statuses(reaction: &EventReaction, out: &mut Vec<String>) {
     match reaction {
         EventReaction::Status(status) if status.tone == StatusTone::Warning => {
-            out.push(status.message.to_string());
+            out.push(status.message.clone());
         }
         EventReaction::Multi(items) => {
             for item in items {

@@ -2411,10 +2411,8 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Atomically rewrite provider names across `projects`, `agent_sessions`
-    /// (including `started_providers`), and `agent_tabs` (slot and extra tabs)
-    /// in one `IMMEDIATE` transaction. Reads every affected row before writing
-    /// by primary key so simultaneous swaps never clobber one another.
+    /// Atomically rewrite provider references and started-provider history in one
+    /// transaction, reading before writing by key so simultaneous swaps do not clobber.
     pub(crate) fn rewrite_providers(
         &self,
         provider_replacements: &HashMap<String, String>,
