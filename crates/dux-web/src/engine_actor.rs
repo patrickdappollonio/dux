@@ -3258,7 +3258,7 @@ impl EngineService {
             tailscale_mode_control,
         } = ends;
         let spine_check = SpineCheck::new(engine, &pty_input_owners, &workspace_tx);
-        Self {
+        let mut service = Self {
             req_rx,
             status: StatusEmitter::new(
                 status_tx,
@@ -3288,7 +3288,13 @@ impl EngineService {
             config_disk_ahead: false,
             shutdown_echo,
             surface: ServeSurface::DuxServer,
+        };
+        // Raised before this server existed, so no browser of it was told: it
+        // waits for the first one, as one raised with nobody connected does.
+        if let Some(warning) = engine.standing_missing_provider_warning() {
+            let _ = service.status.send(WireStatus::from_update(&warning));
         }
+        service
     }
 
     /// Open the spine-change gate for this iteration. The fingerprint compare in
@@ -6495,6 +6501,30 @@ mod tests {
         std::fs::read_to_string(&paths.config_path)
             .unwrap_or_default()
             .contains("make setup")
+    }
+
+    /// A web server started after dux said a provider is missing (the terminal
+    /// UI's background server, which starts once the terminal UI has drained
+    /// the warning) still has it waiting for the first browser to open.
+    #[test]
+    fn a_server_started_after_the_missing_provider_warning_holds_it_for_the_first_page() {
+        let (_tmp, paths) = temp_paths();
+        std::fs::write(&paths.config_path, "[defaults]\nprovider = \"ghost\"\n").unwrap();
+        let engine = crate::test_support::bootstrap_test_engine(&paths).expect("engine");
+        while engine.worker_rx.try_recv().is_ok() {}
+        let (_handle, ends) = build_actor_channels(&engine);
+        let mut svc = EngineService::new(&engine, ends, ShutdownEcho::Silent);
+        // Long after the start, past the window a joining page is handed it in.
+        svc.status
+            .tick(Instant::now() + dux_core::statusline::FINAL_REPLAY_WINDOW);
+
+        let late = svc.status.take_late_finals();
+        assert_eq!(late.len(), 1, "{late:?}");
+        assert_eq!(
+            late[0].key.as_deref(),
+            Some(dux_core::engine::MISSING_PROVIDERS_STATUS_KEY)
+        );
+        assert!(late[0].message.contains("ghost"), "{late:?}");
     }
 
     /// While the terminal UI drains, a project save it asked for is its own to

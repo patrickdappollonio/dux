@@ -434,6 +434,21 @@ pub(crate) type ServeMemory = Arc<std::sync::OnceLock<Arc<dyn std::any::Any + Se
 /// survives unwatched web boot and clears once every reference is resolved.
 pub const MISSING_PROVIDERS_STATUS_KEY: &str = "missing-providers";
 
+/// The keyed warning naming every finding, or `None` when nothing is missing.
+fn missing_provider_warning(mut findings: Vec<MissingProviderFinding>) -> Option<StatusUpdate> {
+    let notice = match findings.pop()? {
+        only if findings.is_empty() => only.full_notice,
+        last => crate::provider::missing_providers_summary_notice(
+            findings
+                .into_iter()
+                .chain(std::iter::once(last))
+                .map(|f| f.short_clause)
+                .collect(),
+        ),
+    };
+    Some(StatusUpdate::warning(notice).with_key(MISSING_PROVIDERS_STATUS_KEY))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum MissingProviderTarget {
     Default,
@@ -3786,26 +3801,17 @@ impl Engine {
             }
         }
         self.missing_provider_warnings.shown = current;
-        let mut findings = findings;
-        let notice = match findings.pop() {
-            None => {
-                let _ = self.worker_tx.send(WorkerEvent::PollerStatusWithdrawn(
-                    MISSING_PROVIDERS_STATUS_KEY.to_string(),
-                ));
-                return;
-            }
-            Some(only) if findings.is_empty() => only.full_notice,
-            Some(last) => crate::provider::missing_providers_summary_notice(
-                findings
-                    .into_iter()
-                    .chain(std::iter::once(last))
-                    .map(|f| f.short_clause)
-                    .collect(),
-            ),
+        let event = match missing_provider_warning(findings) {
+            Some(warning) => WorkerEvent::PollerStatus(warning),
+            None => WorkerEvent::PollerStatusWithdrawn(MISSING_PROVIDERS_STATUS_KEY.to_string()),
         };
-        let _ = self.worker_tx.send(WorkerEvent::PollerStatus(
-            StatusUpdate::warning(notice).with_key(MISSING_PROVIDERS_STATUS_KEY),
-        ));
+        let _ = self.worker_tx.send(event);
+    }
+
+    /// The one missing-provider warning as it stands now, for a web server
+    /// that starts after it was raised: nobody connected to it then.
+    pub fn standing_missing_provider_warning(&self) -> Option<StatusUpdate> {
+        missing_provider_warning(self.collect_missing_providers())
     }
 
     /// Start the branch-sync poller, at most once, unless the config turns it

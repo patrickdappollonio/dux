@@ -1522,7 +1522,9 @@ impl KeyedStatusController {
     /// caller is asserting by calling this at all.
     ///
     /// One slot per tone, so the newer bad news replaces the older and the pair
-    /// cannot grow into a transcript.
+    /// cannot grow into a transcript. The missing-provider warning is the one
+    /// exception: it states a condition that stands until it is withdrawn under
+    /// its key, so it keeps a slot of its own.
     pub fn mark_unwatched(&mut self, key: Option<&str>) {
         let entry = match key {
             Some(key) => self.entries.get_mut(key),
@@ -1539,7 +1541,11 @@ impl KeyedStatusController {
             return;
         }
         let held = entry.clone();
-        self.late_finals.retain(|other| other.tone != held.tone);
+        let standing = |held: &KeyedStatus| {
+            held.key.as_deref() == Some(crate::engine::MISSING_PROVIDERS_STATUS_KEY)
+        };
+        self.late_finals
+            .retain(|other| other.tone != held.tone || standing(other) != standing(&held));
         self.late_finals.push(held);
     }
 
@@ -1562,7 +1568,8 @@ impl KeyedStatusController {
     /// what removes it. So a client learns it exactly once, a reconnecting tab
     /// never sees it twice, and nothing is held for the life of the process: at
     /// most one warning and one error wait, and only until somebody arrives to
-    /// be told. A client that arrives inside the replay window is handed it by
+    /// be told (and the standing missing-provider warning beside them, see
+    /// [`Self::mark_unwatched`]). A client that arrives inside the replay window is handed it by
     /// the snapshot instead, and this filters it out rather than duplicating it.
     ///
     /// While one waits, the same replacement rules apply as anywhere else: newer
@@ -2726,6 +2733,40 @@ mod tests {
         assert!(!c.clear("missing", None), "the entry has left the snapshot");
         assert!(c.withdraw_unlisted("missing"));
         assert_eq!(c.take_late_finals(), []);
+    }
+
+    /// The missing-provider warning stands until it is withdrawn, so a newer
+    /// warning raised to nobody waits beside it instead of replacing it.
+    #[test]
+    fn a_newer_warning_held_for_the_first_page_does_not_replace_the_missing_provider_one() {
+        let t0 = Instant::now();
+        let mut c = KeyedStatusController::emitting_finals();
+        let standing = crate::engine::MISSING_PROVIDERS_STATUS_KEY;
+        set_unwatched(
+            &mut c,
+            t0,
+            Some(standing),
+            StatusTone::Warning,
+            "Agent x names provider ghost, which is not configured.",
+        );
+        set_unwatched(
+            &mut c,
+            t0,
+            None,
+            StatusTone::Warning,
+            "Could not reopen agent y.",
+        );
+        set_unwatched(
+            &mut c,
+            t0,
+            Some("launch"),
+            StatusTone::Warning,
+            "Started agent z with claude.",
+        );
+        let _ = c.tick(t0 + FINAL_REPLAY_WINDOW, BUSY_TIMEOUT);
+        let late = c.take_late_finals();
+        let keys: Vec<Option<&str>> = late.iter().map(|held| held.key.as_deref()).collect();
+        assert_eq!(keys, [Some(standing), Some("launch")], "{late:?}");
     }
 
     #[test]
