@@ -70,6 +70,10 @@ pull request from it come after them. While a search has moved agents out of the
 like this, dragging or moving a row changes nothing and dux tells you why: clear the search
 first, then reorder the list.
 
+![The browser sidebar searched for #77: one agent is left, and a dimmer line under it reads Pull request #77 from acme/infra with the number lit.](/screens/sidebar-search-pull-request.png)
+
+![The terminal UI sidebar searched for #77: one agent is left, and a dimmer third line in its row reads Pull request #77 from acme/infra with the number lit.](/screens/tui-sidebar-search-pull-request.png)
+
 dux reads an agent's repository from its working copy's `origin` remote when dux starts, when
 the agent is created and when its working copy is recreated, on any host and with the GitHub
 integration on or off, as long as the address names a host and then exactly `owner/repo`, with
