@@ -3477,7 +3477,13 @@ impl App {
         else {
             return Ok(());
         };
-        let outcome = outcome?;
+        let outcome = match outcome {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                self.set_error(format!("{err:#}"));
+                return Ok(());
+            }
+        };
         self.rebuild_left_items();
 
         let reconnect_key = self.bindings.label_for(Action::ReconnectAgent);
@@ -3776,18 +3782,26 @@ impl App {
                 "Provider preference saved to the database for \"{config_fail_name}\", but config.toml could not be updated: {err}"
             )),
         });
-        let pending = self.engine.begin_status_op(&op);
         let op_id = op.id().to_string();
-        self.pending_persist_ops.insert(op_id.clone(), op);
-        let reaction = self.engine.apply(Command::PersistProject {
+        // Begun only once the engine took the change: a provider removed while
+        // the picker was open is refused here, and that refusal is the outcome.
+        let reaction = match self.engine.apply(Command::PersistProject {
             action: Box::new(ProjectPersistenceAction::UpdateDefaultProvider {
                 project_id: prompt.project_id,
                 project_name: prompt.project_name.clone(),
                 provider: selected.provider,
                 global_default: prompt.global_default,
             }),
-            status_op_id: Some(op_id),
-        })?;
+            status_op_id: Some(op_id.clone()),
+        }) {
+            Ok(reaction) => reaction,
+            Err(err) => {
+                self.set_error(format!("{err:#}"));
+                return Ok(());
+            }
+        };
+        let pending = self.engine.begin_status_op(&op);
+        self.pending_persist_ops.insert(op_id, op);
         self.apply_reaction(reaction);
         self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
         Ok(())

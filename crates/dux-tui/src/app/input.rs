@@ -39818,6 +39818,127 @@ cyan = "#00ffff"
         );
     }
 
+    /// The providers as the engine has them, minus `mytool`, saved through the
+    /// engine's own command, the way a browser removes it while a picker here
+    /// is still open.
+    fn remove_mytool_through_a_save(app: &mut App) {
+        let providers = app
+            .engine
+            .providers_view()
+            .providers
+            .into_iter()
+            .filter(|provider| provider.name != "mytool")
+            .map(|provider| dux_core::wire::WireProviderEntry {
+                name: provider.name,
+                renamed_from: None,
+                is_new: false,
+                // As a browser sends them back: the settings it read.
+                settings: serde_json::from_value(
+                    serde_json::to_value(&provider.settings).expect("settings as JSON"),
+                )
+                .expect("settings a save takes"),
+            })
+            .collect();
+        app.engine
+            .apply_wire(dux_core::wire::WireCommand::SaveProviders {
+                providers,
+                default_provider: None,
+                version: None,
+            })
+            .expect("remove mytool");
+        assert!(!app.engine.config.providers.commands.contains_key("mytool"));
+    }
+
+    fn with_mytool(app: &mut App) {
+        let mut mytool = app.engine.config.providers.commands["claude"].clone();
+        mytool.command = "true".to_string();
+        app.engine
+            .config
+            .providers
+            .commands
+            .insert("mytool".to_string(), mytool);
+    }
+
+    #[test]
+    fn change_project_default_provider_to_a_provider_removed_meanwhile_is_refused_cleanly() {
+        let mut app = test_app(default_bindings());
+        with_mytool(&mut app);
+        app.open_change_project_default_provider_prompt()
+            .expect("open project provider picker");
+        match &mut app.prompt {
+            PromptState::ChangeProjectDefaultProvider(prompt) => {
+                prompt.selected = prompt
+                    .options
+                    .iter()
+                    .position(|option| {
+                        option
+                            .provider
+                            .as_ref()
+                            .is_some_and(|provider| provider.as_str() == "mytool")
+                    })
+                    .expect("mytool option present");
+            }
+            other => panic!("expected change-project-default-provider prompt, got {other:?}"),
+        }
+        remove_mytool_through_a_save(&mut app);
+        let live_before = app.engine.live_status_keys.len();
+
+        app.apply_change_project_default_provider()
+            .expect("a refusal is shown, not returned");
+
+        assert!(
+            app.status
+                .text()
+                .contains("Provider \"mytool\" is not configured"),
+            "{}",
+            app.status.text()
+        );
+        assert!(app.pending_persist_ops.is_empty(), "no save is waiting");
+        assert_eq!(
+            app.engine.live_status_keys.len(),
+            live_before,
+            "no status operation was left running"
+        );
+        assert_ne!(app.engine.projects[0].default_provider.as_str(), "mytool");
+    }
+
+    #[test]
+    fn change_agent_provider_to_a_provider_removed_meanwhile_is_refused_cleanly() {
+        let mut app = test_app(default_bindings());
+        with_mytool(&mut app);
+        app.engine.sessions[0].status = SessionStatus::Detached;
+        app.rebuild_left_items();
+        app.selected_left = app
+            .left_items()
+            .iter()
+            .position(|item| matches!(item, LeftItem::Session(index) if *index == 0))
+            .expect("select the seeded session");
+        app.open_change_agent_provider_prompt();
+        match &mut app.prompt {
+            PromptState::ChangeAgentProvider(prompt) => {
+                prompt.selected = prompt
+                    .options
+                    .iter()
+                    .position(|option| option.provider.as_str() == "mytool")
+                    .expect("mytool option");
+            }
+            other => panic!("expected change-agent-provider prompt, got {other:?}"),
+        }
+        remove_mytool_through_a_save(&mut app);
+
+        app.apply_change_agent_provider()
+            .expect("a refusal is shown, not returned");
+
+        assert!(
+            app.status
+                .text()
+                .contains("Provider \"mytool\" is not configured"),
+            "{}",
+            app.status.text()
+        );
+        assert_ne!(app.engine.sessions[0].provider.as_str(), "mytool");
+    }
+
     #[test]
     fn change_project_default_provider_can_revert_to_global_default() {
         let mut app = test_app(default_bindings());
