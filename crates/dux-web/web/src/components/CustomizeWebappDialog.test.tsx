@@ -135,7 +135,7 @@ const fullBootstrap: Bootstrap = {
   web_notifications: true,
   hyperlinks: true,
   clipboard_passthrough: "focused",
-  pr_banner_position: "bottom",
+  pr_banner_position: "top",
   agent_scrollback_lines: 10000,
   show_changes_pane: true,
   global_env: {},
@@ -771,7 +771,7 @@ describe("CustomizeWebappDialog", () => {
   })
 
   it("fires a real select change and sends the exact key/value", async () => {
-    seed()
+    seed({ pr_banner_position: "bottom" })
     render(<CustomizeWebappDialog />)
 
     // The "both" group's enum row: PR banner position (top/bottom). base-ui's
