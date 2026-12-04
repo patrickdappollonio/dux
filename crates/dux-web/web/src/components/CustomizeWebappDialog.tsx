@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from "react"
 import type { KeyboardEvent, RefObject } from "react"
 import {
+  Bot,
   Check,
   ChevronRight,
   CircleCheck,
@@ -99,6 +100,7 @@ import {
   currentBootstrap,
   mobileAccessoryBarVisible,
   openConfigEditor,
+  openProvidersDialog,
   saveSettings,
   setAsidePreferencesDraft,
   setChangesPaneVisibility,
@@ -1340,11 +1342,16 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
     if (phone) setStep("topic")
   }
 
-  // The config editor reads the file, which does not hold unsaved edits yet,
-  // so it is offered only when there are none.
+  // The config editor and providers editor close Preferences, which does not
+  // carry its unsaved edits over, so they are offered only when there are none.
   const openConfig = () => {
     closeCustomizeWebapp()
     openConfigEditor()
+  }
+
+  const openProviders = () => {
+    closeCustomizeWebapp()
+    openProvidersDialog()
   }
 
   // Whether the permission row shows under the desktop-notifications row.
@@ -1526,22 +1533,47 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
     />
   )
 
+  const providersHint =
+    unsavedCount > 0
+      ? "Save or cancel your unsaved changes first: closing Preferences would drop them."
+      : null
   const configHint =
     unsavedCount > 0
       ? "Save or cancel your unsaved changes first: config.toml does not have them yet."
       : null
-  const openConfigButton = (
-    <ExplainedWhenDisabled disabled={unsavedCount > 0} hint={configHint} className="flex w-full rounded-lg">
-      <Button
-        variant="ghost"
+  const openOtherDialogs = (
+    <div className="flex flex-col gap-1">
+      <ExplainedWhenDisabled
         disabled={unsavedCount > 0}
-        className={cn("w-full justify-start px-2", phone ? "h-12" : CONTROL_HEIGHT)}
-        onClick={openConfig}
+        hint={providersHint}
+        className="flex w-full rounded-lg"
       >
-        <FileCode />
-        Open config.toml…
-      </Button>
-    </ExplainedWhenDisabled>
+        <Button
+          variant="ghost"
+          disabled={unsavedCount > 0}
+          className={cn("w-full justify-start px-2", phone ? "h-12" : CONTROL_HEIGHT)}
+          onClick={openProviders}
+        >
+          <Bot />
+          Edit agent providers…
+        </Button>
+      </ExplainedWhenDisabled>
+      <ExplainedWhenDisabled
+        disabled={unsavedCount > 0}
+        hint={configHint}
+        className="flex w-full rounded-lg"
+      >
+        <Button
+          variant="ghost"
+          disabled={unsavedCount > 0}
+          className={cn("w-full justify-start px-2", phone ? "h-12" : CONTROL_HEIGHT)}
+          onClick={openConfig}
+        >
+          <FileCode />
+          Open config.toml…
+        </Button>
+      </ExplainedWhenDisabled>
+    </div>
   )
 
   const labelsOf = (keys: string[]) =>
@@ -1660,7 +1692,7 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
             <div className="flex flex-col">
               {nav}
               <div aria-hidden className="my-1.5 h-px shrink-0 bg-border" />
-              {openConfigButton}
+              {openOtherDialogs}
             </div>
           )}
         </Modal>
@@ -1693,7 +1725,7 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
                 the clipping scroll box. */}
             <div className="-m-[3px] min-h-0 shrink overflow-y-auto p-[3px]">{nav}</div>
             <div className="flex-1" />
-            {openConfigButton}
+            {openOtherDialogs}
           </div>
           {/* The 3px of padding on the content is the room a control's focus ring
               needs inside the clipping viewport; -ml and the 9px right padding

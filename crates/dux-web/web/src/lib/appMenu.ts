@@ -15,6 +15,7 @@
 import {
   Activity,
   ArrowDownAZ,
+  Bot,
   PartyPopper,
   ArrowUpDown,
   CalendarPlus,
@@ -54,6 +55,7 @@ import {
   openGlobalEnv,
   openTaskManager,
   openMacrosDialog,
+  openProvidersDialog,
   openProjects,
   sortAgents,
 } from "@/lib/store"
@@ -216,6 +218,13 @@ export function appMenuModel(ctx: AppMenuContext): AppMenuEntry[] {
           title: "Edit macros…",
           icon: SquarePen,
           run: () => openMacrosDialog(),
+        },
+        {
+          kind: "item",
+          id: "edit-providers",
+          title: "Edit agent providers…",
+          icon: Bot,
+          run: () => openProvidersDialog(),
         },
         {
           kind: "item",

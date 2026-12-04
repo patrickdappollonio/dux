@@ -43,6 +43,7 @@ import { DeleteProjectDialog } from "@/components/DeleteProjectDialog"
 import { DeleteSessionDialog } from "@/components/DeleteSessionDialog"
 import { GlobalEnvDialog } from "@/components/GlobalEnvDialog"
 import { MacrosDialog } from "@/components/MacrosDialog"
+import { ProvidersDialog } from "@/components/ProvidersDialog"
 import { MobileShell } from "@/components/MobileShell"
 import { ViewportDebug } from "@/components/ViewportDebug"
 import { OfflineOverlay } from "@/components/OfflineOverlay"
@@ -130,6 +131,7 @@ function GlobalOverlays() {
       <ConfirmVanishedEditorDialog />
       <GlobalEnvDialog />
       <MacrosDialog />
+      <ProvidersDialog />
       <ProjectInfoDialog />
       <AgentInfoDialog />
       <ProjectSettingsDialog />

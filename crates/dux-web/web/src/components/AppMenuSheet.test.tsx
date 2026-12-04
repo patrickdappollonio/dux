@@ -19,6 +19,7 @@ vi.mock("@/lib/store", async (importOriginal) => ({
   openCustomizeWebapp: () => openCustomizeWebapp(),
   openConfigEditor: vi.fn(),
   openMacrosDialog: vi.fn(),
+  openProvidersDialog: vi.fn(),
   openGlobalEnv: vi.fn(),
   openTaskManager: vi.fn(),
   openWelcomeScreen: vi.fn(),

@@ -90,6 +90,12 @@ import {
   fetchBootstrap,
 } from "./bootstrapApi"
 import { firstLoadApi } from "./firstLoadApi"
+import { providersApi } from "./providersApi"
+import {
+  buildSaveRequest,
+  savedProvidersEdit,
+  type ProvidersEdit,
+} from "@/components/providersDraft"
 import {
   dismissNotification,
   type Notice,
@@ -831,6 +837,16 @@ export interface DuxState {
   macrosDraftEpoch: number
   // Which opening of the editor is on screen, as `globalEnvSession` is.
   macrosEditSession: number
+  // The Providers dialog: loaded from GET /api/v1/providers so it sees both
+  // shipped defaults and live usage, and saved in one PUT /api/v1/providers.
+  providersDialogOpen: boolean
+  providersLoading: boolean
+  providersLoadError: string | null
+  providersSaving: boolean
+  providersDraft: ProvidersEdit | null
+  providersConflict: string | null
+  providersDrivenRefusal: string | null
+  providersDraftEpoch: number
   // Which screen the mobile shell is showing. DERIVED from the route, never kept
   // independently of it: no focused target is home, a focused target is the
   // terminal screen, and the changes screen is a `/changes` suffix on the
@@ -1315,6 +1331,14 @@ let state: DuxState = {
   macrosConflict: null,
   macrosDraftEpoch: 0,
   macrosEditSession: 0,
+  providersDialogOpen: false,
+  providersLoading: false,
+  providersLoadError: null,
+  providersSaving: false,
+  providersDraft: null,
+  providersConflict: null,
+  providersDrivenRefusal: null,
+  providersDraftEpoch: 0,
   mobileScreen: "home",
   routeNotFound: null,
   pendingAgentOrder: null,
@@ -10074,6 +10098,192 @@ export function saveMacros(edit: MacrosEdit): void {
     reopenMacrosDialog(edit, stale ? MACROS_SAVE_REFUSED : null)
   })
   closeMacrosDialog()
+}
+
+// --- Providers dialog -------------------------------------------------------
+
+let providersReturnFocus: (() => HTMLElement | null) | null = null
+let providersSetAside: ProvidersEdit | null = null
+let providersReadEpoch = 0
+let providersSaveEpoch = 0
+
+const PROVIDERS_SET_ASIDE_ID = "providers-set-aside"
+
+const PROVIDERS_SAVE_REFUSED =
+  "The provider list changed after this dialog read it, so nothing was saved. Reload providers shows the list as it is now and drops your edits. Keep editing keeps them, but saving them is refused until you reload."
+
+const PROVIDERS_EDIT_BEHIND =
+  "The providers were changed elsewhere after these edits were made, so saving them would be refused. Reload to start again from the saved list, which drops these edits."
+
+function fetchProvidersIntoDialog(): void {
+  const epoch = ++providersReadEpoch
+  setState({
+    providersDialogOpen: true,
+    providersLoading: true,
+    providersLoadError: null,
+    providersSaving: false,
+    providersDraft: null,
+    providersConflict: null,
+    providersDrivenRefusal: null,
+    providersDraftEpoch: state.providersDraftEpoch + 1,
+  })
+  void providersApi
+    .read()
+    .then((snapshot) => {
+      if (epoch !== providersReadEpoch || !state.providersDialogOpen) return
+      setState({
+        providersLoading: false,
+        providersLoadError: null,
+        providersDraft: savedProvidersEdit(snapshot),
+        providersDraftEpoch: state.providersDraftEpoch + 1,
+      })
+    })
+    .catch((e) => {
+      if (epoch !== providersReadEpoch || !state.providersDialogOpen) return
+      setState({
+        providersLoading: false,
+        providersLoadError:
+          e instanceof Error ? e.message : "Could not load the providers. Try again in a moment.",
+      })
+    })
+}
+
+function reopenProvidersDialog(edit: ProvidersEdit, conflict: string | null): void {
+  providersSetAside = null
+  dismissNotification(PROVIDERS_SET_ASIDE_ID)
+  providersReadEpoch += 1
+  const current = state.bootstrap?.providers_version ?? null
+  const behind = current !== null && current !== edit.baseline.version
+  setState({
+    providersDialogOpen: true,
+    providersLoading: false,
+    providersLoadError: null,
+    providersSaving: false,
+    providersDraft: edit,
+    providersConflict: conflict ?? (behind ? PROVIDERS_EDIT_BEHIND : null),
+    providersDrivenRefusal: null,
+    providersDraftEpoch: state.providersDraftEpoch + 1,
+  })
+}
+
+export function openProvidersDialog(
+  returnFocus: (() => HTMLElement | null) | null = null,
+): void {
+  const opener = lastPageControl()
+  providersReturnFocus = returnFocus ?? (() => (opener?.isConnected ? opener : null))
+  const setAside = providersSetAside
+  if (setAside !== null) {
+    reopenProvidersDialog(setAside, null)
+    return
+  }
+  fetchProvidersIntoDialog()
+}
+
+export function retryLoadProviders(): void {
+  if (!state.providersDialogOpen) return
+  fetchProvidersIntoDialog()
+}
+
+export function providersDialogReturnFocus(): HTMLElement | null {
+  return providersReturnFocus?.() ?? null
+}
+
+export function closeProvidersDialog(): void {
+  providersReadEpoch += 1
+  providersSaveEpoch += 1
+  setState({
+    providersDialogOpen: false,
+    providersLoading: false,
+    providersLoadError: null,
+    providersSaving: false,
+    providersDraft: null,
+    providersConflict: null,
+    providersDrivenRefusal: null,
+  })
+}
+
+export function setAsideProvidersDraft(edit: ProvidersEdit, changes: number): void {
+  providersSetAside = edit
+  closeProvidersDialog()
+  const what = unsavedChangesLabel(changes)
+  notifyInfo(
+    `The Providers dialog closed with ${what}, and nothing was saved. Restore reopens it with them.`,
+    {
+      id: PROVIDERS_SET_ASIDE_ID,
+      sticky: true,
+      action: { label: "Restore", onClick: restoreSetAsideProviders, opensDialog: true },
+    },
+  )
+}
+
+export function restoreSetAsideProviders(): void {
+  if (providersSetAside === null) {
+    dismissNotification(PROVIDERS_SET_ASIDE_ID)
+    return
+  }
+  reopenProvidersDialog(providersSetAside, null)
+}
+
+export function reloadProvidersDraft(): Promise<void> {
+  const epoch = ++providersReadEpoch
+  return providersApi
+    .read()
+    .then((snapshot) => {
+      if (epoch !== providersReadEpoch || !state.providersDialogOpen) return
+      setState({
+        providersLoading: false,
+        providersLoadError: null,
+        providersDraft: savedProvidersEdit(snapshot),
+        providersConflict: null,
+        providersDrivenRefusal: null,
+        providersDraftEpoch: state.providersDraftEpoch + 1,
+      })
+      void refetchBootstrap().catch(() => {})
+    })
+    .catch(() => notifyError("Could not reload the providers. Try again in a moment."))
+}
+
+export function dismissProvidersConflict(): void {
+  setState({ providersConflict: null })
+}
+
+export function dismissProvidersDrivenRefusal(): void {
+  setState({ providersDrivenRefusal: null })
+}
+
+export async function saveProviders(edit: ProvidersEdit): Promise<void> {
+  if (state.providersSaving) return
+  providersReadEpoch += 1
+  const saveEpoch = ++providersSaveEpoch
+  setState({ providersSaving: true })
+  try {
+    const result = await providersApi.save(buildSaveRequest(edit))
+    if (saveEpoch !== providersSaveEpoch) return
+    closeProvidersDialog()
+    // Coalesce with the WebSocket status event in the same anonymous toast slot.
+    notifySuccess(wireProse(result.message, result.segments), { id: ANON_TOAST_ID })
+    void refetchBootstrap().catch(() => {})
+  } catch (e) {
+    if (saveEpoch !== providersSaveEpoch) return
+    if (e instanceof SetChangedError) {
+      setState({
+        providersSaving: false,
+        providersConflict: PROVIDERS_SAVE_REFUSED,
+        providersDrivenRefusal: null,
+      })
+      return
+    }
+    if (isRowDriven(e)) {
+      setState({
+        providersSaving: false,
+        providersDrivenRefusal: e.message,
+        providersConflict: null,
+      })
+      return
+    }
+    setState({ providersSaving: false })
+    notifyError(e instanceof Error ? e.message : "Could not save the providers.")
+  }
 }
 
 // --- Theater mode ----------------------------------------------------------
