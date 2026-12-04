@@ -3686,6 +3686,7 @@ impl App {
             return;
         }
         self.engine.reconcile_missing_providers();
+        self.notify_companion(&dux_core::engine::EventReaction::SettingsChanged);
         self.rebuild_left_items();
         self.set_info(format!(
             "Global default provider changed to {}. New agents in projects without a project-specific override will use it; existing agents keep their current provider. Use \"change-project-default-provider\" to override one project or \"change-agent-provider\" to switch an existing worktree.",

@@ -1905,6 +1905,44 @@ pub(crate) mod tests {
         );
     }
 
+    /// The global default provider rides the browsers' bootstrap document, so
+    /// changing it here has them refetch it.
+    #[test]
+    fn changing_the_default_provider_here_tells_the_browsers() {
+        let mut app = test_app(default_bindings());
+        let (companion, recorded) = FakeCompanion::serving();
+        app.companion = Some(companion);
+        app.open_change_default_provider_prompt();
+        match &mut app.prompt {
+            PromptState::ChangeDefaultProvider(prompt) => {
+                prompt.selected = prompt
+                    .options
+                    .iter()
+                    .position(|option| !option.is_current)
+                    .expect("another provider");
+            }
+            other => panic!("expected the default provider picker, got {other:?}"),
+        }
+
+        app.apply_change_default_provider();
+
+        assert!(
+            app.status
+                .text()
+                .contains("Global default provider changed"),
+            "{}",
+            app.status.text()
+        );
+        assert!(
+            recorded
+                .lock()
+                .expect("not poisoned")
+                .reactions
+                .contains(&"SettingsChanged".to_string()),
+            "the browsers must be told to refetch their bootstrap document"
+        );
+    }
+
     /// An open clone form's untouched destination follows the GitHub hosts as
     /// they move, and an edited one stays the user's.
     #[test]
