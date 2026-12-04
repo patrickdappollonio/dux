@@ -30,7 +30,10 @@ hand. Open the cog menu and choose **Configuration → Edit agent providers…**
 - **Rename and delete:** renaming a provider of your own carries every project, agent and
   tab using it onto the new name when you save. Deleting one lists what uses it and moves
   those references to the default provider for new agents on save (asking you to pick a new
-  default first if you are deleting the current default).
+  default first if you are deleting the current default); a moved agent starts a new
+  conversation on the replacement provider. If a rename or deletion would change an agent
+  that another device is driving, dux refuses the save and names that agent and device: set
+  your edits aside, press **Take over** on the agent, restore the dialog, and save.
 - **Applied at once:** saving writes `config.toml` and updates dux immediately. New agents
   and tabs pick up the change; running ones keep what they started with until their next
   start.
