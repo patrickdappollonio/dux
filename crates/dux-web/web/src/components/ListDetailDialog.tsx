@@ -42,6 +42,7 @@ import {
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu"
 import { EmptyState, ListLine } from "@/components/ui/empty"
+import { FailedLoad } from "@/components/ui/retry-button"
 import { ScrollList, ScrollListRows } from "@/components/ui/scroll-list"
 import { SearchField } from "@/components/ui/search-field"
 import { useIsMobile } from "@/hooks/use-mobile"
@@ -94,6 +95,15 @@ export interface ListDetailProblem<K> {
   key: K
   message: Prose
   showLabel: string
+  /** Hide the bottom problem line while the entry at fault is on screen, when
+   * its own fields already render inline errors. */
+  hideWhenOnScreen?: boolean
+}
+
+export interface ListDetailLoadError {
+  message: ReactNode
+  saveDisabledReason: string
+  onRetry: () => void
 }
 
 export interface ListDetailStaleNotice {
@@ -137,6 +147,8 @@ export interface ListDetailHandle<K extends string | number, F extends string = 
   /** The list row focus should land on after a confirmed delete closes, else
    * the empty state's New button, else null. */
   listFocusTarget: () => HTMLElement | null
+  /** Entry currently open in the detail pane (null on the phone's list step). */
+  activeKey: () => K | null
 }
 
 export interface ListDetailDialogProps<
@@ -160,6 +172,9 @@ export interface ListDetailDialogProps<
   phoneBackLabel: string
   listLabel: string
   loading?: ListDetailLoadingState | null
+  loadError?: ListDetailLoadError | null
+  saving?: boolean
+  onActiveKeyChange?: (key: K | null) => void
   items: readonly T[]
   itemKey: (item: T) => K
   /** Entry to open directly on (e.g. resuming set-aside edits): focuses its
@@ -190,6 +205,7 @@ export interface ListDetailDialogProps<
   renderDetail: (item: T, ctx: ListDetailDetailContext) => ReactNode
   problem?: ListDetailProblem<K> | null
   staleNotice?: ListDetailStaleNotice | null
+  extraNotice?: ReactNode
   unsavedEdits: {
     changes: number
     holder: string
@@ -255,6 +271,9 @@ export function ListDetailDialog<
   phoneBackLabel,
   listLabel,
   loading = null,
+  loadError = null,
+  saving = false,
+  onActiveKeyChange,
   items,
   itemKey,
   initialSelectedKey = null,
@@ -271,6 +290,7 @@ export function ListDetailDialog<
   renderDetail,
   problem = null,
   staleNotice = null,
+  extraNotice = null,
   unsavedEdits,
   onSave,
   saveDisabledReason = null,
@@ -285,9 +305,10 @@ export function ListDetailDialog<
   if (open && !sameStaleNotice(heldStale, staleNotice)) setHeldStale(staleNotice)
   const shownStale = open ? staleNotice : heldStale
   const defaultFilter: F | null = filters && filters.options.length > 0 ? filters.options[0].value : null
-  // Transitioning out of `loading` reseeds selection and step without requiring
-  // the caller to encode the loading phase into `session`.
-  const viewSession = `${loading ? "loading" : "loaded"}:${session}`
+  // Transitioning out of `loading` or `loadError` reseeds selection and step
+  // without requiring the caller to encode the phase into `session`.
+  const phase = loading ? "loading" : loadError ? "error" : "loaded"
+  const viewSession = `${phase}:${session}`
 
   const [start] = useSessionState(viewSession, () => {
     const pickedItem =
@@ -439,6 +460,15 @@ export function ListDetailDialog<
     return row ?? emptyNewRef.current
   }
 
+  const activeKey = phone && step === "list" ? null : selectedKey
+  const activeKeyChangeRef = useRef(onActiveKeyChange)
+  useEffect(() => {
+    activeKeyChangeRef.current = onActiveKeyChange
+  })
+  useEffect(() => {
+    activeKeyChangeRef.current?.(activeKey)
+  }, [activeKey])
+
   useImperativeHandle(controllerRef, () => ({
     selectAndFocus(key: K, options?: { filter?: F; clearSearch?: boolean }) {
       if (options?.clearSearch) setQuery("")
@@ -458,6 +488,7 @@ export function ListDetailDialog<
       if (phone) setStep("list")
     },
     listFocusTarget: listFocusRow,
+    activeKey: () => activeKey,
   }))
 
   // What takes focus when the modal opens or changes step; null leaves it to
@@ -466,13 +497,17 @@ export function ListDetailDialog<
     // A refused save's notice put focus on its Keep editing as it mounted:
     // reloading throws the edits away, so the focus stays there.
     const active = document.activeElement
-    if (active instanceof HTMLElement && active.closest("[data-stale-save]")) return active
+    if (
+      active instanceof HTMLElement &&
+      active.closest("[data-stale-save], [data-list-detail-notice]")
+    ) {
+      return active
+    }
     if (!phone) return start.picked ? detailFocusRef.current : emptyNewRef.current
     if (step === "edit") return currentEditorFocusesPrimary() ? detailFocusRef.current : null
     return listFocusRow() ?? searchRef.current
   }
 
-  const activeKey = phone && step === "list" ? null : selectedKey
   const changes = unsavedEdits.changes
   const emptyText = emptyFilteredText({ needle, filter })
   const showEmptyPage = items.length === 0 && emptyState !== undefined
@@ -595,7 +630,9 @@ export function ListDetailDialog<
   // The way to the entry at fault, unless it is the one already on screen.
   const problemOnScreen =
     problem !== null && problem.key === selectedKey && (!phone || editing)
-  const hasNotices = Boolean(shownStale) || (problem !== null && items.length > 0)
+  const showProblemBlock =
+    problem !== null && items.length > 0 && !(problem.hideWhenOnScreen === true && problemOnScreen)
+  const hasNotices = Boolean(shownStale) || Boolean(extraNotice) || showProblemBlock
   const notices = hasNotices ? (
     <div className="flex shrink-0 flex-col gap-2">
       {shownStale ? (
@@ -606,7 +643,8 @@ export function ListDetailDialog<
           onReload={shownStale.onReload}
         />
       ) : null}
-      {problem && items.length > 0 ? (
+      {extraNotice ? <div data-list-detail-notice="">{extraNotice}</div> : null}
+      {showProblemBlock ? (
         <div className="flex items-center gap-3">
           <div className="min-w-0 flex-1">
             {/* Follows typing: silent as a live region. When the entry at fault
@@ -639,6 +677,7 @@ export function ListDetailDialog<
   const common = {
     kind: "form",
     open,
+    busy: saving,
     onClosed,
     onClose,
     // On the phone's editor the browser's Back is the title row's: it returns
@@ -664,6 +703,7 @@ export function ListDetailDialog<
     submit: {
       label: phone && changes > 0 ? `Save ${changes} ${changes === 1 ? "change" : "changes"}` : "Save",
       tone: "primary",
+      busy: saving,
       onSelect: () => onSave(activeKey),
       disabledReason: saveHint,
     },
@@ -673,6 +713,25 @@ export function ListDetailDialog<
     return (
       <Modal {...common} title={title} step="loading">
         <ListLine muted>{loading.message}</ListLine>
+      </Modal>
+    )
+  }
+
+  if (loadError) {
+    return (
+      <Modal
+        {...common}
+        title={title}
+        step="error"
+        cancelLabel="Close"
+        submit={{
+          label: "Save",
+          tone: "primary",
+          onSelect: () => onSave(activeKey),
+          disabledReason: loadError.saveDisabledReason,
+        }}
+      >
+        <FailedLoad layout="list" message={loadError.message} onRetry={loadError.onRetry} />
       </Modal>
     )
   }
