@@ -545,16 +545,18 @@ fn in_flight_key_is_agent_work(key: &super::InFlightKey) -> bool {
         | InFlightKey::CloneRepository(_)
         | InFlightKey::ProjectFolder { .. } => true,
         // Background pollers nobody asked for, which would keep the save
-        // refused at random, and sets that hold no agent, tab or project.
+        // refused at random; sets that hold no agent, tab or project; and the
+        // admission keys, which live in the operation registry asked above.
         InFlightKey::FolderRepoProbe(_)
         | InFlightKey::ResourceStats
         | InFlightKey::PrCheck(_)
         | InFlightKey::Terminal(_)
         | InFlightKey::MacroList
         | InFlightKey::GlobalEnv
-        | InFlightKey::ProviderList => false,
-        // Admission keys live in the operation registry, asked above.
-        InFlightKey::Agent(_) | InFlightKey::Tab(_) | InFlightKey::Project(_) => false,
+        | InFlightKey::ProviderList
+        | InFlightKey::Agent(_)
+        | InFlightKey::Tab(_)
+        | InFlightKey::Project(_) => false,
     }
 }
 

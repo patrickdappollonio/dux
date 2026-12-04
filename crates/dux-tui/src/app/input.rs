@@ -6860,7 +6860,7 @@ impl App {
             return Ok(Some(exit));
         }
         if let Some(which) = provider_picker_kind(&self.prompt) {
-            return Ok(Some(self.handle_provider_picker_key(key, which)?));
+            return Ok(Some(self.handle_provider_picker_key(key, which)));
         }
         if let Some(exit) = self.handle_set_tailscale_mode_prompt_key(key) {
             return Ok(Some(exit));
@@ -6964,11 +6964,7 @@ impl App {
     /// A Picker's vertical keys move a SELECTION (a value), the close key
     /// cancels and the confirm key picks. Only the last of those differs
     /// between the three, and it differs by exactly one call.
-    fn handle_provider_picker_key(
-        &mut self,
-        key: KeyEvent,
-        which: ProviderPickerKind,
-    ) -> Result<bool> {
+    fn handle_provider_picker_key(&mut self, key: KeyEvent, which: ProviderPickerKind) -> bool {
         let action = self
             .bindings
             .lookup(&key, BindingScope::Palette)
@@ -6978,15 +6974,13 @@ impl App {
             Some(Action::MoveDown) => self.move_provider_picker_selection(FocusStep::Forward),
             Some(Action::MoveUp) => self.move_provider_picker_selection(FocusStep::Backward),
             Some(Action::Confirm) => match which {
-                ProviderPickerKind::Agent => self.apply_change_agent_provider()?,
+                ProviderPickerKind::Agent => self.apply_change_agent_provider(),
                 ProviderPickerKind::GlobalDefault => self.apply_change_default_provider(),
-                ProviderPickerKind::ProjectDefault => {
-                    self.apply_change_project_default_provider()?;
-                }
+                ProviderPickerKind::ProjectDefault => self.apply_change_project_default_provider(),
             },
             _ => {}
         }
-        Ok(false)
+        false
     }
 
     /// Step the open provider picker's selection cursor, clamped at both ends.
@@ -11490,8 +11484,8 @@ impl App {
     fn click_agent_provider_item(&mut self, index: usize) {
         let double_click = self.register_mouse_click(MouseClickTarget::CommandPalette, Some(index));
         self.set_change_agent_provider_selection(index);
-        if double_click && let Err(err) = self.apply_change_agent_provider() {
-            self.set_error(format!("{err:#}"));
+        if double_click {
+            self.apply_change_agent_provider();
         }
     }
 
@@ -11506,8 +11500,8 @@ impl App {
     fn click_project_default_provider_item(&mut self, index: usize) {
         let double_click = self.register_mouse_click(MouseClickTarget::CommandPalette, Some(index));
         self.set_change_project_default_provider_selection(index);
-        if double_click && let Err(err) = self.apply_change_project_default_provider() {
-            self.set_error(format!("{err:#}"));
+        if double_click {
+            self.apply_change_project_default_provider();
         }
     }
 
@@ -28320,8 +28314,7 @@ cyan = "#00ffff"
             other => panic!("expected change-agent-provider prompt, got {other:?}"),
         }
 
-        app.apply_change_agent_provider()
-            .expect("apply provider swap");
+        app.apply_change_agent_provider();
 
         // Exactly one session still exists; its provider was mutated in place.
         assert_eq!(app.engine.sessions.len(), 1);
@@ -28401,8 +28394,7 @@ cyan = "#00ffff"
             other => panic!("expected change-agent-provider prompt, got {other:?}"),
         }
 
-        app.apply_change_agent_provider()
-            .expect("apply provider swap");
+        app.apply_change_agent_provider();
 
         // Provider is swapped now; the warning just tells the user the running
         // PTY hasn't caught up yet.
@@ -28484,8 +28476,7 @@ cyan = "#00ffff"
             other => panic!("expected change-agent-provider prompt, got {other:?}"),
         }
 
-        app.apply_change_agent_provider()
-            .expect("swap back to codex");
+        app.apply_change_agent_provider();
 
         assert_eq!(app.engine.sessions[0].provider.as_str(), "codex");
         // should_resume_session uses started_providers + config's resume_args.
@@ -28596,8 +28587,7 @@ cyan = "#00ffff"
             other => panic!("expected new-agent-tab picker prompt, got {other:?}"),
         }
 
-        app.apply_change_agent_provider()
-            .expect("apply new tab creation");
+        app.apply_change_agent_provider();
 
         assert!(matches!(app.prompt, PromptState::None));
         assert_eq!(
@@ -39779,8 +39769,7 @@ cyan = "#00ffff"
             other => panic!("expected change-project-default-provider prompt, got {other:?}"),
         }
 
-        app.apply_change_project_default_provider()
-            .expect("apply project provider");
+        app.apply_change_project_default_provider();
         drain_until(&mut app, |app| {
             app.status.text().contains("changed to claude")
         });
@@ -39883,8 +39872,7 @@ cyan = "#00ffff"
         remove_mytool_through_a_save(&mut app);
         let live_before = app.engine.live_status_keys.len();
 
-        app.apply_change_project_default_provider()
-            .expect("a refusal is shown, not returned");
+        app.apply_change_project_default_provider();
 
         assert!(
             app.status
@@ -39926,8 +39914,7 @@ cyan = "#00ffff"
         }
         remove_mytool_through_a_save(&mut app);
 
-        app.apply_change_agent_provider()
-            .expect("a refusal is shown, not returned");
+        app.apply_change_agent_provider();
 
         assert!(
             app.status
@@ -39963,8 +39950,7 @@ cyan = "#00ffff"
             other => panic!("expected change-project-default-provider prompt, got {other:?}"),
         }
 
-        app.apply_change_project_default_provider()
-            .expect("apply inherit global");
+        app.apply_change_project_default_provider();
         drain_until(&mut app, |app| {
             app.status
                 .text()
@@ -40155,7 +40141,7 @@ cyan = "#00ffff"
             }
             other => panic!("expected picker, got {other:?}"),
         }
-        app.apply_change_agent_provider().expect("apply swap");
+        app.apply_change_agent_provider();
 
         // session.provider is now opencode, but the PTY is still running codex;
         // running_provider_for should reflect that.

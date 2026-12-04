@@ -110,22 +110,15 @@ async fn boot_with_terminal(
     }
     let mut engine = bootstrap_engine(&paths).expect("bootstrap the test engine");
     dux_core::test_provider::defuse_config(&mut engine.config);
-    engine.config.providers.commands.insert(
-        "claude".to_string(),
-        ProviderCommandConfig {
-            command: "cat".to_string(),
-            args: vec![],
-            resume_args: None,
-            ..Default::default()
-        },
-    );
-    engine.config.providers.commands.insert(
-        "mytool".to_string(),
-        ProviderCommandConfig {
-            command: "cat".to_string(),
-            ..Default::default()
-        },
-    );
+    for name in ["claude", "mytool"] {
+        engine.config.providers.commands.insert(
+            name.to_string(),
+            ProviderCommandConfig {
+                command: "cat".to_string(),
+                ..Default::default()
+            },
+        );
+    }
     engine.config.terminal.command = command.to_string();
     engine.config.terminal.args = args.iter().map(|arg| (*arg).to_string()).collect();
     let (handle, _join) = spawn_engine_thread(engine);

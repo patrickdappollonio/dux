@@ -1479,7 +1479,7 @@ mod tests {
                 open: |app| palette(app, "change-agent-provider"),
                 confirm: |app| {
                     another_provider(app);
-                    app.apply_change_agent_provider().unwrap();
+                    app.apply_change_agent_provider();
                 },
             },
             Action::NewTab => Finish::Dialog {
@@ -1487,7 +1487,7 @@ mod tests {
                     app.session_surface = SessionSurface::Agent;
                     app.open_new_tab_provider_prompt().unwrap();
                 },
-                confirm: |app| app.apply_change_agent_provider().unwrap(),
+                confirm: |app| app.apply_change_agent_provider(),
             },
             Action::CloseTab => Finish::Dialog {
                 open: |app| {

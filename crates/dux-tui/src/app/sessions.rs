@@ -3398,10 +3398,10 @@ impl App {
         );
     }
 
-    pub(crate) fn apply_change_agent_provider(&mut self) -> Result<()> {
+    pub(crate) fn apply_change_agent_provider(&mut self) {
         let prompt = match &self.prompt {
             PromptState::ChangeAgentProvider(prompt) => prompt.clone(),
-            _ => return Ok(()),
+            _ => return,
         };
         // The picker's instruction goes with the picker, so the outcome below
         // takes the line rather than queueing behind a sentence about a modal
@@ -3410,7 +3410,7 @@ impl App {
         let Some(selected) = prompt.options.get(prompt.selected).cloned() else {
             self.prompt = PromptState::None;
             self.set_error("Select a provider first.");
-            return Ok(());
+            return;
         };
         if let ChangeAgentProviderMode::NewStandaloneAgent {
             folder,
@@ -3438,7 +3438,7 @@ impl App {
                 }
                 None => {}
             }
-            return Ok(());
+            return;
         }
         let Some(session_index) = self
             .engine
@@ -3448,14 +3448,14 @@ impl App {
         else {
             self.prompt = PromptState::None;
             self.set_error("The selected agent is no longer available.");
-            return Ok(());
+            return;
         };
 
         if prompt.mode == ChangeAgentProviderMode::NewTab {
             self.prompt = PromptState::None;
             let session_id = self.engine.sessions[session_index].id.clone();
             self.spawn_tab_with_provider(&session_id, selected.provider);
-            return Ok(());
+            return;
         }
 
         if selected.is_current {
@@ -3465,7 +3465,7 @@ impl App {
                 prompt.session_label,
                 selected.provider.as_str(),
             ));
-            return Ok(());
+            return;
         }
 
         self.prompt = PromptState::None;
@@ -3475,13 +3475,13 @@ impl App {
         let Some(outcome) =
             self.row_change_tab_provider(&session_id, &prompt.tab_id, &selected.provider)
         else {
-            return Ok(());
+            return;
         };
         let outcome = match outcome {
             Ok(outcome) => outcome,
             Err(err) => {
                 self.set_error(format!("{err:#}"));
-                return Ok(());
+                return;
             }
         };
         self.rebuild_left_items();
@@ -3514,7 +3514,6 @@ impl App {
                 resume_note,
             ));
         }
-        Ok(())
     }
 
     fn change_default_provider_options(&self) -> Vec<ChangeDefaultProviderOption> {
@@ -3696,28 +3695,27 @@ impl App {
 
     /// Apply the project default-provider picker, then step back to the action
     /// list it was opened from once it has closed (after its own status).
-    pub(crate) fn apply_change_project_default_provider(&mut self) -> Result<()> {
+    pub(crate) fn apply_change_project_default_provider(&mut self) {
         let return_to = match &mut self.prompt {
             PromptState::ChangeProjectDefaultProvider(prompt) => prompt.return_to.take(),
             _ => None,
         };
-        let result = self.apply_change_project_default_provider_now();
+        self.apply_change_project_default_provider_now();
         if matches!(self.prompt, PromptState::None) {
             self.return_to_project_actions(return_to);
         }
-        result
     }
 
-    fn apply_change_project_default_provider_now(&mut self) -> Result<()> {
+    fn apply_change_project_default_provider_now(&mut self) {
         let prompt = match &self.prompt {
             PromptState::ChangeProjectDefaultProvider(prompt) => prompt.clone(),
-            _ => return Ok(()),
+            _ => return,
         };
         self.clear_prompt_hint();
         let Some(selected) = prompt.options.get(prompt.selected).cloned() else {
             self.prompt = PromptState::None;
             self.set_error("Select a provider first.");
-            return Ok(());
+            return;
         };
         self.prompt = PromptState::None;
         if selected.is_current {
@@ -3734,7 +3732,7 @@ impl App {
                 ),
             };
             self.set_info(message);
-            return Ok(());
+            return;
         }
 
         if !self
@@ -3747,7 +3745,7 @@ impl App {
                 "Could not find project \"{}\".",
                 prompt.project_name
             ));
-            return Ok(());
+            return;
         }
 
         // The final is decided in `apply_project_persistence_outcome` (the
@@ -3798,14 +3796,13 @@ impl App {
             Ok(reaction) => reaction,
             Err(err) => {
                 self.set_error(format!("{err:#}"));
-                return Ok(());
+                return;
             }
         };
         let pending = self.engine.begin_status_op(&op);
         self.pending_persist_ops.insert(op_id, op);
         self.apply_reaction(reaction);
         self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
-        Ok(())
     }
 
     /// `toggle-project-auto-reopen-agents`: for the selected agent's project,
