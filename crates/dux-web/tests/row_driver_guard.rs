@@ -27,7 +27,8 @@ const SAFARI: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) App
                       (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
 
 /// A server with project `p1` and agent `s1`, whose working copy is a git
-/// repository with one committed file, `f.txt`, changed on disk.
+/// repository with one committed file, `f.txt`, changed on disk. `s1` runs
+/// `claude` and has run the user's own provider `mytool` before.
 async fn boot() -> (SocketAddr, dux_core::test_scratch::ScratchDir) {
     boot_with_terminal("cat", &[]).await
 }
@@ -86,7 +87,7 @@ async fn boot_with_terminal(
                 slot_tab_id: "s1-slot".to_string(),
                 provider: dux_core::model::ProviderKind::new("claude"),
                 title: None,
-                started_providers: Vec::new(),
+                started_providers: vec!["mytool".to_string()],
                 desired_running: true,
                 auto_reopen_enabled: false,
                 status: dux_core::model::SessionStatus::Detached,
@@ -115,6 +116,13 @@ async fn boot_with_terminal(
             command: "cat".to_string(),
             args: vec![],
             resume_args: None,
+            ..Default::default()
+        },
+    );
+    engine.config.providers.commands.insert(
+        "mytool".to_string(),
+        ProviderCommandConfig {
+            command: "cat".to_string(),
             ..Default::default()
         },
     );
@@ -434,6 +442,7 @@ const DECISIONS: &[(&str, Decision)] = &[
     ("delete_worktree", WORKTREE_MANAGER),
     ("delete_leftover_folder", WORKTREE_MANAGER),
     ("mkdir", Decision::Gated),
+    ("save_providers", Decision::Gated),
     ("update_macros", CONFIG),
     ("set_macro", CONFIG),
     ("remove_macro", CONFIG),
@@ -844,6 +853,35 @@ fn requests_for_the_project() -> Vec<Ask> {
     ]
 }
 
+/// A providers save that deletes `mytool`, which moves `s1`'s record of the
+/// providers it has run.
+async fn save_without_mytool(addr: SocketAddr) -> Ask {
+    let (status, body) = send(addr, &Method::GET, "/api/v1/providers", None, As::Nobody).await;
+    assert_eq!(status, 200, "{body}");
+    let view: serde_json::Value = serde_json::from_str(&body).expect("the providers");
+    let providers: Vec<serde_json::Value> = view["providers"]
+        .as_array()
+        .expect("a providers list")
+        .iter()
+        .filter(|provider| provider["name"] != "mytool")
+        .map(|provider| json!({ "name": provider["name"], "settings": provider["settings"] }))
+        .collect();
+    assert!(
+        providers.len() < view["providers"].as_array().map_or(0, Vec::len),
+        "mytool is configured: {view}"
+    );
+    ask(
+        "save_providers",
+        Method::PUT,
+        "/api/v1/providers".into(),
+        json!({
+            "providers": providers,
+            "default_provider": view["default_provider"],
+            "version": view["version"],
+        }),
+    )
+}
+
 fn requests_for_files(terminals: &Terminals) -> Vec<Ask> {
     let file = json!({ "path": "f.txt" });
     let files = json!({ "paths": ["f.txt"] });
@@ -956,6 +994,7 @@ async fn every_gated_route_refuses_whoever_does_not_drive_the_row() {
     requests.extend(requests_for_files(&terminals));
     requests.extend(requests_for_the_terminal_rows(&terminals));
     requests.extend(requests_for_the_project());
+    requests.push(save_without_mytool(addr).await);
 
     let walked: BTreeSet<String> = requests
         .iter()
@@ -992,6 +1031,11 @@ async fn every_gated_route_refuses_whoever_does_not_drive_the_row() {
     for untouched in ["new.txt", "new-dir", "g.txt", ".dux-uploads", "made"] {
         assert!(!root.join(untouched).exists(), "{untouched} was made");
     }
+    let (_, providers) = send(addr, &Method::GET, "/api/v1/providers", None, As::Nobody).await;
+    assert!(
+        providers.contains("\"mytool\""),
+        "mytool is still there: {providers}"
+    );
     let (status, body) = send(addr, &Method::GET, agent, None, As::Nobody).await;
     assert_eq!(status, 200, "reads stay open: {body}");
     let session: serde_json::Value = serde_json::from_str(&body).expect("the agent");
