@@ -807,6 +807,11 @@ You do not need shell access to the machine to change settings:
     changes `[server] host` or `allowed_hosts`, including through an older setting name
     that dux turns into one of them. Those stay a change you make in the file from a
     terminal.
+- **Configuration → Edit agent providers…** in the cog menu (or **Edit agent providers…**
+  in **Preferences…**) opens a dialog to add, edit, duplicate, rename and delete providers,
+  or put a built-in provider back to what dux ships with. Saving writes `config.toml` and
+  applies the change at once to new agents and tabs; if the provider list changed elsewhere
+  while the dialog was open, the save is refused and offers to reload or keep editing.
 - **Global environment…** opens a dialog for workspace-wide environment variables that
   every project inherits, which any project can override with its own project-level
   environment settings. Like the macro editor, it refuses to save over variables that
