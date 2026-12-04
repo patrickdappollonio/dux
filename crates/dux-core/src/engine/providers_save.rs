@@ -250,20 +250,23 @@ pub(crate) struct ProviderSaveChanges<'a> {
 }
 
 /// Classify which existing non-built-in providers a whole-set save deletes or
-/// renames, treating rename targets as new names rather than kept identities.
+/// renames, treating rename targets and new entries as new names rather than
+/// kept identities. Each entry is its name, the name it is renamed from, and
+/// whether it is new.
 pub(crate) fn classify_provider_save_changes<'a>(
     existing: &'a IndexMap<String, ProviderCommandConfig>,
-    entries: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
+    entries: impl IntoIterator<Item = (&'a str, Option<&'a str>, bool)>,
 ) -> ProviderSaveChanges<'a> {
     let mut kept_names: HashSet<&'a str> = HashSet::new();
     let mut renamed_sources: HashSet<&'a str> = HashSet::new();
-    for (name, old) in entries {
+    for (name, old, is_new) in entries {
         match old.filter(|old| *old != name) {
             Some(old) => {
                 if !is_built_in_provider(old) && existing.contains_key(old) {
                     renamed_sources.insert(old);
                 }
             }
+            None if is_new => {}
             None => {
                 kept_names.insert(name);
             }
@@ -320,6 +323,22 @@ fn validate_entries<'a>(
                 entry.name
             );
         }
+        if entry.is_new {
+            if let Some(old) = entry.renamed_from.as_deref() {
+                anyhow::bail!(
+                    "Provider \"{}\" is marked as new but also as renamed from \"{old}\". \
+                     Reload the provider list and try again.",
+                    entry.name
+                );
+            }
+            if is_built_in_provider(&entry.name) {
+                anyhow::bail!(
+                    "A new provider cannot take the name of built-in provider \"{}\". \
+                     Choose another name and try again.",
+                    entry.name
+                );
+            }
+        }
         if let Some(old) = entry
             .renamed_from
             .as_deref()
@@ -351,7 +370,7 @@ fn validate_entries<'a>(
                 );
             }
             renames.push((old.to_string(), entry.name.clone()));
-        } else {
+        } else if !entry.is_new {
             kept_names.insert(entry.name.as_str());
         }
     }
@@ -429,9 +448,13 @@ fn build_provider_save_plan(
     let validated = validate_entries(entries, &config.providers.commands)?;
     let deleted: Vec<String> = classify_provider_save_changes(
         &config.providers.commands,
-        entries
-            .iter()
-            .map(|entry| (entry.name.as_str(), entry.renamed_from.as_deref())),
+        entries.iter().map(|entry| {
+            (
+                entry.name.as_str(),
+                entry.renamed_from.as_deref(),
+                entry.is_new,
+            )
+        }),
     )
     .deleted
     .into_iter()
@@ -454,7 +477,7 @@ fn build_provider_save_plan(
             .as_deref()
             .filter(|old| *old != entry.name.as_str())
             .or_else(|| {
-                (!validated.renamed_from_map.contains_key(entry.name.as_str()))
+                (!entry.is_new && !validated.renamed_from_map.contains_key(entry.name.as_str()))
                     .then_some(entry.name.as_str())
             });
         let existing = source_name.and_then(|name| config.providers.commands.get(name));
@@ -890,6 +913,7 @@ mod tests {
                         name.clone()
                     },
                     renamed_from: renamed,
+                    is_new: false,
                     settings: WireProviderSettings {
                         command: norm.command,
                         args: norm.args,
@@ -940,6 +964,7 @@ mod tests {
                 WireProviderEntry {
                     name: name.clone(),
                     renamed_from: None,
+                    is_new: false,
                     settings: WireProviderSettings {
                         command: norm.command,
                         args: norm.args,
@@ -1457,9 +1482,9 @@ mod tests {
                 launching: HashMap::new(),
                 resuming: HashMap::new(),
             });
-        let entries: Vec<(String, Option<String>)> = without_mytool(&engine)
+        let entries: Vec<(String, Option<String>, bool)> = without_mytool(&engine)
             .into_iter()
-            .map(|entry| (entry.name, entry.renamed_from))
+            .map(|entry| (entry.name, entry.renamed_from, entry.is_new))
             .collect();
         let rows = engine.agents_changed_by_provider_save(&entries);
         assert_eq!(

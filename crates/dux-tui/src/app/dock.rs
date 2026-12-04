@@ -1843,6 +1843,7 @@ mod tests {
                 dux_core::wire::WireProviderEntry {
                     name: name.clone(),
                     renamed_from: None,
+                    is_new: false,
                     settings: dux_core::wire::WireProviderSettings {
                         command: norm.command,
                         args: norm.args,

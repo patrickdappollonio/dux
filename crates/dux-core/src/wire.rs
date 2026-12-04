@@ -1315,6 +1315,11 @@ pub struct WireProviderEntry {
     /// Previous name when renaming a user-defined provider in this save.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renamed_from: Option<String>,
+    /// A provider added in this save. It never continues a configured
+    /// provider of the same name: that one is removed, and what used it moves
+    /// as for any removal.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_new: bool,
     /// Provider settings.
     pub settings: WireProviderSettings,
 }

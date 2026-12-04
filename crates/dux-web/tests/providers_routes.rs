@@ -2605,3 +2605,146 @@ command = \"true\"
     let names: Vec<&String> = reloaded.providers.commands.keys().collect();
     assert_eq!(names.first().map(|n| n.as_str()), Some("aider"), "{raw}");
 }
+
+const REUSE_TOML: &str = "\
+[providers.a]
+command = \"sh\"
+
+[providers.b]
+command = \"true\"
+args = [\"--old-b\"]
+resume_args = [\"--continue\"]
+";
+
+fn seed_b_user(store: &SessionStore, repo: &Path) {
+    seed_project(store, repo, "api", Some("b"));
+    seed_session(store, repo, "s1", "b-agent", "b", vec!["b".into()]);
+    seed_tab(store, "tab-1", "s1", "b");
+}
+
+/// What used the old `b` moved to the default for new agents, its history went,
+/// and the reply says so.
+fn assert_old_b_users_moved(h: &TestHarness, reply: &Value) {
+    let message = reply["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("moved") && message.contains("claude"),
+        "the reply must say what moved: {reply}"
+    );
+    let store = SessionStore::open(&h.paths.sessions_db_path).expect("open store");
+    let session = store.load_sessions().expect("sessions").remove(0);
+    assert_eq!(session.provider.as_str(), "claude");
+    assert!(
+        !session.started_providers.iter().any(|p| p == "b"),
+        "the old b's conversation history must not carry over to the new b: {:?}",
+        session.started_providers
+    );
+    let tabs = store.load_agent_tabs().expect("tabs");
+    assert_eq!(tabs[0].provider.as_str(), "claude");
+    assert_eq!(
+        store.load_projects().expect("projects")[0]
+            .default_provider
+            .as_deref(),
+        Some("claude")
+    );
+}
+
+#[tokio::test]
+async fn deleting_b_and_renaming_a_to_b_moves_the_old_b_users() {
+    let h = harness_with(REUSE_TOML, seed_b_user, |_| {});
+    let (_, initial) = get_json(&h.app, "/api/v1/providers").await;
+    let mut save = save_payload_from_get(&initial);
+    let providers = save["providers"].as_array_mut().expect("providers");
+    providers.retain(|p| p["name"] != "b");
+    for entry in providers.iter_mut() {
+        if entry["name"] == "a" {
+            entry["name"] = json!("b");
+            entry["renamed_from"] = json!("a");
+        }
+    }
+    let (status, reply) = put_json(&h.app, "/api/v1/providers", &save).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_old_b_users_moved(&h, &reply);
+}
+
+#[tokio::test]
+async fn deleting_b_and_adding_a_new_b_moves_the_old_b_users() {
+    let h = harness_with(REUSE_TOML, seed_b_user, |_| {});
+    let (_, initial) = get_json(&h.app, "/api/v1/providers").await;
+    let mut save = save_payload_from_get(&initial);
+    let providers = save["providers"].as_array_mut().expect("providers");
+    providers.retain(|p| p["name"] != "b");
+    providers.push(json!({ "name": "b", "is_new": true, "settings": { "command": "new-b" } }));
+    let (status, reply) = put_json(&h.app, "/api/v1/providers", &save).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_old_b_users_moved(&h, &reply);
+    let (_, after) = get_json(&h.app, "/api/v1/providers").await;
+    assert_eq!(find_provider(&after, "b")["settings"]["command"], "new-b");
+}
+
+#[tokio::test]
+async fn duplicating_b_deleting_b_and_renaming_the_copy_to_b_moves_the_old_b_users() {
+    let h = harness_with(REUSE_TOML, seed_b_user, |_| {});
+    let (_, initial) = get_json(&h.app, "/api/v1/providers").await;
+    let old_b_settings = find_provider(&initial, "b")["settings"].clone();
+    let mut save = save_payload_from_get(&initial);
+    let providers = save["providers"].as_array_mut().expect("providers");
+    providers.retain(|p| p["name"] != "b");
+    providers.push(json!({ "name": "b", "is_new": true, "settings": old_b_settings }));
+    let (status, reply) = put_json(&h.app, "/api/v1/providers", &save).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_old_b_users_moved(&h, &reply);
+}
+
+#[tokio::test]
+async fn replacing_b_with_a_new_b_respects_the_row_driver_guard() {
+    let h = harness_with(
+        REUSE_TOML,
+        |store, repo| {
+            seed_project(store, repo, "api", None);
+            seed_session(store, repo, "s1", "driven-agent", "b", Vec::new());
+        },
+        |engine| attach_live_cat(engine, "s1"),
+    );
+    let (addr, ws) = serve_and_drive_s1(h.app.clone(), "00000000000000000000000000000001").await;
+    let (_, initial) = get_json(&h.app, "/api/v1/providers").await;
+    let mut save = save_payload_from_get(&initial);
+    let providers = save["providers"].as_array_mut().expect("providers");
+    providers.retain(|p| p["name"] != "b");
+    providers.push(json!({ "name": "b", "is_new": true, "settings": { "command": "new-b" } }));
+    let resp = reqwest::Client::new()
+        .put(format!("http://{addr}/api/v1/providers"))
+        .header("user-agent", SAFARI)
+        .header("x-dux-page", "00000000000000000000000000000002")
+        .json(&save)
+        .send()
+        .await
+        .expect("PUT replace b");
+    assert_eq!(resp.status(), reqwest::StatusCode::LOCKED);
+    drop(ws);
+}
+
+#[tokio::test]
+async fn a_new_entry_cannot_take_a_built_in_name_or_also_be_a_rename() {
+    let h = harness_with(REUSE_TOML, |_, _| {}, |_| {});
+    let (_, initial) = get_json(&h.app, "/api/v1/providers").await;
+    for bad in [
+        json!({ "name": "claude", "is_new": true, "settings": { "command": "x" } }),
+        json!({ "name": "c", "is_new": true, "renamed_from": "a", "settings": { "command": "x" } }),
+    ] {
+        let mut save = save_payload_from_get(&initial);
+        let providers = save["providers"].as_array_mut().expect("providers");
+        if bad["name"] == "claude" {
+            providers.retain(|p| p["name"] != "claude");
+        } else {
+            providers.retain(|p| p["name"] != "a");
+        }
+        providers.push(bad);
+        let (status, body) = put_json(&h.app, "/api/v1/providers", &save).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        let msg = body.as_str().unwrap_or_default();
+        assert!(
+            msg.chars().next().is_some_and(char::is_uppercase) && msg.ends_with('.'),
+            "{msg}"
+        );
+    }
+}

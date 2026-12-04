@@ -697,7 +697,9 @@ export function buildSaveRequest(edit: ProvidersEdit): SaveProvidersRequest {
         web_dragdrop_paste: item.webDragDropPaste,
       },
     }
-    if (item.originName !== null && item.originName !== name) {
+    if (item.originName === null) {
+      entry.is_new = true
+    } else if (item.originName !== name) {
       entry.renamed_from = item.originName
     }
     return entry

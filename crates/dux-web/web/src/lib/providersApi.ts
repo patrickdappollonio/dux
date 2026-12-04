@@ -62,6 +62,8 @@ export interface ProvidersSnapshot {
 export interface SaveProviderEntry {
   name: string
   renamed_from?: string | null
+  /** Added in this save: it never continues a saved provider of the same name. */
+  is_new?: boolean
   settings: ProviderSettings
 }
 

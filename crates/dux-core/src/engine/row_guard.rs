@@ -61,7 +61,7 @@ pub enum RowChange {
     ProjectCheckout(String),
     /// Whole-set provider save: every agent whose provider, tabs, or resume
     /// history (on rename) names a non-built-in provider deleted or renamed here.
-    SaveProviders(Vec<(String, Option<String>)>),
+    SaveProviders(Vec<(String, Option<String>, bool)>),
     /// No driven row: a read, a new row, the list's order, config.
     NoRow,
 }
@@ -280,7 +280,7 @@ fn provider_save_row_change(providers: &[crate::wire::WireProviderEntry]) -> Row
     RowChange::SaveProviders(
         providers
             .iter()
-            .map(|p| (p.name.clone(), p.renamed_from.clone()))
+            .map(|p| (p.name.clone(), p.renamed_from.clone(), p.is_new))
             .collect(),
     )
 }
@@ -476,13 +476,13 @@ impl Engine {
     /// whole-set provider save (including resume history).
     pub(crate) fn agents_changed_by_provider_save(
         &self,
-        entries: &[(String, Option<String>)],
+        entries: &[(String, Option<String>, bool)],
     ) -> Vec<(RowKey, Reach)> {
         let changes = super::providers_save::classify_provider_save_changes(
             &self.config.providers.commands,
             entries
                 .iter()
-                .map(|(name, old)| (name.as_str(), old.as_deref())),
+                .map(|(name, old, is_new)| (name.as_str(), old.as_deref(), *is_new)),
         );
         if changes.deleted.is_empty() && changes.renamed_sources.is_empty() {
             return Vec::new();

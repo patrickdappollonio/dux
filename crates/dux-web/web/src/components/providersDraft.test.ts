@@ -456,4 +456,42 @@ describe("providersDraft filters, search, scroll mapping, and paste example", ()
       "/home/you/My\\ Project/it\\'s\\ here.png",
     )
   })
+
+  it("marks a new or duplicated provider as new, so reusing a deleted name does not continue it", () => {
+    const snap = makeSnapshot()
+    snap.providers.push({
+      name: "provider-b",
+      built_in: false,
+      settings: { ...CLAUDE_SHIPPED, command: "cmd-b" },
+      shipped: null,
+      usage: { ...EMPTY_USAGE, agents: [{ id: "a2", name: "agent-b", running: false }] },
+    })
+    const edit = savedProvidersEdit(snap)
+    const bKey = edit.items.find((i) => i.name === "provider-b")!.key
+
+    const kept = buildSaveRequest(edit).providers.find((p) => p.name === "provider-b")!
+    expect(kept.is_new).toBeUndefined()
+
+    // Delete B, then add a new provider named B.
+    const deleted = removeProvider(edit, bKey, null)
+    const added = addProvider(deleted.items)
+    const withNewB = {
+      ...deleted,
+      items: updateProvider(added.items, added.key, { name: "provider-b", command: "new-b" }),
+    }
+    const newB = buildSaveRequest(withNewB).providers.find((p) => p.name === "provider-b")!
+    expect(newB.is_new).toBe(true)
+    expect(newB.renamed_from).toBeUndefined()
+
+    // Duplicate B, delete B, rename the copy to B.
+    const copied = duplicateProvider(edit.items, bKey)!
+    const withoutB = removeProvider({ ...edit, items: copied.items }, bKey, null)
+    const copyRenamed = {
+      ...withoutB,
+      items: updateProvider(withoutB.items, copied.key, { name: "provider-b" }),
+    }
+    const copyB = buildSaveRequest(copyRenamed).providers.find((p) => p.name === "provider-b")!
+    expect(copyB.is_new).toBe(true)
+    expect(copyB.settings.command).toBe("cmd-b")
+  })
 })
