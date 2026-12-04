@@ -73,6 +73,10 @@ export interface ProvidersEdit {
   /** Key of the replacement default chosen when deleting the current default, else null. */
   nextDefaultProviderKey: number | null
   selectedKey: number | null
+  /** Monotonic key allocator so deleted keys are never reused in the same draft. */
+  nextItemKey?: number
+  /** Keys of newly-added providers the user already interacted with, kept across Set-aside/Restore. */
+  touchedKeys?: readonly number[]
 }
 
 export interface ProviderFieldErrors {
@@ -221,6 +225,8 @@ export function savedProvidersEdit(snapshot: ProvidersSnapshot): ProvidersEdit {
     baseline,
     nextDefaultProviderKey: null,
     selectedKey: null,
+    nextItemKey: baseline.providers.length,
+    touchedKeys: [],
   }
 }
 
@@ -230,8 +236,8 @@ export function nextKey(items: readonly DraftProvider[]): number {
 
 export function addProvider(
   items: readonly DraftProvider[],
+  key: number = nextKey(items),
 ): { items: DraftProvider[]; key: number } {
-  const key = nextKey(items)
   const created: DraftProvider = {
     key,
     originName: null,
@@ -266,6 +272,7 @@ export function updateProvider(
 export function duplicateProvider(
   items: readonly DraftProvider[],
   key: number,
+  copyKey: number = nextKey(items),
 ): { items: DraftProvider[]; key: number } | null {
   const source = items.find((item) => item.key === key)
   if (!source) return null
@@ -279,7 +286,6 @@ export function duplicateProvider(
       name = `${base}-${n}`
     }
   }
-  const copyKey = nextKey(items)
   const copy: DraftProvider = {
     ...source,
     key: copyKey,
@@ -627,13 +633,31 @@ export function firstDraftProblem(items: readonly DraftProvider[]): ProviderProb
   return null
 }
 
+export function isBlankNewProvider(item: DraftProvider): boolean {
+  return (
+    item.originName === null &&
+    item.name === "" &&
+    item.command === "" &&
+    item.argsText === "" &&
+    item.resumeArgsText === "" &&
+    item.resumeWaitTimeoutText === "0" &&
+    item.installHint === "" &&
+    item.forwardScroll === null &&
+    item.webDragDropPaste === "bare"
+  )
+}
+
+export function shouldShowProviderErrors(
+  item: DraftProvider,
+  touched: ReadonlySet<number>,
+): boolean {
+  return item.originName !== null || touched.has(item.key) || !isBlankNewProvider(item)
+}
+
 /**
- * First validation problem shown to the user: leaves out a brand-new provider
- * while it is still on screen and untouched, so clicking New does not flash
- * red before typing begins; once touched or navigated away from, it shows.
- * Checks the active provider first so a duplicate-name conflict while typing
- * on the active row does not simultaneously raise an off-screen banner for the
- * colliding row.
+ * First validation problem shown to the user: leaves out a blank newly added
+ * provider while it is on screen and untouched; checks the active provider first
+ * so a duplicate-name conflict does not also raise an off-screen banner.
  */
 export function visibleDraftProblem(
   items: readonly DraftProvider[],
@@ -642,7 +666,7 @@ export function visibleDraftProblem(
 ): ProviderProblem | null {
   if (activeKey !== null) {
     const active = items.find((item) => item.key === activeKey)
-    if (active && (active.originName !== null || touched.has(active.key))) {
+    if (active && shouldShowProviderErrors(active, touched)) {
       const found = firstProblemOf(active, items)
       if (found !== null) return found
     }

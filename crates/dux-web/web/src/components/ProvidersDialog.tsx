@@ -35,6 +35,7 @@ import {
   isValidProviderName,
   matchesProviderFilter,
   matchesProviderSearch,
+  nextKey,
   pasteModeLabel,
   providerFieldErrors,
   providerRowMeta,
@@ -43,6 +44,7 @@ import {
   resetToShipped,
   scrollModeOf,
   shippedFieldNote,
+  shouldShowProviderErrors,
   updateProvider,
   visibleDraftProblem,
   type DraftProvider,
@@ -124,15 +126,24 @@ function ProvidersEditor({ open, onClosed }: { open: boolean; onClosed: () => vo
   const phase = providersLoading ? "loading" : providersLoadError ? "error" : "loaded"
   const draftSession = `${phase}:${providersDraftEpoch}`
 
-  const [start] = useSessionState(draftSession, () => ({
-    baseline: providersDraft?.baseline ?? null,
-    items: providersDraft?.items ?? [],
-    nextDefaultProviderKey: providersDraft?.nextDefaultProviderKey ?? null,
-    initialSelectedKey: providersDraft?.selectedKey ?? null,
-  }))
+  const [start] = useSessionState(draftSession, () => {
+    const seededItems = providersDraft?.items ?? []
+    return {
+      baseline: providersDraft?.baseline ?? null,
+      items: seededItems,
+      nextDefaultProviderKey: providersDraft?.nextDefaultProviderKey ?? null,
+      initialSelectedKey: providersDraft?.selectedKey ?? null,
+      nextItemKey: Math.max(providersDraft?.nextItemKey ?? 0, nextKey(seededItems)),
+      touchedKeys: providersDraft?.touchedKeys ?? [],
+    }
+  })
   const { baseline } = start
 
   const [items, setItems] = useSessionState<DraftProvider[]>(draftSession, () => start.items)
+  const [nextItemKey, setNextItemKey] = useSessionState<number>(
+    draftSession,
+    () => start.nextItemKey,
+  )
   const [nextDefaultProviderKey, setNextDefaultProviderKey] = useSessionState<number | null>(
     draftSession,
     () => start.nextDefaultProviderKey,
@@ -140,10 +151,10 @@ function ProvidersEditor({ open, onClosed }: { open: boolean; onClosed: () => vo
   const [deleteKey, setDeleteKey] = useSessionState<number | null>(draftSession, () => null)
   const [resetKey, setResetKey] = useSessionState<number | null>(draftSession, () => null)
   // Newly-added providers that the user has edited or navigated away from: an
-  // untouched new provider does not flash red the instant New is clicked.
+  // untouched blank provider does not flash red the instant New is clicked.
   const [touched, setTouched] = useSessionState<ReadonlySet<number>>(
     draftSession,
-    () => new Set(),
+    () => new Set(start.touchedKeys),
   )
   const [activeKey, setActiveKey] = useSessionState<number | null>(
     draftSession,
@@ -151,13 +162,16 @@ function ProvidersEditor({ open, onClosed }: { open: boolean; onClosed: () => vo
   )
 
   const controller = useRef<ListDetailHandle<number, ProviderFilter>>(null)
-  const prevActiveRef = useRef<number | null>(null)
+  const prevActiveRef = useRef<{ session: string; key: number | null }>({
+    session: draftSession,
+    key: null,
+  })
   const deleted = useRef(false)
 
   const handleActiveKeyChange = useCallback(
     (next: number | null) => {
-      const prev = prevActiveRef.current
-      prevActiveRef.current = next
+      const prev = prevActiveRef.current.session === draftSession ? prevActiveRef.current.key : null
+      prevActiveRef.current = { session: draftSession, key: next }
       setActiveKey(next)
       if (prev !== null && prev !== next) {
         setTouched((existing) => {
@@ -168,11 +182,18 @@ function ProvidersEditor({ open, onClosed }: { open: boolean; onClosed: () => vo
         })
       }
     },
-    [setActiveKey, setTouched],
+    [draftSession, setActiveKey, setTouched],
   )
 
   const edit: ProvidersEdit | null = baseline
-    ? { items, baseline, nextDefaultProviderKey, selectedKey: activeKey }
+    ? {
+        items,
+        baseline,
+        nextDefaultProviderKey,
+        selectedKey: activeKey,
+        nextItemKey,
+        touchedKeys: [...touched],
+      }
     : null
   const changes = edit ? changeCount(edit) : 0
   const blockingProblem = firstDraftProblem(items)
@@ -180,7 +201,14 @@ function ProvidersEditor({ open, onClosed }: { open: boolean; onClosed: () => vo
 
   function currentEdit(selectedKey: number | null): ProvidersEdit | null {
     if (!baseline) return null
-    return { items, baseline, nextDefaultProviderKey, selectedKey }
+    return {
+      items,
+      baseline,
+      nextDefaultProviderKey,
+      selectedKey,
+      nextItemKey,
+      touchedKeys: [...touched],
+    }
   }
 
   function markTouched(key: number) {
@@ -311,7 +339,9 @@ function ProvidersEditor({ open, onClosed }: { open: boolean; onClosed: () => vo
                 : "No providers."
         }
         onAdd={({ filter }) => {
-          const added = addProvider(items)
+          const key = Math.max(nextItemKey, nextKey(items))
+          const added = addProvider(items, key)
+          setNextItemKey(key + 1)
           setItems(added.items)
           return { key: added.key, filter: filter === "built-in" ? "all" : undefined }
         }}
@@ -324,8 +354,10 @@ function ProvidersEditor({ open, onClosed }: { open: boolean; onClosed: () => vo
                 label: "Duplicate",
                 icon: <Copy />,
                 onSelect: () => {
-                  const duplicated = duplicateProvider(items, item.key)
+                  const copyKey = Math.max(nextItemKey, nextKey(items))
+                  const duplicated = duplicateProvider(items, item.key, copyKey)
                   if (!duplicated) return
+                  setNextItemKey(copyKey + 1)
                   setItems(duplicated.items)
                   controller.current?.selectAndFocus(duplicated.key, {
                     filter: item.built_in ? "all" : undefined,
@@ -357,7 +389,7 @@ function ProvidersEditor({ open, onClosed }: { open: boolean; onClosed: () => vo
             item={item}
             allItems={items}
             isDefault={edit !== null && isEffectiveDefault(edit, item)}
-            showErrors={item.originName !== null || touched.has(item.key)}
+            showErrors={shouldShowProviderErrors(item, touched)}
             phone={phone}
             disabled={disabled}
             menu={menu}
@@ -430,6 +462,12 @@ function ProvidersEditor({ open, onClosed }: { open: boolean; onClosed: () => vo
           const nextEdit = removeProvider(edit, deleteKey, nextDefaultKey)
           setItems(nextEdit.items)
           setNextDefaultProviderKey(nextEdit.nextDefaultProviderKey)
+          setTouched((existing) => {
+            if (!existing.has(deleteKey)) return existing
+            const nextSet = new Set(existing)
+            nextSet.delete(deleteKey)
+            return nextSet
+          })
           controller.current?.afterRemove(deleteKey)
           deleted.current = true
           setDeleteKey(null)

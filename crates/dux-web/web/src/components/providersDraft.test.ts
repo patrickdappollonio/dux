@@ -358,6 +358,14 @@ describe("providersDraft validation and error sentences", () => {
     // Prefers the active row's own problem when its duplicate name collides with an earlier row.
     const dupItems = updateProvider(items, key, { name: "aider", command: "aider" })
     expect(visibleDraftProblem(dupItems, new Set([key]), key)?.key).toBe(key)
+    // A new provider that already has typed or duplicated content shows its problem even when untouched (e.g. after Restore or Duplicate).
+    const typedInvalid = updateProvider(items, key, { name: "my agent" })
+    expect(visibleDraftProblem(typedInvalid, untouched, key)?.key).toBe(key)
+    const invalidAider = updateProvider(edit.items, edit.items[2].key, { command: "" })
+    const dupInvalid = duplicateProvider(invalidAider, edit.items[2].key)!
+    expect(visibleDraftProblem(dupInvalid.items, untouched, dupInvalid.key)?.key).toBe(
+      dupInvalid.key,
+    )
   })
 })
 

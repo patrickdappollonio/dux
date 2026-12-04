@@ -468,6 +468,64 @@ describe("ProvidersDialog form fields, shell quoting and validation", () => {
         ?.settings.resume_wait_timeout_ms,
     ).toBe(4500)
   })
+
+  it("does not flash errors on New after deleting a new provider or reloading, and shows errors after restoring or duplicating an invalid provider", async () => {
+    const { rerender } = render(<ProvidersDialog />)
+    await settle()
+
+    // 1. Click New, delete it, click New again -> fresh new provider must not flash red errors.
+    await click(screen.getByRole("button", { name: "New" }))
+    await settle()
+    expect(screen.getByLabelText("Name").getAttribute("aria-invalid")).toBeNull()
+    expect(screen.getByLabelText("Command").getAttribute("aria-invalid")).toBeNull()
+
+    await click(screen.getByRole("button", { name: "Actions for this provider" }))
+    await click(await screen.findByRole("menuitem", { name: "Delete…" }))
+    const confirmDelete = await screen.findByRole("dialog", { name: "Delete this provider?" })
+    await click(within(confirmDelete).getByRole("button", { name: "Delete" }))
+    await settle()
+
+    await click(screen.getByRole("button", { name: "New" }))
+    await settle()
+    expect(screen.getByLabelText("Name").getAttribute("aria-invalid")).toBeNull()
+    expect(screen.getByLabelText("Command").getAttribute("aria-invalid")).toBeNull()
+
+    // 2. While focused on that new provider, reload (new draft epoch), then click New -> must not flash red errors.
+    seed({ providersDraftEpoch: 2 })
+    rerender(<ProvidersDialog />)
+    await settle()
+
+    await click(screen.getByRole("button", { name: "New" }))
+    await settle()
+    expect(screen.getByLabelText("Name").getAttribute("aria-invalid")).toBeNull()
+    expect(screen.getByLabelText("Command").getAttribute("aria-invalid")).toBeNull()
+
+    // 3a. Set aside while focused on a newly added provider with an invalid name, then restore -> inline error shows immediately.
+    await change(screen.getByLabelText("Name"), "my agent")
+    expect(screen.getByLabelText("Name").getAttribute("aria-invalid")).toBe("true")
+    await act(async () => {
+      openModals().at(-1)!.close()
+    })
+    expect(setAsideProvidersDraftMock).toHaveBeenCalledTimes(1)
+    const setAsideEdit = setAsideProvidersDraftMock.mock.calls[0][0]
+
+    seed({ providersDraft: setAsideEdit, providersDraftEpoch: 3 })
+    rerender(<ProvidersDialog />)
+    await settle()
+    expect(screen.getByLabelText("Name")).toHaveProperty("value", "my agent")
+    expect(screen.getByLabelText("Name").getAttribute("aria-invalid")).toBe("true")
+    expect(screen.getByText(/has a space in it/)).toBeTruthy()
+
+    // 3b. Duplicating a provider with an empty command shows the Command error on the duplicate immediately.
+    await click(row("aider"))
+    await change(screen.getByLabelText("Command"), "")
+    await click(screen.getByRole("button", { name: "Actions for aider" }))
+    await click(await screen.findByRole("menuitem", { name: "Duplicate" }))
+    await settle()
+    expect(screen.getByLabelText("Name")).toHaveProperty("value", "aider-copy")
+    expect(screen.getByLabelText("Command").getAttribute("aria-invalid")).toBe("true")
+    expect(screen.getByText("Type the program dux should run for this provider.")).toBeTruthy()
+  })
 })
 
 describe("ProvidersDialog built-in and custom actions", () => {
