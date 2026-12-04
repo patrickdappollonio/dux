@@ -1262,6 +1262,18 @@ impl std::fmt::Display for StaleSet {
 
 impl std::error::Error for StaleSet {}
 
+/// Persistence (config file or SQLite) failure surfaced as HTTP 500 instead of 400.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PersistenceError(pub String);
+
+impl std::fmt::Display for PersistenceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for PersistenceError {}
+
 /// Whether an engine error's text is a [`StaleSet`] refusal, which a route
 /// answers `409 {"error":"changed"}` rather than `400`.
 pub fn is_stale_set(message: &str) -> bool {

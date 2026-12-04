@@ -250,6 +250,7 @@ pub fn bootstrap_engine(paths: &DuxPaths) -> Result<Engine> {
         removal_coordination: RemovalCoordination::default(),
         providers: HashMap::new(),
         running_provider_pins: HashMap::new(),
+        pinned_provider_configs: HashMap::new(),
         missing_provider_warnings: dux_core::engine::MissingProviderWarnings::default(),
         launched_drop_paste: HashMap::new(),
         companion_terminals: HashMap::new(),

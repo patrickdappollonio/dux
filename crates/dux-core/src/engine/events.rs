@@ -2791,6 +2791,7 @@ impl Engine {
     pub fn clear_tab_runtime(&mut self, tab_id: &TabIdRef) {
         self.providers.remove(tab_id);
         self.running_provider_pins.remove(tab_id);
+        self.pinned_provider_configs.remove(tab_id);
         self.launched_drop_paste.remove(tab_id);
         self.resume_fallback_candidates.remove(tab_id);
         self.resumed_tab_runs.remove(tab_id);

@@ -2411,22 +2411,22 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Atomically rewrite provider references and started-provider history in one
-    /// transaction, reading before writing by key so simultaneous swaps do not clobber.
-    pub(crate) fn rewrite_providers(
-        &self,
+    /// Stage provider rewrites in an uncommitted `IMMEDIATE` transaction so
+    /// the caller can write `config.toml` first and drop to roll back on error.
+    pub(crate) fn prepare_rewrite_providers<'a>(
+        &'a self,
         provider_replacements: &HashMap<String, String>,
         started_renames: &HashMap<String, String>,
         deleted_providers: &HashSet<&str>,
         updated_at: DateTime<Utc>,
-    ) -> Result<()> {
+    ) -> Result<rusqlite::Transaction<'a>> {
+        let tx = immediate_tx(&self.conn).context("failed to begin rewriting providers")?;
         if provider_replacements.is_empty()
             && started_renames.is_empty()
             && deleted_providers.is_empty()
         {
-            return Ok(());
+            return Ok(tx);
         }
-        let tx = immediate_tx(&self.conn).context("failed to begin rewriting providers")?;
         let now = updated_at.to_rfc3339();
 
         if !provider_replacements.is_empty() {
@@ -2519,9 +2519,7 @@ impl SessionStore {
             }
         }
 
-        tx.commit()
-            .context("failed to commit rewritten providers")?;
-        Ok(())
+        Ok(tx)
     }
 
     /// Move a session's slot to one of its other tabs and delete the tab that

@@ -374,7 +374,7 @@ async fn save_providers(
 ) -> Response {
     match state
         .engine
-        .apply_wire_scoped(
+        .apply_wire_scoped_err(
             WireCommand::SaveProviders {
                 providers: body.providers,
                 default_provider: body.default_provider,
@@ -397,7 +397,8 @@ async fn save_providers(
             })
             .into_response()
         }
-        Err(e) => config_refusal(e),
+        Err(e) if e.internal => (StatusCode::INTERNAL_SERVER_ERROR, e.message).into_response(),
+        Err(e) => config_refusal(e.message),
     }
 }
 

@@ -14,7 +14,8 @@ use crate::ids::{TabId, TabIdRef};
 use crate::model::ProviderKind;
 use crate::status_text::StatusText;
 use crate::wire::{
-    StaleSet, WireProviderEntry, WireProviderSettings, WireStatus, providers_version,
+    PersistenceError, StaleSet, WireProviderEntry, WireProviderSettings, WireStatus,
+    providers_version,
 };
 
 use super::Engine;
@@ -495,6 +496,55 @@ fn build_provider_save_plan(
 }
 
 impl Engine {
+    fn ensure_no_in_flight_provider_conflict(&self, plan: &ProviderSavePlan) -> anyhow::Result<()> {
+        if plan.deleted.is_empty() && plan.renames.is_empty() {
+            return Ok(());
+        }
+        if self.is_in_flight(&super::InFlightKey::CreateAgent) {
+            anyhow::bail!(
+                "An agent is being created right now, so providers cannot be renamed or removed \
+                 yet. Wait for it to finish starting and try again."
+            );
+        }
+        let deleted_set: HashSet<&str> = plan.deleted.iter().map(String::as_str).collect();
+        let affected = |name: &str| {
+            deleted_set.contains(name) || plan.provider_replacements.contains_key(name)
+        };
+        for session in &self.sessions {
+            let slot_affected = affected(session.provider.as_str())
+                || session
+                    .started_providers
+                    .iter()
+                    .any(|started| affected(started.as_str()));
+            if slot_affected
+                && self.is_in_flight(&super::InFlightKey::AgentLaunch(
+                    session.slot_tab_id().to_owned(),
+                ))
+            {
+                anyhow::bail!(
+                    "Agent \"{}\" is starting right now, so its provider cannot be renamed or \
+                     removed yet. Wait for it to finish starting and try again.",
+                    session.display_label()
+                );
+            }
+        }
+        for tab in self.agent_tabs.values() {
+            if affected(tab.provider.as_str())
+                && self.is_in_flight(&super::InFlightKey::AgentLaunch(TabId::new(tab.id.clone())))
+            {
+                let label = self.session_by_id(&tab.session_id).map_or_else(
+                    || tab.session_id.clone(),
+                    crate::model::AgentSession::display_label,
+                );
+                anyhow::bail!(
+                    "A tab on agent \"{label}\" is starting right now, so its provider cannot be \
+                     renamed or removed yet. Wait for it to finish starting and try again."
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// Reject active reload, stale version, or invalid provider payloads before
     /// row-driver checks run so stale or malformed saves never report 423 Locked.
     pub(crate) fn preflight_provider_save(
@@ -512,11 +562,9 @@ impl Engine {
         if version.is_some_and(|read| read != providers_version(&self.config)) {
             return Err(StaleSet::Providers.into());
         }
-        let _ = build_provider_save_plan(
-            &self.config,
-            entries,
-            default_provider.map(str::to_string),
-        )?;
+        let plan =
+            build_provider_save_plan(&self.config, entries, default_provider.map(str::to_string))?;
+        self.ensure_no_in_flight_provider_conflict(&plan)?;
         Ok(())
     }
 
@@ -539,12 +587,12 @@ impl Engine {
         }
 
         let plan = build_provider_save_plan(&self.config, entries, default_provider)?;
-        let same_order = plan
-            .candidate
+        self.ensure_no_in_flight_provider_conflict(&plan)?;
+        let same_order = plan.candidate.providers.commands.keys().eq(self
+            .config
             .providers
             .commands
-            .keys()
-            .eq(self.config.providers.commands.keys());
+            .keys());
         let repairing_default = self.config.missing_default_provider.as_deref().is_some();
         if plan.candidate == self.config
             && same_order
@@ -556,28 +604,95 @@ impl Engine {
         }
 
         let updated_at = Utc::now();
-        self.config_writer
-            .save_eager(plan.candidate.clone())
-            .map_err(|err| anyhow::anyhow!("saving to config failed: {err}"))?;
-
-        let deleted_set: HashSet<&str> = plan.deleted.iter().map(String::as_str).collect();
-        if (!plan.provider_replacements.is_empty()
-            || !plan.started_renames.is_empty()
-            || !deleted_set.is_empty())
-            && let Err(err) = self.session_store.rewrite_providers(
-                &plan.provider_replacements,
-                &plan.started_renames,
-                &deleted_set,
-                updated_at,
-            )
-        {
-            // Best-effort restore of config.toml so disk and SQLite do not diverge.
-            let _ = self.config_writer.save_eager(self.config.clone());
-            return Err(err.context("failed to update stored provider references"));
-        }
-
+        self.persist_provider_save(&plan, updated_at)?;
         let status_text = self.apply_provider_save_to_memory(plan, updated_at);
         Ok(WireStatus::new("info", status_text))
+    }
+
+    /// Stage SQLite updates inside an uncommitted transaction before writing
+    /// `config.toml`, then commit; restores raw `config.toml` if commit fails.
+    fn persist_provider_save(
+        &self,
+        plan: &ProviderSavePlan,
+        updated_at: DateTime<Utc>,
+    ) -> anyhow::Result<()> {
+        let deleted_set: HashSet<&str> = plan.deleted.iter().map(String::as_str).collect();
+        let needs_db = !plan.provider_replacements.is_empty()
+            || !plan.started_renames.is_empty()
+            || !deleted_set.is_empty();
+
+        let tx = if needs_db {
+            Some(
+                self.session_store
+                    .prepare_rewrite_providers(
+                        &plan.provider_replacements,
+                        &plan.started_renames,
+                        &deleted_set,
+                        updated_at,
+                    )
+                    .map_err(|err| {
+                        PersistenceError(format!(
+                            "Could not save provider settings because updating stored provider \
+                             references failed ({err:#}). Nothing was changed in config.toml or \
+                             the session database. Check disk space and permissions, then try again."
+                        ))
+                    })?,
+            )
+        } else {
+            None
+        };
+
+        let raw_before = if tx.is_some() {
+            match std::fs::read_to_string(&self.paths.config_path) {
+                Ok(text) => Some(text),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+                Err(err) => {
+                    drop(tx);
+                    return Err(PersistenceError(format!(
+                        "Could not save provider settings because reading config.toml failed \
+                         ({err}). Nothing was changed in config.toml or the session database. \
+                         Check file permissions and try again."
+                    ))
+                    .into());
+                }
+            }
+        } else {
+            None
+        };
+
+        if let Err(err) = self.config_writer.save_eager(plan.candidate.clone()) {
+            drop(tx);
+            return Err(PersistenceError(format!(
+                "Could not save provider settings because writing config.toml failed ({err}). \
+                 Nothing was changed in config.toml or the session database. Check file \
+                 permissions and disk space, then try again."
+            ))
+            .into());
+        }
+
+        if let Some(tx) = tx
+            && let Err(err) = tx.commit()
+        {
+            return match self
+                .config_writer
+                .restore_raw_eager(raw_before, self.config.clone())
+            {
+                Ok(()) => Err(PersistenceError(format!(
+                    "Could not save provider settings because committing stored provider \
+                     references failed ({err:#}). config.toml was restored, so nothing was \
+                     changed. Check disk space and permissions, then try again."
+                ))
+                .into()),
+                Err(restore_err) => Err(PersistenceError(format!(
+                    "Could not save provider settings because committing stored provider \
+                     references failed ({err:#}), and restoring config.toml also failed \
+                     ({restore_err}). Check config.toml and reload configuration before trying \
+                     again."
+                ))
+                .into()),
+            };
+        }
+        Ok(())
     }
 
     fn apply_provider_save_to_memory(
@@ -594,9 +709,10 @@ impl Engine {
             running_moved: 0,
         };
 
-        self.config = plan.candidate;
-        // Remap pins and drop-paste for renamed providers before adding new pins
-        // for providers deleted in the same save (e.g. delete `b` + rename `a -> b`).
+        let old_config = std::mem::replace(&mut self.config, plan.candidate);
+        // Pin deleted providers before remapping renames so a delete+rename onto
+        // the same name keeps the deleted provider's config on live tabs.
+        self.pin_removed_provider_configs(&old_config, Some(&deleted_set));
         self.rewrite_live_pins_and_drop_paste(&plan.started_renames);
         for project in &mut self.projects {
             if let Some(explicit) = project.explicit_default_provider.as_ref()
@@ -614,16 +730,11 @@ impl Engine {
             let mut touched = false;
             if let Some(replacement) = plan.provider_replacements.get(session.provider.as_str()) {
                 let previous = session.provider.clone();
-                let is_live = self.providers.contains_key(session.slot_tab_id())
-                    || self.in_flight.contains(&super::InFlightKey::AgentLaunch(
-                        session.slot_tab_id().to_owned(),
-                    ));
+                let is_live = self.providers.contains_key(session.slot_tab_id());
                 if deleted_set.contains(previous.as_str()) {
                     delete_summary.moved_agents.push(session.display_label());
                     if is_live {
                         delete_summary.running_moved += 1;
-                    }
-                    if self.providers.contains_key(session.slot_tab_id()) {
                         self.running_provider_pins
                             .entry(session.slot_tab_id().to_owned())
                             .or_insert(previous);
@@ -652,22 +763,25 @@ impl Engine {
             if let Some(replacement) = plan.provider_replacements.get(tab.provider.as_str()) {
                 let previous = tab.provider.clone();
                 let tab_ref = TabIdRef::new(&tab.id);
-                let is_live = self.providers.contains_key(tab_ref)
-                    || self
-                        .in_flight
-                        .contains(&super::InFlightKey::AgentLaunch(TabId::new(tab.id.clone())));
+                let is_live = self.providers.contains_key(tab_ref);
                 if deleted_set.contains(previous.as_str()) {
                     delete_summary.moved_tabs += 1;
                     if is_live {
                         delete_summary.running_moved += 1;
-                    }
-                    if self.providers.contains_key(tab_ref) {
                         self.running_provider_pins
                             .entry(TabId::new(tab.id.clone()))
                             .or_insert(previous);
                     }
                 }
                 tab.provider = ProviderKind::new(replacement);
+            }
+        }
+
+        for restart in &mut self.pending_tab_restarts {
+            for (_, provider) in &mut restart.tabs {
+                if let Some(replacement) = plan.provider_replacements.get(provider.as_str()) {
+                    *provider = ProviderKind::new(replacement);
+                }
             }
         }
 
@@ -691,12 +805,18 @@ impl Engine {
         if started_renames.is_empty() {
             return;
         }
-        for pin in self.running_provider_pins.values_mut() {
+        for (tab_id, pin) in &mut self.running_provider_pins {
+            if self.pinned_provider_configs.contains_key(tab_id) {
+                continue;
+            }
             if let Some(new_name) = started_renames.get(pin.as_str()) {
                 *pin = ProviderKind::new(new_name);
             }
         }
-        for drop_paste in self.launched_drop_paste.values_mut() {
+        for (tab_id, drop_paste) in &mut self.launched_drop_paste {
+            if self.pinned_provider_configs.contains_key(tab_id) {
+                continue;
+            }
             if let Some(new_name) = started_renames.get(&drop_paste.provider) {
                 drop_paste.provider.clone_from(new_name);
             }
@@ -782,6 +902,156 @@ mod tests {
                 .provider_config
                 .interactive_args(crate::model::ConversationStart::Resume)
                 .contains(&"--continue".to_string())
+        );
+    }
+
+    fn wire_entries_from_config(config: &Config) -> Vec<WireProviderEntry> {
+        config
+            .providers
+            .commands
+            .iter()
+            .map(|(name, cfg)| {
+                let norm = cfg.normalized_for_display();
+                WireProviderEntry {
+                    name: name.clone(),
+                    renamed_from: None,
+                    settings: WireProviderSettings {
+                        command: norm.command,
+                        args: norm.args,
+                        resume_args: norm.resume_args.unwrap_or_default(),
+                        resume_wait_timeout_ms: norm.resume_wait_timeout_ms.unwrap_or(0),
+                        install_hint: norm.install_hint,
+                        forward_scroll: norm.forward_scroll,
+                        web_dragdrop_paste: norm.web_dragdrop_paste,
+                    },
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn save_providers_updates_pending_tab_restarts_on_rename_and_delete() {
+        let (mut engine, tmp) = test_engine();
+        engine.config.providers.commands.insert(
+            "mytool".to_string(),
+            ProviderCommandConfig {
+                command: "sh".to_string(),
+                args: vec!["-c".to_string(), "exec cat".to_string()],
+                ..Default::default()
+            },
+        );
+        let mut session = sample_session("s1", "p1", "feat/recreate");
+        session.workspace.as_managed_mut().unwrap().worktree_path =
+            tmp.path().to_string_lossy().into_owned();
+        session.provider = ProviderKind::new("mytool");
+        let slot_id = session.slot_tab_id().to_owned();
+        engine.session_store.create_session(&session).unwrap();
+        engine.sessions.push(session);
+
+        let op = crate::engine::status_op("Recreating...")
+            .resolve_in_handler(|_| crate::engine::Final::info("done"));
+        engine
+            .pending_tab_restarts
+            .push(crate::engine::lifecycle::PendingTabRestart {
+                session_id: "s1".to_string(),
+                op,
+                branch: crate::working_copy::RecreatedBranch::RecreatedFrom(
+                    "feat/recreate".to_string(),
+                ),
+                live: crate::working_copy::RunningTabs::default(),
+                pending_ids: std::collections::HashSet::from([slot_id.as_str().to_string()]),
+                tabs: vec![(slot_id.clone(), ProviderKind::new("mytool"))],
+                forced: false,
+                grace_seconds: 5,
+                stopped: std::collections::HashSet::new(),
+                agent_deleted: false,
+                report: crate::working_copy::TabRestartReport::default(),
+                dispatched: false,
+                launching: HashMap::new(),
+                resuming: HashMap::new(),
+            });
+
+        let mut rename = wire_entries_from_config(&engine.config);
+        for entry in &mut rename {
+            if entry.name == "mytool" {
+                entry.name = "mytool_v2".to_string();
+                entry.renamed_from = Some("mytool".to_string());
+            }
+        }
+        engine
+            .save_providers_wire(&rename, None, None)
+            .expect("rename succeeds");
+        assert_eq!(
+            engine.pending_tab_restarts[0].tabs[0].1.as_str(),
+            "mytool_v2",
+            "pending_tab_restarts must follow provider rename"
+        );
+
+        let mut delete = wire_entries_from_config(&engine.config);
+        delete.retain(|entry| entry.name != "mytool_v2");
+        engine
+            .save_providers_wire(&delete, Some("claude".to_string()), None)
+            .expect("delete succeeds");
+        assert_eq!(
+            engine.pending_tab_restarts[0].tabs[0].1.as_str(),
+            "claude",
+            "pending_tab_restarts must move to replacement default on delete"
+        );
+    }
+
+    #[test]
+    fn deleting_pinned_provider_preserves_its_resume_timeout_during_sweep() {
+        let (mut engine, tmp) = test_engine();
+        engine.config.defaults.provider = "opencode".to_string();
+        engine
+            .config
+            .providers
+            .commands
+            .get_mut("opencode")
+            .expect("opencode")
+            .resume_wait_timeout_ms = Some(3000);
+        engine.config.providers.commands.insert(
+            "mytool".to_string(),
+            ProviderCommandConfig {
+                command: "sh".to_string(),
+                args: vec!["-c".to_string(), "exec cat".to_string()],
+                resume_wait_timeout_ms: None,
+                ..Default::default()
+            },
+        );
+        let mut session = sample_session("s1", "p1", "feat/pinned-timeout");
+        session.workspace.as_managed_mut().unwrap().worktree_path =
+            tmp.path().to_string_lossy().into_owned();
+        session.provider = ProviderKind::new("mytool");
+        let slot_id = session.slot_tab_id().to_owned();
+        engine.session_store.create_session(&session).unwrap();
+        engine.sessions.push(session);
+
+        let pty = crate::pty::PtyClient::spawn_with_env("cat", &[], tmp.path(), 24, 80, 100, &[])
+            .expect("spawn live cat");
+        engine.providers.insert(slot_id.clone(), pty);
+        // Backdate past opencode's 3000ms timeout; mytool has no timeout (None/0ms).
+        engine.resume_fallback_candidates.insert(
+            slot_id.clone(),
+            std::time::Instant::now()
+                .checked_sub(std::time::Duration::from_secs(10))
+                .expect("instant"),
+        );
+
+        let mut delete = wire_entries_from_config(&engine.config);
+        delete.retain(|entry| entry.name != "mytool");
+        engine
+            .save_providers_wire(&delete, Some("opencode".to_string()), None)
+            .expect("delete mytool");
+
+        let reactions = engine.sweep_resume_fallbacks((24, 80));
+        assert!(
+            reactions.is_empty(),
+            "deleting mytool must not apply opencode's 3000ms hang timeout to the still-running mytool tab: {reactions:?}"
+        );
+        assert!(
+            engine.providers.contains_key(&slot_id),
+            "live mytool tab must stay alive"
         );
     }
 }

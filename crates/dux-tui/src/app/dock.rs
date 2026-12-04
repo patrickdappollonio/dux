@@ -1803,6 +1803,73 @@ mod tests {
         assert_eq!(app.selected_surface_forward_scroll(), Some(true));
     }
 
+    #[test]
+    fn deleted_pinned_provider_keeps_its_forward_scroll_policy_while_running() {
+        let mut app = app_with_a_dock(1, Agent::Running);
+        app.engine.config.defaults.provider = "claude".to_string();
+        app.engine
+            .config
+            .providers
+            .commands
+            .get_mut("claude")
+            .expect("claude")
+            .forward_scroll = None;
+        app.engine.config.providers.commands.insert(
+            "mytool".to_string(),
+            dux_core::config::ProviderCommandConfig {
+                command: "sh".to_string(),
+                forward_scroll: Some(true),
+                ..Default::default()
+            },
+        );
+        app.engine.sessions[0].provider = dux_core::model::ProviderKind::new("mytool");
+        app.engine
+            .session_store
+            .create_session(&app.engine.sessions[0])
+            .ok();
+        app.input_target = InputTarget::Agent;
+        app.fullscreen_overlay = FullscreenOverlay::Agent;
+        assert_eq!(app.selected_surface_forward_scroll(), Some(true));
+
+        let entries: Vec<dux_core::wire::WireProviderEntry> = app
+            .engine
+            .config
+            .providers
+            .commands
+            .iter()
+            .filter(|(name, _)| name.as_str() != "mytool")
+            .map(|(name, cfg)| {
+                let norm = cfg.normalized_for_display();
+                dux_core::wire::WireProviderEntry {
+                    name: name.clone(),
+                    renamed_from: None,
+                    settings: dux_core::wire::WireProviderSettings {
+                        command: norm.command,
+                        args: norm.args,
+                        resume_args: norm.resume_args.unwrap_or_default(),
+                        resume_wait_timeout_ms: norm.resume_wait_timeout_ms.unwrap_or(0),
+                        install_hint: norm.install_hint,
+                        forward_scroll: norm.forward_scroll,
+                        web_dragdrop_paste: norm.web_dragdrop_paste,
+                    },
+                }
+            })
+            .collect();
+        app.engine
+            .apply_wire(dux_core::wire::WireCommand::SaveProviders {
+                providers: entries,
+                default_provider: Some("claude".to_string()),
+                version: None,
+            })
+            .expect("delete mytool");
+
+        assert_eq!(
+            app.selected_surface_forward_scroll(),
+            Some(true),
+            "still-running pinned mytool tab must keep its own forward_scroll instead of falling back to claude"
+        );
+    }
+
     /// A layout held while the agent's terminal had the keyboard gives way at
     /// once to a layout asked for by the control or the key.
     #[test]

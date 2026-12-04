@@ -564,6 +564,9 @@ pub struct Engine {
     /// showing what's actually running until the user exits and relaunches
     /// the agent. Cleared whenever the PTY is torn down.
     pub running_provider_pins: HashMap<TabId, ProviderKind>,
+    /// Launch-time settings for a live tab whose provider was deleted, so
+    /// timeouts and scroll policy stay pinned until the process exits.
+    pub pinned_provider_configs: HashMap<TabId, crate::config::ProviderCommandConfig>,
     /// Already-warned missing-provider references, keyed by target and
     /// `(missing, fallback)` pair so reloads speak only when something changes.
     pub missing_provider_warnings: MissingProviderWarnings,
@@ -3556,7 +3559,8 @@ impl Engine {
                 &config,
             ),
         };
-        self.config = config;
+        let before_config = std::mem::replace(&mut self.config, config);
+        self.pin_removed_provider_configs(&before_config, None);
         self.retune_after_config_swap();
         self.refresh_project_defaults();
         self.update_branch_sync_sessions();
@@ -3609,94 +3613,80 @@ impl Engine {
         }
     }
 
-    fn collect_missing_providers(&self) -> Vec<MissingProviderFinding> {
-        let mut findings = Vec::new();
-        if let Some(missing) = self.config.missing_default_provider.as_deref() {
-            findings.push(MissingProviderFinding {
-                target: MissingProviderTarget::Default,
-                missing: missing.to_string(),
-                fallback: crate::config::FALLBACK_PROVIDER.to_string(),
-                full_notice: crate::provider::missing_default_provider_notice(
-                    missing,
-                    crate::config::FALLBACK_PROVIDER,
-                ),
-                short_clause: crate::provider::missing_default_provider_clause(
-                    missing,
-                    crate::config::FALLBACK_PROVIDER,
-                ),
-                already_logged: true,
-            });
-        } else if !self
-            .config
-            .providers
-            .commands
-            .contains_key(&self.config.defaults.provider)
-        {
-            let missing = self.config.defaults.provider.clone();
-            findings.push(MissingProviderFinding {
-                target: MissingProviderTarget::Default,
-                missing: missing.clone(),
-                fallback: crate::config::FALLBACK_PROVIDER.to_string(),
-                full_notice: crate::provider::missing_default_provider_notice(
-                    &missing,
-                    crate::config::FALLBACK_PROVIDER,
-                ),
-                short_clause: crate::provider::missing_default_provider_clause(
-                    &missing,
-                    crate::config::FALLBACK_PROVIDER,
-                ),
-                already_logged: false,
-            });
-        }
+    fn collect_missing_default_provider(&self) -> Option<MissingProviderFinding> {
+        let (missing, already_logged) =
+            if let Some(missing) = self.config.missing_default_provider.as_deref() {
+                (missing, true)
+            } else if !self
+                .config
+                .providers
+                .commands
+                .contains_key(&self.config.defaults.provider)
+            {
+                (self.config.defaults.provider.as_str(), false)
+            } else {
+                return None;
+            };
+        let fallback = crate::config::FALLBACK_PROVIDER;
+        Some(MissingProviderFinding {
+            target: MissingProviderTarget::Default,
+            missing: missing.to_string(),
+            fallback: fallback.to_string(),
+            full_notice: crate::provider::missing_default_provider_notice(missing, fallback),
+            short_clause: crate::provider::missing_default_provider_clause(missing, fallback),
+            already_logged,
+        })
+    }
 
+    fn collect_missing_providers(&self) -> Vec<MissingProviderFinding> {
+        let mut findings: Vec<MissingProviderFinding> = self
+            .collect_missing_default_provider()
+            .into_iter()
+            .collect();
         let fallback = self.config.default_provider();
+        let fallback_str = fallback.as_str();
+        let is_missing = |name: &str| !self.config.providers.commands.contains_key(name);
+
         for project in &self.projects {
             if let Some(explicit) = &project.explicit_default_provider
-                && !self
-                    .config
-                    .providers
-                    .commands
-                    .contains_key(explicit.as_str())
+                && is_missing(explicit.as_str())
             {
+                let missing = explicit.as_str();
                 findings.push(MissingProviderFinding {
                     target: MissingProviderTarget::Project(project.id.clone()),
-                    missing: explicit.as_str().to_string(),
-                    fallback: fallback.as_str().to_string(),
+                    missing: missing.to_string(),
+                    fallback: fallback_str.to_string(),
                     full_notice: crate::provider::missing_project_provider_notice(
                         &project.name,
-                        explicit.as_str(),
-                        fallback.as_str(),
+                        missing,
+                        fallback_str,
                     ),
                     short_clause: crate::provider::missing_project_provider_clause(
                         &project.name,
-                        explicit.as_str(),
-                        fallback.as_str(),
+                        missing,
+                        fallback_str,
                     ),
                     already_logged: false,
                 });
             }
         }
         for session in &self.sessions {
-            if !self
-                .config
-                .providers
-                .commands
-                .contains_key(session.provider.as_str())
-            {
+            if is_missing(session.provider.as_str()) {
                 let label = session.display_label();
+                let missing = session.provider.as_str();
                 findings.push(MissingProviderFinding {
                     target: MissingProviderTarget::Agent(session.id.clone()),
-                    missing: session.provider.as_str().to_string(),
-                    fallback: fallback.as_str().to_string(),
+                    missing: missing.to_string(),
+                    fallback: fallback_str.to_string(),
                     full_notice: crate::provider::missing_agent_provider_notice(
                         &label,
-                        session.provider.as_str(),
-                        fallback.as_str(),
+                        missing,
+                        fallback_str,
                     ),
                     short_clause: crate::provider::missing_agent_provider_clause(
                         &label,
-                        session.provider.as_str(),
-                        fallback.as_str(),
+                        missing,
+                        fallback_str,
                     ),
                     already_logged: false,
                 });
@@ -3710,28 +3700,24 @@ impl Engine {
                 .then_with(|| a.id.cmp(&b.id))
         });
         for tab in tabs {
-            if !self
-                .config
-                .providers
-                .commands
-                .contains_key(tab.provider.as_str())
-            {
+            if is_missing(tab.provider.as_str()) {
                 let label = self
                     .session_by_id(&tab.session_id)
                     .map_or_else(|| tab.session_id.clone(), AgentSession::display_label);
+                let missing = tab.provider.as_str();
                 findings.push(MissingProviderFinding {
                     target: MissingProviderTarget::Tab(TabId::new(tab.id.clone())),
-                    missing: tab.provider.as_str().to_string(),
-                    fallback: fallback.as_str().to_string(),
+                    missing: missing.to_string(),
+                    fallback: fallback_str.to_string(),
                     full_notice: crate::provider::missing_tab_provider_notice(
                         &label,
-                        tab.provider.as_str(),
-                        fallback.as_str(),
+                        missing,
+                        fallback_str,
                     ),
                     short_clause: crate::provider::missing_tab_provider_clause(
                         &label,
-                        tab.provider.as_str(),
-                        fallback.as_str(),
+                        missing,
+                        fallback_str,
                     ),
                     already_logged: false,
                 });
@@ -3804,7 +3790,11 @@ impl Engine {
             }
         }
         if fresh.len() == 1 {
-            let notice = fresh.into_iter().next().expect("single finding").full_notice;
+            let notice = fresh
+                .into_iter()
+                .next()
+                .expect("single finding")
+                .full_notice;
             let _ = self.worker_tx.send(WorkerEvent::PollerStatus(
                 StatusUpdate::warning(notice).with_key(MISSING_PROVIDERS_STATUS_KEY),
             ));
@@ -7251,6 +7241,62 @@ impl Engine {
         ])
     }
 
+    /// Provider settings for a live or focused tab: uses its snapshotted config
+    /// when its running provider was removed from config, else resolves normally.
+    pub fn tab_provider_config(
+        &self,
+        tab_id: &TabIdRef,
+        provider: &ProviderKind,
+    ) -> crate::config::ProviderCommandConfig {
+        if let Some(pinned) = self.pinned_provider_configs.get(tab_id) {
+            return pinned.clone();
+        }
+        crate::config::provider_config(&self.config, provider)
+    }
+
+    /// Snapshot settings from `before` for live tabs whose running provider
+    /// was removed, so timeouts and scroll policy stay on the running process.
+    pub fn pin_removed_provider_configs(
+        &mut self,
+        before: &Config,
+        deleted: Option<&std::collections::HashSet<&str>>,
+    ) {
+        let live_ids: Vec<TabId> = self.providers.keys().cloned().collect();
+        for tab_id in live_ids {
+            let Some(running) = self.live_running_provider_for_tab(tab_id.as_ref_id()) else {
+                continue;
+            };
+            let is_removed = match deleted {
+                Some(set) => set.contains(running.as_str()),
+                None => !self
+                    .config
+                    .providers
+                    .commands
+                    .contains_key(running.as_str()),
+            };
+            if is_removed {
+                self.running_provider_pins
+                    .entry(tab_id.clone())
+                    .or_insert_with(|| running.clone());
+                if let Some(cfg) = before.providers.commands.get(running.as_str()) {
+                    self.pinned_provider_configs
+                        .entry(tab_id)
+                        .or_insert_with(|| cfg.clone());
+                }
+            }
+        }
+    }
+
+    fn live_running_provider_for_tab(&self, tab_id: &TabIdRef) -> Option<ProviderKind> {
+        if let Some(pinned) = self.running_provider_pins.get(tab_id) {
+            return Some(pinned.clone());
+        }
+        if let Some(session) = self.session_for_slot_tab(tab_id) {
+            return Some(session.provider.clone());
+        }
+        self.agent_tabs.get(tab_id).map(|tab| tab.provider.clone())
+    }
+
     /// Provider currently driving the session's live PTY, if any. After an
     /// in-place provider swap while the agent is still running, this returns
     /// the *original* provider until the user exits and relaunches, so the
@@ -7320,9 +7366,8 @@ impl Engine {
             .map_or_else(|| session.provider.clone(), |t| t.provider.clone())
     }
 
-    /// Effective provider for collision checks on a live or launching tab:
-    /// pinned or running tabs keep their live provider, while an unpinned
-    /// in-flight launch resolves its configured provider through Rule F.
+    /// Effective provider for collision checks: live or pinned tabs keep what
+    /// they run, while an unpinned in-flight launch resolves missing providers.
     fn tab_effective_live_provider(
         &self,
         session: &AgentSession,

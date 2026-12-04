@@ -289,9 +289,8 @@ async fn collect_status_frames(
                     frames.push(frame);
                 }
             }
-            Ok(Some(Ok(_))) => {}
+            Ok(Some(Ok(_))) | Err(_) => {}
             Ok(Some(Err(_)) | None) => break,
-            Err(_) => {}
         }
     }
     frames
@@ -1352,7 +1351,9 @@ async fn reconnect_with_missing_provider_completes_operation_and_resolves_busy()
     let op_id = op["id"].as_str().expect("op id");
 
     let finished: Value = client
-        .get(format!("http://{addr}/api/v1/operations/{op_id}?wait_seconds=3"))
+        .get(format!(
+            "http://{addr}/api/v1/operations/{op_id}?wait_seconds=3"
+        ))
         .send()
         .await
         .expect("GET operation")
@@ -1385,7 +1386,9 @@ async fn reconnect_with_missing_provider_completes_operation_and_resolves_busy()
         frames.iter().any(|f| {
             f["event"] == "status"
                 && f["tone"] == "warning"
-                && f["message"].as_str().is_some_and(|m| m.contains("echo") && m.contains("codex"))
+                && f["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("echo") && m.contains("codex"))
         }),
         "missing-provider warning must still be broadcast: {frames:?}"
     );
@@ -1434,7 +1437,9 @@ async fn dormant_tab_start_with_missing_provider_completes_operation_on_ready_an
     let op_id = op["id"].as_str().expect("op id");
 
     let finished: Value = client
-        .get(format!("http://{addr}/api/v1/operations/{op_id}?wait_seconds=3"))
+        .get(format!(
+            "http://{addr}/api/v1/operations/{op_id}?wait_seconds=3"
+        ))
         .send()
         .await
         .expect("GET tab op")
@@ -1448,9 +1453,9 @@ async fn dormant_tab_start_with_missing_provider_completes_operation_on_ready_an
 
     let frames = collect_status_frames(&mut events_ws, Duration::from_millis(400)).await;
     assert!(
-        frames.iter().any(|f| {
-            f["event"] == "status" && f["key"].as_str() == Some("tab-launch-tab-ok")
-        }),
+        frames
+            .iter()
+            .any(|f| { f["event"] == "status" && f["key"].as_str() == Some("tab-launch-tab-ok") }),
         "tab-launch-tab-ok status must be emitted: {frames:?}"
     );
     drop(events_ws);
@@ -1509,6 +1514,65 @@ async fn dormant_tab_start_with_missing_provider_completes_operation_on_ready_an
     drop(fail_ws);
 }
 
+async fn serve_and_drive_session(
+    app: axum::Router,
+    session_id: &str,
+    firefox_page: &str,
+) -> (
+    SocketAddr,
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+) {
+    let addr = serve_app(app).await;
+    let mut ws_req = format!("ws://{addr}/ws/sessions/{session_id}/pty?page={firefox_page}")
+        .into_client_request()
+        .expect("ws request");
+    ws_req
+        .headers_mut()
+        .insert("user-agent", FIREFOX.parse().expect("ua header"));
+    let (mut ws, _) = tokio_tungstenite::connect_async(ws_req)
+        .await
+        .expect("connect ws");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Some(Ok(Message::Text(text)))) =
+            tokio::time::timeout(Duration::from_millis(200), ws.next()).await
+            && let Ok(frame) = serde_json::from_str::<Value>(&text)
+            && frame["event"] == "connected"
+        {
+            break;
+        }
+    }
+    ws.send(Message::Text(
+        r#"{"rows":30,"cols":100,"takeover":true}"#.into(),
+    ))
+    .await
+    .expect("send takeover");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    (addr, ws)
+}
+
+fn rename_a_to_b_deleting_b_payload(initial: &Value, default_provider: Option<&str>) -> Value {
+    let mut payload = save_payload_from_get(initial);
+    let arr = payload["providers"].as_array_mut().expect("providers");
+    arr.retain(|entry| entry["name"] != "b");
+    for entry in arr.iter_mut() {
+        if entry["name"] == "a" {
+            entry["name"] = json!("b");
+            entry["renamed_from"] = json!("a");
+        }
+    }
+    match default_provider {
+        Some(def) => payload["default_provider"] = json!(def),
+        None => {
+            payload
+                .as_object_mut()
+                .expect("obj")
+                .remove("default_provider");
+        }
+    }
+    payload
+}
+
 #[tokio::test]
 async fn deleting_b_while_renaming_a_to_b_moves_b_users_prunes_history_and_guards_driven_b() {
     let initial_toml = "\
@@ -1544,35 +1608,9 @@ resume_args = [\"--continue\"]
         |engine| attach_live_cat(engine, "s2"),
     );
 
-    // Firefox drives s2 (which uses b).
     let firefox_page = "00000000000000000000000000000021";
     let safari_page = "00000000000000000000000000000022";
-    let addr = serve_app(h.app.clone()).await;
-    let mut ws_req = format!("ws://{addr}/ws/sessions/s2/pty?page={firefox_page}")
-        .into_client_request()
-        .expect("ws request");
-    ws_req
-        .headers_mut()
-        .insert("user-agent", FIREFOX.parse().expect("ua header"));
-    let (mut ws, _) = tokio_tungstenite::connect_async(ws_req)
-        .await
-        .expect("connect ws");
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while tokio::time::Instant::now() < deadline {
-        if let Ok(Some(Ok(Message::Text(text)))) =
-            tokio::time::timeout(Duration::from_millis(200), ws.next()).await
-            && let Ok(frame) = serde_json::from_str::<Value>(&text)
-            && frame["event"] == "connected"
-        {
-            break;
-        }
-    }
-    ws.send(Message::Text(
-        r#"{"rows":30,"cols":100,"takeover":true}"#.into(),
-    ))
-    .await
-    .expect("send takeover");
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    let (addr, ws) = serve_and_drive_session(h.app.clone(), "s2", firefox_page).await;
 
     let client = reqwest::Client::new();
     let initial: Value = client
@@ -1584,79 +1622,42 @@ resume_args = [\"--continue\"]
         .await
         .expect("parse json");
 
-    // Build payload: omit old `b` and rename `a -> b`.
-    let make_payload = |default_provider: Option<&str>| {
-        let mut p = save_payload_from_get(&initial);
-        let arr = p["providers"].as_array_mut().expect("providers");
-        arr.retain(|entry| entry["name"] != "b");
-        for entry in arr.iter_mut() {
-            if entry["name"] == "a" {
-                entry["name"] = json!("b");
-                entry["renamed_from"] = json!("a");
-            }
-        }
-        match default_provider {
-            Some(def) => p["default_provider"] = json!(def),
-            None => {
-                p.as_object_mut().expect("obj").remove("default_provider");
-            }
-        }
-        p
-    };
-
     // Omitting default_provider while deleting old `b` (the current default) must be refused.
     let resp = client
         .put(format!("http://{addr}/api/v1/providers"))
         .header("user-agent", FIREFOX)
         .header("x-dux-page", firefox_page)
-        .json(&make_payload(None))
+        .json(&rename_a_to_b_deleting_b_payload(&initial, None))
         .send()
         .await
         .expect("PUT without replacement default");
-    assert_eq!(
-        resp.status(),
-        reqwest::StatusCode::BAD_REQUEST,
-        "deleting default `b` while renaming `a -> b` without naming a new default must be refused"
-    );
+    assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST);
 
     // Safari attempting the valid save while Firefox drives s2 (on old `b`) must get 423 Locked.
     let resp = client
         .put(format!("http://{addr}/api/v1/providers"))
         .header("user-agent", SAFARI)
         .header("x-dux-page", safari_page)
-        .json(&make_payload(Some("claude")))
+        .json(&rename_a_to_b_deleting_b_payload(&initial, Some("claude")))
         .send()
         .await
         .expect("PUT from Safari");
-    assert_eq!(
-        resp.status(),
-        reqwest::StatusCode::LOCKED,
-        "deleting `b` while renaming `a -> b` must guard Firefox's driven agent `s2` with 423"
-    );
+    assert_eq!(resp.status(), reqwest::StatusCode::LOCKED);
 
     // Firefox (driver of s2) performs the save with replacement default `claude`.
     let resp = client
         .put(format!("http://{addr}/api/v1/providers"))
         .header("user-agent", FIREFOX)
         .header("x-dux-page", firefox_page)
-        .json(&make_payload(Some("claude")))
+        .json(&rename_a_to_b_deleting_b_payload(&initial, Some("claude")))
         .send()
         .await
         .expect("PUT from Firefox");
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
     let reply: Value = resp.json().await.expect("reply json");
     let msg = reply["message"].as_str().unwrap_or_default();
-    assert!(
-        msg.contains("Renamed") && msg.contains("Removed") && msg.contains("claude"),
-        "reply must report both the rename and the removal+move: {msg}"
-    );
+    assert!(msg.contains("Renamed") && msg.contains("Removed") && msg.contains("claude"));
 
-    // Verify SQLite state:
-    // - p2 moved from deleted `b` to `claude`
-    // - s1 followed `a -> b` with started_providers = ["b"]
-    // - s2 moved from deleted `b` to `claude` and old `b` pruned from started_providers
-    // - s3 kept `claude`, pruned old `b`, renamed `a -> b` => started_providers = ["b"]
-    // - tab-b moved from deleted `b` to `claude`
     let store = SessionStore::open(&h.paths.sessions_db_path).expect("open store");
     assert_eq!(
         store.load_projects().expect("projects")[0]
@@ -1671,11 +1672,7 @@ resume_args = [\"--continue\"]
     assert_eq!(s1.provider.as_str(), "b");
     assert_eq!(s1.started_providers, vec!["b"]);
     assert_eq!(s2.provider.as_str(), "claude");
-    assert!(
-        s2.started_providers.is_empty(),
-        "old `b` must be pruned from s2.started_providers: {:?}",
-        s2.started_providers
-    );
+    assert_eq!(s2.started_providers, Vec::<String>::new());
     assert_eq!(s3.started_providers, vec!["b"]);
     let tabs = store.load_agent_tabs().expect("tabs");
     let tab_b = tabs.iter().find(|t| t.id == "tab-b").expect("tab-b");
@@ -1755,8 +1752,14 @@ async fn put_providers_refuses_renaming_custom_provider_onto_builtin_name() {
     );
 
     let (_, after) = get_json(&h.app, "/api/v1/providers").await;
-    assert_eq!(find_provider(&after, "claude")["settings"]["command"], "claude");
-    assert_eq!(find_provider(&after, "mytool")["settings"]["command"], "my-cli");
+    assert_eq!(
+        find_provider(&after, "claude")["settings"]["command"],
+        "claude"
+    );
+    assert_eq!(
+        find_provider(&after, "mytool")["settings"]["command"],
+        "my-cli"
+    );
 }
 
 #[tokio::test]
@@ -1846,7 +1849,7 @@ async fn put_providers_returns_409_changed_or_400_before_423_locked_when_stale_o
 
 #[tokio::test]
 async fn ws_subscribe_launch_with_missing_provider_colliding_with_live_fallback_tab_is_fresh_and_loud()
-{
+ {
     let initial_toml = "\
 [defaults]
 provider = \"codex\"
@@ -1965,7 +1968,9 @@ async fn boot_with_multiple_missing_providers_preserves_every_warning_and_skips_
     let op: Value = accepted.json().await.expect("parse reload op");
     let op_id = op["id"].as_str().expect("op id");
     let finished: Value = client
-        .get(format!("http://{addr}/api/v1/operations/{op_id}?wait_seconds=5"))
+        .get(format!(
+            "http://{addr}/api/v1/operations/{op_id}?wait_seconds=5"
+        ))
         .send()
         .await
         .expect("GET reload op")
@@ -2009,7 +2014,10 @@ async fn config_providers_route_keeps_unset_optional_fields_null_while_form_rout
         .find(|p| p["name"] == "mytool")
         .expect("mytool in /api/v1/config/providers");
     assert_eq!(cli_mytool["settings"]["resume_args"], Value::Null);
-    assert_eq!(cli_mytool["settings"]["resume_wait_timeout_ms"], Value::Null);
+    assert_eq!(
+        cli_mytool["settings"]["resume_wait_timeout_ms"],
+        Value::Null
+    );
     assert_eq!(cli_mytool["settings"]["web_dragdrop_paste"], Value::Null);
     let cli_claude = cli_listing
         .as_array()
@@ -2017,7 +2025,10 @@ async fn config_providers_route_keeps_unset_optional_fields_null_while_form_rout
         .iter()
         .find(|p| p["name"] == "claude")
         .expect("claude in /api/v1/config/providers");
-    assert_eq!(cli_claude["settings"]["resume_wait_timeout_ms"], Value::Null);
+    assert_eq!(
+        cli_claude["settings"]["resume_wait_timeout_ms"],
+        Value::Null
+    );
 
     // Meanwhile the browser form endpoint keeps its normalized effective values.
     let (status, form_view) = get_json(&h.app, "/api/v1/providers").await;
@@ -2174,7 +2185,8 @@ async fn put_providers_refuses_resume_wait_timeout_above_i64_max_without_corrupt
     let h = harness_with("[providers.mytool]\ncommand = \"sh\"\n", |_, _| {}, |_| {});
     let (_, initial) = get_json(&h.app, "/api/v1/providers").await;
 
-    for bad_timeout in [(i64::MAX as u64) + 1, u64::MAX] {
+    let max_i64 = u64::try_from(i64::MAX).expect("i64::MAX fits u64");
+    for bad_timeout in [max_i64 + 1, u64::MAX] {
         let mut payload = save_payload_from_get(&initial);
         for entry in payload["providers"].as_array_mut().expect("providers") {
             if entry["name"] == "mytool" {
@@ -2200,4 +2212,194 @@ async fn put_providers_refuses_resume_wait_timeout_above_i64_max_without_corrupt
         "config.toml must not contain a negative timeout:\n{raw}"
     );
     dux_core::config::load_config(&h.paths).expect("config.toml must remain loadable");
+}
+
+#[tokio::test]
+async fn put_providers_sqlite_failure_returns_500_full_sentence_and_preserves_config_comments() {
+    let initial_toml = "\
+# keep top comment
+[providers.mytool]
+# keep inside removed block
+command = \"sh\"
+";
+    let h = harness_with(
+        initial_toml,
+        |store, repo| {
+            seed_project(store, repo, "api", Some("mytool"));
+            seed_session(store, repo, "s1", "alpha", "mytool", vec!["mytool".into()]);
+        },
+        |_| {},
+    );
+    // Inject a deterministic SQLite write failure via a trigger on agent_sessions.
+    {
+        let conn = rusqlite::Connection::open(&h.paths.sessions_db_path).expect("open raw db");
+        conn.execute_batch(
+            "CREATE TRIGGER fail_session_update BEFORE UPDATE ON agent_sessions \
+             BEGIN SELECT RAISE(ABORT, 'simulated db fault'); END;",
+        )
+        .expect("install failing trigger");
+    }
+
+    let before_raw = std::fs::read_to_string(&h.paths.config_path).expect("read config before");
+    let (_, initial) = get_json(&h.app, "/api/v1/providers").await;
+    let mut del = save_payload_from_get(&initial);
+    del["providers"]
+        .as_array_mut()
+        .expect("providers")
+        .retain(|p| p["name"] != "mytool");
+
+    let (status, body) = put_json(&h.app, "/api/v1/providers", &del).await;
+    assert_eq!(
+        status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "SQLite failure must return 500 Internal Server Error, got {status}: {body}"
+    );
+    let msg = body.as_str().unwrap_or_default();
+    assert!(
+        msg.chars().next().is_some_and(char::is_uppercase)
+            && msg.ends_with('.')
+            && msg.contains("simulated db fault"),
+        "persistence error must be a full sentence including the SQLite cause: {msg}"
+    );
+
+    let after_raw = std::fs::read_to_string(&h.paths.config_path).expect("read config after");
+    assert_eq!(
+        after_raw, before_raw,
+        "failed SQLite write must leave config.toml and its block comments untouched"
+    );
+    let (_, after) = get_json(&h.app, "/api/v1/providers").await;
+    assert_eq!(
+        find_provider(&after, "mytool")["usage"]["agents"][0]["id"],
+        "s1"
+    );
+}
+
+#[tokio::test]
+async fn put_providers_config_write_failure_returns_500_full_sentence_and_rolls_back_sqlite() {
+    let initial_toml = "[providers.mytool]\ncommand = \"sh\"\n";
+    let h = harness_with(
+        initial_toml,
+        |store, repo| {
+            seed_project(store, repo, "api", Some("mytool"));
+            seed_session(store, repo, "s1", "alpha", "mytool", vec!["mytool".into()]);
+        },
+        |engine| {
+            engine.config_writer = dux_core::config_queue::ConfigWriteQueue::with_dead_writer(
+                &engine.paths.config_path,
+            );
+        },
+    );
+
+    let (_, initial) = get_json(&h.app, "/api/v1/providers").await;
+    let mut del = save_payload_from_get(&initial);
+    del["providers"]
+        .as_array_mut()
+        .expect("providers")
+        .retain(|p| p["name"] != "mytool");
+
+    let (status, body) = put_json(&h.app, "/api/v1/providers", &del).await;
+    assert_eq!(
+        status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "config write failure must return 500 Internal Server Error, got {status}: {body}"
+    );
+    let msg = body.as_str().unwrap_or_default();
+    assert!(
+        msg.chars().next().is_some_and(char::is_uppercase) && msg.ends_with('.'),
+        "config write error must be a full sentence: {msg}"
+    );
+
+    // SQLite must still have `mytool` on both project and session (rolled back cleanly).
+    let store = SessionStore::open(&h.paths.sessions_db_path).expect("open store");
+    assert_eq!(
+        store.load_projects().expect("projects")[0]
+            .default_provider
+            .as_deref(),
+        Some("mytool")
+    );
+    assert_eq!(
+        store.load_sessions().expect("sessions")[0]
+            .provider
+            .as_str(),
+        "mytool"
+    );
+}
+
+#[tokio::test]
+async fn put_providers_refuses_delete_or_rename_while_affected_launch_or_create_is_in_flight() {
+    // Case A: in-flight AgentLaunch on an agent using `mytool` blocks renaming `mytool`,
+    // while an unrelated settings edit on `claude` still succeeds.
+    let h_launch = harness_with(
+        "[providers.mytool]\ncommand = \"sh\"\n",
+        |store, repo| {
+            seed_project(store, repo, "api", None);
+            seed_session(store, repo, "s1", "launching-agent", "mytool", Vec::new());
+        },
+        |engine| {
+            engine.mark_in_flight(dux_core::engine::InFlightKey::AgentLaunch(
+                dux_core::ids::TabId::new("s1-slot"),
+            ));
+        },
+    );
+
+    let (_, initial) = get_json(&h_launch.app, "/api/v1/providers").await;
+    let mut rename = save_payload_from_get(&initial);
+    for entry in rename["providers"].as_array_mut().expect("providers") {
+        if entry["name"] == "mytool" {
+            entry["name"] = json!("mytool_v2");
+            entry["renamed_from"] = json!("mytool");
+        }
+    }
+    let (status, body) = put_json(&h_launch.app, "/api/v1/providers", &rename).await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "renaming provider of an agent mid-launch must be refused: {body}"
+    );
+    let msg = body.as_str().unwrap_or_default();
+    assert!(
+        msg.contains("launching-agent") && msg.ends_with('.'),
+        "in-flight launch refusal should be a full sentence naming the agent: {msg}"
+    );
+
+    let mut edit_claude = save_payload_from_get(&initial);
+    for entry in edit_claude["providers"].as_array_mut().expect("providers") {
+        if entry["name"] == "claude" {
+            entry["settings"]["args"] = json!(["--verbose"]);
+        }
+    }
+    let (status, body) = put_json(&h_launch.app, "/api/v1/providers", &edit_claude).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "unrelated edit should succeed: {body}"
+    );
+
+    // Case B: in-flight CreateAgent blocks deleting a custom provider.
+    let h_create = harness_with(
+        "[providers.mytool]\ncommand = \"sh\"\n",
+        |store, repo| {
+            seed_project(store, repo, "api", None);
+        },
+        |engine| {
+            engine.mark_in_flight(dux_core::engine::InFlightKey::CreateAgent);
+        },
+    );
+    let (_, initial) = get_json(&h_create.app, "/api/v1/providers").await;
+    let mut del = save_payload_from_get(&initial);
+    del["providers"]
+        .as_array_mut()
+        .expect("providers")
+        .retain(|p| p["name"] != "mytool");
+    let (status, body) = put_json(&h_create.app, "/api/v1/providers", &del).await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "deleting a provider while an agent is being created must be refused: {body}"
+    );
+    let msg = body.as_str().unwrap_or_default();
+    assert!(
+        msg.chars().next().is_some_and(char::is_uppercase) && msg.ends_with('.'),
+        "in-flight create refusal should be a full sentence: {msg}"
+    );
 }

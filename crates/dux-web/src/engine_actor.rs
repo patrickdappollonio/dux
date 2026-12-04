@@ -119,6 +119,7 @@ pub(crate) struct Followed {
 pub(crate) struct WireError {
     pub(crate) message: String,
     pub(crate) attached: Option<Vec<dux_core::attachments::Blocker>>,
+    pub(crate) internal: bool,
 }
 
 impl From<String> for WireError {
@@ -126,6 +127,7 @@ impl From<String> for WireError {
         Self {
             message,
             attached: None,
+            internal: false,
         }
     }
 }
@@ -1613,6 +1615,16 @@ impl EngineHandle {
         command: WireCommand,
         origin: StatusScope,
     ) -> Result<WireCommandOutcome, String> {
+        self.apply_wire_scoped_err(command, origin)
+            .await
+            .map_err(|e| e.message)
+    }
+
+    pub(crate) async fn apply_wire_scoped_err(
+        &self,
+        command: WireCommand,
+        origin: StatusScope,
+    ) -> Result<WireCommandOutcome, WireError> {
         let (tx, rx) = oneshot::channel();
         self.req_tx
             .send(EngineRequest::ApplyWire(
@@ -1623,10 +1635,9 @@ impl EngineHandle {
                 RowAsker::current(),
             ))
             .await
-            .map_err(|_| "engine thread gone".to_string())?;
+            .map_err(|_| WireError::from("engine thread gone".to_string()))?;
         rx.await
-            .map_err(|_| "engine reply dropped".to_string())?
-            .map_err(|e| e.message)
+            .map_err(|_| WireError::from("engine reply dropped".to_string()))?
     }
 
     /// Bump and return the next monotonic changed-files revision for `session_id`
@@ -5149,6 +5160,9 @@ fn handle_apply_wire_request(
             attached: e
                 .downcast_ref::<dux_core::engine::Attached>()
                 .map(|attached| attached.blockers.clone()),
+            internal: e
+                .downcast_ref::<dux_core::wire::PersistenceError>()
+                .is_some(),
             message: e.to_string(),
         }
     });

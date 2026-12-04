@@ -24,9 +24,7 @@ use ratatui::prelude::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::clipboard::Clipboard;
-use crate::config::{
-    Config, DuxPaths, MacroSurface, ensure_config, provider_config, validate_keys,
-};
+use crate::config::{Config, DuxPaths, MacroSurface, ensure_config, validate_keys};
 use crate::diff::SyntaxCache;
 use crate::editor::DetectedEditor;
 use crate::git;
@@ -5810,6 +5808,7 @@ impl App {
             reloaded_projects: None,
             providers: HashMap::new(),
             running_provider_pins: HashMap::new(),
+            pinned_provider_configs: HashMap::new(),
             missing_provider_warnings: dux_core::engine::MissingProviderWarnings::default(),
             launched_drop_paste: HashMap::default(),
             companion_terminals: HashMap::new(),
@@ -8262,6 +8261,7 @@ impl App {
             )?;
         }
         let before = std::mem::replace(&mut self.engine.config, config);
+        self.engine.pin_removed_provider_configs(&before, None);
         self.engine.retune_after_config_swap();
         self.run_config_swap_effects(&before, github_was_enabled);
         if let Some(message) = theme_warning {
@@ -9942,8 +9942,13 @@ impl App {
         match self.focused_surface() {
             SessionSurface::Agent => {
                 let session = self.selected_session()?;
-                let provider = self.focused_tab_provider(session);
-                provider_config(&self.engine.config, &provider).forward_scroll
+                let tab = self.focused_tab_id(&session.id);
+                let provider = self
+                    .engine
+                    .tab_running_provider(session, TabIdRef::new(&tab));
+                self.engine
+                    .tab_provider_config(TabIdRef::new(&tab), &provider)
+                    .forward_scroll
             }
             SessionSurface::Terminal => None,
         }

@@ -405,8 +405,9 @@ impl Engine {
                 self.resume_fallback_candidates.remove(&tab_id);
                 continue;
             };
-            let timeout_ms =
-                crate::config::provider_config(&self.config, &provider).resume_wait_timeout_ms;
+            let timeout_ms = self
+                .tab_provider_config(&tab_id, &provider)
+                .resume_wait_timeout_ms;
             let decision = resume_fallback_decision(
                 ResumedScreen {
                     exited: client.is_exited(),
@@ -1005,6 +1006,11 @@ mod tests {
                 .running_provider_pins
                 .contains_key(TabIdRef::new("s1-slot"))
         );
+        assert!(
+            !engine
+                .pinned_provider_configs
+                .contains_key(TabIdRef::new("s1-slot"))
+        );
         // A launch is now in flight (dispatch marked the key).
         assert!(engine.is_in_flight(&InFlightKey::AgentLaunch(TabId::new("s1-slot"))));
     }
@@ -1193,6 +1199,10 @@ mod tests {
         engine
             .running_provider_pins
             .insert(TabId::new("s1-slot"), ProviderKind::new("codex"));
+        engine.pinned_provider_configs.insert(
+            TabId::new("s1-slot"),
+            crate::config::ProviderCommandConfig::default(),
+        );
         engine.launched_drop_paste.insert(
             TabId::new("s1-slot"),
             crate::engine::LaunchedDropPaste {
@@ -1254,6 +1264,11 @@ mod tests {
         assert!(
             !engine
                 .running_provider_pins
+                .contains_key(TabIdRef::new("s1-slot"))
+        );
+        assert!(
+            !engine
+                .pinned_provider_configs
                 .contains_key(TabIdRef::new("s1-slot"))
         );
         assert!(
