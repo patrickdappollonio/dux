@@ -595,6 +595,24 @@ describe("MacrosDialog editor", () => {
     expect(listedNames()).toEqual(["Review", "Build", "Deploy"])
     expect(screen.queryByText(/unsaved change/)).toBeNull()
   })
+
+  it("moves desktop focus from Close to Search macros once bootstrap finishes loading", async () => {
+    mockState = {
+      macrosDialogOpen: true,
+      macrosDraft: null,
+      macrosConflict: null,
+      macrosDraftEpoch: 0,
+      bootstrap: null,
+    } as unknown as DuxState
+    const { rerender } = render(<MacrosDialog />)
+    await settle()
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Close" }))
+
+    seed(seedMacros, { draft: null })
+    rerender(<MacrosDialog />)
+    await settle()
+    expect(document.activeElement).toBe(screen.getByLabelText("Search macros"))
+  })
 })
 
 describe("MacrosDialog on a phone", () => {

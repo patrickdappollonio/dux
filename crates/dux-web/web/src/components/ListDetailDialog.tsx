@@ -1,10 +1,10 @@
 import {
   Fragment,
+  isValidElement,
   useCallback,
   useEffect,
   useId,
   useImperativeHandle,
-  useLayoutEffect,
   useRef,
   useState,
 } from "react"
@@ -29,7 +29,7 @@ import { EllipsisMenuTrigger } from "@/components/EllipsisMenuTrigger"
 import { ErrorLine } from "@/components/ErrorLine"
 import { listDetailDragId, useSessionState } from "@/components/listDetailState"
 import { MatchHighlight } from "@/components/MatchHighlight"
-import { Modal, useHeldWhileClosed, type ModalCloseReason } from "@/components/modal"
+import { Modal, type ModalCloseReason } from "@/components/modal"
 import { LIST_DETAIL_CONTROL_HEIGHT, SegmentedChoice } from "@/components/SegmentedChoice"
 import { StaleSaveNotice } from "@/components/StaleSaveNotice"
 import { Button } from "@/components/ui/button"
@@ -205,6 +205,36 @@ function normalizeNeedle(query: string): string {
   return query.trim().toLowerCase()
 }
 
+function sameReactNode(a: ReactNode, b: ReactNode): boolean {
+  if (Object.is(a, b)) return true
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length && a.every((item, i) => sameReactNode(item, b[i]))
+  }
+  if (isValidElement(a) && isValidElement(b)) {
+    if (a.type !== b.type || a.key !== b.key) return false
+    const aProps = a.props as Record<string, unknown>
+    const bProps = b.props as Record<string, unknown>
+    const aKeys = Object.keys(aProps)
+    const bKeys = Object.keys(bProps)
+    if (aKeys.length !== bKeys.length) return false
+    return aKeys.every((key) =>
+      key === "children"
+        ? sameReactNode(aProps.children as ReactNode, bProps.children as ReactNode)
+        : Object.is(aProps[key], bProps[key]),
+    )
+  }
+  return false
+}
+
+function sameStaleNotice(
+  a: ListDetailStaleNotice | null,
+  b: ListDetailStaleNotice | null,
+): boolean {
+  if (a === b) return true
+  if (a === null || b === null) return false
+  return a.reloadLabel === b.reloadLabel && sameReactNode(a.message, b.message)
+}
+
 // A list-beside-detail editor dialog: list and detail side by side on a
 // computer; on a phone the list, and the detail form as a second step of the
 // same cover. Nothing is written until Save sends the whole list.
@@ -248,11 +278,18 @@ export function ListDetailDialog<
 }: ListDetailDialogProps<T, K, F>) {
   const phone = useIsMobile()
   const problemId = useId()
-  // Closing clears it in the store; held, the notice stays while it fades.
-  const heldStale = useHeldWhileClosed(open, staleNotice)
+  // Closing clears the notice in the store; held, it stays while the modal
+  // fades. Callers build `staleNotice` inline, so compare visible content
+  // rather than object identity to avoid render-time setState loops.
+  const [heldStale, setHeldStale] = useState(staleNotice)
+  if (open && !sameStaleNotice(heldStale, staleNotice)) setHeldStale(staleNotice)
+  const shownStale = open ? staleNotice : heldStale
   const defaultFilter: F | null = filters && filters.options.length > 0 ? filters.options[0].value : null
+  // Transitioning out of `loading` reseeds selection and step without requiring
+  // the caller to encode the loading phase into `session`.
+  const viewSession = `${loading ? "loading" : "loaded"}:${session}`
 
-  const [start] = useSessionState(session, () => {
+  const [start] = useSessionState(viewSession, () => {
     const pickedItem =
       initialSelectedKey === null
         ? undefined
@@ -266,12 +303,12 @@ export function ListDetailDialog<
     }
   })
 
-  const [selectedKey, setSelectedKey] = useSessionState<K | null>(session, () => start.selected)
-  const [query, setQuery] = useSessionState(session, () => "")
-  const [filter, setFilter] = useSessionState<F | null>(session, () => defaultFilter)
+  const [selectedKey, setSelectedKey] = useSessionState<K | null>(viewSession, () => start.selected)
+  const [query, setQuery] = useSessionState(viewSession, () => "")
+  const [filter, setFilter] = useSessionState<F | null>(viewSession, () => defaultFilter)
   // On a phone, "edit" is the second step of the cover: its title row carries
   // the way back to the list, and the browser's Back takes it too.
-  const [step, setStep] = useSessionState<"list" | "edit">(session, () => start.step)
+  const [step, setStep] = useSessionState<"list" | "edit">(viewSession, () => start.step)
   // Bumped to put focus in the primary field of the selected detail form.
   const [focusDetail, setFocusDetail] = useState(0)
 
@@ -283,20 +320,17 @@ export function ListDetailDialog<
   const pressed = useRef<K | null>(null)
   // The row still to be brought into view, for when it is not drawn yet.
   const owedScroll = useRef<K | null>(null)
-  // The row focus lands on when the list comes back: the one the phone's
-  // editor opened from, or the neighbour of a deleted entry.
-  const listFocus = useRef<K | null>(start.picked ? start.selected : null)
-  // Whether the phone's editor opens with focus in the primary field (a new entry).
-  const editorFocusesPrimary = useRef(false)
+  // Focus targets scoped to `viewSession`: a session change discards stale
+  // targets before child ModalParts's layout effect calls initialFocus().
+  const focusMemory = useRef<{
+    session: string
+    listKey: K | null
+    editorPrimary: boolean
+  } | null>(null)
 
   // State rather than a ref: the dialog's portal draws the room a commit after
   // this component, so the measuring effect must run again when it arrives.
   const [listRoom, setListRoom] = useState<HTMLDivElement | null>(null)
-
-  useLayoutEffect(() => {
-    listFocus.current = start.picked ? start.selected : null
-    editorFocusesPrimary.current = false
-  }, [session, start.picked, start.selected])
 
   useEffect(() => {
     if (focusDetail > 0) detailFocusRef.current?.focus()
@@ -338,6 +372,7 @@ export function ListDetailDialog<
   const listHeight = useWholeRowsHeight(listRoom, visible.length)
   const selected =
     selectedKey === null ? null : (items.find((item) => itemKey(item) === selectedKey) ?? null)
+  const editing = phone && step === "edit" && selected !== null
 
   // Only a search or filter moves the selection off an entry it hides; an edit
   // that takes the entry out of the list leaves it selected.
@@ -351,8 +386,7 @@ export function ListDetailDialog<
   }
 
   function openEditor(key: K, focusPrimary = false) {
-    listFocus.current = key
-    editorFocusesPrimary.current = focusPrimary
+    focusMemory.current = { session: viewSession, listKey: key, editorPrimary: focusPrimary }
     setStep("edit")
   }
 
@@ -385,13 +419,22 @@ export function ListDetailDialog<
     }
     setSelectedKey(key)
     if (phone) openEditor(key, true)
-    else setFocusDetail((n) => n + 1)
+    if (!phone || editing) setFocusDetail((n) => n + 1)
+  }
+
+  function currentListFocus(): K | null {
+    if (focusMemory.current?.session === viewSession) return focusMemory.current.listKey
+    return start.picked ? start.selected : null
+  }
+
+  function currentEditorFocusesPrimary(): boolean {
+    return focusMemory.current?.session === viewSession && focusMemory.current.editorPrimary
   }
 
   // The row focus should land on when the list is on screen, else the empty
   // state's New button.
   function listFocusRow(): HTMLElement | null {
-    const key = listFocus.current
+    const key = currentListFocus()
     const row = key === null ? undefined : rowEls.current.get(key)
     return row ?? emptyNewRef.current
   }
@@ -401,7 +444,8 @@ export function ListDetailDialog<
       if (options?.clearSearch) setQuery("")
       if (options?.filter !== undefined) setFilter(options.filter)
       setSelectedKey(key)
-      listFocus.current = key
+      if (phone) openEditor(key, true)
+      else focusMemory.current = { session: viewSession, listKey: key, editorPrimary: false }
       setFocusDetail((n) => n + 1)
     },
     afterRemove(removedKey: K) {
@@ -410,7 +454,7 @@ export function ListDetailDialog<
       const next = rest[Math.min(Math.max(at, 0), rest.length - 1)]
       const nextKey = next === undefined ? null : itemKey(next)
       if (selectedKey === removedKey) setSelectedKey(nextKey)
-      listFocus.current = nextKey
+      focusMemory.current = { session: viewSession, listKey: nextKey, editorPrimary: false }
       if (phone) setStep("list")
     },
     listFocusTarget: listFocusRow,
@@ -424,7 +468,7 @@ export function ListDetailDialog<
     const active = document.activeElement
     if (active instanceof HTMLElement && active.closest("[data-stale-save]")) return active
     if (!phone) return start.picked ? detailFocusRef.current : emptyNewRef.current
-    if (step === "edit") return editorFocusesPrimary.current ? detailFocusRef.current : null
+    if (step === "edit") return currentEditorFocusesPrimary() ? detailFocusRef.current : null
     return listFocusRow() ?? searchRef.current
   }
 
@@ -434,9 +478,15 @@ export function ListDetailDialog<
   const showEmptyPage = items.length === 0 && emptyState !== undefined
 
   const menuData = selected !== null && itemMenu ? itemMenu(selected) : null
+  const menuGroups = menuData ? menuData.groups.filter((group) => group.length > 0) : []
   const menuEl =
-    selected !== null && menuData !== null ? (
-      <EntryActionsMenu key={String(itemKey(selected))} menu={menuData} phone={phone} />
+    selected !== null && menuData !== null && menuGroups.length > 0 ? (
+      <EntryActionsMenu
+        key={String(itemKey(selected))}
+        menu={menuData}
+        groups={menuGroups}
+        phone={phone}
+      />
     ) : null
 
   const editor = selected !== null ? (
@@ -542,19 +592,18 @@ export function ListDetailDialog<
     />
   ) : null
 
-  const editing = phone && step === "edit" && selected !== null
   // The way to the entry at fault, unless it is the one already on screen.
   const problemOnScreen =
     problem !== null && problem.key === selectedKey && (!phone || editing)
-  const hasNotices = Boolean(heldStale) || (problem !== null && items.length > 0)
+  const hasNotices = Boolean(shownStale) || (problem !== null && items.length > 0)
   const notices = hasNotices ? (
     <div className="flex shrink-0 flex-col gap-2">
-      {heldStale ? (
+      {shownStale ? (
         <StaleSaveNotice
-          message={heldStale.message}
-          reloadLabel={heldStale.reloadLabel}
-          onKeepEditing={heldStale.onKeepEditing}
-          onReload={heldStale.onReload}
+          message={shownStale.message}
+          reloadLabel={shownStale.reloadLabel}
+          onKeepEditing={shownStale.onKeepEditing}
+          onReload={shownStale.onReload}
         />
       ) : null}
       {problem && items.length > 0 ? (
@@ -622,7 +671,7 @@ export function ListDetailDialog<
 
   if (loading) {
     return (
-      <Modal {...common} title={title}>
+      <Modal {...common} title={title} step="loading">
         <ListLine muted>{loading.message}</ListLine>
       </Modal>
     )
@@ -658,6 +707,7 @@ export function ListDetailDialog<
       {...common}
       title={title}
       description={description}
+      step="ready"
       footerNote={
         <span aria-live="polite">{changes > 0 ? unsavedChangesLabel(changes) : null}</span>
       }
@@ -958,7 +1008,10 @@ function EntryRowView({
         dragging && "relative z-10 bg-muted opacity-80 shadow-lg",
       )}
     >
-      {row.icon !== undefined && row.icon !== null ? (
+      {row.icon !== undefined &&
+      row.icon !== null &&
+      typeof row.icon !== "boolean" &&
+      row.icon !== "" ? (
         <span
           aria-hidden
           className="flex shrink-0 items-center justify-center text-muted-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4"
@@ -1022,16 +1075,16 @@ function DetailPane<T>({
 
 function EntryActionsMenu({
   menu,
+  groups,
   phone,
 }: {
   menu: ListDetailMenu
+  groups: readonly (readonly ListDetailMenuItem[])[]
   phone: boolean
 }) {
   // An item that opens a confirm closes this menu at the same time; handing
   // focus back to the trigger then would take it from the confirm's Cancel.
   const confirming = useRef(false)
-  const nonEmptyGroups = menu.groups.filter((group) => group.length > 0)
-  if (nonEmptyGroups.length === 0) return null
   return (
     <DropdownMenu>
       <EllipsisMenuTrigger placement="header" aria-label={menu.label} />
@@ -1048,7 +1101,7 @@ function EntryActionsMenu({
             <DropdownMenuLabel>{menu.sheetTitle}</DropdownMenuLabel>
           </DropdownMenuGroup>
         ) : null}
-        {nonEmptyGroups.map((group, groupIndex) => (
+        {groups.map((group, groupIndex) => (
           <Fragment key={groupIndex}>
             {groupIndex > 0 ? <DropdownMenuSeparator /> : null}
             {group.map((entry) => (

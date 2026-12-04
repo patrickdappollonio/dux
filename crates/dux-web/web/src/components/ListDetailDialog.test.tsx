@@ -96,16 +96,21 @@ const SEED_TOOLS: Tool[] = [
 ]
 
 interface HarnessProps {
+  open?: boolean
   initial?: Tool[]
+  items?: Tool[]
   loading?: boolean
   changes?: number
   invalid?: boolean
   problem?: { key: string; message: ReturnType<typeof prose>; showLabel: string } | null
   pinnedKey?: string | null
-  stale?: { message: string; onKeepEditing: () => void; onReload: () => void } | null
+  stale?: { message: React.ReactNode; onKeepEditing: () => void; onReload: () => void } | null
   reorderable?: boolean
   session?: string
   initialSelectedKey?: string | null
+  controllerRef?: React.RefObject<ListDetailHandle<string, ToolFilter> | null>
+  focusCommandAsPrimary?: boolean
+  onRenderListDetail?: () => void
   onSave?: (activeKey: string | null) => void
   onClose?: (reason: string) => void
   onSetAside?: (activeKey: string | null) => void
@@ -114,7 +119,9 @@ interface HarnessProps {
 }
 
 function ToolHarness({
+  open = true,
   initial = SEED_TOOLS,
+  items: controlledItems,
   loading = false,
   changes: fixedChanges,
   invalid = false,
@@ -124,17 +131,22 @@ function ToolHarness({
   reorderable = false,
   session = "s0",
   initialSelectedKey = null,
+  controllerRef: externalController,
+  focusCommandAsPrimary = false,
+  onRenderListDetail,
   onSave = vi.fn(),
   onClose = vi.fn(),
   onSetAside,
   onReorder,
   onReset = vi.fn(),
 }: HarnessProps) {
-  const [items, setItems] = useState<Tool[]>(initial)
+  const [internalItems, setItems] = useState<Tool[]>(initial)
+  const items = controlledItems ?? internalItems
   const [nextId, setNextId] = useState(1)
   const [deleteId, setDeleteId] = useState<string | null>(null)
   const deleted = useRef(false)
-  const controller = useRef<ListDetailHandle<string, ToolFilter>>(null)
+  const internalController = useRef<ListDetailHandle<string, ToolFilter>>(null)
+  const controller = externalController ?? internalController
 
   const dirtyCount = fixedChanges ?? items.filter((item) => item.modified).length
   const deleting = items.find((item) => item.id === deleteId) ?? null
@@ -142,7 +154,7 @@ function ToolHarness({
   return (
     <>
       <ListDetailDialog<Tool, string, ToolFilter>
-        open
+        open={open}
         session={session}
         onClose={onClose}
         controllerRef={controller}
@@ -175,6 +187,7 @@ function ToolHarness({
         })}
         search={{
           label: "Search tools",
+          placeholder: "Filter tools by name or command",
           match: (item, needle) =>
             needle === "" ||
             item.name.toLowerCase().includes(needle) ||
@@ -188,13 +201,14 @@ function ToolHarness({
             { value: "custom", label: "Custom", match: (item) => item.origin === "custom" },
           ],
         }}
-        emptyFilteredText={({ needle, filter }) =>
-          needle !== ""
+        emptyFilteredText={({ needle, filter }) => {
+          onRenderListDetail?.()
+          return needle !== ""
             ? "No tool matches the search."
             : filter === "custom"
               ? "No custom tools yet."
               : "No shipped tools."
-        }
+        }}
         emptyState={{
           icon: <Wrench />,
           title: "No tools yet",
@@ -204,10 +218,9 @@ function ToolHarness({
         onAdd={({ filter }) => {
           const id = `new-${nextId}`
           setNextId((n) => n + 1)
-          const origin = filter === "shipped" ? "custom" : "custom"
           setItems((prev) => [
             ...prev,
-            { id, name: "", command: "", origin, mark: null, modified: true },
+            { id, name: "", command: "", origin: "custom", mark: null, modified: true },
           ])
           return { key: id, filter: filter === "shipped" ? "all" : (filter ?? undefined) }
         }}
@@ -276,7 +289,7 @@ function ToolHarness({
               {(field) => (
                 <Input
                   {...field}
-                  ref={primaryFocusRef}
+                  ref={focusCommandAsPrimary ? undefined : primaryFocusRef}
                   value={item.name}
                   onChange={(e) =>
                     setItems((prev) =>
@@ -292,6 +305,7 @@ function ToolHarness({
               {(field) => (
                 <Input
                   {...field}
+                  ref={focusCommandAsPrimary ? primaryFocusRef : undefined}
                   value={item.command}
                   onChange={(e) =>
                     setItems((prev) =>
@@ -692,5 +706,413 @@ describe("ListDetailDialog drag-to-reorder opt-in", () => {
     })
     expect(onReorder).toHaveBeenCalledWith("aider", "claude")
     expect(listedNames()).toEqual(["aider", "claude", "codex"])
+  })
+})
+
+describe("ListDetailDialog regressions and edge cases", () => {
+  it("does not double-render when an inline staleNotice is unchanged across parent re-renders", async () => {
+    const onRenderListDetail = vi.fn()
+    const onKeepEditing = vi.fn()
+    const onReload = vi.fn()
+    const { rerender } = render(
+      <ToolHarness
+        onRenderListDetail={onRenderListDetail}
+        stale={{
+          message: "The tools changed after this dialog read them.",
+          onKeepEditing,
+          onReload,
+        }}
+      />,
+    )
+    onRenderListDetail.mockClear()
+
+    // A fresh inline staleNotice object with the same message/reloadLabel must not trigger a render-time setState re-render.
+    rerender(
+      <ToolHarness
+        onRenderListDetail={onRenderListDetail}
+        stale={{
+          message: "The tools changed after this dialog read them.",
+          onKeepEditing,
+          onReload,
+        }}
+      />,
+    )
+    expect(onRenderListDetail).toHaveBeenCalledTimes(1)
+
+    // Same when message is inline JSX with a name chip.
+    onRenderListDetail.mockClear()
+    rerender(
+      <ToolHarness
+        onRenderListDetail={onRenderListDetail}
+        stale={{
+          message: (
+            <>
+              Changed in <InlineCode>config.toml</InlineCode>.
+            </>
+          ),
+          onKeepEditing,
+          onReload,
+        }}
+      />,
+    )
+    onRenderListDetail.mockClear()
+    rerender(
+      <ToolHarness
+        onRenderListDetail={onRenderListDetail}
+        stale={{
+          message: (
+            <>
+              Changed in <InlineCode>config.toml</InlineCode>.
+            </>
+          ),
+          onKeepEditing,
+          onReload,
+        }}
+      />,
+    )
+    expect(onRenderListDetail).toHaveBeenCalledTimes(1)
+  })
+
+  it("seeds selection and moves desktop focus when loading finishes without bumping session", async () => {
+    const { rerender } = render(<ToolHarness loading items={[]} changes={0} />)
+    await settle()
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Close" }))
+
+    rerender(<ToolHarness loading={false} items={SEED_TOOLS} changes={0} />)
+    await settle()
+
+    expect(row("claude").getAttribute("aria-selected")).toBe("true")
+    expect(screen.getByLabelText("Name")).toHaveProperty("value", "claude")
+    expect(document.activeElement).toBe(screen.getByLabelText("Search tools"))
+  })
+
+  it("resets listFocus before ModalParts runs initialFocus when session changes on a phone", async () => {
+    phone = true
+    const { rerender } = render(<ToolHarness session="s0" items={SEED_TOOLS} />)
+    await settle()
+
+    await click(row("codex"))
+    await settle()
+    expect(screen.getByRole("dialog", { name: "Edit tool" })).toBeTruthy()
+
+    const reloaded: Tool[] = [
+      { id: "claude", name: "claude-reloaded", command: "claude", origin: "shipped", mark: "claude" },
+      { id: "codex", name: "codex-reloaded", command: "codex", origin: "shipped", mark: "codex" },
+    ]
+    rerender(<ToolHarness session="s1" items={reloaded} initialSelectedKey={null} />)
+    await settle()
+
+    expect(screen.getByRole("listbox")).toBeTruthy()
+    expect(document.activeElement).toBe(screen.getByLabelText("Search tools"))
+  })
+
+  it("resets editorFocusesPrimary before ModalParts runs initialFocus when session changes on a phone", async () => {
+    phone = true
+    const { rerender } = render(<ToolHarness session="s0" focusCommandAsPrimary />)
+    await settle()
+
+    await click(screen.getByRole("button", { name: "New" }))
+    await settle()
+    expect(document.activeElement).toBe(screen.getByLabelText("Command"))
+
+    await click(screen.getByRole("button", { name: "Back to all tools" }))
+    await settle()
+
+    rerender(
+      <ToolHarness
+        session="s1"
+        focusCommandAsPrimary
+        items={SEED_TOOLS}
+        initialSelectedKey="codex"
+      />,
+    )
+    await settle()
+
+    // With editorFocusesPrimary reset to false, Modal picks the first field (Name), not Command.
+    expect(document.activeElement).toBe(screen.getByLabelText("Name"))
+  })
+
+  it("passes menu as null when itemMenu returns only empty groups", () => {
+    let seenMenu: React.ReactNode = "unset"
+    render(
+      <ListDetailDialog<Tool, string, ToolFilter>
+        open
+        onClose={vi.fn()}
+        title="Tools"
+        phoneEditTitle="Edit tool"
+        phoneBackLabel="all tools"
+        listLabel="Tools"
+        items={SEED_TOOLS}
+        itemKey={(item) => item.id}
+        describeRow={(item) => ({
+          title: item.name,
+          emptyTitle: "Untitled tool",
+          subtitle: item.command,
+          modified: false,
+        })}
+        search={{
+          label: "Search tools",
+          match: () => true,
+        }}
+        emptyFilteredText={() => "No tools."}
+        itemMenu={() => ({
+          label: "Actions",
+          sheetTitle: "Tool",
+          groups: [[]],
+        })}
+        renderDetail={(item, { menu, primaryFocusRef }) => {
+          seenMenu = menu
+          return (
+            <FormGroup layout="stacked" control="single" label="Name" after={menu}>
+              {(field) => <Input {...field} ref={primaryFocusRef} value={item.name} readOnly />}
+            </FormGroup>
+          )
+        }}
+        unsavedEdits={{ changes: 0, holder: "The tools have", leaves: [chip("config.toml")] }}
+        onSave={vi.fn()}
+        unchangedSaveReason="Nothing changed."
+      />,
+    )
+
+    expect(seenMenu).toBeNull()
+    const nameInput = screen.getByLabelText("Name")
+    expect(nameInput.parentElement?.hasAttribute("data-form-control")).toBe(false)
+    expect(nameInput.parentElement?.className).toBe("contents")
+  })
+
+  it("controller.selectAndFocus switches a phone from the list step to the edit step and focuses the primary field", async () => {
+    phone = true
+    const controller = { current: null as ListDetailHandle<string, ToolFilter> | null }
+    render(<ToolHarness controllerRef={controller} />)
+    await settle()
+    expect(screen.getByRole("listbox")).toBeTruthy()
+
+    await act(async () => {
+      controller.current?.selectAndFocus("aider")
+    })
+    await settle()
+
+    expect(screen.getByRole("dialog", { name: "Edit tool" })).toBeTruthy()
+    expect(screen.getByLabelText("Name")).toHaveProperty("value", "aider")
+    expect(document.activeElement).toBe(screen.getByLabelText("Name"))
+
+    await click(screen.getByRole("button", { name: "Back to all tools" }))
+    await settle()
+    expect(document.activeElement).toBe(row("aider"))
+  })
+
+  it("omits the icon wrapper when describeRow returns icon: false", () => {
+    render(
+      <ListDetailDialog<Tool, string, ToolFilter>
+        open
+        onClose={vi.fn()}
+        title="Tools"
+        phoneEditTitle="Edit tool"
+        phoneBackLabel="all tools"
+        listLabel="Tools"
+        items={SEED_TOOLS}
+        itemKey={(item) => item.id}
+        describeRow={(item) => ({
+          icon: false,
+          title: item.name,
+          emptyTitle: "Untitled tool",
+          subtitle: item.command,
+          modified: false,
+        })}
+        search={{
+          label: "Search tools",
+          match: () => true,
+        }}
+        emptyFilteredText={() => "No tools."}
+        renderDetail={(item) => <div>{item.name}</div>}
+        unsavedEdits={{ changes: 0, holder: "The tools have", leaves: [chip("config.toml")] }}
+        onSave={vi.fn()}
+        unchangedSaveReason="Nothing changed."
+      />,
+    )
+
+    const claudeRow = row("claude")
+    expect(claudeRow.firstElementChild?.tagName).toBe("DIV")
+  })
+
+  it("moves focus to the target entry's primary field when jumping to a problem from the phone edit step", async () => {
+    phone = true
+    render(
+      <ToolHarness
+        changes={1}
+        invalid
+        problem={{
+          key: "aider",
+          message: prose`Tool ${chip("aider")} needs a command.`,
+          showLabel: "Show the tool",
+        }}
+      />,
+    )
+    await settle()
+
+    await click(row("claude"))
+    await settle()
+    expect(screen.getByLabelText("Name")).toHaveProperty("value", "claude")
+
+    await click(screen.getByRole("button", { name: "Show the tool" }))
+    await settle()
+
+    expect(screen.getByLabelText("Name")).toHaveProperty("value", "aider")
+    expect(document.activeElement).toBe(screen.getByLabelText("Name"))
+  })
+
+  it("renders search.placeholder and lets onAdd switch off an incompatible filter", async () => {
+    render(<ToolHarness />)
+    expect(screen.getByLabelText("Search tools").getAttribute("placeholder")).toBe(
+      "Filter tools by name or command",
+    )
+
+    const filter = screen.getByRole("radiogroup", { name: "Show tools" })
+    await click(within(filter).getByRole("radio", { name: /Shipped/ }))
+    expect(listedNames()).toEqual(["claude", "codex"])
+
+    await click(screen.getByRole("button", { name: "New" }))
+    await settle()
+
+    expect(within(filter).getByRole("radio", { name: /All/ }).getAttribute("aria-checked")).toBe(
+      "true",
+    )
+    expect(row("Untitled tool").getAttribute("aria-selected")).toBe("true")
+    expect(document.activeElement).toBe(screen.getByLabelText("Name"))
+  })
+
+  it("controller.selectAndFocus switches filter and clears search when requested", async () => {
+    const controller = { current: null as ListDetailHandle<string, ToolFilter> | null }
+    render(<ToolHarness controllerRef={controller} />)
+    await settle()
+
+    const filter = screen.getByRole("radiogroup", { name: "Show tools" })
+    await click(within(filter).getByRole("radio", { name: /Shipped/ }))
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText("Search tools"), { target: { value: "claude" } })
+    })
+    expect(listedNames()).toEqual(["claude"])
+
+    await act(async () => {
+      controller.current?.selectAndFocus("aider", { filter: "all", clearSearch: true })
+    })
+    await settle()
+
+    expect(screen.getByLabelText("Search tools")).toHaveProperty("value", "")
+    expect(within(filter).getByRole("radio", { name: /All/ }).getAttribute("aria-checked")).toBe(
+      "true",
+    )
+    expect(row("aider").getAttribute("aria-selected")).toBe("true")
+    expect(screen.getByLabelText("Name")).toHaveProperty("value", "aider")
+    expect(document.activeElement).toBe(screen.getByLabelText("Name"))
+  })
+
+  it("holds staleNotice while the dialog animates closed even when the prop clears", () => {
+    const onKeepEditing = vi.fn()
+    const onReload = vi.fn()
+    const origGetAnimations = Element.prototype.getAnimations
+    // Keep Base UI's dialog portal mounted while closing, as a real CSS fade does.
+    Element.prototype.getAnimations = () => [{ finished: new Promise(() => {}) } as Animation]
+    try {
+      const { rerender } = render(
+        <ToolHarness
+          open
+          stale={{
+            message: "The tools changed after this dialog read them.",
+            onKeepEditing,
+            onReload,
+          }}
+        />,
+      )
+      expect(screen.getByRole("alert").textContent).toContain("changed after this dialog read them")
+
+      rerender(<ToolHarness open={false} stale={null} />)
+      const closingAlert = screen.getByRole("alert", { hidden: true })
+      expect(closingAlert.textContent).toContain("changed after this dialog read them")
+    } finally {
+      Element.prototype.getAnimations = origGetAnimations
+    }
+  })
+
+  it("supports omitting filters, onAdd, itemMenu, emptyState and unsavedEdits.setAside", async () => {
+    const onClose = vi.fn()
+    let seenMenu: React.ReactNode = "unset"
+    const { rerender } = render(
+      <ListDetailDialog<Tool, string, ToolFilter>
+        open
+        onClose={onClose}
+        title="Tools"
+        phoneEditTitle="Edit tool"
+        phoneBackLabel="all tools"
+        listLabel="Tools"
+        items={SEED_TOOLS}
+        itemKey={(item) => item.id}
+        describeRow={(item) => ({
+          title: item.name,
+          emptyTitle: "Untitled tool",
+          subtitle: item.command,
+          modified: false,
+        })}
+        search={{
+          label: "Search tools",
+          match: () => true,
+        }}
+        emptyFilteredText={() => "No tools to show."}
+        renderDetail={(item, { menu, primaryFocusRef }) => {
+          seenMenu = menu
+          return (
+            <FormGroup layout="stacked" control="single" label="Name" after={menu}>
+              {(field) => <Input {...field} ref={primaryFocusRef} value={item.name} readOnly />}
+            </FormGroup>
+          )
+        }}
+        unsavedEdits={{ changes: 1, holder: "The tools have", leaves: [chip("config.toml")] }}
+        onSave={vi.fn()}
+        unchangedSaveReason="Nothing changed."
+      />,
+    )
+
+    expect(screen.queryByRole("radiogroup")).toBeNull()
+    expect(screen.queryByRole("button", { name: "New" })).toBeNull()
+    expect(screen.queryByRole("button", { name: /^Actions for / })).toBeNull()
+    expect(seenMenu).toBeNull()
+
+    // Without setAside, browser Back with unsaved changes asks to discard instead of closing.
+    await act(async () => {
+      openModals().at(-1)!.close()
+    })
+    expect(await screen.findByRole("dialog", { name: "Discard unsaved changes?" })).toBeTruthy()
+    expect(onClose).not.toHaveBeenCalled()
+
+    // Without emptyState, an empty list shows the compact emptyFilteredText rather than a page empty state.
+    rerender(
+      <ListDetailDialog<Tool, string, ToolFilter>
+        open
+        onClose={onClose}
+        title="Tools"
+        phoneEditTitle="Edit tool"
+        phoneBackLabel="all tools"
+        listLabel="Tools"
+        items={[]}
+        itemKey={(item) => item.id}
+        describeRow={(item) => ({
+          title: item.name,
+          emptyTitle: "Untitled tool",
+          subtitle: item.command,
+          modified: false,
+        })}
+        search={{
+          label: "Search tools",
+          match: () => true,
+        }}
+        emptyFilteredText={() => "No tools to show."}
+        renderDetail={(item) => <div>{item.name}</div>}
+        unsavedEdits={{ changes: 0, holder: "The tools have", leaves: [chip("config.toml")] }}
+        onSave={vi.fn()}
+        unchangedSaveReason="Nothing changed."
+      />,
+    )
+    expect(screen.getAllByText("No tools to show.").length).toBeGreaterThan(0)
+    expect(screen.queryByRole("button", { name: "New" })).toBeNull()
   })
 })

@@ -79,12 +79,12 @@ function MacrosEditor({ open, onClosed }: { open: boolean; onClosed: () => void 
   const state = useDux()
   const { bootstrap, macrosDraft, macrosConflict } = state
   const loading = bootstrap === null
-  // One editing session: an opening, or a reload of the draft inside one, once
-  // the macros have loaded.
-  const session = `${state.macrosDraftEpoch}:${loading ? "loading" : "loaded"}`
+  // One editing session for the local draft: an opening, or a reload inside
+  // one, once the macros have loaded.
+  const draftSession = `${loading ? "loading" : "loaded"}:${state.macrosDraftEpoch}`
   // Read once per session. The dots and the change count compare against the
   // list its edits were made against, and Save sends that list's version.
-  const [start] = useSessionState(session, () => {
+  const [start] = useSessionState(draftSession, () => {
     const edit =
       macrosDraft ??
       savedMacrosEdit(bootstrap?.macros ?? [], bootstrap?.macros_version ?? null)
@@ -98,11 +98,11 @@ function MacrosEditor({ open, onClosed }: { open: boolean; onClosed: () => void 
     }
   })
   const { baseline, version } = start
-  const [items, setItems] = useSessionState<DraftMacro[]>(session, () => start.items)
-  const [deleteKey, setDeleteKey] = useSessionState<number | null>(session, () => null)
+  const [items, setItems] = useSessionState<DraftMacro[]>(draftSession, () => start.items)
+  const [deleteKey, setDeleteKey] = useSessionState<number | null>(draftSession, () => null)
   // The macros added here that the user has typed into: one not typed into
   // yet is not called nameless before anything was asked of it.
-  const [touched, setTouched] = useSessionState<ReadonlySet<number>>(session, () => new Set())
+  const [touched, setTouched] = useSessionState<ReadonlySet<number>>(draftSession, () => new Set())
   const controller = useRef<ListDetailHandle<number, MacroFilter>>(null)
   // Set by a confirmed delete, for the confirm's close to read.
   const deleted = useRef(false)
@@ -150,7 +150,7 @@ function MacrosEditor({ open, onClosed }: { open: boolean; onClosed: () => void 
         }}
         // Where the opener asked, else where the modal chooses.
         finalFocus={() => macrosDialogReturnFocus() ?? true}
-        session={session}
+        session={String(state.macrosDraftEpoch)}
         controllerRef={controller}
         title="Macros"
         description={DESCRIPTION}
