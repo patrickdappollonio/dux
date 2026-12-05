@@ -44,6 +44,45 @@ const POLL_IDLE: Duration = Duration::from_secs(10);
 /// Disk-existence check cadence for managed working copies, running or idle.
 const EXISTENCE_CHECK_INTERVAL: Duration = Duration::from_secs(2);
 
+/// Poll and existence-check cadences for [`ChangesService`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PollTimings {
+    /// Full git poll cadence while any agent or terminal process is running.
+    pub active: Duration,
+    /// Full git poll cadence while nothing is running.
+    pub idle: Duration,
+    /// Managed working-copy existence-check cadence, running or idle.
+    pub existence: Duration,
+}
+
+impl Default for PollTimings {
+    fn default() -> Self {
+        Self {
+            active: POLL_ACTIVE,
+            idle: POLL_IDLE,
+            existence: EXISTENCE_CHECK_INTERVAL,
+        }
+    }
+}
+
+thread_local! {
+    static NEXT_POLL_TIMINGS: std::cell::Cell<Option<PollTimings>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Apply `timings` to any [`ChangesService`] constructed inside `f` on this thread.
+pub fn with_poll_timings<R>(timings: PollTimings, f: impl FnOnce() -> R) -> R {
+    struct Reset(Option<PollTimings>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            NEXT_POLL_TIMINGS.with(|slot| slot.set(self.0));
+        }
+    }
+    let prev = NEXT_POLL_TIMINGS.with(|slot| slot.replace(Some(timings)));
+    let _reset = Reset(prev);
+    f()
+}
+
 /// Per-session timeout for one poll-tick compute, so one slow/locked repo cannot
 /// stall the fan-out across the other interested sessions.
 const PER_SESSION_TIMEOUT: Duration = Duration::from_secs(15);
@@ -155,6 +194,8 @@ pub(crate) struct ChangesService {
     /// How long a [`Read::Request`] waits for its turn: always
     /// [`dux_core::changes_lane::REQUEST_TURN_WAIT`] outside tests.
     request_turn_wait: Mutex<Duration>,
+    /// Live poll and existence-check cadences; changing this wakes both loops.
+    timings_tx: watch::Sender<PollTimings>,
     /// Total git computes run. Test instrumentation for the single-flight test.
     compute_count: AtomicUsize,
     /// Full listings read outside the cache to validate a folder-children
@@ -184,6 +225,10 @@ impl ChangesService {
     /// within a tokio runtime context (the serve paths call it inside their
     /// runtime; the flip wraps its `build_app` in `runtime.enter()`).
     pub(crate) fn new(engine: EngineHandle, bus: Arc<EventBus>) -> Arc<Self> {
+        let initial_timings = NEXT_POLL_TIMINGS
+            .with(std::cell::Cell::get)
+            .unwrap_or_default();
+        let (timings_tx, _) = watch::channel(initial_timings);
         let svc = Arc::new(Self {
             engine,
             bus,
@@ -192,6 +237,7 @@ impl ChangesService {
             uninterested_since: Mutex::new(HashMap::new()),
             invalidations: Mutex::new(HashMap::new()),
             request_turn_wait: Mutex::new(dux_core::changes_lane::REQUEST_TURN_WAIT),
+            timings_tx,
             compute_count: AtomicUsize::new(0),
             #[cfg(test)]
             fresh_validation_reads: AtomicUsize::new(0),
@@ -265,11 +311,21 @@ impl ChangesService {
     }
 
     async fn existence_loop(weak: Weak<Self>) {
+        let mut timings_rx = match weak.upgrade() {
+            Some(svc) => svc.timings_tx.subscribe(),
+            None => return,
+        };
         loop {
-            if weak.strong_count() == 0 {
-                return;
+            let interval = timings_rx.borrow_and_update().existence;
+            tokio::select! {
+                () = tokio::time::sleep(interval) => {}
+                res = timings_rx.changed() => {
+                    if res.is_err() {
+                        return;
+                    }
+                    continue;
+                }
             }
-            tokio::time::sleep(EXISTENCE_CHECK_INTERVAL).await;
 
             let Some(svc) = weak.upgrade() else {
                 return;
@@ -354,18 +410,31 @@ impl ChangesService {
     /// timeout, then grace-evict entries that lost all interest. Exits when the
     /// service is dropped and the `Weak` stops upgrading.
     async fn poll_loop(weak: Weak<Self>) {
+        let mut timings_rx = match weak.upgrade() {
+            Some(svc) => svc.timings_tx.subscribe(),
+            None => return,
+        };
         loop {
             let cadence = match weak.upgrade() {
                 Some(svc) => {
+                    let timings = *timings_rx.borrow_and_update();
                     if svc.engine.has_active_processes() {
-                        POLL_ACTIVE
+                        timings.active
                     } else {
-                        POLL_IDLE
+                        timings.idle
                     }
                 }
                 None => return,
             };
-            tokio::time::sleep(cadence).await;
+            tokio::select! {
+                () = tokio::time::sleep(cadence) => {}
+                res = timings_rx.changed() => {
+                    if res.is_err() {
+                        return;
+                    }
+                    continue;
+                }
+            }
 
             let Some(svc) = weak.upgrade() else {
                 return;
@@ -613,6 +682,12 @@ impl ChangesService {
     #[cfg(test)]
     pub(crate) fn set_request_turn_wait(&self, wait: Duration) {
         *lock(&self.request_turn_wait) = wait;
+    }
+
+    /// Override the poll and existence-check cadences on a live service. Test-only.
+    #[cfg(test)]
+    pub(crate) fn set_poll_timings(&self, timings: PollTimings) {
+        let _ = self.timings_tx.send(timings);
     }
 
     /// How long a [`Read::Request`] waits for its turn.
@@ -2058,8 +2133,8 @@ mod tests {
             .get("s1")
             .await
             .unwrap_or_else(|_| panic!("expected empty Ok once missing"));
-        assert!(after.staged.is_empty());
-        assert!(after.unstaged.is_empty());
+        assert_eq!(after.staged, Vec::<ChangedFileView>::new());
+        assert_eq!(after.unstaged, Vec::<ChangedFileView>::new());
     }
 
     #[tokio::test]
@@ -2173,5 +2248,58 @@ mod tests {
             Some("no_repo"),
             "deleting a standalone folder must not be polled by the working-copy existence check"
         );
+    }
+
+    #[tokio::test]
+    async fn poll_timings_can_be_shortened_for_tests_and_restore_defaults() {
+        let (engine, bus, _tmp, wt) = boot();
+        assert!(!engine.has_active_processes(), "test requires idle engine");
+        let svc = with_poll_timings(
+            PollTimings {
+                active: Duration::from_millis(30),
+                idle: Duration::from_millis(40),
+                existence: Duration::from_millis(30),
+            },
+            || ChangesService::new(engine.clone(), Arc::clone(&bus)),
+        );
+        // Outside `with_poll_timings`, the next service inherits production defaults.
+        let default_svc = ChangesService::new(engine.clone(), Arc::new(EventBus::new()));
+        assert_eq!(*default_svc.timings_tx.borrow(), PollTimings::default());
+
+        bus.add_interest(&crate::event_bus::changes_topic("s1"));
+        let first = svc
+            .get("s1")
+            .await
+            .unwrap_or_else(|_| panic!("expected Ok"));
+        let mut events = bus.subscribe();
+
+        std::fs::write(wt.join("f.txt"), "line1\nCHANGED\nMORE\n").unwrap();
+        let ev = tokio::time::timeout(Duration::from_secs(1), events.recv())
+            .await
+            .expect("short idle poll should emit well under the 10s default")
+            .expect("event");
+        let Event::Resource { event, id, rev, .. } = ev;
+        assert_eq!(event, "session.changes");
+        assert_eq!(id.as_deref(), Some("s1"));
+        assert!(rev.unwrap() > first.rev);
+
+        // `set_poll_timings` also wakes a service constructed with default timers.
+        let bus2 = Arc::new(EventBus::new());
+        let svc2 = ChangesService::new(engine.clone(), Arc::clone(&bus2));
+        bus2.add_interest(&crate::event_bus::changes_topic("s1"));
+        let _ = svc2.get("s1").await.unwrap_or_else(|_| panic!("ok"));
+        svc2.set_poll_timings(PollTimings {
+            active: Duration::from_millis(30),
+            idle: Duration::from_millis(40),
+            existence: Duration::from_millis(30),
+        });
+        let mut events2 = bus2.subscribe();
+        std::fs::write(wt.join("f.txt"), "line1\nCHANGED\nMORE\nAGAIN\n").unwrap();
+        let ev2 = tokio::time::timeout(Duration::from_secs(1), events2.recv())
+            .await
+            .expect("set_poll_timings must wake the sleeping 10s idle loop")
+            .expect("event");
+        let Event::Resource { event, .. } = ev2;
+        assert_eq!(event, "session.changes");
     }
 }

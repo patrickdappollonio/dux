@@ -669,6 +669,7 @@ pub(crate) struct ActorLoopEnds {
     /// `[server] tailscale` to the running listener; empty means nothing is
     /// serving and the reload only saved the value.
     tailscale_mode_control: Arc<std::sync::OnceLock<crate::serve_legs::TailscaleModeControl>>,
+    tick: Duration,
 }
 
 /// Extract the reloaded `Config` from a reload follow-up reaction, consuming it.
@@ -1072,6 +1073,7 @@ pub(crate) fn build_actor_channels(engine: &Engine) -> (EngineHandle, ActorLoopE
             pty_input_owners,
             live_limits,
             tailscale_mode_control: Arc::clone(&tailscale_mode_control),
+            tick: TICK,
         },
     )
 }
@@ -2883,21 +2885,46 @@ pub(crate) fn auto_reopen_agents_on_startup(engine: &mut Engine) -> usize {
 /// drops the returned engine. The control closure always returns `Continue`, so
 /// the loop's only exit is the inline `Shutdown` request, exactly as before.
 pub fn spawn_engine_thread(engine: Engine) -> (EngineHandle, JoinHandle<()>) {
-    spawn_engine_thread_with_console(
+    spawn_engine_thread_with_console_and_tick(
         engine,
         crate::console::Console::noop(),
         Arc::new(crate::QuitForce::default()),
+        TICK,
+    )
+}
+
+/// Spawn the engine thread with a custom loop tick duration, for tests that do
+/// not want to wait out the default 50 ms tick between requests.
+pub fn spawn_engine_thread_with_tick(
+    engine: Engine,
+    tick: Duration,
+) -> (EngineHandle, JoinHandle<()>) {
+    spawn_engine_thread_with_console_and_tick(
+        engine,
+        crate::console::Console::noop(),
+        Arc::new(crate::QuitForce::default()),
+        tick,
     )
 }
 
 /// [`spawn_engine_thread`] for `dux server`, whose shutdown progress prints on
 /// its console as timestamped lines, the same lines the flip's viewer shows.
 pub(crate) fn spawn_engine_thread_with_console(
-    mut engine: Engine,
+    engine: Engine,
     console: crate::console::Console,
     quit: Arc<crate::QuitForce>,
 ) -> (EngineHandle, JoinHandle<()>) {
-    let (handle, ends) = build_actor_channels(&engine);
+    spawn_engine_thread_with_console_and_tick(engine, console, quit, TICK)
+}
+
+fn spawn_engine_thread_with_console_and_tick(
+    mut engine: Engine,
+    console: crate::console::Console,
+    quit: Arc<crate::QuitForce>,
+    tick: Duration,
+) -> (EngineHandle, JoinHandle<()>) {
+    let (handle, mut ends) = build_actor_channels(&engine);
+    ends.tick = tick;
     spawn_global_workers(&mut engine);
     // Startup auto-reopen: dispatched before the loop starts so the loop's very
     // first worker-event drain picks up the launches' results.
@@ -3305,6 +3332,7 @@ impl EngineService {
             pty_input_owners,
             live_limits,
             tailscale_mode_control,
+            tick: _,
         } = ends;
         let spine_check = SpineCheck::new(engine, &pty_input_owners, &workspace_tx);
         let mut service = Self {
@@ -4238,6 +4266,7 @@ pub(crate) fn run_engine_loop(
     surface: ServeSurface,
     mut control: impl FnMut() -> LoopControl,
 ) -> Engine {
+    let tick = ends.tick;
     let mut svc = EngineService::new(&engine, ends, shutdown_echo);
     svc.surface = surface;
     loop {
@@ -4281,7 +4310,7 @@ pub(crate) fn run_engine_loop(
         engine.sync_has_active_processes();
 
         svc.tick_statuses();
-        thread::sleep(TICK);
+        thread::sleep(tick);
     }
     engine
 }
@@ -11056,6 +11085,20 @@ mod tests {
                 EngineRequest::MarkVersionSeen("1.2.3".into(), dead_reply()),
                 false,
             ),
+            (
+                "ManagedWorkingCopies",
+                EngineRequest::ManagedWorkingCopies(Vec::new(), dead_reply()),
+                false,
+            ),
+            (
+                "RecordManagedWorktreeStatus",
+                EngineRequest::RecordManagedWorktreeStatus(
+                    "s1".into(),
+                    dux_core::git::FolderRepoStatus::Missing,
+                    dead_reply(),
+                ),
+                true,
+            ),
             ("Shutdown", EngineRequest::Shutdown(dead_reply()), true),
         ]
     }
@@ -11160,7 +11203,7 @@ mod tests {
         // through with a copied-from-its-neighbour `false` that nothing reads.
         assert_eq!(
             request_kind_answers().len(),
-            57,
+            59,
             "every EngineRequest kind needs a row in request_kind_answers; \
              update the count deliberately when adding one"
         );
@@ -11564,6 +11607,26 @@ mod tests {
             std::fs::read_to_string(&paths.config_path)
                 .unwrap()
                 .contains("= 31")
+        );
+    }
+
+    #[tokio::test]
+    async fn spawn_engine_thread_with_tick_shortens_request_round_trips() {
+        let (_tmp, paths) = temp_paths();
+        let engine = bootstrap_engine(&paths).expect("bootstrap");
+        let (handle, _join) = spawn_engine_thread_with_tick(engine, Duration::from_millis(2));
+        // Warm up the thread so thread-start latency is excluded from the loop check.
+        let _ = handle.session_worktree("s1".to_string()).await;
+
+        let started = Instant::now();
+        for _ in 0..20 {
+            let _ = handle.session_worktree("s1".to_string()).await;
+        }
+        assert!(
+            started.elapsed() < Duration::from_millis(400),
+            "20 sequential round trips with a 2 ms tick should finish well below the 50 ms default \
+             (took {:?})",
+            started.elapsed()
         );
     }
 }

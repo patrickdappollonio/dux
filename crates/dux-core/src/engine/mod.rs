@@ -4594,10 +4594,10 @@ impl Engine {
         self.update_pr_sync_sessions();
         if self.watched_session_id.as_deref() == Some(session_id) {
             let watched = status.changes_panel_works().then_some(worktree);
-            *self
-                .watched_worktree
+            self.watched_worktree
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = watched.clone();
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone_from(&watched);
             self.set_changed_files(Vec::new(), Vec::new());
             if let Some(worktree) = watched {
                 self.spawn_changed_files_refresh(worktree);
