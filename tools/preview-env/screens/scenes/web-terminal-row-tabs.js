@@ -1,6 +1,7 @@
 // A standalone terminal row with three tabs: a pill per tab and the + at the
 // strip's end, and one list row that says how many tabs it has.
 const {
+  DESKTOP,
   clearToasts,
   expectNoCover,
   expectPanePainted,
@@ -38,6 +39,6 @@ module.exports = {
     await expectVisible(page, '[data-testid="terminal-row-strip"]', "the row's tab strip")
     await expectVisible(page, '[aria-label="New terminal tab"]', "the strip's + button")
     await expectVisibleText(page, "3 tabs", { what: "the list row's tab count" })
-    return { x: 0, y: 0, width: 1440, height: 900 }
+    return { x: 0, y: 0, ...DESKTOP }
   },
 }

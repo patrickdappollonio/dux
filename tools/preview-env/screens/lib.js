@@ -44,6 +44,11 @@ const get = (path) => api("GET", path)
 // scene picked for an agent is whatever was set when its process was spawned.
 const setFixture = (name) => api("PUT", "/api/v1/global-env", { env: { DUX_FAKE_FIXTURE: name } })
 
+// The preview volume keeps the config it was first seeded with, which may still
+// say the old side; a fresh install has the banner on top.
+const pinBannerTop = () =>
+  api("PATCH", "/api/v1/config/settings", { ui: { pr_banner_position: "top" } })
+
 // Every agent by its display title, which is the name the seed gave it.
 async function agents() {
   const list = await get("/api/v1/sessions")
@@ -1121,6 +1126,7 @@ module.exports = {
   measureInk,
   refusal,
   open,
+  pinBannerTop,
   project,
   recordedGuardCount,
   setCaptureClip,

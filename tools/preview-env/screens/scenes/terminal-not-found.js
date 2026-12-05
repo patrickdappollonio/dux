@@ -4,6 +4,7 @@
 const {
   agents,
   clearToasts,
+  DESKTOP,
   dockTerminals,
   expectVisibleText,
   get,
@@ -28,7 +29,7 @@ module.exports = {
     await clearToasts(page)
     await expectVisibleText(page, "Terminal not found", { what: "the not-found title" })
     await expectVisibleText(page, "New terminal", { selector: "button", what: "the New terminal button" })
-    return { x: 0, y: 0, width: 1440, height: 900 }
+    return { x: 0, y: 0, ...DESKTOP }
   },
 }
 

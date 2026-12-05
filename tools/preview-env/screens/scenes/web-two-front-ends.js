@@ -3,6 +3,7 @@
 const {
   agents,
   clearToasts,
+  DESKTOP,
   displayOrder,
   expectNoCover,
   expectPanePainted,
@@ -31,6 +32,6 @@ module.exports = {
     await expectPanePainted(page)
     await expectRows(page, displayOrder("twin"))
     await expectStateWord(page, "add-rate-limits", "Working")
-    return { x: 0, y: 0, width: 1440, height: 900 }
+    return { x: 0, y: 0, ...DESKTOP }
   },
 }

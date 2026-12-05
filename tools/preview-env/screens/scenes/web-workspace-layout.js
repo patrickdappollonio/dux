@@ -1,10 +1,11 @@
 // The three-pane desktop workspace: the sidebar, a working agent's terminal,
 // and its changed files.
 const {
-  api,
+  pinBannerTop,
   SIDEBAR_ORDER,
   agents,
   clearToasts,
+  DESKTOP,
   expectNoCover,
   expectPanePainted,
   expectRows,
@@ -19,9 +20,7 @@ module.exports = {
   file: "web-workspace-layout.png",
   viewport: "desktop",
   async shoot(page) {
-    // The preview volume keeps the config it was first seeded with, which may
-    // still say the old side; a fresh install has the banner on top.
-    await api("PATCH", "/api/v1/config/settings", { ui: { pr_banner_position: "top" } })
+    await pinBannerTop()
     const by = await agents()
     // A fixture that has been streaming for minutes fills the pane with test
     // batches; five seconds is a session that just came up.
@@ -36,7 +35,7 @@ module.exports = {
     await expectPanePainted(page)
     await expectRows(page, SIDEBAR_ORDER)
     await expectStateWord(page, "fix-login-redirect", "Working")
-    return { x: 0, y: 0, width: 1440, height: 900 }
+    return { x: 0, y: 0, ...DESKTOP }
   },
 }
 
