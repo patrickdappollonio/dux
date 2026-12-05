@@ -33,7 +33,7 @@ use dux_core::engine::RowChange;
 use dux_core::model::TerminalRoute;
 
 use crate::git_routes::resolve_editor_worktree;
-use crate::rest_common::{RouteRejection, id_within_bound, unknown_session};
+use crate::rest_common::{RouteRejection, blocking_failed, id_within_bound, unknown_session};
 use crate::server::AppState;
 
 /// Largest raw asset the markdown-preview proxy will serve: bigger than the editable-file
@@ -444,11 +444,7 @@ async fn list_files<R: EditorRoot>(State(state): State<AppState>, root: R) -> Re
         })
         .into_response(),
         Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("list task failed: {e}"),
-        )
-            .into_response(),
+        Err(e) => blocking_failed("list", &e),
     }
 }
 
@@ -495,11 +491,7 @@ async fn list_tree<R: EditorRoot>(
         // list_dir errors are containment/traversal/missing-dir conditions the
         // client caused, so surface them as a 400, not a server error.
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("tree task failed: {e}"),
-        )
-            .into_response(),
+        Err(e) => blocking_failed("tree", &e),
     }
 }
 
@@ -518,11 +510,7 @@ async fn read_file<R: EditorRoot>(root: R, Json(op): Json<ReadOp>) -> Response {
         Ok(Ok(file)) => Json(file).into_response(),
         // read_file's errors are path/containment/binary/size: client conditions.
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("read task failed: {e}"),
-        )
-            .into_response(),
+        Err(e) => blocking_failed("read", &e),
     }
 }
 
@@ -598,11 +586,7 @@ async fn diff_contents(
         // Mostly client conditions (path/containment, symlink); a git or IO failure
         // also lands here as 400, matching `read_file`.
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("diff task failed: {e}"),
-        )
-            .into_response(),
+        Err(e) => blocking_failed("diff", &e),
     }
 }
 
@@ -687,11 +671,7 @@ async fn read_raw<R: EditorRoot>(
             .into_response(),
         // Path/containment/symlink/size are client-actionable.
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("raw task failed: {e}"),
-        )
-            .into_response(),
+        Err(e) => blocking_failed("raw", &e),
     }
 }
 
@@ -832,11 +812,7 @@ async fn write_file<R: EditorRoot>(
         Ok(Ok(written)) => written,
         Ok(Err(e)) => return write_refusal(&e),
         Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("write task failed: {e}"),
-            )
-                .into_response();
+            return blocking_failed("write", &e);
         }
     };
     refresh_root_changes(&state, &root, &worktree);
@@ -898,11 +874,7 @@ async fn entry_info<R: EditorRoot>(root: R, Json(op): Json<PathOp>) -> Response 
             };
             (status, e.to_string()).into_response()
         }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("info task failed: {e}"),
-        )
-            .into_response(),
+        Err(e) => blocking_failed("info", &e),
     }
 }
 
@@ -938,11 +910,7 @@ async fn create_file<R: EditorRoot>(
         Ok(Ok(())) => {}
         Ok(Err(e)) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
         Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("create-file task failed: {e}"),
-            )
-                .into_response();
+            return blocking_failed("create-file", &e);
         }
     }
     refresh_root_changes(&state, &root, &worktree);
@@ -981,11 +949,7 @@ async fn create_dir<R: EditorRoot>(
         Ok(Ok(())) => {}
         Ok(Err(e)) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
         Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("create-dir task failed: {e}"),
-            )
-                .into_response();
+            return blocking_failed("create-dir", &e);
         }
     }
     refresh_root_changes(&state, &root, &worktree);
@@ -1087,11 +1051,7 @@ async fn destructive_editor_op(
         .await
         .map_err(|e| {
             crate::rest_common::RouteRejection::from(
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("{what} task failed: {e}"),
-                )
-                    .into_response(),
+                blocking_failed(what, &e),
             )
         })??
     };
@@ -1130,11 +1090,7 @@ async fn destructive_editor_op(
         Ok(Err(e)) => Err((StatusCode::BAD_REQUEST, e.to_string())
             .into_response()
             .into()),
-        Err(e) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("{what} task failed: {e}"),
-        )
-            .into_response()
+        Err(e) => Err(blocking_failed(what, &e)
             .into()),
     }
 }
@@ -1194,11 +1150,7 @@ async fn open_in_editor<R: EditorRoot>(
         Ok(Ok(editor)) => Json(OpenedEditor { editor }).into_response(),
         // Path/containment/no-editor/spawn failures are all client-actionable.
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("open-in-editor task failed: {e}"),
-        )
-            .into_response(),
+        Err(e) => blocking_failed("open-in-editor", &e),
     }
 }
 

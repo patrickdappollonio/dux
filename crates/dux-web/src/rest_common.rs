@@ -236,6 +236,15 @@ pub fn unknown_project() -> Response {
     (StatusCode::NOT_FOUND, "unknown project").into_response()
 }
 
+/// The 500 for a blocking task that panicked or was cancelled, naming the task.
+pub fn blocking_failed(what: &str, error: &tokio::task::JoinError) -> Response {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        format!("{what} task failed: {error}"),
+    )
+        .into_response()
+}
+
 /// Whether a wire outcome is a soft refusal returned through an error status.
 pub(crate) fn outcome_is_error(outcome: &WireCommandOutcome) -> bool {
     outcome
