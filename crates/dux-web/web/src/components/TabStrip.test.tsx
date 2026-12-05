@@ -23,9 +23,12 @@ function strip(onSelect = vi.fn(), pillProps: Record<string, unknown> = {}) {
 }
 
 describe("TabStrip", () => {
-  it("keeps the trailing controls out of the element that scrolls the tabs", () => {
+  it("names a horizontal tab list of the pills, and keeps the trailing controls out of the element that scrolls it", () => {
     strip()
-    const scroller = screen.getByRole("tablist").parentElement as HTMLElement
+    const list = screen.getByRole("tablist", { name: "Things" })
+    expect(list.getAttribute("aria-orientation")).toBe("horizontal")
+    expect(within(list).getAllByRole("tab")).toHaveLength(2)
+    const scroller = list.parentElement as HTMLElement
     expect(scroller.className).toContain("overflow-x-auto")
     expect(scroller.contains(screen.getByRole("button", { name: "Add" }))).toBe(false)
   })
@@ -74,16 +77,5 @@ describe("TabPill", () => {
     } finally {
       quiet.mockRestore()
     }
-  })
-})
-
-describe("TabStrip", () => {
-  it("names a horizontal tab list holding the pills and none of the trailing controls", () => {
-    strip()
-    const list = screen.getByRole("tablist", { name: "Things" })
-    expect(list.getAttribute("aria-orientation")).toBe("horizontal")
-    expect(within(list).getAllByRole("tab")).toHaveLength(2)
-    expect(within(list).queryByRole("button", { name: "Add" })).toBeNull()
-    expect(screen.getByRole("button", { name: "Add" })).toBeTruthy()
   })
 })

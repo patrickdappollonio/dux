@@ -38,7 +38,7 @@ describe("DormantTabCard", () => {
   // Neutral on purpose: a non-zero exit is often the user quitting the CLI, so
   // the sentence reports what dux saw and what it therefore did not do, and
   // never accuses the provider of crashing.
-  it("explains, without accusing, why a failed tab waits for a press", () => {
+  it("with no verdict from the server, falls back to a sentence that does not accuse the provider", () => {
     render(
       <DormantTabCard sessionId="s1" tabId="b2" provider="claude" />,
     )

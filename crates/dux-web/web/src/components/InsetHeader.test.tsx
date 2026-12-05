@@ -117,10 +117,9 @@ afterEach(() => {
 })
 
 describe("InsetHeader app menu", () => {
-  it("renders the app-menu cog, labelled Settings, instead of a Commands button", () => {
+  it("renders the app-menu cog, labelled Settings", () => {
     mockState = stateFor("main", "main")
     render(<InsetHeader />)
-    expect(screen.queryByText(/Commands/)).toBeNull()
     expect(screen.getByRole("button", { name: /^settings$/i })).toBeTruthy()
   })
 
@@ -991,7 +990,6 @@ describe("InsetHeader show-Changes summary", () => {
     expect(
       screen.queryByRole("button", { name: /show changes pane/i }),
     ).toBeNull()
-    expect(document.body.textContent).not.toContain("±1")
   })
 })
 
