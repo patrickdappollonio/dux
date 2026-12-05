@@ -26572,9 +26572,8 @@ not_a_real_action = ["x"]
         assert_eq!(custom_name.as_deref(), Some("feattxt.exe"));
     }
 
-    /// Mint and register a PR-lookup op exactly as `dispatch_pull_request_lookup`
-    /// does (without spawning the real `gh` worker), returning its opaque id and
-    /// leaving its keyed busy on the status line.
+    /// Registers a PR-lookup op the way `dispatch_pull_request_lookup` does,
+    /// without spawning the real `gh` worker.
     fn register_pr_lookup_op(app: &mut App, project_name: &str) -> String {
         let op =
             dux_core::engine::status_op(format!("Resolving PR for project \"{project_name}\"..."))
@@ -26625,8 +26624,6 @@ not_a_real_action = ["x"]
             .expect("send PR resolution");
         app.drain_events();
 
-        // The name prompt opened (the handoff), the op was consumed, and its
-        // keyed busy was dismissed so it can never strand to the busy timeout.
         assert!(matches!(app.prompt, PromptState::NameNewAgent { .. }));
         assert!(!app.pending_pr_lookup_ops.contains_key(&op_id));
         let snap = app.status.snapshot();
@@ -26659,8 +26656,6 @@ not_a_real_action = ["x"]
             .expect("send PR failure");
         app.drain_events();
 
-        // The op was consumed and its keyed busy dismissed; the engine's error
-        // (anonymous) is the visible final.
         assert!(!app.pending_pr_lookup_ops.contains_key(&op_id));
         let snap = app.status.snapshot();
         assert!(
@@ -26913,11 +26908,8 @@ cyan = "#00ffff"
         }
     }
 
-    /// Clicking a LEAF row must not expand it. Its `children` holds exactly one
-    /// entry, the root itself, so expanding shows a duplicate of the row just
-    /// clicked. The row renders no caret after this fix, and the toggle is
-    /// gated too so a click on the (caret-less) row is inert rather than
-    /// silently producing the duplicate anyway.
+    /// Clicking a LEAF row must not expand it: its `children` holds only the
+    /// root itself, so expanding would show a duplicate of the row just clicked.
     #[test]
     fn mouse_click_resource_monitor_leaf_row_does_not_expand() {
         let mut app = test_app(default_bindings());
@@ -27527,8 +27519,8 @@ cyan = "#00ffff"
             other => panic!("expected the init-repo prompt, got {other:?}"),
         }
 
-        // Cancel restores the browser EXACTLY as the user left it: same
-        // location, typed path intact (never rebuilt at the start directory).
+        // Cancel restores the browser at the same location with the typed path
+        // intact, not rebuilt at the start directory.
         app.resolve_confirm_init_repo(ConfirmAnswer::Cancel);
         match &app.prompt {
             PromptState::BrowseProjects {
@@ -28049,7 +28041,6 @@ cyan = "#00ffff"
         app.handle_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 0, 0));
         app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), 0, 0));
 
-        // Modal still open, action did not run, press cleared.
         assert!(matches!(app.prompt, PromptState::ConfirmKillRunning(_)));
         assert_eq!(app.pressed_button, None);
     }
@@ -28354,7 +28345,6 @@ cyan = "#00ffff"
 
         app.apply_change_agent_provider();
 
-        // Exactly one session still exists; its provider was mutated in place.
         assert_eq!(app.engine.sessions.len(), 1);
         assert_eq!(app.engine.sessions[0].id, original_session_id);
         assert_eq!(app.engine.sessions[0].provider.as_str(), "opencode");
@@ -28517,7 +28507,6 @@ cyan = "#00ffff"
         app.apply_change_agent_provider();
 
         assert_eq!(app.engine.sessions[0].provider.as_str(), "codex");
-        // should_resume_session uses started_providers + config's resume_args.
         let session = app.engine.sessions[0].clone();
         assert!(
             app.engine.should_resume_session(&session),
@@ -29130,10 +29119,8 @@ cyan = "#00ffff"
         assert_eq!(app.fullscreen_overlay, FullscreenOverlay::Agent);
     }
 
-    /// Drain the engine worker channel until the dispatched launch job
-    /// reports back (the fixture provider command does not exist, so the job
-    /// fails fast), returning the request it carried. Skips unrelated worker
-    /// events (e.g. the foreground PR check).
+    /// Drains worker events until the dispatched launch job reports back (the
+    /// fixture provider command does not exist, so the job fails fast).
     fn recv_dispatched_launch_request(
         app: &crate::app::App,
     ) -> dux_core::worker::AgentLaunchRequest {
@@ -29460,7 +29447,6 @@ cyan = "#00ffff"
             FocusPane::Center,
             "closing the overlay keeps focus on the terminal's part"
         );
-        // Terminal PTY should still be alive in the map.
         assert_eq!(app.engine.companion_terminals.len(), 1);
     }
 
@@ -29475,7 +29461,6 @@ cyan = "#00ffff"
         app.set_left_selection(0);
 
         assert_eq!(app.fullscreen_overlay, FullscreenOverlay::None);
-        // Terminal PTY should still be alive.
         assert_eq!(app.engine.companion_terminals.len(), 1);
     }
 
@@ -29593,7 +29578,6 @@ cyan = "#00ffff"
     fn show_or_open_first_terminal_reuses_existing() {
         let mut app = test_app(default_bindings());
 
-        // Spawn an initial terminal.
         app.show_companion_terminal();
         let first_id = app.active_terminal_id.clone().unwrap();
         assert_eq!(app.engine.companion_terminals.len(), 1);
@@ -29727,7 +29711,6 @@ cyan = "#00ffff"
         app.execute_command("new-terminal-for-project")
             .expect("open project chooser");
 
-        // The chooser is open with the ProjectTerminal intent.
         match &app.prompt {
             PromptState::PickProject { intent, .. } => {
                 assert_eq!(*intent, ProjectChooserIntent::ProjectTerminal);
@@ -29756,12 +29739,6 @@ cyan = "#00ffff"
         );
     }
 
-    // NOTE: project-owned terminal creation from a selected project row was
-    // removed with the flat left pane; project terminals return through the
-    // project chooser (P4). The former tests
-    // `new_companion_terminal_with_project_selected_spawns_project_terminal` and
-    // `show_or_open_first_terminal_on_project_row_reuses_existing_project_terminal`
-    // will be reinstated against the chooser flow there.
     #[test]
     fn new_companion_terminal_spawns_when_session_selected() {
         let mut app = test_app(default_bindings());
@@ -34073,8 +34050,6 @@ cyan = "#00ffff"
                 && app.status.text().contains("No prior session to resume")
         });
 
-        // The fallback should have spawned a fresh session, so the provider
-        // is still present and the session is active (not detached).
         assert!(
             app.engine.providers.contains_key(TabIdRef::new(&slot_tab)),
             "provider should still be present after fallback retry"
@@ -34695,9 +34670,6 @@ cyan = "#00ffff"
         // Feed a regular ASCII character 'x' (0x78): should be dropped.
         let result = app.process_raw_input_bytes(b"x");
         assert!(!result, "should not request exit");
-        // The key was consumed without error; the PTY didn't receive it.
-        // We can't directly assert write_bytes wasn't called without a mock,
-        // but we verify the app didn't crash and the scrollback is unchanged.
         assert!(
             app.selected_terminal_surface_client()
                 .unwrap()
