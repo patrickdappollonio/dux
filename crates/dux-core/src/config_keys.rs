@@ -50,6 +50,11 @@ pub(crate) const VIRTUAL_KEYS: &[(&[&str], WritePolicy)] = &[(
     }),
 )];
 
+/// A setting's path as owned segments, from its names.
+pub(crate) fn path_of(segments: &[&str]) -> Vec<String> {
+    segments.iter().map(|segment| (*segment).to_string()).collect()
+}
+
 /// Top-level tables `set` refuses, with the reason it gives.
 const NOT_SETTABLE: &[(&str, &str)] = &[
     (
@@ -356,7 +361,7 @@ fn known_paths() -> Vec<Vec<String>> {
     }
     let mut out: Vec<Vec<String>> = VIRTUAL_KEYS
         .iter()
-        .map(|(name, _)| name.iter().map(|segment| (*segment).to_string()).collect())
+        .map(|(name, _)| path_of(name))
         .collect();
     walk(&default_tree(), &mut Vec::new(), &mut out);
     out
@@ -1210,10 +1215,7 @@ pub fn append_blocked_entry(
     let new_entry = entry.to_string();
     // The span the new entry covers: the address itself, or the whole range.
     let (first, last) = entry_span(entry).unwrap_or((ip, ip));
-    let blocked_path: Vec<String> = ["server", "auth", "blocked_addresses"]
-        .iter()
-        .map(std::string::ToString::to_string)
-        .collect();
+    let blocked_path = path_of(&["server", "auth", "blocked_addresses"]);
     let written = crate::config_write::mutate_config_file_repairing(
         config_path,
         MissingConfig::CreateDocumented,
@@ -1419,10 +1421,7 @@ fn password_hash_path() -> Vec<String> {
     let WritePolicy::Secret(SecretKind::PasswordHash { stores_at }) = VIRTUAL_KEYS[0].1 else {
         unreachable!("the first virtual key is the password");
     };
-    stores_at
-        .iter()
-        .map(|segment| (*segment).to_string())
-        .collect()
+    path_of(stores_at)
 }
 
 /// What `get` found.
@@ -1521,10 +1520,7 @@ pub fn get_report_at(raw: &str, key: &Key, root: &Path) -> Result<GetReport> {
 /// password, where its hash goes.
 fn stored_path(key: &Key) -> Vec<String> {
     match key.policy {
-        WritePolicy::Secret(SecretKind::PasswordHash { stores_at }) => stores_at
-            .iter()
-            .map(|segment| (*segment).to_string())
-            .collect(),
+        WritePolicy::Secret(SecretKind::PasswordHash { stores_at }) => path_of(stores_at),
         WritePolicy::Secret(SecretKind::Text) | WritePolicy::Plain => key.path.clone(),
     }
 }
