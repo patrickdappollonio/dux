@@ -10835,8 +10835,7 @@ leading_branch = "main"
         let mut config = ensure_config(&paths).expect("load config");
         let store = SessionStore::open(&paths.sessions_db_path).expect("store");
 
-        sync_config_projects_with_store(&mut config, &paths, &store)
-            .expect("sync projects");
+        sync_config_projects_with_store(&mut config, &paths, &store).expect("sync projects");
 
         assert_eq!(config.projects.len(), 1);
         let projects = store.load_projects().expect("load projects");
@@ -10882,8 +10881,7 @@ leading_branch = "main"
             })
             .expect("seed project");
 
-        sync_config_projects_with_store(&mut config, &paths, &store)
-            .expect("sync projects");
+        sync_config_projects_with_store(&mut config, &paths, &store).expect("sync projects");
 
         assert_eq!(config.projects.len(), 1);
         let saved = std::fs::read_to_string(&paths.config_path).expect("read config");
@@ -10930,8 +10928,7 @@ leading_branch = "main"
             })
             .expect("seed project");
 
-        sync_config_projects_with_store(&mut config, &paths, &store)
-            .expect("sync projects");
+        sync_config_projects_with_store(&mut config, &paths, &store).expect("sync projects");
 
         let projects = store.load_projects().expect("load projects");
         assert_eq!(projects.len(), 1);
@@ -10990,8 +10987,7 @@ leading_branch = "main"
             })
             .expect("seed project");
 
-        sync_config_projects_with_store(&mut config, &paths, &store)
-            .expect("sync projects");
+        sync_config_projects_with_store(&mut config, &paths, &store).expect("sync projects");
         let projects = load_projects(
             &store.load_projects().expect("load projects"),
             &store
@@ -11001,13 +10997,8 @@ leading_branch = "main"
         );
         assert_eq!(projects[0].leading_branch.as_deref(), Some("main"));
 
-        persist_runtime_projects_to_config_and_store(
-            &projects,
-            &mut config,
-            &paths,
-            &store,
-        )
-        .expect("persist derived projects");
+        persist_runtime_projects_to_config_and_store(&projects, &mut config, &paths, &store)
+            .expect("persist derived projects");
 
         let saved = std::fs::read_to_string(&paths.config_path).expect("read config");
         assert!(!saved.contains("leading_branch"));
@@ -11052,8 +11043,7 @@ leading_branch = "main"
         let key = dux_core::config_keys::lookup("server.port").unwrap();
         dux_core::config_keys::set_plain(&paths.config_path, &key, "4444").unwrap();
 
-        sync_config_projects_with_store(&mut config, &paths, &store)
-            .expect("sync projects");
+        sync_config_projects_with_store(&mut config, &paths, &store).expect("sync projects");
         let saved = std::fs::read_to_string(&paths.config_path).expect("read config");
         assert!(
             saved.contains("store-only"),
@@ -11217,8 +11207,7 @@ leading_branch = "main"
             })
             .expect("seed project");
 
-        sync_config_projects_with_store(&mut config, &paths, &store)
-            .expect("sync projects");
+        sync_config_projects_with_store(&mut config, &paths, &store).expect("sync projects");
 
         let projects = store.load_projects().expect("load projects");
         assert_eq!(projects.len(), 1);

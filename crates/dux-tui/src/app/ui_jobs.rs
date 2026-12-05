@@ -26,8 +26,8 @@ pub(crate) enum UiJobEnd {
 
 /// The jobs running now and the channel their answers come back on.
 pub(crate) struct UiJobs {
-    tx: mpsc::Sender<(u64, Continuation)>,
-    rx: mpsc::Receiver<(u64, Continuation)>,
+    tx: mpsc::Sender<Continuation>,
+    rx: mpsc::Receiver<Continuation>,
     next_id: u64,
     running: HashMap<u64, HandlerStatusOp<UiJobEnd>>,
     /// Quiet jobs out now (see [`App::spawn_quiet_ui_job`]).
@@ -151,7 +151,7 @@ impl App {
                         then(app, answer);
                     }
                 });
-                let _ = tx.send((id, continuation));
+                let _ = tx.send(continuation);
             });
         if let Err(err) = spawned {
             dux_core::logger::error(&format!("could not start a ui job worker: {err}"));
@@ -200,7 +200,7 @@ impl App {
                             then(app, answer);
                         }
                     });
-                    let _ = tx.send((u64::MAX, continuation));
+                    let _ = tx.send(continuation);
                 })
                 .map(|_| ())
         };
@@ -227,7 +227,7 @@ impl App {
 
     pub(crate) fn drain_ui_jobs(&mut self) {
         let mut any = false;
-        while let Ok((_, continuation)) = self.ui_jobs.rx.try_recv() {
+        while let Ok(continuation) = self.ui_jobs.rx.try_recv() {
             continuation(self);
             any = true;
         }

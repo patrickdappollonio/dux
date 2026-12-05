@@ -720,12 +720,10 @@ pub(crate) struct ScreenKeys {
 impl ScreenKeys {
     fn new() -> Self {
         let mut keys = Self::unwatched();
-        match signal_hook::flag::register(signal_hook::consts::SIGWINCH, Arc::clone(&keys.resized))
-        {
-            Ok(id) => keys.resize_sig_id = Some(id),
-            // Without it the screen redraws on its next uptime second.
-            Err(_) => keys.resize_sig_id = None,
-        }
+        // Without it the screen redraws on its next uptime second.
+        keys.resize_sig_id =
+            signal_hook::flag::register(signal_hook::consts::SIGWINCH, Arc::clone(&keys.resized))
+                .ok();
         keys
     }
 
@@ -1182,11 +1180,7 @@ fn log_line(line: &LogLine, theme: &Theme) -> Line<'static> {
                     Style::default().fg(theme.provider_label_fg)
                 }
                 LogRole::Marker(tone) => Style::default().fg(tone_color(theme, tone)),
-                LogRole::Message(LogTone::Warn | LogTone::Error) => {
-                    let tone = match segment.role {
-                        LogRole::Message(tone) => tone,
-                        _ => LogTone::Info,
-                    };
+                LogRole::Message(tone @ (LogTone::Warn | LogTone::Error)) => {
                     Style::default().fg(tone_color(theme, tone))
                 }
                 LogRole::Message(_) | LogRole::Plain => Style::default().fg(theme.text_fg),

@@ -20,11 +20,10 @@ impl App {
         let Some(row_id) = self.strip_row_id() else {
             return;
         };
-        let tab_id = pill_id;
         self.tab_drag = Some(TabDragState {
             strip,
             row_id,
-            source_id: tab_id.to_string(),
+            source_id: pill_id.to_string(),
             hover_id: None,
             promoted: false,
         });
