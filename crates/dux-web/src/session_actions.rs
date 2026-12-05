@@ -40,8 +40,8 @@ use crate::rest_common::{
     Accepted, AwaitedCreate, CREATE_AWAIT_TIMEOUT, FROM_PR_CREATE_AWAIT_TIMEOUT,
     ForceConnectedQuery, OperationQuery, await_new_session, await_session_for_op, create_failed,
     delete_operation_response, delete_wire_response, dispatch_guarded, dispatch_guarded_unrecorded,
-    id_within_bound, idempotency_key, operation_accepted, outcome_is_error, refusal,
-    require_configured_provider, scope_from_headers, unknown_session,
+    followed_change, id_within_bound, idempotency_key, operation_accepted, outcome_is_error,
+    refusal, require_configured_provider, scope_from_headers, unknown_session,
 };
 use crate::server::AppState;
 
@@ -1087,17 +1087,18 @@ async fn patch_session(
         && body.auto_reopen.is_none()
         && let Some(title) = body.title.clone()
     {
-        return followed_rename(
+        return followed_change(
             &state,
-            &headers,
-            &operation,
-            &force_connected,
-            &client,
             WireCommand::RenameSession {
                 session_id: id.clone(),
                 title,
                 rename_branch: body.rename_branch,
             },
+            &headers,
+            OperationKind::AgentRename,
+            &operation,
+            &force_connected,
+            &client,
         )
         .await;
     }
@@ -1246,43 +1247,6 @@ fn stopped_at(
     )
 }
 
-/// [`patch_session`] when the rename is followed as an operation: the record
-/// ends when the branch rename does.
-async fn followed_rename(
-    state: &AppState,
-    headers: &HeaderMap,
-    operation: &OperationQuery,
-    force_connected: &ForceConnectedQuery,
-    client: &crate::server::SocketClient,
-    command: WireCommand,
-) -> Response {
-    let result = match dispatch_guarded(
-        state,
-        command,
-        headers,
-        OperationKind::AgentRename,
-        operation,
-        force_connected,
-        client,
-    )
-    .await
-    {
-        Ok(result) => result,
-        Err(refused) => return refused.into_response(),
-    };
-    match result {
-        Ok(guarded) => match guarded.record {
-            Some(record) => operation_accepted(&record),
-            None => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                crate::engine_actor::MISSING_OPERATION_RECORD,
-            )
-                .into_response(),
-        },
-        Err(error) => (StatusCode::BAD_REQUEST, error).into_response(),
-    }
-}
-
 // ── Reconnect ────────────────────────────────────────────────────────────────
 
 #[derive(Deserialize)]
@@ -1344,10 +1308,13 @@ async fn reconnect_session(
 // ── Rerun startup command ────────────────────────────────────────────────────
 
 /// Re-run the agent's project startup command in its worktree; a missing session
-/// or project, or an absent command, is a 400.
+/// or project, or an absent command, is a 400. Followed, the record ends with the run.
 async fn rerun_startup_command(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(operation): Query<OperationQuery>,
+    Query(force_connected): Query<ForceConnectedQuery>,
+    client: crate::server::SocketClient,
     headers: HeaderMap,
 ) -> Response {
     if !id_within_bound(&id) {
@@ -1355,6 +1322,18 @@ async fn rerun_startup_command(
     }
     if let Err(resp) = resolve_worktree(&state, id.clone()).await {
         return resp.into_response();
+    }
+    if operation.asked() {
+        return followed_change(
+            &state,
+            WireCommand::RerunStartupCommand { session_id: id },
+            &headers,
+            OperationKind::StartupRerun,
+            &operation,
+            &force_connected,
+            &client,
+        )
+        .await;
     }
     match state
         .engine
@@ -1447,9 +1426,11 @@ struct RecreateWorkingCopyBody {
 /// Check a managed agent's branch out again at the path its working copy used to
 /// occupy. Like the kill route it calls no `resolve_worktree`: a gone directory is
 /// the case this exists for. A restart stops tabs, so it goes through the guard.
+/// Followed, the record ends with the checkout, or with the restart it asked for.
 async fn recreate_working_copy(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(operation): Query<OperationQuery>,
     Query(force_connected): Query<ForceConnectedQuery>,
     client: crate::server::SocketClient,
     headers: HeaderMap,
@@ -1463,6 +1444,18 @@ async fn recreate_working_copy(
         session_id: id,
         restart_tabs,
     };
+    if operation.asked() {
+        return followed_change(
+            &state,
+            command,
+            &headers,
+            OperationKind::AgentRecreate,
+            &operation,
+            &force_connected,
+            &client,
+        )
+        .await;
+    }
     let result =
         match dispatch_guarded_unrecorded(&state, command, &headers, &force_connected, &client)
             .await

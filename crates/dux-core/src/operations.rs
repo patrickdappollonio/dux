@@ -23,6 +23,9 @@ pub enum OperationKind {
     /// Removing a project.
     #[serde(rename = "project.remove")]
     ProjectRemove,
+    /// Switching a project's folder to another branch and making it the base.
+    #[serde(rename = "project.set_base")]
+    ProjectSetBase,
     /// Creating an agent.
     #[serde(rename = "agent.create")]
     AgentCreate,
@@ -38,6 +41,12 @@ pub enum OperationKind {
     /// Starting an agent.
     #[serde(rename = "agent.start")]
     AgentStart,
+    /// Checking an agent's branch out again where its missing working copy was.
+    #[serde(rename = "agent.recreate")]
+    AgentRecreate,
+    /// Running a project's startup command again in an agent's worktree.
+    #[serde(rename = "agent.startup_rerun")]
+    StartupRerun,
     /// Opening a tab.
     #[serde(rename = "tab.create")]
     TabCreate,
@@ -102,11 +111,14 @@ impl OperationKind {
         match self {
             Self::ProjectAdd => "adding a project",
             Self::ProjectRemove => "removing a project",
+            Self::ProjectSetBase => "changing a project's base branch",
             Self::AgentCreate => "creating an agent",
             Self::AgentRename => "renaming an agent",
             Self::AgentDelete => "deleting an agent",
             Self::AgentStop => "stopping an agent",
             Self::AgentStart => "starting an agent",
+            Self::AgentRecreate => "recreating an agent's working copy",
+            Self::StartupRerun => "rerunning a startup command",
             Self::TabCreate => "opening a tab",
             Self::TabClose => "closing a tab",
             Self::TabStart => "starting a tab",

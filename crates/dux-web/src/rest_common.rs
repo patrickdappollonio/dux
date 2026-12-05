@@ -414,6 +414,27 @@ pub(crate) async fn dispatch_guarded_unrecorded(
     dispatch_under_guard(state, command, headers, None, force, client).await
 }
 
+/// A change the client asked to follow (`?operation=1`) whose work outlives the
+/// request: `202` with the record its final ends, or the refusal.
+pub(crate) async fn followed_change(
+    state: &crate::server::AppState,
+    command: dux_core::wire::WireCommand,
+    headers: &HeaderMap,
+    kind: dux_core::operations::OperationKind,
+    operation: &OperationQuery,
+    force: &ForceConnectedQuery,
+    client: &crate::server::SocketClient,
+) -> Response {
+    match dispatch_guarded(state, command, headers, kind, operation, force, client).await {
+        Ok(Ok(guarded)) => match guarded.followed() {
+            Ok((_, record)) => operation_accepted(&record),
+            Err(missing) => (StatusCode::INTERNAL_SERVER_ERROR, missing).into_response(),
+        },
+        Ok(Err(error)) => refusal(error, StatusCode::BAD_REQUEST),
+        Err(refused) => refused.into_response(),
+    }
+}
+
 /// `record` is the change's operation record kind and whether the client asked
 /// to follow it, or `None` for a change that keeps no record.
 async fn dispatch_under_guard(

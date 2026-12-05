@@ -649,6 +649,63 @@ async fn a_folder_with_conflicting_changes_refuses_the_switch_and_keeps_the_base
     );
 }
 
+/// The change followed as an operation, as the command line asks for it:
+/// the record it answers with, read again once it has an outcome.
+async fn followed_base_change(f: &Fixture, project_id: &str, branch: &str) -> serde_json::Value {
+    let resp = reqwest::Client::new()
+        .post(format!(
+            "http://{}/api/v1/projects/{project_id}/base-branch?operation=1",
+            f.addr
+        ))
+        .json(&serde_json::json!({ "branch": branch }))
+        .send()
+        .await
+        .expect("send the request");
+    assert_eq!(resp.status().as_u16(), 202, "the change is followed");
+    let record: serde_json::Value = resp.json().await.expect("the record is JSON");
+    assert_eq!(record["kind"], "project.set_base", "{record}");
+    let id = record["id"].as_str().expect("the record has an id");
+    reqwest::get(format!(
+        "http://{}/api/v1/operations/{id}?wait_seconds=20",
+        f.addr
+    ))
+    .await
+    .expect("read the record")
+    .json()
+    .await
+    .expect("the record is JSON")
+}
+
+/// Followed as an operation, the change ends with the checkout's own outcome,
+/// so a client learns whether the folder switched, not only that it was asked.
+#[tokio::test]
+async fn a_followed_base_change_ends_with_the_checkouts_own_outcome() {
+    let f = boot().await;
+    local_branch_off_main(&f.repo, "develop", "README.md");
+    let project_id = add_project(&f, Checkout::AsIs).await;
+    std::fs::write(f.repo.join("README.md"), "edited in the folder\n").unwrap();
+
+    let refused = followed_base_change(&f, &project_id, "develop").await;
+    assert_eq!(refused["state"], "failed", "{refused}");
+    assert_eq!(
+        refused["message"],
+        format!(
+            "Couldn't check out \"develop\" in {}. Resolve in your terminal and retry.",
+            f.repo.canonicalize().unwrap().display()
+        )
+    );
+    assert_eq!(stored_base(&f, &project_id).as_deref(), Some("feature"));
+
+    git(&f.repo, &["checkout", "--", "README.md"]);
+    let switched = followed_base_change(&f, &project_id, "develop").await;
+    assert_eq!(switched["state"], "succeeded", "{switched}");
+    assert_eq!(
+        switched["message"],
+        "Checked out \"develop\" for project \"repo\". New worktrees branch from \"develop\" now."
+    );
+    wait_for_base(&f, &project_id, "develop").await;
+}
+
 #[tokio::test]
 async fn a_branch_an_agent_holds_is_listed_as_held_and_refused_if_posted() {
     let f = boot().await;

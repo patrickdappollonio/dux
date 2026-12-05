@@ -22,7 +22,7 @@ use crate::engine_actor::ProjectSaveFailure;
 use crate::rest_common::{
     Accepted, AwaitedCreate, CREATE_AWAIT_TIMEOUT, ForceConnectedQuery, OperationQuery,
     await_new_project, create_failed, delete_operation_response, delete_wire_response,
-    dispatch_guarded, id_within_bound, idempotency_key, operation_accepted,
+    dispatch_guarded, followed_change, id_within_bound, idempotency_key, operation_accepted,
     require_configured_provider, scope_from_headers, with_stated,
 };
 use crate::server::AppState;
@@ -680,10 +680,14 @@ struct ChangeBaseBranchBody {
 }
 
 /// "Change base branch": answers `200` once the engine takes it, `400` with the
-/// engine's sentence for what it refuses, and `404` for an unknown project.
+/// engine's sentence for what it refuses, and `404` for an unknown project;
+/// followed (`?operation=1`), `202` with a record the checkout's final ends.
 async fn change_base_branch(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(operation): Query<OperationQuery>,
+    Query(force_connected): Query<ForceConnectedQuery>,
+    client: crate::server::SocketClient,
     headers: HeaderMap,
     Json(body): Json<ChangeBaseBranchBody>,
 ) -> Response {
@@ -703,15 +707,25 @@ async fn change_base_branch(
     if !project_exists(&state, &id).await {
         return unknown_project();
     }
+    let command = WireCommand::ChangeProjectBaseBranch {
+        project_id: id,
+        branch: body.branch,
+    };
+    if operation.asked() {
+        return followed_change(
+            &state,
+            command,
+            &headers,
+            OperationKind::ProjectSetBase,
+            &operation,
+            &force_connected,
+            &client,
+        )
+        .await;
+    }
     match state
         .engine
-        .apply_wire_scoped(
-            WireCommand::ChangeProjectBaseBranch {
-                project_id: id,
-                branch: body.branch,
-            },
-            scope_from_headers(&headers, &state.connections),
-        )
+        .apply_wire_scoped(command, scope_from_headers(&headers, &state.connections))
         .await
     {
         Ok(_) => StatusCode::OK.into_response(),

@@ -763,6 +763,60 @@ async fn a_followed_branch_rename_answers_a_record_that_ends_with_the_git_rename
     assert_eq!(session_title(f.addr, "duxs").await, serde_json::Value::Null);
 }
 
+/// Rerun agent `duxs`'s startup command after setting it to `command`, followed
+/// as an operation, and read the record once it has an outcome.
+async fn followed_rerun(addr: SocketAddr, command: &str) -> serde_json::Value {
+    let client = reqwest::Client::new();
+    let set = client
+        .patch(format!("http://{addr}/api/v1/projects/p1"))
+        .json(&serde_json::json!({ "startup_command": command }))
+        .send()
+        .await
+        .expect("send the request");
+    assert!(set.status().is_success(), "got {}", set.status());
+    let resp = client
+        .post(format!(
+            "http://{addr}/api/v1/sessions/duxs/rerun-startup-command?operation=1"
+        ))
+        .send()
+        .await
+        .expect("send the request");
+    assert_eq!(resp.status().as_u16(), 202, "the rerun is followed");
+    let record: serde_json::Value = resp.json().await.expect("the record is JSON");
+    assert_eq!(record["kind"], "agent.startup_rerun", "{record}");
+    let id = record["id"].as_str().expect("the record has an id");
+    reqwest::get(format!(
+        "http://{addr}/api/v1/operations/{id}?wait_seconds=20"
+    ))
+    .await
+    .expect("read the record")
+    .json()
+    .await
+    .expect("the record is JSON")
+}
+
+/// Followed as an operation, a startup command rerun ends with how the run
+/// ended, so a client learns whether the command worked, not only that it began.
+#[tokio::test]
+async fn a_followed_startup_rerun_ends_with_how_the_run_ended() {
+    let f = boot().await;
+    let worked = followed_rerun(f.addr, "true").await;
+    assert_eq!(worked["state"], "succeeded", "{worked}");
+    assert_eq!(
+        worked["message"],
+        "Startup command completed for project \"repo\". Open the agent's startup command logs \
+         to view the latest run."
+    );
+    let failed = followed_rerun(f.addr, "exit 3").await;
+    assert_eq!(failed["state"], "failed", "{failed}");
+    assert!(
+        failed["message"]
+            .as_str()
+            .is_some_and(|m| m.starts_with("Startup command failed for project \"repo\"")),
+        "{failed}"
+    );
+}
+
 /// With the box ticked the web rename runs `git branch -m` through the same
 /// engine path the terminal UI uses: the branch moves, the final says both
 /// names, and no custom title is left behind, so the label follows the branch.

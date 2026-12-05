@@ -376,6 +376,44 @@ async fn recreating_the_working_copy_puts_it_back_at_the_same_path() {
     wait_for_missing(addr, WorkingCopy::Present).await;
 }
 
+/// Followed as an operation, the recreate answers a record that ends with the
+/// checkout's own outcome, so a client learns the copy is back rather than only
+/// that it was asked for.
+#[tokio::test]
+async fn a_followed_recreate_ends_with_the_checkouts_own_outcome() {
+    let (addr, _tmp, worktree) = boot().await;
+    std::fs::remove_dir_all(&worktree).unwrap();
+    wait_for_missing(addr, WorkingCopy::Missing).await;
+
+    let resp = reqwest::Client::new()
+        .post(format!(
+            "http://{addr}/api/v1/sessions/s1/recreate-working-copy?operation=1"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 202, "the recreate is followed");
+    let record: serde_json::Value = resp.json().await.expect("the record is JSON");
+    assert_eq!(record["kind"], "agent.recreate", "{record}");
+    let id = record["id"].as_str().expect("the record has an id");
+    let ended: serde_json::Value = reqwest::get(format!(
+        "http://{addr}/api/v1/operations/{id}?wait_seconds=20"
+    ))
+    .await
+    .expect("read the record")
+    .json()
+    .await
+    .expect("the record is JSON");
+    assert_eq!(ended["state"], "succeeded", "{ended}");
+    assert!(
+        ended["message"]
+            .as_str()
+            .is_some_and(|m| m.starts_with("Recreated the working copy for agent \"feat\"")),
+        "{ended}"
+    );
+    assert!(worktree.join("seed.txt").exists(), "the copy is back");
+}
+
 /// An id with nothing to recreate is refused in a sentence rather than acted on:
 /// the same act is a menu item, a palette command and this route.
 #[tokio::test]
