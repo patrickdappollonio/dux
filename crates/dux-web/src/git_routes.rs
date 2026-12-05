@@ -1,28 +1,19 @@
 //! HTTP endpoints for mutating git operations: stage, unstage, discard, commit,
-//! push, and pull. Project-scoped git actions (source-checkout refresh and
-//! checkout-default) live in [`crate::project_actions`].
+//! push, and pull. Project-scoped git actions live in [`crate::project_actions`].
 //!
-//! These are request/response so the web UI gets real completion + errors and
-//! can drive per-action loading state. After a mutation each handler invalidates
-//! the changed-files cache, which emits a `session.changes` event on `/ws/events`
-//! so subscribed clients refetch `GET /api/v1/sessions/:id/changes`.
+//! These are request/response, so the web UI gets real completion and errors. After
+//! a mutation each handler refreshes the changed-files cache, which emits a
+//! `session.changes` event on `/ws/events`. `refresh-changes` mutates nothing and
+//! only performs that same refresh, so a change dux did not make through these
+//! routes can be picked up without waiting for the poll.
 //!
-//! `refresh-changes` is the one route here that mutates nothing: it performs only
-//! that post-mutation refresh, so a change dux did not make through one of these
-//! routes can be picked up now instead of on the next poll. It shares
-//! [`refresh_changed_files_now`] with every handler here, every handler in
-//! [`crate::file_routes`], and the file-drop upload, so they cannot drift apart.
-//!
-//! Every handler runs git off the engine actor thread AND off the async reactor,
-//! so a slow or locked repo never stalls other clients. File-path ops pre-validate
-//! that the path is one git tracks in the worktree: `changed_files` only ever
-//! returns worktree-relative paths inside the tree, so membership proves both, and
-//! unlike a canonicalize check it accepts deleted files, which appear in status but
-//! no longer exist on disk.
+//! Every handler runs git off the engine actor thread and off the async reactor.
+//! File-path ops pre-validate that the path is one git tracks in the worktree:
+//! `changed_files` returns only worktree-relative paths inside the tree, so
+//! membership proves both, and it accepts deleted files, which appear in status.
 //!
 //! Any client that can reach the address can commit, push and discard in every
-//! worktree: that follows from the single-tenant trusted-access model, and the
-//! Host allowlist and same-origin check are not authentication.
+//! worktree: the Host allowlist and same-origin check are not authentication.
 
 use std::path::{Path, PathBuf};
 
@@ -45,13 +36,8 @@ struct FileOp {
     path: String,
 }
 
-/// The discard body: the path, and what the user confirmed the row was:
-/// `"file"`, or a folder row's wire kind (`"directory"`,
-/// `"nested_repository"`). Absent from an older client: then a plain file is
-/// discarded as it always was and a directory of any kind is refused, because
-/// nothing said the user was looking at a folder. A `"directory"` also names
-/// `files`, how many files its dialog said would go: the delete refuses to
-/// take more, and a `"directory"` without it confirms nothing.
+/// The discard body: the path, and what the user confirmed the row was (`"file"`
+/// or a folder's wire kind), plus a directory's confirmed file count.
 #[derive(Deserialize)]
 struct DiscardOp {
     path: String,
@@ -74,25 +60,21 @@ impl DiscardOp {
     }
 }
 
-/// A batch of worktree-relative paths for the stage-files / unstage-files
+/// A batch of worktree-relative paths for the stage-files and unstage-files
 /// routes.
 #[derive(Deserialize)]
 struct FilesOp {
     paths: Vec<String>,
 }
 
-/// What a batch route answers with: the paths it acted on, and the paths that
-/// were no longer in the section it validates against. A path that moved
-/// between the click and the request must not take the rest of the batch down
-/// with it.
+/// What a batch route answers with: the paths it acted on and those no longer in the
+/// section it validates against; one stale path never takes the batch down.
 #[derive(serde::Serialize)]
 struct BatchResult {
     done: Vec<String>,
     refused: Vec<String>,
-    /// For each path in `refused` that was refused for a reason of its own
-    /// (a folder holding nothing but repositories, a worktree of this
-    /// repository) rather than for having left the list, the sentence that
-    /// says why. Omitted when there are none.
+    /// For a path in `refused` that was refused for a reason of its own rather
+    /// than for having left the list, the sentence that says why. Omitted when empty.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     reasons: std::collections::BTreeMap<String, String>,
     /// What a stage batch left out on purpose (zero for an unstage batch).
@@ -100,10 +82,8 @@ struct BatchResult {
     left_out: LeftOut,
 }
 
-/// Maximum number of paths one batch may name. `changed_files` folds a wholly
-/// untracked folder into one row, but a repository can still hold tens of
-/// thousands of individually changed files; the cap keeps one request bounded
-/// and is answered with a sentence rather than a bare status.
+/// Maximum number of paths one batch may name. A repository can hold tens of
+/// thousands of individually changed files, so the cap keeps one request bounded.
 const MAX_BATCH_PATHS: usize = 2_000;
 
 /// Body cap for the batch routes. Comfortably holds `MAX_BATCH_PATHS` long
@@ -115,15 +95,10 @@ struct CommitOp {
     message: String,
 }
 
-/// Maximum number of Unicode scalar values in a commit message.
-/// Git itself accepts messages up to `ARG_MAX` (~2 MiB on Linux), but very long
-/// messages are almost always accidental. 64 KiB is generous for any real
-/// commit message and guards against runaway clients.
+/// Maximum number of Unicode scalar values in a commit message. Git accepts up to
+/// `ARG_MAX`, but 64 KiB is generous and guards against a runaway client.
 const MAX_COMMIT_MSG_LEN: usize = 65_536;
 
-/// The git-mutation routes, path-keyed on the session id, which `id_within_bound`
-/// validates and each handler resolves to a worktree at its top. Project-scoped git
-/// actions live in [`crate::project_actions`].
 pub fn routes() -> Router<AppState> {
     let prefix = "/api/v1/sessions/{id}/git";
     Router::new()
@@ -144,19 +119,13 @@ pub fn routes() -> Router<AppState> {
         .route(&format!("{prefix}/refresh-changes"), post(refresh_changes))
 }
 
-/// Recompute a session's changed files now: the pair of calls every route that
-/// changes a file makes afterwards. dux has no file watcher, so anything dux did
-/// not do through one of them catches up only on the next poll.
-///
-/// Both halves are needed. The engine call refreshes the lists the engine itself
-/// serves; the invalidate marks the REST cache entry stale, so the next GET
-/// recomputes rather than re-serving the pre-edit snapshot.
+/// Recompute a session's changed files now: the engine call refreshes the lists
+/// the engine serves, and the invalidate makes the next GET recompute the REST cache.
 pub(crate) fn refresh_changed_files_now(state: &AppState, session_id: String, worktree: &Path) {
     state
         .engine
         .refresh_changed_files(worktree.to_string_lossy().into_owned());
-    // Emits `session.changes` so subscribed `/ws/events` clients re-GET without
-    // waiting for the poll interval.
+    // Emits `session.changes`, so subscribers re-GET without waiting for the poll.
     state.changes.invalidate(session_id);
 }
 
@@ -166,8 +135,8 @@ pub(crate) async fn resolve_worktree(
 ) -> Result<PathBuf, RouteRejection> {
     match state.engine.session_worktree(session_id.clone()).await {
         Some(w) => Ok(PathBuf::from(w)),
-        // An agent a delete has taken off the list while it still runs is not
-        // unknown: the change in the way is named, as for any other refusal.
+        // An agent a delete took off the list while it still runs is not unknown:
+        // the change in the way is named.
         None => match state
             .engine
             .operations()
@@ -183,17 +152,8 @@ pub(crate) async fn resolve_worktree(
     }
 }
 
-/// Resolve the directory the EDITOR may root at for an agent.
-///
-/// The editor's own door onto the filesystem, gated like the git routes rather
-/// than left to open its own hole. A directory that is gone has no tree to
-/// browse, no file to open and nowhere to save, and the ENOENT each request
-/// would otherwise return names no path and offers no way back. `409` rather
-/// than `404`, because the agent exists and the route is real.
-///
-/// Deliberately NOT gated on the repository verdict: editing outside a
-/// repository is a supported thing to do, so only the directory being gone is
-/// refused here.
+/// Resolve the directory the editor may root at for an agent. Refused with `409`
+/// when the directory is gone, and deliberately not gated on the repository verdict.
 pub(crate) async fn resolve_editor_worktree(
     state: &AppState,
     session_id: String,
@@ -208,14 +168,8 @@ pub(crate) async fn resolve_editor_worktree(
     resolve_worktree(state, session_id).await
 }
 
-/// Resolve the directory a CHANGES-PANEL route may run git in: a managed worktree,
-/// or a standalone agent's folder when that folder is itself a repository.
-///
-/// Folder-driven rather than agent-driven, so a standalone agent pointed at a
-/// repository gets a real changes panel; when the folder is not one, the refusal
-/// carries the folder's own sentence, never a git error about a repository nobody
-/// named. `409` rather than `404`, because the agent exists and the route is real
-/// and only the folder cannot answer, which is the shape a locked repository has.
+/// Resolve the directory a changes-panel route may run git in: a managed worktree, or
+/// a standalone agent's folder when it is a repository; otherwise `409` with its sentence.
 pub(crate) async fn resolve_changes_worktree(
     state: &AppState,
     session_id: String,
@@ -223,10 +177,8 @@ pub(crate) async fn resolve_changes_worktree(
     resolve_git_directory(state, session_id, GitAsk::Read).await
 }
 
-/// The same directory for a route that WRITES, gated on the engine's mutation
-/// predicate instead. A separate entry point because it is a separate question: a
-/// read-only repository view would show files nobody may stage, and asking the read
-/// question in a mutating handler is how that difference goes unnoticed.
+/// The same directory for a route that writes, gated on the engine's mutation
+/// predicate: a read-only view would show files nobody may stage.
 pub(crate) async fn resolve_mutation_worktree(
     state: &AppState,
     session_id: String,
@@ -234,13 +186,8 @@ pub(crate) async fn resolve_mutation_worktree(
     resolve_git_directory(state, session_id, GitAsk::Mutate).await
 }
 
-/// Register a write into `root` for as long as the returned guard lives, so a
-/// removal of that worktree waits for it. Refused with a 409 that says why once
-/// the worktree's removal has begun: nothing new may start in a folder that is
-/// about to go, and nothing may bring it back.
-///
-/// The hold resolves where the folder really is on disk, which can stall on a
-/// slow or unreachable mount, so it is taken off the async runtime.
+/// Hold a write into `root` until the guard drops, so removing that worktree waits;
+/// `409` once the removal has begun. Off the runtime, since resolving the folder can stall.
 pub(crate) async fn hold_root_for_write(
     state: &AppState,
     row: &RowChange,
@@ -266,26 +213,8 @@ fn hold_path_blocking(
     })
 }
 
-/// Hold every path an editor operation TOUCHES, not the editor's root: the
-/// file written, the folder made, both ends of a move, the entry deleted. A
-/// terminal's editor is rooted where the terminal started (a home folder, a
-/// repository root), which can CONTAIN an agent's worktree, so holding the root
-/// says nothing about a write into that worktree. Each target is checked
-/// through the registry's one containment test, so a target in or under a
-/// folder being removed is refused, and a removal of a folder waits for every
-/// operation touching anything inside it. The targets are the root joined with
-/// the request's relative paths, as spelled; the containment and symlink
-/// checks of the operation itself still run after this. The root's hold comes
-/// first in the returned list. Taken off the async runtime, as
-/// [`hold_root_for_write`] is.
-///
-/// `row` is the row of the agents list the write was sent through. The write
-/// is refused first while another device drives that row, or drives an agent
-/// whose folder a target lies in (the root itself, with no targets): a write is
-/// judged by where it lands, whatever root it came through.
-///
-/// Asked once, here: a take-over landing after the answer does not stop the
-/// write that follows, since holding the row would make it wait out a push.
+/// Hold every path an editor operation touches, not its root, after refusing the
+/// write where another device drives the row or an agent whose folder a target lands in.
 pub(crate) async fn hold_targets_for_write(
     state: &AppState,
     row: &RowChange,
@@ -315,12 +244,8 @@ pub(crate) enum Landing {
     Taking,
 }
 
-/// Refuse a write to `paths` when one of them lands in the folder of an agent
-/// another device drives (`folders`, from
-/// [`crate::engine_actor::EngineHandle::admit_write`]), with the `423` naming
-/// that agent and its driver. The comparison resolves every path on disk, so
-/// it runs off the async runtime, and only when some agent is driven by
-/// another device at all.
+/// Refuse a write to `paths` when one lands in the folder of an agent another device
+/// drives, with a `423` naming that agent and its driver. Resolves paths off the runtime.
 pub(crate) async fn refuse_landing(
     folders: dux_core::engine::DrivenFolders,
     paths: Vec<PathBuf>,
@@ -386,15 +311,8 @@ pub(crate) struct DestructiveGuard {
     pub(crate) claims: Vec<dux_core::worktree_ops::DestructiveClaim>,
 }
 
-/// The first step of an editor delete or move, the one destructive protocol
-/// every such operation follows: a hold on the editor's root, and a CLAIM on
-/// every target (both ends of a move). From the claim on, nothing new can
-/// start in or under a target, so nothing lands there between the occupancy
-/// check and the operation, and only a claim lets the operation be cleared.
-/// A target something is already running in is refused with what that is,
-/// one already being removed or moved is refused too, and one with a removal
-/// running inside it is waited for, bounded. Blocking: call it off the async
-/// runtime.
+/// The first step of an editor delete or move: a hold on the editor's root and a claim
+/// on every target, so nothing lands there before it. Blocking; call this off the runtime.
 pub(crate) fn guard_destructive_targets(
     state: &AppState,
     root: &Path,
@@ -414,8 +332,7 @@ pub(crate) fn guard_destructive_targets(
     let root_key = dux_core::worktree_ops::lexical_key(root);
     for target in targets {
         let path = root.join(target);
-        // The root itself is never deleted or moved (the operation refuses
-        // it), and it is already held above.
+        // The operation refuses the root itself, and it is already held above.
         if dux_core::worktree_ops::spelled_same(
             &dux_core::worktree_ops::lexical_key(&path),
             &root_key,
@@ -478,9 +395,8 @@ async fn resolve_git_directory(
         .into())
 }
 
-/// Reject a file path that isn't a real changed file git is tracking in this
-/// worktree (defends against operating on arbitrary filesystem paths). Runs the
-/// `git status` read off-thread.
+/// Reject a path that is not a changed file git tracks in this worktree, so a route
+/// never acts on an arbitrary filesystem path. The `git status` read runs off-thread.
 async fn validate_changed_path(worktree: &Path, path: &str) -> Result<(), RouteRejection> {
     let wt = worktree.to_path_buf();
     let p = path.to_string();
@@ -513,9 +429,8 @@ async fn validate_changed_path(worktree: &Path, path: &str) -> Result<(), RouteR
     }
 }
 
-/// The first steps of every git change a route makes: the session's
-/// worktree, this request's turn in its lane (see [`lane_turn`]), and a hold
-/// on it for `what`, refused once its removal has begun.
+/// The first steps of every git change a route makes: the session's worktree, this
+/// request's turn in its lane, and a hold on it for `what`.
 async fn begin_git_change(
     state: &AppState,
     session_id: String,
@@ -536,11 +451,8 @@ async fn begin_git_change(
     Ok((worktree, turn, hold))
 }
 
-/// Take this request's place in `worktree`'s lane, in line with every other
-/// git change to it from either surface, and wait for its turn. Taken as the
-/// request arrives, before any check reads git, so every check and the change
-/// itself see the tree the changes asked for earlier have left, as the
-/// engine's own changes do.
+/// Take this request's place in `worktree`'s lane and wait for its turn, taken as the
+/// request arrives so every check sees the tree earlier changes left.
 async fn lane_turn(worktree: &Path) -> Result<dux_core::changes_lane::Turn, RouteRejection> {
     let ticket = dux_core::changes_lane::ticket(worktree);
     tokio::task::spawn_blocking(move || ticket.wait())
@@ -555,22 +467,8 @@ async fn lane_turn(worktree: &Path) -> Result<dux_core::changes_lane::Turn, Rout
         })
 }
 
-/// Run a blocking git closure off the reactor, mapping its result to a response
-/// error (the success arm is left to the caller, which may also refresh state).
-///
-/// `action` names what was attempted, in a form that reads inside a sentence, and
-/// PREFIXES git's own message rather than replacing it: git's text is what carries
-/// a hook's report, a signing failure, an unmerged-files instruction or a held
-/// `index.lock`, and pointing at `dux.log` instead strands a remote browser on a
-/// machine its reader may not reach.
-///
-/// The server's worktree path, as given and as resolved, is stripped by
-/// [`dux_core::git::redact_resolved_worktree_path`], a tidiness measure and not a
-/// security boundary, applied at the source for commit, push and pull too so all
-/// three read the same way on both surfaces. The unredacted chain still goes to `dux.log`.
-///
-/// The ordinary refusals do not come through here: `git::commit_preflight` catches
-/// the empty-message and nothing-staged cases and answers 400 in its own wording.
+/// Run a blocking git closure off the reactor, mapping its result to a response error.
+/// `action` prefixes git's own message, and the worktree path is stripped as tidiness.
 async fn run_git<F, T>(
     action: &'static str,
     worktree: &Path,
@@ -584,11 +482,8 @@ where
 {
     let worktree = worktree.to_path_buf();
     let wt = worktree.clone();
-    // The hold and the lane turn ride INTO the blocking task: a client that
-    // disconnects drops this future, and the git work it started must still
-    // keep its worktree registered, and the next change waiting, until it has
-    // actually finished. A failure's text is redacted of the worktree's
-    // resolved path as well, resolved there, off the reactor.
+    // The hold and the lane turn ride into the blocking task: a client that disconnects
+    // must not release the worktree, or let the next change start, while git still runs.
     match tokio::task::spawn_blocking(move || {
         let _hold = hold;
         let _turn = turn;
@@ -597,8 +492,7 @@ where
     .await
     {
         Ok(Ok(value)) => Ok(value),
-        // A refusal is a sentence the user can act on (look again, act on a
-        // row inside), not a git failure.
+        // A refusal is a sentence the user can act on, not a git failure.
         Ok(Err((e, canonical))) if e.downcast_ref::<dux_core::git::Refusal>().is_some() => Err((
             StatusCode::BAD_REQUEST,
             dux_core::git::redact_resolved_worktree_path(
@@ -609,8 +503,7 @@ where
         )
             .into_response()
             .into()),
-        // Something lives where the operation would delete: a conflict with
-        // what is there, said in the sentence that names it.
+        // Something lives where the operation would delete: a conflict, named in the sentence.
         Ok(Err((e, _))) if e.downcast_ref::<dux_core::destructive::Refused>().is_some() => {
             Err((StatusCode::CONFLICT, e.to_string()).into_response().into())
         }
@@ -670,8 +563,7 @@ async fn stage(
         Ok(Some(sentence)) => return (StatusCode::BAD_REQUEST, sentence).into_response(),
         Err(r) => return r.into_response(),
     }
-    // A folder is staged without the repositories inside it, and the answer
-    // says how many it left out, so the browser can say so.
+    // A folder is staged without the repositories inside it; the answer says how many it left out.
     let wt = worktree.clone();
     let paths = vec![op.path];
     let report = match run_git(STAGE_ACTION, &worktree, hold, turn, move || {
@@ -717,13 +609,8 @@ async fn unstage(
     .await
 }
 
-/// Whether `path` is untracked, which [`discard`] derives from live git
-/// status rather than trusting the client.
-///
-/// `discard_classify`'s refusals are written to be read ("unstage first",
-/// "nothing to discard"), so they go to the client as they always have; the
-/// path redaction is applied for the same reason `run_git` applies it, with the
-/// worktree's resolved path found on the blocking task.
+/// Whether `path` is untracked, derived from live git status rather than trusted from
+/// the client. Its refusals go to the client with the worktree path redacted.
 async fn classify_discard(worktree: &Path, path: String) -> Result<bool, RouteRejection> {
     let wt = worktree.to_path_buf();
     match tokio::task::spawn_blocking(move || {
@@ -772,10 +659,8 @@ async fn discard(
         Ok(begun) => begun,
         Err(r) => return r.into_response(),
     };
-    // Discard is destructive (deletes untracked files / restores tracked ones),
-    // so the tracked-vs-untracked distinction is derived SERVER-SIDE from live
-    // git status, never trusted from the client. This also rejects staged files
-    // ("unstage first") and files with nothing to discard, with a message.
+    // Discard deletes untracked files and restores tracked ones, so the server
+    // derives which from live git status, never from the client.
     let untracked = match classify_discard(&worktree, op.path.clone()).await {
         Ok(untracked) => untracked,
         Err(refusal) => return refusal.into_response(),
@@ -783,14 +668,11 @@ async fn discard(
     let wt = worktree.clone();
     let confirmed = op.confirmed();
     let path = op.path;
-    // A folder or a nested repository is deleted whole, so the discard
-    // follows the one destructive protocol: claim it (off the runtime, since
-    // a removal running inside it is waited for), ask the occupancy question
-    // under the claim, and clear it right before the delete. A refusal is a
-    // 409 naming what lives there.
+    // A folder or nested repository is deleted whole, so the discard claims it, asks
+    // the occupancy question under the claim, and clears it right before the delete.
     let target = worktree.join(&path);
-    // A link at the path is removed whether it is untracked or stands where a
-    // tracked file was (the restore replaces it).
+    // A link at the path is removed whether it is untracked or stands where a tracked
+    // file was, since the restore replaces it.
     let link = target.clone();
     let deletes_a_link = match off_runtime(move || is_a_link(&link)).await {
         Ok(is_link) => is_link,
@@ -814,8 +696,8 @@ async fn discard(
     let Some(check) = state.engine.destructive_check(target.clone()).await else {
         return (StatusCode::SERVICE_UNAVAILABLE, "engine unavailable").into_response();
     };
-    // A folder that is no longer what the user confirmed is a refusal they can
-    // act on (look again), which `run_git` answers as one.
+    // A folder no longer what the user confirmed is a refusal they can act on, which
+    // `run_git` answers as one.
     let files_deleted = match run_git(
         "discard the file's changes",
         &worktree,
@@ -847,8 +729,8 @@ async fn discard(
         Err(r) => return r.into_response(),
     };
     refresh_changed_files_now(&state, session_id, &worktree);
-    // How many files actually went, which the browser reports rather than
-    // the count its dialog showed.
+    // How many files actually went, which the browser reports rather than the count
+    // its dialog showed.
     (
         StatusCode::OK,
         Json(serde_json::json!({ "files_deleted": files_deleted })),
@@ -876,9 +758,8 @@ async fn off_runtime<T: Send + 'static>(
     })
 }
 
-/// Claim `target` for a delete that takes it whole, off the runtime, since a
-/// removal running inside it is waited for. A refusal is a 409 naming the
-/// target.
+/// Claim `target` for a delete that takes it whole, off the runtime since a removal
+/// running inside it is waited for. A refusal is a 409 naming the target.
 async fn claim_for_a_whole_delete(
     state: &AppState,
     target: &std::path::Path,
@@ -959,9 +840,8 @@ impl Section {
     }
 }
 
-/// Split a batch into the paths still in `section`, which the git call acts on,
-/// and the ones that left it, which are reported as refused. Repeats are
-/// dropped. Reading the changed files failing is a 500.
+/// Split a batch into the paths still in `section`, which git acts on, and the ones
+/// that left it, which are refused. Repeats are dropped; a failed read is a 500.
 async fn partition_batch(
     worktree: &std::path::Path,
     paths: Vec<String>,
@@ -976,8 +856,8 @@ async fn partition_batch(
                     Section::Staged => (&staged, dux_core::git::ChangesSide::Staged),
                     Section::Unstaged => (&unstaged, dux_core::git::ChangesSide::Unstaged),
                 };
-                // One git call confirms every path inside a folded folder, so an
-                // ignored or missing file there is refused rather than acted on.
+                // One git call confirms every path inside a folded folder, so an ignored
+                // or missing file there is refused rather than acted on.
                 let answered = dux_core::git::rows_answering(&wt, live, side, &requested)?;
                 let mut seen = std::collections::HashSet::new();
                 let mut done = Vec::new();
@@ -986,9 +866,8 @@ async fn partition_batch(
                     if !seen.insert(path.clone()) {
                         continue;
                     }
-                    // A file inside a folded folder is in the section when the
-                    // folder is and git lists it there, which is how an expanded
-                    // row validates.
+                    // A file inside a folded folder is in the section when the folder is
+                    // and git lists it there.
                     if answered.contains(&path) {
                         done.push(path);
                     } else {
@@ -1027,14 +906,8 @@ async fn partition_batch(
     }
 }
 
-/// Stages or unstages `batch` in one git call. A path git may not be asked to
-/// stage (a worktree of this repository, a folder holding nothing but
-/// repositories) is refused on its own with its sentence, and the rest of the
-/// batch goes ahead; when every path was refused, the first sentence is the
-/// 400.
-///
-/// The worktree's resolved path is found on the blocking task, and only when
-/// the whole batch was refused, since only then is a refusal's sentence sent on.
+/// Stages or unstages `batch` in one git call, refusing an unstageable path on its own
+/// while the rest proceeds; if every path was refused, the first sentence is the 400.
 async fn apply_batch(
     section: Section,
     worktree: &Path,
@@ -1077,15 +950,8 @@ async fn apply_batch(
     Ok(partition)
 }
 
-/// Stage or unstage a whole batch: one validating `git status` read, one git call,
-/// one changed-files refresh.
-///
-/// The batch is PARTITIONED rather than refused whole, and validation is
-/// section-scoped because the two verbs mean opposite things: a path that left its
-/// section between the click and the request is reported in `refused` while the
-/// rest proceed, and only an empty present set is a 400. The git call itself stays
-/// whole, so a path vanishing between the status read and the call fails the batch
-/// with git's own error rather than becoming another `refused` entry.
+/// Stage or unstage a whole batch: one validating `git status` read, one git call, one
+/// refresh, each path checked against its own section. Only an empty present set is a 400.
 async fn files_op(
     state: AppState,
     session_id: String,
@@ -1206,7 +1072,7 @@ async fn commit(
     if !id_within_bound(&id) {
         return unknown_session();
     }
-    // Length is a web payload bound (not a git semantic), so it stays a cheap
+    // Length is a web payload bound, not a git semantic, so it stays a cheap
     // pre-check here rather than moving into the shared core preflight.
     if op.message.chars().count() > MAX_COMMIT_MSG_LEN {
         return (
@@ -1227,11 +1093,8 @@ async fn commit(
         Ok(begun) => begun,
         Err(r) => return r.into_response(),
     };
-    // The empty-message and nothing-staged refusals are the shared core decision
-    // (`commit_preflight`), read against LIVE git status. The nothing-staged gate
-    // turns a stale commit with nothing staged into a clean 400 instead of letting
-    // it reach `git commit` and 500 with raw stderr. Each surface renders its own
-    // copy for these refusals.
+    // The empty-message and nothing-staged refusals are the shared core preflight,
+    // read against live git status, so neither reaches `git commit` and 500s.
     let wt = worktree.clone();
     let msg = op.message.clone();
     let preflight =
@@ -1272,10 +1135,8 @@ async fn commit(
     StatusCode::OK.into_response()
 }
 
-/// `POST /api/v1/sessions/:id/git/refresh-changes`. dux invalidates its cached
-/// answer whenever dux changes a file, but cannot see one the user changed from a
-/// terminal, so this is how a user says "look again" without waiting out the poll.
-/// It changes nothing on disk and only forces the read every mutating handler does.
+/// `POST /api/v1/sessions/:id/git/refresh-changes`: force the changed-files read now for
+/// a change dux cannot see, such as one the user made in a terminal. It touches no file.
 async fn refresh_changes(State(state): State<AppState>, ApiPath(id): ApiPath<String>) -> Response {
     if !id_within_bound(&id) {
         return unknown_session();
@@ -1289,10 +1150,8 @@ async fn refresh_changes(State(state): State<AppState>, ApiPath(id): ApiPath<Str
     StatusCode::OK.into_response()
 }
 
-// push and pull trigger the engine command through `apply_wire` rather than running
-// raw git, which would lose the in-flight dedup, the leading-branch resolution and
-// the busy/done status. A 200 means accepted; the outcome reaches the originating
-// client as a scoped `status` event.
+// push and pull apply the engine's wire command rather than running raw git, keeping
+// the in-flight dedup, leading-branch resolution and busy/done status. A 200 means accepted.
 
 async fn push(
     State(state): State<AppState>,
@@ -1332,10 +1191,8 @@ async fn pull(
     )
 }
 
-/// Map an `apply_wire` result to an HTTP response. `Ok` = the command was
-/// accepted (its busy/success status and async worker completion reach clients
-/// over the WS status broadcast); `Err` is a synchronous resolution/guard
-/// refusal (unknown session/project, source checkout path missing, …).
+/// Map an `apply_wire` result to an HTTP response: `Ok` is accepted, with its status
+/// and completion arriving over the WS broadcast; `Err` is a synchronous refusal.
 fn apply_wire_response(result: Result<dux_core::wire::WireCommandOutcome, String>) -> Response {
     match result {
         Ok(_) => StatusCode::OK.into_response(),
@@ -1343,9 +1200,8 @@ fn apply_wire_response(result: Result<dux_core::wire::WireCommandOutcome, String
     }
 }
 
-/// The refusal when every file the browser named has left the section it was
-/// staged or unstaged from, naming the first one so the user can see which
-/// list went stale.
+/// The refusal when every file the browser named has left its section, naming the
+/// first so the user can see which list went stale.
 fn no_selected_files_left_message(refused: usize, section: Section, first: &str) -> String {
     let word = section.word();
     let subject = if refused == 1 {
