@@ -9851,7 +9851,7 @@ mod tests {
         assert!(
             !app.engine
                 .is_in_flight(&dux_core::engine::InFlightKey::AgentLaunch(TabId::new(
-                    "s1"
+                    "s1-slot"
                 ))),
             "killing the agent must clear its in-flight AgentLaunch key"
         );

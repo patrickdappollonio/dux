@@ -19308,11 +19308,12 @@ mod tests {
     fn osc8_wrap_symbol_wraps_with_stable_id() {
         let uri = "https://example.com";
         let wrapped = osc8_wrap_symbol("X", uri);
-        let id = osc8_link_id(uri);
-        assert_eq!(
-            wrapped,
-            format!("\x1b]8;id={id};{uri}\x1b\\X\x1b]8;;\x1b\\")
-        );
+        // The escape bytes are written out here, not rebuilt from the helper.
+        let id = wrapped
+            .strip_prefix("\x1b]8;id=")
+            .and_then(|rest| rest.strip_suffix(";https://example.com\x1b\\X\x1b]8;;\x1b\\"))
+            .expect("an OSC 8 open with an id, the uri, the symbol, then the close");
+        assert_eq!(id, osc8_link_id(uri));
         // The id is stable per URI so adjacent cells merge into one link, and it
         // differs for a different URI.
         assert_eq!(osc8_link_id(uri), osc8_link_id(uri));

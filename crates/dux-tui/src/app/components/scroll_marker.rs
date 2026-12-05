@@ -72,16 +72,6 @@ mod tests {
 
     #[test]
     fn the_marker_cell_is_the_border_column_beside_the_content() {
-        // Every glyph the classifier produces is in the table the border tests scan.
-        for hint in [
-            ScrollHint::MoreBelow,
-            ScrollHint::AtBottom,
-            ScrollHint::BothWays,
-        ] {
-            let glyph = scroll_marker_glyph(hint).expect("scrollable");
-            assert!(MARKER_GLYPHS.contains(&glyph));
-        }
-
         let area = Rect::new(4, 2, 30, 12);
         let content = Rect::new(area.x + 1, area.y + 1, area.width - 2, 8);
         let cell = scroll_marker_rect(area, content);

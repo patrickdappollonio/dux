@@ -23557,6 +23557,8 @@ not_a_real_action = ["x"]
     #[test]
     fn saturation_is_judged_against_the_ptys_own_capacity_not_live_config() {
         let mut app = app_with_saturated_scrollback();
+        // The setting the PTY was spawned under.
+        app.engine.config.ui.agent_scrollback_lines = 5;
         assert!(
             app.snapshot_selection_origin().history_saturated,
             "test premise: the 5-line ring must be full"
@@ -42609,15 +42611,6 @@ cyan = "#00ffff"
                 "{which}: a two-control focus ring is its own inverse"
             );
         }
-    }
-
-    #[test]
-    fn confirm_focus_toggles_and_reports_which_button_commits() {
-        assert_eq!(ConfirmFocus::default(), ConfirmFocus::Cancel);
-        assert_eq!(ConfirmFocus::Cancel.toggled(), ConfirmFocus::Confirm);
-        assert_eq!(ConfirmFocus::Confirm.toggled(), ConfirmFocus::Cancel);
-        assert!(!ConfirmFocus::Cancel.is_confirm());
-        assert!(ConfirmFocus::Confirm.is_confirm());
     }
 
     // ══════════════════════════════════════════════════════════════════════

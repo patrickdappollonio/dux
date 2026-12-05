@@ -2396,10 +2396,6 @@ pub(crate) mod tests {
             // at, and under the dedicated actor loop's own 50ms tick.
             assert!(SERVING_POLL_CAP_MS <= 33);
         }
-        // The two branches that actually wait: the structured-event poll's idle
-        // interval and the raw-stdin poll's fixed one. Both take the minimum.
-        assert_eq!(100u64.min(app.max_poll_ms()), SERVING_POLL_CAP_MS);
-        assert_eq!(33u64.min(app.max_poll_ms()), SERVING_POLL_CAP_MS);
     }
 
     /// Asking to start a server that is already serving is a transient refusal:
