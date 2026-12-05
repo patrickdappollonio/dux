@@ -183,6 +183,8 @@ fn projects_agents_tabs_worktrees_and_terminals_through_a_running_dux() {
     let port = serve(&root);
 
     let (project, agent) = a_project_and_an_agent_in_it(&root, &repo);
+    project_settings_through_the_command_line(&root);
+    agent_settings_and_rename_through_the_command_line(&root);
     the_agents_tabs(&root, port, &agent);
     a_project_terminal(&root);
     the_worktrees_then_the_delete(&root, port, &repo, &project, &agent);
@@ -318,6 +320,201 @@ fn a_project_and_an_agent_in_it(root: &Path, repo: &Path) -> (String, String) {
     assert!(header.trim_end().ends_with("TABS   BROWSERS"), "{header}");
     assert!(row.trim_end().ends_with(" 0"), "{row}");
     (project, agent)
+}
+
+/// A project's provider, auto-reopen and startup command change what `show`
+/// reads, and an unknown provider is refused before anything is sent.
+fn project_settings_through_the_command_line(root: &Path) {
+    let shown = ok(dux(root, &["projects", "show", "hello"], "")).stdout();
+    assert!(shown.contains("inherits_default_provider: true"), "{shown}");
+    assert!(
+        shown.contains("auto_reopen: inherits the global setting"),
+        "{shown}"
+    );
+    assert!(shown.contains("startup_command: none"), "{shown}");
+
+    let run = ok(dux(
+        root,
+        &[
+            "projects",
+            "set",
+            "hello",
+            "--provider",
+            "claude",
+            "--auto-reopen",
+            "--startup-command",
+            "true",
+            "--yes",
+        ],
+        "",
+    ));
+    assert!(
+        run.stdout().contains(
+            "Project hello now uses claude for new agents. Project hello now reopens its agents \
+             when dux starts. Project hello now runs its startup command in new worktrees."
+        ),
+        "{}",
+        run.stdout()
+    );
+    let shown = ok(dux(root, &["projects", "show", "hello"], "")).stdout();
+    assert!(
+        shown.contains("explicit_default_provider: claude"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("inherits_default_provider: false"),
+        "{shown}"
+    );
+    assert!(shown.contains("auto_reopen: on"), "{shown}");
+    assert!(shown.contains("startup_command: true"), "{shown}");
+
+    let refused = dux(
+        root,
+        &["projects", "set", "hello", "--provider", "ghost", "--yes"],
+        "",
+    );
+    assert_eq!(refused.code(), 2, "{}", refused.stderr());
+    assert_eq!(
+        refused.stderr(),
+        "Provider \"ghost\" is not configured. Pick one of the configured providers.\n"
+    );
+
+    ok(dux(
+        root,
+        &[
+            "projects",
+            "set",
+            "hello",
+            "--inherit-provider",
+            "--no-auto-reopen",
+            "--no-startup-command",
+            "--yes",
+        ],
+        "",
+    ));
+    let shown = ok(dux(root, &["projects", "show", "hello"], "")).stdout();
+    assert!(shown.contains("inherits_default_provider: true"), "{shown}");
+    assert!(shown.contains("auto_reopen: off"), "{shown}");
+    assert!(shown.contains("startup_command: none"), "{shown}");
+}
+
+/// An agent's provider and auto-reopen, a tab's provider, and a rename with
+/// its branch change what `show` reads.
+fn agent_settings_and_rename_through_the_command_line(root: &Path) {
+    let run = ok(dux(
+        root,
+        &[
+            "agents",
+            "add",
+            "--project",
+            "hello",
+            "--name",
+            "settings-a",
+            "--yes",
+        ],
+        "",
+    ));
+    let agent = last_line(&run);
+    let shown = ok(dux(root, &["agents", "show", "settings-a"], "")).stdout();
+    assert!(shown.contains("provider: claude"), "{shown}");
+    assert!(shown.contains("auto_reopen: on"), "{shown}");
+
+    let run = ok(dux(
+        root,
+        &[
+            "agents",
+            "set",
+            "settings-a",
+            "--provider",
+            "claude",
+            "--no-auto-reopen",
+            "--yes",
+        ],
+        "",
+    ));
+    assert!(
+        run.stdout().contains(
+            "Agent settings-a now uses claude when it next starts. Agent settings-a no longer \
+             reopens when dux starts. A running agent keeps its current provider until then."
+        ),
+        "{}",
+        run.stdout()
+    );
+    let shown = ok(dux(root, &["agents", "show", "settings-a"], "")).stdout();
+    assert!(shown.contains("auto_reopen: off"), "{shown}");
+
+    let tab = ok(dux(root, &["agents", "tabs", "ls", "settings-a", "-q"], ""))
+        .stdout()
+        .lines()
+        .next()
+        .expect("the agent has a tab")
+        .to_string();
+    let run = ok(dux(
+        root,
+        &[
+            "agents",
+            "tabs",
+            "set",
+            "settings-a",
+            &tab,
+            "--provider",
+            "claude",
+            "--yes",
+        ],
+        "",
+    ));
+    assert!(
+        run.stdout().contains("now uses claude when it next starts"),
+        "{}",
+        run.stdout()
+    );
+    rename_an_agent_and_its_branch(root, &agent);
+}
+
+/// A title-only rename, then one that moves the git branch too, each waiting
+/// for the outcome before it prints it.
+fn rename_an_agent_and_its_branch(root: &Path, agent: &str) {
+    let run = ok(dux(
+        root,
+        &["agents", "rename", "settings-a", "settings-b", "--yes"],
+        "",
+    ));
+    assert_eq!(
+        run.stdout(),
+        "Renamed agent to \"settings-b\". Its git branch is still called \"settings-a\".\n"
+    );
+    let run = ok(dux(
+        root,
+        &[
+            "agents",
+            "rename",
+            "settings-b",
+            "settings-branch",
+            "--rename-branch",
+            "--yes",
+        ],
+        "",
+    ));
+    assert_eq!(
+        run.stdout(),
+        "Renamed agent and its git branch to \"settings-branch\". The branch was called \
+         \"settings-a\".\n"
+    );
+    let shown = ok(dux(root, &["agents", "show", "settings-branch"], "")).stdout();
+    assert!(shown.contains("branch: settings-branch"), "{shown}");
+    ok(dux(
+        root,
+        &[
+            "agents",
+            "rm",
+            "settings-branch",
+            "--delete-worktree",
+            "--yes",
+        ],
+        "",
+    ));
+    let listed = ok(dux(root, &["agents", "ls", "-q"], "")).stdout();
+    assert!(!listed.lines().any(|line| line == agent), "{listed}");
 }
 
 /// The agent's only tab cannot be closed; a second one is stopped, over a

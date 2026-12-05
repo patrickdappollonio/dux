@@ -397,6 +397,37 @@ pub(crate) struct GuardedChangeFlags {
     pub dangerously_ignore_connected: bool,
 }
 
+/// A change whose answer already says how it ended, so there is no operation
+/// to follow.
+#[derive(Args, Debug)]
+pub(crate) struct ConfirmFlags {
+    /// Do not ask for confirmation (required without a terminal).
+    #[arg(long)]
+    pub yes: bool,
+}
+
+impl ConfirmFlags {
+    /// Whether `--yes` already gave the confirmation.
+    pub(crate) fn consent(&self) -> dux_core::client::output::Consent {
+        if self.yes {
+            dux_core::client::output::Consent::Given
+        } else {
+            dux_core::client::output::Consent::Ask
+        }
+    }
+}
+
+/// [`ConfirmFlags`] for a change another device may be driving.
+#[derive(Args, Debug)]
+pub(crate) struct GuardedConfirmFlags {
+    #[command(flatten)]
+    pub confirm: ConfirmFlags,
+    /// Go ahead even though another device is driving the agent,
+    /// or lost its connection while driving it.
+    #[arg(long)]
+    pub dangerously_ignore_connected: bool,
+}
+
 /// `dux agents add`: one of a project, `--fork`, `--standalone` or a pull
 /// request says where the agent comes from. A pull request may also come with
 /// a project, which then names where it goes.
@@ -525,6 +556,47 @@ pub(crate) enum ProjectsSub {
         /// A project's id or name; a name two projects share is refused with both ids.
         project: String,
     },
+    /// Change a project's settings: the provider its new agents use, whether
+    /// its agents reopen when dux starts, and the startup command run in each
+    /// new worktree.
+    #[command(group(
+        clap::ArgGroup::new("setting")
+            .args([
+                "provider",
+                "inherit_provider",
+                "auto_reopen",
+                "no_auto_reopen",
+                "startup_command",
+                "no_startup_command",
+            ])
+            .required(true)
+            .multiple(true)
+    ))]
+    Set {
+        /// A project's id or name; a name two projects share is refused with both ids.
+        project: String,
+        /// The provider new agents in this project run.
+        #[arg(long, value_name = "NAME", conflicts_with = "inherit_provider")]
+        provider: Option<String>,
+        /// Use the global default provider for new agents in this project.
+        #[arg(long)]
+        inherit_provider: bool,
+        /// Reopen this project's agents when dux starts.
+        #[arg(long, conflicts_with = "no_auto_reopen")]
+        auto_reopen: bool,
+        /// Do not reopen this project's agents when dux starts.
+        #[arg(long)]
+        no_auto_reopen: bool,
+        /// The command run in each new agent worktree before its provider
+        /// starts.
+        #[arg(long, value_name = "COMMAND", conflicts_with = "no_startup_command")]
+        startup_command: Option<String>,
+        /// Run no startup command in new agent worktrees.
+        #[arg(long)]
+        no_startup_command: bool,
+        #[command(flatten)]
+        confirm: ConfirmFlags,
+    },
     /// Add a project from a path and print its id last.
     Add {
         /// The folder of the repository to add, on the machine dux runs on.
@@ -596,6 +668,45 @@ pub(crate) enum AgentsSub {
     Show {
         /// An agent's id or name; a name two agents share is refused with both ids.
         agent: String,
+    },
+    /// Rename an agent. With --rename-branch its git branch takes the new
+    /// name too, and the question warns when the branch has a pushed copy or
+    /// an open pull request that keeps the old name.
+    Rename {
+        /// An agent's id or name; a name two agents share is refused with both ids.
+        agent: String,
+        /// The new name; it follows the same rules as a branch name.
+        #[arg(value_parser = parse_agent_name)]
+        name: String,
+        /// Rename the agent's git branch to the new name as well.
+        #[arg(long)]
+        rename_branch: bool,
+        #[command(flatten)]
+        guarded: GuardedChangeFlags,
+    },
+    /// Change an agent's settings: the provider it runs and whether it reopens
+    /// when dux starts. A provider change takes effect when the agent next
+    /// starts; a running agent keeps its current provider.
+    #[command(group(
+        clap::ArgGroup::new("setting")
+            .args(["provider", "auto_reopen", "no_auto_reopen"])
+            .required(true)
+            .multiple(true)
+    ))]
+    Set {
+        /// An agent's id or name; a name two agents share is refused with both ids.
+        agent: String,
+        /// The provider the agent runs.
+        #[arg(long, value_name = "NAME")]
+        provider: Option<String>,
+        /// Reopen this agent when dux starts.
+        #[arg(long, conflicts_with = "no_auto_reopen")]
+        auto_reopen: bool,
+        /// Do not reopen this agent when dux starts.
+        #[arg(long)]
+        no_auto_reopen: bool,
+        #[command(flatten)]
+        guarded: GuardedConfirmFlags,
     },
     /// Create an agent and print its id last.
     Add(AddAgentArgs),
@@ -804,6 +915,16 @@ impl From<PrSortArg> for dux_core::wire::PullRequestSort {
     }
 }
 
+/// A name a rename can use: not empty, since an empty name cannot be a branch.
+fn parse_agent_name(text: &str) -> Result<String, String> {
+    if text.trim().is_empty() {
+        return Err(
+            "An agent name cannot be empty. Type the name to rename the agent to.".to_string(),
+        );
+    }
+    Ok(text.to_string())
+}
+
 /// `top`, `up`, `down`, or a position counted from 1.
 fn parse_move_target(text: &str) -> Result<dux_core::wire::PullRequestMove, String> {
     use dux_core::wire::{PullRequestMove, PullRequestMoveNamed};
@@ -847,6 +968,19 @@ pub(crate) enum TabsSub {
         tab: String,
         #[command(flatten)]
         guarded: GuardedChangeFlags,
+    },
+    /// Change the provider one tab runs. It takes effect when the tab next
+    /// starts; a running tab keeps its current provider until then.
+    Set {
+        /// An agent's id or name; a name two agents share is refused with both ids.
+        agent: String,
+        /// A tab's id or the label the tab strip shows it under.
+        tab: String,
+        /// The provider the tab runs.
+        #[arg(long, value_name = "NAME")]
+        provider: String,
+        #[command(flatten)]
+        guarded: GuardedConfirmFlags,
     },
     /// Start a tab.
     Start {
@@ -1404,6 +1538,44 @@ codes:
         &["agents", "rm", "a", "--delete-folder"],
         &["agents", "rm", "a", "--keep-folder"],
         &["agents", "ls", "--worktrees", "--project", "app"],
+        &["agents", "rename", "a", "new-name"],
+        &[
+            "agents",
+            "rename",
+            "a",
+            "new-name",
+            "--rename-branch",
+            "--yes",
+        ],
+        &["agents", "set", "a", "--provider", "codex"],
+        &["agents", "set", "a", "--auto-reopen"],
+        &["agents", "set", "a", "--no-auto-reopen", "--yes"],
+        &[
+            "agents",
+            "set",
+            "a",
+            "--provider",
+            "codex",
+            "--auto-reopen",
+            "--dangerously-ignore-connected",
+        ],
+        &["agents", "tabs", "set", "a", "t", "--provider", "codex"],
+        &["projects", "set", "app", "--provider", "codex"],
+        &["projects", "set", "app", "--inherit-provider"],
+        &["projects", "set", "app", "--auto-reopen"],
+        &["projects", "set", "app", "--no-auto-reopen"],
+        &["projects", "set", "app", "--startup-command", "make setup"],
+        &["projects", "set", "app", "--no-startup-command", "--yes"],
+        &[
+            "projects",
+            "set",
+            "app",
+            "--provider",
+            "codex",
+            "--auto-reopen",
+            "--startup-command",
+            "make setup",
+        ],
         &["agents", "rm", "a", "--delete-worktree", "--keep-branch"],
         &["agents", "rm", "a", "--keep-branch"],
         &[
@@ -1460,6 +1632,35 @@ codes:
             "--from-pr",
             "42",
             "--existing-branch",
+        ],
+        &["agents", "rename", "a", ""],
+        &["agents", "rename", "a", "  "],
+        &["agents", "set", "a"],
+        &["agents", "set", "a", "--auto-reopen", "--no-auto-reopen"],
+        &["agents", "tabs", "set", "a", "t"],
+        &["projects", "set", "app"],
+        &[
+            "projects",
+            "set",
+            "app",
+            "--provider",
+            "codex",
+            "--inherit-provider",
+        ],
+        &[
+            "projects",
+            "set",
+            "app",
+            "--auto-reopen",
+            "--no-auto-reopen",
+        ],
+        &[
+            "projects",
+            "set",
+            "app",
+            "--startup-command",
+            "make setup",
+            "--no-startup-command",
         ],
         &["agents", "rm", "a", "--delete-branch", "--keep-branch"],
         &["agents", "rm", "a", "--delete-branch"],

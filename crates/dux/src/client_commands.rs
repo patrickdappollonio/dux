@@ -14,8 +14,8 @@ use std::io::Write;
 
 use crate::commands::{
     AddAgentArgs, AgentsSub, ChangeFlags, ConnectionsSub, EnvSub, Format, GuardedChangeFlags,
-    KeysSub, ListFlags, MacrosSub, OperationsSub, ProjectsSub, ProvidersSub, PrsSub, RemoteSource,
-    RemoteSub, ServerSub, TabsSub, TerminalsSub, ThemesSub, WorktreesSub,
+    GuardedConfirmFlags, KeysSub, ListFlags, MacrosSub, OperationsSub, ProjectsSub, ProvidersSub,
+    PrsSub, RemoteSource, RemoteSub, ServerSub, TabsSub, TerminalsSub, ThemesSub, WorktreesSub,
 };
 
 /// What `--remote` and `--local` said, before the variable and the saved
@@ -694,6 +694,43 @@ fn guarded_on_dux(
     })
 }
 
+/// Plan a change the dux answers only once it has made it, ask about it, and
+/// print the sentence its answer stands for.
+fn answer_on_dux(
+    selection: &Selection,
+    err: &mut impl Write,
+    consent: output::Consent,
+    plan: impl FnOnce(&connect::Client) -> Result<workspace::AnsweredChange, CliError>,
+) -> Result<String, CliError> {
+    let (_, client) = running(selection)?;
+    let planned = plan(&client)?;
+    if let Some(notice) = &planned.notice {
+        note(err, notice);
+    }
+    ask(&planned.question, client.target(), consent, Stdin::Free)?;
+    workspace::perform_answered(&client, &planned)
+}
+
+/// [`answer_on_dux`] for a change another device may be driving.
+fn guarded_answer_on_dux(
+    selection: &Selection,
+    err: &mut impl Write,
+    flags: &GuardedConfirmFlags,
+    plan: impl FnOnce(
+        &connect::Client,
+        workspace::IfAttached,
+    ) -> Result<workspace::AnsweredChange, CliError>,
+) -> Result<String, CliError> {
+    let force = if flags.dangerously_ignore_connected {
+        workspace::IfAttached::GoAhead
+    } else {
+        workspace::IfAttached::Refuse
+    };
+    answer_on_dux(selection, err, flags.confirm.consent(), |client| {
+        plan(client, force)
+    })
+}
+
 pub(crate) fn projects(
     command: ProjectsSub,
     selection: &Selection,
@@ -706,6 +743,37 @@ pub(crate) fn projects(
         ProjectsSub::Show { project } => read_on_dux(selection, |client| {
             workspace::projects_show(client, &project)
         }),
+        ProjectsSub::Set {
+            project,
+            provider,
+            inherit_provider,
+            auto_reopen,
+            no_auto_reopen,
+            startup_command,
+            no_startup_command,
+            confirm,
+        } => {
+            let changes = workspace::ProjectChanges {
+                provider: if inherit_provider {
+                    Some(None)
+                } else {
+                    provider.map(Some)
+                },
+                auto_reopen: match (auto_reopen, no_auto_reopen) {
+                    (true, _) => Some(true),
+                    (_, true) => Some(false),
+                    _ => None,
+                },
+                startup_command: if no_startup_command {
+                    Some(None)
+                } else {
+                    startup_command.map(Some)
+                },
+            };
+            answer_on_dux(selection, err, confirm.consent(), |client| {
+                workspace::projects_set(client, &project, &changes)
+            })
+        }
         ProjectsSub::Add {
             path,
             name,
@@ -759,6 +827,37 @@ pub(crate) fn agents(
         }),
         AgentsSub::Show { agent } => {
             read_on_dux(selection, |client| workspace::agents_show(client, &agent))
+        }
+        AgentsSub::Rename {
+            agent,
+            name,
+            rename_branch,
+            guarded,
+        } => {
+            let rename_branch = if rename_branch {
+                dux_core::engine::BranchRename::AlsoTheBranch
+            } else {
+                dux_core::engine::BranchRename::NameOnly
+            };
+            guarded_on_dux(selection, err, &guarded, |client, force| {
+                workspace::agents_rename(client, &agent, &name, rename_branch, force)
+            })
+        }
+        AgentsSub::Set {
+            agent,
+            provider,
+            auto_reopen,
+            no_auto_reopen,
+            guarded,
+        } => {
+            let auto_reopen = match (auto_reopen, no_auto_reopen) {
+                (true, _) => Some(true),
+                (_, true) => Some(false),
+                _ => None,
+            };
+            guarded_answer_on_dux(selection, err, &guarded, |client, force| {
+                workspace::agents_set(client, &agent, provider.as_deref(), auto_reopen, force)
+            })
         }
         AgentsSub::Add(args) => {
             let how = new_agent(&args);
@@ -936,6 +1035,14 @@ fn tabs(command: TabsSub, selection: &Selection, err: &mut impl Write) -> Result
             guarded,
         } => guarded_on_dux(selection, err, &guarded, |client, force| {
             workspace::tabs_rm(client, &agent, &tab, force)
+        }),
+        TabsSub::Set {
+            agent,
+            tab,
+            provider,
+            guarded,
+        } => guarded_answer_on_dux(selection, err, &guarded, |client, force| {
+            workspace::tabs_set(client, &agent, &tab, &provider, force)
         }),
         TabsSub::Start {
             agent,
