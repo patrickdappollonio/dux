@@ -1,17 +1,12 @@
 //! axum router + the WebSocket handlers (`/ws/events` and the per-PTY sockets)
 //! bridging the browser to the engine actor. All data reads and actions go over
-//! REST (`/api/v1/*`); the sockets carry only change events + status (events) and
-//! terminal byte streams (PTY).
+//! REST (`/api/v1/*`); the sockets carry change events, status and terminal bytes.
 //!
-//! Every request passes the auth layer (`crate::auth`): the blocklist always,
-//! and, once a password is set, a session check on everything but the declared
-//! public routes (the page and its assets, `/healthz`, the auth status and the
-//! login). With no password every route is served plainly, as it always was.
+//! Every request passes the auth layer (`crate::auth`): the blocklist always, and
+//! a session check once a password is set, except the declared public routes.
 //!
-//! Every WS upgrade still runs an Origin check against cross-site WebSocket
-//! hijacking, allowing same-host origins only. A client that sends no `Origin` is
-//! allowed, a documented tradeoff: a CLI or test client is trusted not to be a
-//! hijacked browser tab.
+//! Every WS upgrade runs an Origin check against cross-site WebSocket hijacking
+//! and allows same-host origins; a client that sends no `Origin` is allowed.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -39,124 +34,76 @@ use crate::pty_owners::PtySizeOwners;
 pub struct AppState {
     /// The handle every handler talks to the engine thread through.
     pub engine: EngineHandle,
-    /// The server's console. A real (stdout) console for `dux server`; a
-    /// capturing console for the TUI flip, whose status screen shows the same
-    /// lines; a [`Console::noop`] for the background server and every test that
-    /// does not assert console output. WS handlers
-    /// emit life events through it; the access middleware reads it too.
+    /// The server's console: stdout for `dux server`, capturing for the TUI flip,
+    /// and a [`Console::noop`] for the background server and most tests.
     pub(crate) console: Console,
-    /// The `[server]` settings a config reload can move on a listener that is
-    /// already bound: `access_log` and `search_index_max_files`. Seeded from
-    /// [`RouterParams`] here and rewritten by the engine actor on every reload,
-    /// so the routes read the current value per request rather than one frozen
-    /// at bind time.
+    /// The `[server]` settings a reload can move on an already bound listener:
+    /// `access_log` and `search_index_max_files`.
     pub(crate) live_limits: Arc<crate::engine_actor::LiveServerLimits>,
     /// Caps concurrent EVENTS WebSocket connections
-    /// (`[server] max_websocket_events_connections`). An upgrade takes a permit
-    /// before upgrading and holds it for the socket's lifetime, and is refused with
-    /// a 503 when none are free. Sized and exhausted independently of the agent and
-    /// terminal PTY classes.
+    /// (`[server] max_websocket_events_connections`); a socket holds its permit for its lifetime.
     pub(crate) ws_events_semaphore: Arc<tokio::sync::Semaphore>,
     /// Caps concurrent AGENT-PTY WebSocket connections
-    /// (`[server] max_websocket_agent_connections`). The embedded-terminal stream
-    /// for an agent session. Sized and exhausted INDEPENDENTLY of the events and
-    /// terminal classes.
+    /// (`[server] max_websocket_agent_connections`), independently of the events and terminal caps.
     pub(crate) ws_agent_semaphore: Arc<tokio::sync::Semaphore>,
     /// Caps concurrent TERMINAL-PTY WebSocket connections
-    /// (`[server] max_websocket_terminal_connections`). The standalone
-    /// scratch-terminal stream. Sized and exhausted INDEPENDENTLY of the events and
-    /// agent classes.
+    /// (`[server] max_websocket_terminal_connections`), independently of the events and agent caps.
     pub(crate) ws_terminal_semaphore: Arc<tokio::sync::Semaphore>,
     /// Caps concurrent extra-tab PTY WebSocket connections across all agents
-    /// (`[server] max_websocket_tab_connections`), so they can never starve
-    /// `ws_agent_semaphore`, which admits the first tab at either address.
+    /// (`[server] max_websocket_tab_connections`), so they cannot starve `ws_agent_semaphore`.
     pub(crate) ws_tab_semaphore: Arc<tokio::sync::Semaphore>,
-    /// Live extra-tab sockets keyed by owning session id, the per-agent
-    /// fairness sub-quota on top of `ws_tab_semaphore`. `ws_tab_pty_upgrade` refuses
-    /// a session already at `max_ws_tabs_per_agent` BEFORE taking a tab-pool permit,
-    /// so one agent cannot monopolize the shared pool. A [`TabWsGuard`] increments on
-    /// connect and decrements on drop, every early return included.
+    /// Live extra-tab sockets keyed by owning session, the per-agent sub-quota under
+    /// `max_ws_tabs_per_agent`; [`TabWsGuard`] keeps the count on every early return.
     pub(crate) tab_ws_counts: Arc<std::sync::Mutex<std::collections::HashMap<String, usize>>>,
-    /// The per-agent live-tab-socket ceiling (`[server] max_websocket_tabs_per_agent`).
-    /// `0` permanently blocks all tab sockets (matching the WS-connection-cap family).
+    /// The per-agent live-tab-socket ceiling (`[server] max_websocket_tabs_per_agent`);
+    /// `0` blocks every tab socket.
     pub(crate) max_ws_tabs_per_agent: u32,
     /// Bounds concurrent `/files/tree` listings, search walks and `/files/raw` reads
-    /// across all sessions (`[server] tree_list_max_concurrency`), so a burst cannot exhaust the
-    /// blocking-thread pool and starve other blocking work. `None` when the value is
-    /// `0`, unlimited, and the route takes no permit. A request beyond the limit
-    /// waits rather than being rejected, unlike the `ws_*_semaphore` connection caps:
-    /// this bounds small, fast background work, not a long-lived connection.
+    /// (`[server] tree_list_max_concurrency`); `None` means unlimited, and over-limit requests wait.
     pub(crate) tree_list_semaphore: Option<Arc<tokio::sync::Semaphore>>,
-    /// Bounds concurrent release-notes fetches
-    /// (`[server] release_notes_max_concurrency`), same shape and reason as
-    /// [`tree_list_semaphore`]: the fetch is a blocking HTTPS round trip and every
-    /// browser tab can ask for it. A waiter usually answers from the notes cache.
+    /// Bounds concurrent release-notes fetches (`[server] release_notes_max_concurrency`),
+    /// like [`tree_list_semaphore`]; `None` when unlimited.
     pub(crate) release_notes_semaphore: Option<Arc<tokio::sync::Semaphore>>,
-    /// Per-file size cap for a dropped file (`[server] file_drop_max_bytes`),
-    /// applied to the upload route as an explicit body limit. `0` disables file
-    /// drop entirely and the route refuses every upload.
+    /// Per-file size cap for a dropped file (`[server] file_drop_max_bytes`); `0`
+    /// disables file drop and the route refuses every upload.
     pub(crate) file_drop_max_bytes: usize,
     /// Bounds how many dropped-file uploads are in flight
-    /// (`[server] file_drop_max_concurrency`). Never `None`, unlike
-    /// [`tree_list_semaphore`]: a configured `0` clamps to one permit, because this
-    /// bounds total buffered-upload MEMORY and unlimited would bound nothing. The
-    /// permit is taken in a layer around the handler, since a request body is
-    /// buffered in full before the handler's first line runs.
+    /// (`[server] file_drop_max_concurrency`); a configured `0` clamps to one permit.
     pub(crate) file_drop_semaphore: Arc<tokio::sync::Semaphore>,
     /// The web-layer event bus: resource-change signals (`/ws/events`) plus the
     /// per-topic interest refcount that drives the changed-files poller.
     pub event_bus: Arc<EventBus>,
-    /// The per-session changed-files cache + single-flight compute + poller behind
-    /// `GET /api/v1/sessions/:id/changes` and the `session.changes` event. The git
-    /// mutation handlers call `state.changes.invalidate(id)` after a successful
-    /// stage/unstage/discard/commit/write so the pane refreshes immediately.
+    /// The per-session changed-files cache behind `GET /api/v1/sessions/:id/changes`
+    /// and the `session.changes` event; a git mutation invalidates its session.
     pub(crate) changes: Arc<ChangesService>,
     /// The resource-monitor sampler + single-flight TTL cache behind
     /// `GET /api/v1/resources`, which the web Task Manager polls while open.
     pub(crate) resources: Arc<crate::resource_routes::ResourceService>,
-    /// `Idempotency-Key -> created resource id` cache (TTL-bounded) so a retried
-    /// `POST /api/v1/sessions` or `/projects` after a lost response returns the
-    /// same resource instead of creating a duplicate worktree/project.
+    /// `Idempotency-Key -> created resource id` cache, so a retried create after a
+    /// lost response returns the same resource instead of a duplicate.
     pub(crate) idempotency: Arc<crate::rest_common::IdempotencyCache>,
-    /// Per-PTY sizing ownership so two viewers of one PTY don't thrash its size.
-    /// The most recently attached per-PTY socket owns sizing; a non-owner's resize
-    /// frame is ignored (see [`PtySizeOwners`]).
+    /// Per-PTY sizing ownership: the most recently attached socket owns sizing.
     pty_size_owners: Arc<PtySizeOwners>,
-    /// The per-PTY grid-change bus. Every applied resize is announced here and
-    /// forwarded to every socket attached to that PTY as a `size` event frame,
-    /// so a viewer learns the authoritative grid it is NOT rendering at (see
-    /// [`crate::pty_sizes`]).
+    /// The per-PTY grid-change bus: every applied resize is forwarded to every socket
+    /// attached to that PTY as a `size` event frame.
     pty_grid_bus: Arc<crate::pty_sizes::PtyGridBus>,
-    /// The live-connection registry: every upgraded WebSocket (events + both PTY
-    /// families) records its server-minted id and class here on connect and removes
-    /// it on disconnect. Read by `scope_from_headers` to validate an inbound
-    /// `X-Connection-Id` (unknown id → broadcast) and by `count` for a later task's
-    /// per-class caps. A cheap `Arc` clone so every request/socket shares one map.
+    /// The live-connection registry: every upgraded WebSocket records its server-minted
+    /// id and class here until it disconnects.
     pub(crate) connections: Arc<crate::rest_common::ConnectionRegistry>,
-    /// This launch's pending first-load screen (welcome / what's-new), decided
-    /// ONCE by the resolver task spawned in [`build_app`] and injected into the
-    /// bootstrap document per request. See [`crate::first_load_routes`] for why
-    /// it is not computed per request and why the version is stamped on
-    /// dismissal rather than at startup.
+    /// This launch's pending first-load screen (welcome / what's-new), decided once by
+    /// the resolver task in [`build_app`] and injected into the bootstrap document.
     pub(crate) first_load: Arc<crate::first_load_routes::FirstLoadState>,
-    /// This serve's live Tailscale-mode handle, or `None` when nothing is serving
-    /// behind this router (tests, and any path with no serve loop). The route
-    /// answers "the choice is saved and applies when a listener starts" for
-    /// `None` rather than pretending the listener moved.
+    /// This serve's live Tailscale-mode handle, or `None` when nothing is serving behind
+    /// this router (tests and any path with no serve loop).
     pub(crate) tailscale_mode: Option<crate::serve_legs::TailscaleModeControl>,
-    /// Whether this run was started with `--no-tailscale`. Projected into the
-    /// bootstrap document so the Preferences row can say the flag outranks the
-    /// saved value for as long as this run lasts.
+    /// Whether this run was started with `--no-tailscale`; the flag outranks the saved
+    /// value for as long as this run lasts.
     pub(crate) tailscale_forced_no: crate::serve_legs::NoTailscaleFlag,
-    /// Overrides how long a create handler waits for its resource to surface
-    /// before answering `202 Accepted`. `None` in every real serve, which uses
-    /// [`crate::rest_common::CREATE_AWAIT_TIMEOUT`] and
-    /// [`crate::rest_common::FROM_PR_CREATE_AWAIT_TIMEOUT`]; a test sets a short
-    /// window so the deferred reply is exercised without waiting out the real one.
+    /// Overrides how long a create handler waits for its resource before answering
+    /// `202 Accepted`; `None` in every real serve, and only tests set a short window.
     pub(crate) create_await_timeout: Option<std::time::Duration>,
-    /// The web login: who each request is, the sessions, the blocklist and the
-    /// password checks. Every request passes its layer; every open socket
-    /// holds a watch on it (see [`crate::auth`]).
+    /// The web login: who each request is, the sessions, the blocklist and the password
+    /// checks; every open socket holds a watch on it.
     pub(crate) auth: Arc<crate::auth::AuthState>,
     /// Flips to `true` when the core serving this router starts handing the
     /// engine to the next one; a long operation wait then answers at once.
@@ -173,61 +120,29 @@ impl std::fmt::Debug for AppState {
 }
 
 impl AppState {
-    /// Whether some OTHER connection currently holds input on `pty_id`, so the
-    /// file-drop route can refuse a read-only viewer's drop instead of saving a file
-    /// it cannot paste. A COURTESY, not the protection: only the websocket's own
-    /// [`PtySizeOwners::may_write`] enforces input authority.
-    ///
-    /// An unowned pty is not denied, matching `may_write`: the first write claims it.
+    /// Whether some OTHER connection currently holds input on `pty_id`, a courtesy check
+    /// for the file-drop route; [`PtySizeOwners::may_write`] enforces input authority.
     pub(crate) fn input_held_by_someone_else(&self, pty_id: &str, conn_id: u64) -> bool {
         self.pty_size_owners.held_by_another(pty_id, conn_id)
     }
 
-    /// Hand input ownership of `pty_id` to `conn_id`, for tests that need the
-    /// courtesy check above to have something to say. Narrow on purpose: the
-    /// alternative is widening `pty_size_owners` to the whole crate so a route test
-    /// can reach into a lock. Ownership is otherwise only ever taken by a live
-    /// terminal socket, which a `oneshot` router test cannot open.
+    /// Hand input ownership of `pty_id` to `conn_id` for tests, since only a live
+    /// terminal socket takes ownership otherwise.
     #[cfg(test)]
     pub(crate) fn give_input_to(&self, pty_id: &str, conn_id: u64) {
         let _ = self.pty_size_owners.claim(pty_id, conn_id);
     }
 }
 
-/// Maximum size of a single inbound WebSocket MESSAGE (text or binary), down
-/// from tungstenite's untuned 64 MiB default, so a client cannot push an
-/// arbitrarily large message. It is NOT a total-memory cap (the theoretical
-/// worst case is `REQ_CHANNEL_CAPACITY` queued messages of this size). In
-/// practice in-flight memory stays far below that product: the engine drains the
-/// whole request channel every tick, and link bandwidth caps how many large
-/// messages can even arrive per tick. 16 MiB is far above any realistic terminal
-/// paste, so legitimate input is never truncated.
-///
-/// A message is not a frame, and the difference matters when reading the tests.
-/// A message may arrive as a continuation chain of frames, each separately
-/// bounded by `max_frame_size`, which dux leaves at tungstenite's default. That
-/// default is ALSO 16 MiB, so for an unfragmented payload the two limits are
-/// indistinguishable and the frame cap is what fires. Only a fragmented message
-/// can observe this constant, which is why
-/// `a_fragmented_message_past_the_message_cap_is_refused` exists and why the
-/// single-frame test beside it documents that it pins the library's default
-/// rather than this number.
-///
-/// Public so the integration tests can name the same number the sockets are
-/// configured with, rather than restating 16 MiB and silently passing if the two
-/// ever drift.
+/// Maximum size of a single inbound WebSocket MESSAGE, 16 MiB rather than tungstenite's
+/// 64 MiB default; public so the integration tests name the same number.
 pub const MAX_WS_MESSAGE_SIZE: usize = 16 * 1024 * 1024;
 
 /// Upper bound (in characters) on a captured `User-Agent` before it is stamped on a
-/// `pty.owner` handover. The raw header is attacker-controllable and re-broadcast to
-/// every connected client on each ownership flip, so an unbounded value is an
-/// amplification vector and would blow up the take-over modal title. Truncation is
-/// char-safe (never byte slicing) to stay UTF-8 correct.
+/// `pty.owner` handover; the header is attacker-controlled and re-broadcast on every flip.
 const MAX_CAPTURED_USER_AGENT_CHARS: usize = 200;
 
-/// Read and length-bound the request `User-Agent` for the `pty.owner` handover.
-/// Returns `None` when the header is absent or not valid UTF-8; otherwise truncates
-/// to [`MAX_CAPTURED_USER_AGENT_CHARS`] using char-safe truncation.
+/// Read and length-bound the request `User-Agent`; `None` when absent or not UTF-8.
 fn captured_user_agent(headers: &HeaderMap) -> Option<String> {
     headers
         .get(axum::http::header::USER_AGENT)
@@ -241,33 +156,12 @@ pub fn router(engine: EngineHandle) -> Router {
     build_app(engine, Router::new(), RouterParams::plain_http())
 }
 
-/// Wall-clock cadence of the per-socket liveness ping. Every upgraded socket
-/// (events + both PTY families) sends a WebSocket Ping frame on this interval from
-/// inside its own `select!` loop; the peer (browser or proxy) auto-responds with a
-/// Pong at the protocol layer, so the ping both keeps an idle connection from being
-/// reaped by a NAT/proxy and surfaces a dead peer.
-///
-/// LIVENESS: two reaps, both inside each socket's own `select!` loop (which keeps
-/// sinks out of the registry and avoids any lock-across-await). A ping that fails
-/// to send (the TCP send buffer has backed up against a dead peer, or the socket is
-/// already closed) breaks the loop at once. And a peer that has sent nothing, not
-/// even the pong every browser answers a ping with, for [`PONG_DEADLINE`] is closed
-/// as half-open: a socket like that still accepts buffered writes, and with a
-/// password set an open socket is what keeps a signed-in session from going idle,
-/// so it must not hold one for long. Either way the loop's end drops the
-/// connection-cap permit, the `ConnectionGuard` and the session's lease.
+/// Wall-clock cadence of the per-socket liveness ping, sent from inside each socket's
+/// own `select!` loop; a peer quiet past [`PONG_DEADLINE`] is closed as half-open.
 const WS_LIVENESS_PING_PERIOD: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// How long a socket's peer may send nothing at all, not even the pong a
-/// browser answers every ping with, before the socket is closed as half-open:
-/// two missed pings and some slack. It bounds how long a dead connection can
-/// keep holding a connection slot and, with a password set, keep a signed-in
-/// session from going idle.
-///
-/// It applies to every socket, with or without a password (decided, not an
-/// oversight): a half-open connection holds a slot of the per-class caps
-/// either way, every browser answers pings by protocol, and one liveness rule
-/// for all sockets is one rule to reason about rather than two.
+/// How long a socket's peer may send nothing at all, not even the pong every browser
+/// answers a ping with, before the socket closes as half-open; every socket, with or without a password.
 const PONG_DEADLINE: std::time::Duration = dux_core::attachments::QUIET_DEADLINE;
 
 /// Whether a peer last heard at `heard` has been quiet past [`PONG_DEADLINE`].
@@ -284,12 +178,11 @@ const LIVENESS_SEND_DEADLINE: std::time::Duration = std::time::Duration::from_se
 pub(crate) struct SocketClient {
     link: Option<String>,
     after: Option<String>,
-    /// The browser profile it says it belongs to (`?browser=`), for counting
-    /// only: malformed is the same as absent.
+    /// The browser profile it says it belongs to (`?browser=`), for counting only;
+    /// malformed is the same as absent.
     browser: Option<dux_core::attachments::BrowserId>,
-    /// The page a terminal socket says it belongs to (`?page=`): every socket
-    /// of one page drives a row as ONE driver. Malformed is the same as
-    /// absent, which makes the socket a driver of its own.
+    /// The page a terminal socket belongs to (`?page=`): every socket of one page drives
+    /// a row as ONE driver; absent makes the socket a driver of its own.
     page: Option<dux_core::pty_owners::PageId>,
     /// Whether a terminal socket's pane is on screen as it opens (`?viewed=`).
     /// Absent is on screen, so an older page behaves as it always has.
@@ -407,136 +300,90 @@ fn auth_close(code: u16) -> Message {
 /// Knobs for the serve paths.
 #[derive(Clone)]
 pub struct RouterParams {
-    /// The console handler events (and the access middleware) emit through.
-    /// Defaults to [`Console::noop`] so tests stay silent; `dux server` and the
-    /// flip replace it via [`with_console`].
+    /// The console handler events (and the access middleware) emit through; defaults
+    /// to [`Console::noop`].
     pub console: Console,
     /// Whether the per-request access log is on (`[server] access_log`). Off by
     /// default; `dux server` and the flip set it from config.
     pub access_log: AccessLog,
     /// Cap on concurrent EVENTS `/ws/events` connections
-    /// (`[server] max_websocket_events_connections`). Defaults to
-    /// [`dux_core::config::DEFAULT_MAX_WEBSOCKET_EVENTS_CONNECTIONS`]; the serve
-    /// paths override it from config via [`with_max_websocket_connections`].
+    /// (`[server] max_websocket_events_connections`), defaulting to the config default.
     pub max_websocket_events_connections: u32,
     /// Cap on concurrent AGENT-PTY WebSocket connections
-    /// (`[server] max_websocket_agent_connections`). Defaults to
-    /// [`dux_core::config::DEFAULT_MAX_WEBSOCKET_AGENT_CONNECTIONS`].
+    /// (`[server] max_websocket_agent_connections`), defaulting to the config default.
     pub max_websocket_agent_connections: u32,
     /// Cap on concurrent TERMINAL-PTY WebSocket connections
-    /// (`[server] max_websocket_terminal_connections`). Defaults to
-    /// [`dux_core::config::DEFAULT_MAX_WEBSOCKET_TERMINAL_CONNECTIONS`].
+    /// (`[server] max_websocket_terminal_connections`), defaulting to the config default.
     pub max_websocket_terminal_connections: u32,
     /// Cap on concurrent extra-tab PTY WebSocket connections across all agents
-    /// (`[server] max_websocket_tab_connections`). Defaults to
-    /// [`dux_core::config::DEFAULT_MAX_WEBSOCKET_TAB_CONNECTIONS`].
+    /// (`[server] max_websocket_tab_connections`), defaulting to the config default.
     pub max_websocket_tab_connections: u32,
     /// Per-agent live-tab-socket sub-quota (`[server] max_websocket_tabs_per_agent`).
     /// Defaults to [`dux_core::config::DEFAULT_MAX_WEBSOCKET_TABS_PER_AGENT`].
     pub max_websocket_tabs_per_agent: u32,
-    /// Cap on the editor's file-search index flat walk
-    /// (`[server] search_index_max_files`). Defaults to
-    /// [`dux_core::config::DEFAULT_SEARCH_INDEX_MAX_FILES`]; the serve paths
-    /// override it from config via [`with_search_index_max_files`].
+    /// Cap on the editor's file-search index flat walk (`[server] search_index_max_files`),
+    /// defaulting to the config default.
     pub search_index_max_files: usize,
-    /// Deadline on one of a PTY socket's OPENING sends, in seconds
-    /// (`[server] pty_send_timeout_seconds`). Defaults to
-    /// [`dux_core::config::DEFAULT_PTY_SEND_TIMEOUT_SECONDS`]; the serve paths
-    /// override it from config via [`ServeParams::with_pty_send_timeout_seconds`].
+    /// Deadline on one of a PTY socket's opening sends, in seconds
+    /// (`[server] pty_send_timeout_seconds`), defaulting to the config default.
     pub pty_send_timeout_seconds: u32,
     /// How long a browser waits for the answer to one beat
-    /// (`[server] heartbeat_deadline_seconds`). Defaults to
-    /// [`dux_core::config::DEFAULT_HEARTBEAT_DEADLINE_SECONDS`]; the serve paths
-    /// override it from config via
-    /// [`RouterParams::with_heartbeat_deadline_seconds`]. The server does not
-    /// time itself by it; it bounds the send that ANSWERS a beat, which must not
-    /// outlive the window the client is waiting in.
+    /// (`[server] heartbeat_deadline_seconds`), which bounds the answering send.
     pub heartbeat_deadline_seconds: u32,
     /// Cap on concurrent `/files/tree` listings, search walks and `/files/raw` reads
-    /// (`[server] tree_list_max_concurrency`). Defaults to
-    /// [`dux_core::config::DEFAULT_TREE_LIST_MAX_CONCURRENCY`]; the serve
-    /// paths override it from config via
-    /// [`with_tree_list_max_concurrency`]. `0` means unlimited.
+    /// (`[server] tree_list_max_concurrency`); `0` means unlimited.
     pub tree_list_max_concurrency: u32,
-    /// Cap on concurrent release-notes fetches
-    /// (`[server] release_notes_max_concurrency`). Defaults to
-    /// [`dux_core::config::DEFAULT_RELEASE_NOTES_MAX_CONCURRENCY`]; the serve
-    /// paths override it from config via
-    /// [`with_release_notes_max_concurrency`]. `0` means unlimited.
+    /// Cap on concurrent release-notes fetches (`[server] release_notes_max_concurrency`);
+    /// `0` means unlimited.
     pub release_notes_max_concurrency: u32,
-    /// Per-file size cap for a dropped file (`[server] file_drop_max_bytes`).
-    /// Defaults to [`dux_core::config::DEFAULT_FILE_DROP_MAX_BYTES`]; the serve
-    /// paths override it from config via [`with_file_drop_limits`]. `0` disables
-    /// file drop.
+    /// Per-file size cap for a dropped file (`[server] file_drop_max_bytes`); `0`
+    /// disables file drop.
     pub file_drop_max_bytes: usize,
-    /// Cap on concurrent dropped-file uploads
-    /// (`[server] file_drop_max_concurrency`). Defaults to
-    /// [`dux_core::config::DEFAULT_FILE_DROP_MAX_CONCURRENCY`]; `0` clamps to 1.
+    /// Cap on concurrent dropped-file uploads (`[server] file_drop_max_concurrency`),
+    /// defaulting to the config default; `0` clamps to 1.
     pub file_drop_max_concurrency: u32,
-    /// The IPs the server actually bound to. When non-empty, `build_app` wraps
-    /// the router with the Host allowlist (DNS-rebinding defense). An empty vec
-    /// disables the guard; used by tests that do not exercise the host guard.
+    /// The IPs the server actually bound to; non-empty wraps the router with the Host
+    /// allowlist, and empty disables the guard.
     pub bound_ips: Vec<IpAddr>,
-    /// Operator-configured hostnames from `[server] allowed_hosts`. Normalized
-    /// (lowercased, port-stripped) inside the allowlist; raw strings here. Only
-    /// meaningful when the host guard is active (see [`bound_ips`]).
+    /// Operator-configured hostnames from `[server] allowed_hosts`, normalized inside
+    /// the allowlist; only meaningful when the host guard is active (see [`bound_ips`]).
     pub configured_hosts: Vec<String>,
     /// Whether the allowlist accepts IP literals in Tailscale's own ranges
-    /// (`[server] tailscale` is not `"no"`). Only meaningful when the host guard
-    /// is active (see [`bound_ips`]).
+    /// (`[server] tailscale` is not `"no"`); only meaningful when the host guard is active.
     pub tailscale_host_literals: crate::host_guard::TailscaleLiteralRule,
-    /// The serve's Tailscale-mode cell, when a serve is behind this router. The
-    /// Host guard reads rule 5 from it per request, so a mode change applied
-    /// while dux serves moves the guard with the listener. `None` in tests and on
-    /// any path with no live mode control.
+    /// The serve's Tailscale-mode cell, when a serve is behind this router; the Host guard
+    /// reads rule 5 from it per request. `None` in tests and with no live mode control.
     pub live_tailscale_host_literals: Option<Arc<std::sync::atomic::AtomicBool>>,
-    /// The set the serve loop writes this machine's own `MagicDNS` name into, when
-    /// a serve is behind this router. The Host guard admits that one name while
-    /// the Tailscale mode is not `no` (rule 6). `None` admits no tailnet name.
+    /// This machine's own `MagicDNS` name, when a serve is behind this router; the Host
+    /// guard admits it while the Tailscale mode is not `no`. `None` admits no tailnet name.
     pub live_own_magicdns_name: Option<crate::host_guard::LiveHostNames>,
-    /// What the serve knows about a Funnel or forward to dux, which decides
-    /// how a loopback request is classified and whether a Funnel withdraws the
-    /// `MagicDNS` name. `None` in tests and on any path with no serve loop behind
-    /// it, which reads as nothing published.
+    /// What the serve knows about a Funnel or forward to dux, which decides how a loopback
+    /// request is classified; `None` in tests reads as nothing published.
     pub live_exposure: Option<crate::exposure::ExposureCell>,
     /// What the auth layer calls after dux wrote `config.toml` itself (a password,
     /// a ban), so the running config catches up. `None` asks the engine to reload.
     pub auth_reload: Option<Arc<dyn Fn() + Send + Sync>>,
-    /// Test seam: awaited by a PTY or events socket right before it checks its
-    /// session for its opening frames, so a test can revoke the session in
-    /// exactly that window. `None` everywhere else.
+    /// Test seam: awaited by a PTY or events socket right before it checks its session
+    /// for its opening frames, so a test can revoke the session in exactly that window.
     #[doc(hidden)]
     pub socket_opening_hook: Option<crate::auth::OpeningHook>,
-    /// The handle the Tailscale-mode route changes `[server] tailscale` through
-    /// while dux serves. `None` on any path with no serve loop behind it, and in
-    /// tests.
+    /// The handle the Tailscale-mode route changes `[server] tailscale` through while dux
+    /// serves; `None` on any path with no serve loop behind it, and in tests.
     pub tailscale_mode_control: Option<crate::serve_legs::TailscaleModeControl>,
     /// Whether this run was started with `--no-tailscale`.
     pub tailscale_forced_no: crate::serve_legs::NoTailscaleFlag,
-    /// How long a create handler waits for its resource before answering `202`.
-    /// `None` uses the real windows; overridden only by tests (see
-    /// [`RouterParams::with_create_await_timeout`]).
+    /// How long a create handler waits for its resource before answering `202`; `None`
+    /// uses the real windows, and only tests override it.
     pub create_await_timeout: Option<std::time::Duration>,
-    /// Base URL for release-notes fetches. Defaults to
-    /// `dux_core::urls::GITHUB_API_BASE`; overridden only by tests (see
-    /// [`RouterParams::with_release_notes_api_base`]).
+    /// Base URL for release-notes fetches: `dux_core::urls::GITHUB_API_BASE` unless a
+    /// test overrides it.
     pub release_notes_api_base: String,
-    /// A slot for `build_app` to leave this serve's ownership publisher in, so a
-    /// caller outside the router can announce ownership changes on the same two
-    /// buses the socket handlers use.
-    ///
-    /// An out-parameter rather than a return value because the router swallows
-    /// the app state whole: both buses are born inside `build_app` and there is
-    /// no other way back to them. `None` for every serve path but the background
-    /// one, which is the only one with a second surface to announce for.
+    /// A slot for `build_app` to leave this serve's ownership publisher in, so a caller
+    /// outside the router can announce on both buses; `None` except in the background serve.
     pub(crate) ownership_publisher:
         Option<Arc<std::sync::OnceLock<crate::ownership_publish::OwnershipPublisher>>>,
-    /// A counter for the connection registry to keep the live browser-tab count in.
-    ///
-    /// An in-parameter rather than an out one, unlike the publisher above: the
-    /// caller can make an `AtomicUsize` itself, and it needs the handle before
-    /// anything connects. `None` for every serve path but the background one,
-    /// which is the only one with a terminal UI beside it to show the count on.
+    /// A counter for the connection registry to keep the live browser-tab count in; `None`
+    /// except in the background serve, the only one with a terminal UI beside it.
     pub(crate) connections_gauge: Option<Arc<std::sync::atomic::AtomicUsize>>,
     /// The hand-over signal of the core that serves this router (see
     /// [`AppState::hand_over`]). A router nobody hands over gets its own.
@@ -574,9 +421,6 @@ impl AccessLog {
 
 impl RouterParams {
     /// Plain-HTTP defaults: a no-op console, no access log, host guard off.
-    /// Used by the loopback/Tailscale/proxy serve paths and every test harness;
-    /// the CLI paths layer a real console and the allowlist on with
-    /// [`with_console`] and [`with_host_allowlist`].
     pub fn plain_http() -> Self {
         Self {
             console: Console::noop(),
@@ -633,11 +477,8 @@ impl RouterParams {
         self
     }
 
-    /// Ask `build_app` to leave this serve's ownership publisher in `slot`.
-    ///
-    /// Only the background serve calls this: it is the one path with a second
-    /// surface (a live terminal UI) that can claim a pty and therefore has
-    /// something to announce.
+    /// Ask `build_app` to leave this serve's ownership publisher in `slot`; only the
+    /// background serve, the one path with a second surface, calls this.
     pub(crate) fn with_ownership_publisher(
         mut self,
         slot: Arc<std::sync::OnceLock<crate::ownership_publish::OwnershipPublisher>>,
@@ -646,77 +487,62 @@ impl RouterParams {
         self
     }
 
-    /// Point release-notes fetches at `base` instead of the real GitHub API.
-    /// Exists for tests: no test may contact api.github.com, so the integration
-    /// suite serves a canned release payload from a local listener and passes its
-    /// base here. Production never calls this and keeps
-    /// `dux_core::urls::GITHUB_API_BASE`.
+    /// Point release-notes fetches at a local listener instead of the GitHub API;
+    /// tests only, and production never calls it.
     #[must_use]
     pub fn with_release_notes_api_base(mut self, base: impl Into<String>) -> Self {
         self.release_notes_api_base = base.into();
         self
     }
 
-    /// Shorten the window a create handler waits in before it answers `202`.
-    /// Exists for tests: the real windows are tens of seconds, and a test that
-    /// wants the deferred reply would otherwise have to sit through one.
-    /// Production never calls this and keeps the real windows.
+    /// Shorten the window a create handler waits in before answering `202`; tests only.
     #[must_use]
     pub fn with_create_await_timeout(mut self, window: std::time::Duration) -> Self {
         self.create_await_timeout = Some(window);
         self
     }
 
-    /// Set the file-search index cap from `[server] search_index_max_files`.
-    /// The serve paths call this so the configured value (not just the default)
-    /// bounds the flat walk behind `/files/list`.
+    /// Set the file-search index cap (`[server] search_index_max_files`) for the flat
+    /// walk behind `/files/list`.
     #[must_use]
     pub fn with_search_index_max_files(mut self, max_files: usize) -> Self {
         self.search_index_max_files = max_files;
         self
     }
 
-    /// Set the opening-send deadline from `[server] pty_send_timeout_seconds`.
-    /// The serve paths call this so the configured value (not just the default)
-    /// bounds the handshake and the scrollback replay.
+    /// Set the opening-send deadline (`[server] pty_send_timeout_seconds`) for the
+    /// handshake and the scrollback replay.
     #[must_use]
     pub fn with_pty_send_timeout_seconds(mut self, seconds: u32) -> Self {
         self.pty_send_timeout_seconds = seconds;
         self
     }
 
-    /// Set the browser's beat-answer deadline from
-    /// `[server] heartbeat_deadline_seconds`. The serve paths call this so the
-    /// beat echo's own bound follows the window the client actually waits in.
+    /// Set the browser's beat-answer deadline (`[server] heartbeat_deadline_seconds`).
     #[must_use]
     pub fn with_heartbeat_deadline_seconds(mut self, seconds: u32) -> Self {
         self.heartbeat_deadline_seconds = seconds;
         self
     }
 
-    /// Set the concurrent tree-listing cap from `[server]
-    /// tree_list_max_concurrency`. The serve paths call this so the
-    /// configured value (not just the default) bounds `/files/tree`.
+    /// Set the concurrent tree-listing cap (`[server] tree_list_max_concurrency`) for
+    /// `/files/tree`.
     #[must_use]
     pub fn with_tree_list_max_concurrency(mut self, max_concurrency: u32) -> Self {
         self.tree_list_max_concurrency = max_concurrency;
         self
     }
 
-    /// Set the concurrent release-notes-fetch cap from `[server]
-    /// release_notes_max_concurrency`. The serve paths call this so the
-    /// configured value (not just the default) bounds `/api/v1/release-notes`.
+    /// Set the release-notes-fetch cap (`[server] release_notes_max_concurrency`) for
+    /// `/api/v1/release-notes`.
     #[must_use]
     pub fn with_release_notes_max_concurrency(mut self, max_concurrency: u32) -> Self {
         self.release_notes_max_concurrency = max_concurrency;
         self
     }
 
-    /// Set the file-drop size and concurrency caps from `[server]
-    /// file_drop_max_bytes` / `file_drop_max_concurrency`. The serve paths call
-    /// this so the configured values (not just the defaults) bound
-    /// `/api/v1/file-drop`. Both are read here, at startup, which is why the
-    /// documentation says changing either needs a restart.
+    /// Set the file-drop size and concurrency caps (`[server] file_drop_max_bytes` /
+    /// `file_drop_max_concurrency`); both are read at startup, so changing either needs a restart.
     #[must_use]
     pub fn with_file_drop_limits(mut self, max_bytes: usize, max_concurrency: u32) -> Self {
         self.file_drop_max_bytes = max_bytes;
@@ -724,9 +550,7 @@ impl RouterParams {
         self
     }
 
-    /// Attach a real console + the access-log toggle. The CLI serve paths call
-    /// this so handler events and the access middleware reach stdout; the flip
-    /// leaves the no-op console in place.
+    /// Attach a real console and the access-log toggle; the flip keeps the no-op console.
     #[must_use]
     pub fn with_console(mut self, console: Console, access_log: AccessLog) -> Self {
         self.console = console;
@@ -734,10 +558,8 @@ impl RouterParams {
         self
     }
 
-    /// Set the per-class concurrent-connection caps from the three
-    /// `[server] max_websocket_*_connections` settings. The serve paths call this
-    /// so the configured values (not just the defaults) bound live sockets, each
-    /// class independently.
+    /// Set the per-class concurrent-connection caps from the
+    /// `[server] max_websocket_*_connections` settings.
     #[must_use]
     pub fn with_max_websocket_connections(
         mut self,
@@ -755,17 +577,8 @@ impl RouterParams {
         self
     }
 
-    /// Activate the Host allowlist (DNS-rebinding defense). `bound_ips` is the
-    /// set of IPs the server actually bound to (derived from the bound listeners
-    /// in `lib.rs`); `configured` is the raw `[server] allowed_hosts` list. When
-    /// this is set, `build_app` wraps the whole router with the host allowlist
-    /// middleware, which runs OUTSIDE the access-log layer so foreign-Host probes
-    /// are not access-logged.
-    /// `tailscale_host_literals` activates the allowlist's structural
-    /// Tailscale-range rule (rule 5). It comes from the serve MODE, not from what
-    /// bound: on `auto` the Tailscale leg comes and goes behind this one
-    /// immutable allowlist, and a rule derived from the startup bind set would
-    /// 403 every tailnet device the moment the leg was re-bound.
+    /// Activate the Host allowlist (DNS-rebinding defense) from the bound IPs and
+    /// `[server] allowed_hosts`, outside the access log; rule 5 follows the serve mode.
     #[must_use]
     pub fn with_host_allowlist(
         mut self,
@@ -779,9 +592,8 @@ impl RouterParams {
         self
     }
 
-    /// Set rule 5's constructed value on its own, for a caller whose EFFECTIVE
-    /// mode differs from the configured one that [`crate::router_params`]
-    /// derived (a run started with `--no-tailscale`).
+    /// Override rule 5 for a caller whose effective mode differs from the configured
+    /// one (a run started with `--no-tailscale`).
     #[must_use]
     pub fn with_tailscale_host_literals(
         mut self,
@@ -791,9 +603,8 @@ impl RouterParams {
         self
     }
 
-    /// Give the routes the handle that changes `[server] tailscale` while dux
-    /// serves. Absent on any path with no serve loop behind it, which is what
-    /// makes the route answer "nothing is serving" rather than hanging.
+    /// Give the routes the handle that changes `[server] tailscale` while dux serves;
+    /// absent with no serve loop, and the route then answers that nothing is serving.
     #[must_use]
     pub fn with_tailscale_mode_control(
         mut self,
@@ -848,9 +659,8 @@ impl RouterParams {
     }
 }
 
-/// Ask the engine to reload after dux wrote `config.toml` itself, as
-/// `POST /api/v1/config/reload` does, so each serving mode's reload owner
-/// handles it, but as dux's own reload, which is not announced.
+/// Ask the engine to reload after dux wrote `config.toml` itself, through each serving
+/// mode's reload owner and without announcing it.
 pub(crate) fn reload_through_the_engine(engine: EngineHandle) -> Arc<dyn Fn() + Send + Sync> {
     Arc::new(move || {
         let engine = engine.clone();
@@ -869,13 +679,8 @@ pub(crate) fn reload_through_the_engine(engine: EngineHandle) -> Arc<dyn Fn() + 
     })
 }
 
-/// Warn loudly about every connection cap set to zero.
-///
-/// A zero cap is a valid-but-drastic per-class setting ("refuse all new
-/// connections of this class until restart"). Warn loudly at startup so an
-/// accidental 0 isn't a silent lock-out: every upgrade of that class would 503
-/// with no other clue (explicit failure over silence). The events class at 0
-/// makes the web UI unreachable; the PTY classes at 0 block only their stream.
+/// Warn loudly about every connection cap set to zero: that class refuses every upgrade
+/// until restart, which would otherwise be a silent lock-out.
 fn warn_about_zero_connection_caps(params: &RouterParams) {
     if params.max_websocket_events_connections == 0 {
         dux_core::logger::warn(
@@ -981,13 +786,12 @@ fn optional_semaphore(limit: u32) -> Option<Arc<tokio::sync::Semaphore>> {
 /// Every route of the inner app behind the REST mutation check, the auth layer
 /// and the access log, with `state` attached.
 fn gated_routes(state: AppState, extra_gated: Router<AppState>) -> Router {
-    // Every route sits behind the auth layer added below. `extra_gated` is
-    // merged as-is so a test can inject a probe route.
+    // Every route sits behind the auth layer added below; a test can inject a probe
+    // route through `extra_gated`.
     Router::new()
         .route("/ws/events", get(ws_events_upgrade))
-        // Nested per-PTY byte-stream sockets. One socket per attached PTY: the
-        // agent session's main provider PTY and a companion terminal's PTY. Each
-        // replicates the WS protections in its upgrade handler.
+        // Nested per-PTY byte-stream sockets, one per attached PTY; each upgrade handler
+        // repeats the WS protections.
         .route("/ws/sessions/{id}/pty", get(ws_session_pty_upgrade))
         .route(
             "/ws/sessions/{id}/terminals/{tid}/pty",
@@ -1026,91 +830,42 @@ fn gated_routes(state: AppState, extra_gated: Router<AppState>) -> Router {
         .route("/healthz", get(|| async { "ok" }))
         .fallback(crate::control_socket::fallback)
         .layer(middleware::from_fn(crate::row_asker::identify))
-        // REST mutation same-origin check (cross-site request forgery defense).
-        // Rejects POST/PATCH/PUT/DELETE when an `Origin` header is present but
-        // its `host:port` authority does not match the `Host` header. A missing
-        // `Origin` (curl, CLI clients) is allowed. Shares `same_origin_allowed`
-        // with the WS upgrade handlers for one authority-comparison path.
-        // Sits INSIDE the access-log layer so 403s are access-logged.
+        // Cross-site REST mutation check: a present `Origin` must match `Host`, and the
+        // check sits inside the access log so its 403s are logged.
         .layer(middleware::from_fn(rest_mutation_origin_check))
-        // The ONE auth layer: classification, the blocklist (with or without a
-        // password), and the session check with its declared public routes.
-        // Inside the access log, so its refusals are logged like any other
-        // answer, and inside the Host guard, so a foreign Host never reaches it.
+        // The one auth layer: classification, blocklist and session check, inside the
+        // access log and the Host guard.
         .layer(middleware::from_fn_with_state(
             state.clone(),
             crate::auth::middleware::auth_layer,
         ))
-        // The access log is the OUTERMOST layer OF THIS inner app, so it sees the
-        // final status every layer it wraps produced (including the mutation 403).
-        // It is gated inside on `access_log && console.is_recording`, so a
-        // disabled console pays nothing. Stamped via
-        // `from_fn_with_state` so it reads the console/toggle off `AppState`.
-        //
-        // The host allowlist (see below) is applied OUTSIDE this layer, so
-        // foreign-Host probes are rejected before reaching the access log.
+        // Outermost layer of this inner app, so it sees the final status every layer
+        // produced; the Host allowlist wraps it.
         .layer(middleware::from_fn_with_state(state.clone(), access_log))
         .with_state(state)
 }
 
-/// Build the dux web router. `extra_gated` is merged into the router as-is (a
-/// test seam for an injected probe route); production callers pass an empty
-/// router. It is "gated" by the same auth layer as every other route.
-///
-/// ## Middleware stack (outermost to innermost)
-///
-/// 1. **Host allowlist** (DNS-rebinding defense): when `params.bound_ips` is
-///    non-empty, the outermost layer rejects any request whose `Host` header is
-///    not in the allowlist with `403`. Foreign-Host probes are rejected before
-///    the access log runs, so they are never logged.
-/// 2. **Access log**: logs every request (method, path, status, latency) when
-///    the console records and `access_log` is on. Sees the final status
-///    produced by every inner layer, including the auth layer's refusals and
-///    the REST mutation check's 403.
-/// 3. **Auth** (`crate::auth::middleware`): the blocklist, and with a password
-///    set the session check, for HTTP and WebSocket upgrades alike.
-/// 4. **REST mutation origin check**: rejects cross-origin POST/PATCH/PUT/DELETE
-///    requests (cross-site request forgery defense). A missing `Origin` (curl,
-///    CLI clients) is allowed; a present but unparseable `Origin` (including the
-///    literal `"null"` from sandboxed iframes) is treated as a mismatch and
-///    rejected. Shares the `same_origin_allowed` helper with the WS upgrade
-///    handlers so REST and WS use one authority-comparison implementation.
-/// 5. **Handlers**: the actual route logic.
+/// Build the dux web router; `extra_gated` is a test seam merged behind the same auth
+/// layer. Layers apply outermost first: host allowlist, access log, auth, REST mutation check.
 pub fn build_app(
     engine: EngineHandle,
     extra_gated: Router<AppState>,
     params: RouterParams,
 ) -> Router {
     warn_about_zero_connection_caps(&params);
-    // The event bus and changed-files service are web-layer concerns built here.
     // `ChangesService::new` spawns its supervised poller, so this must run inside a
-    // tokio runtime context -- the CLI serve paths build inside `block_on`, and the
-    // flip wraps its `build_app` in `runtime.enter()` (see `serve_with_engine`).
+    // tokio runtime context.
     let event_bus = Arc::new(EventBus::new());
     let changes = ChangesService::new(engine.clone(), Arc::clone(&event_bus));
     let resources = crate::resource_routes::ResourceService::new(engine.clone());
-    // Config-reload -> `config.changed` forwarder. The engine actor fires `()` on
-    // its config-reload broadcast after a successful reload; we turn each into a
-    // coarse `config.changed` event so clients on the `config` topic refetch
-    // `/api/v1/bootstrap`. The engine thread is spawned before this builder runs,
-    // so the bus cannot live on the engine; the forwarder bridges the two. Runs for
-    // the server lifetime (like the ChangesService poller) and exits when the engine
-    // is gone. Requires a tokio runtime context, which every `build_app` caller
-    // provides (the CLI serve paths build inside `block_on`; the flip enters it).
+    // Forward the engine's config reloads as a coarse `config.changed` event, so
+    // clients on the `config` topic refetch `/api/v1/bootstrap`.
     spawn_config_changed_forwarder(engine.subscribe_config_reloads(), Arc::clone(&event_bus));
-    // Spine-change -> `projects.changed` / `sessions.changed` forwarder. The engine
-    // loop fires a `SpineChange` whenever the projected projects- or
-    // sessions+sidebar-portion changes; we turn each into the matching coarse event
-    // so clients on the `projects` / `sessions` topics know the document moved.
-    // Those clients are also PUSHED the new document itself, on a separate watch
-    // channel read by the socket; this signal is what an older page refetches on.
-    // Same lifetime/teardown story as the config forwarder above.
+    // Forward each spine change as `projects.changed` / `sessions.changed`, so clients
+    // on those topics know the document moved; newer clients are pushed it on a watch.
     spawn_spine_changed_forwarder(engine.subscribe_spine_changes(), Arc::clone(&event_bus));
-    // Run the first-load gate ONCE for this launch, off every request path. The
-    // resolver parks the screen (if any) in this state and emits `config.changed`
-    // so already-connected clients refetch bootstrap and find it; clients that
-    // connect later just read it out of their first bootstrap. Same lifetime and
-    // runtime-context story as the forwarders above.
+    // Decide the first-load screen once for this launch, off every request path; the
+    // resolver parks it here and emits `config.changed`.
     let first_load = Arc::new(crate::first_load_routes::FirstLoadState::new(
         params.release_notes_api_base.clone(),
     ));
@@ -1119,18 +874,13 @@ pub fn build_app(
         Arc::clone(&event_bus),
         Arc::clone(&first_load),
     );
-    // Clone the shared input-ownership registry out of the handle before the
-    // handle itself moves into the state literal below.
+    // Clone the input-ownership registry before the handle moves into the state literal.
     let engine_pty_owners = engine.pty_input_owners();
-    // Both buses exist by now, so a caller that asked for the ownership publisher
-    // can have it. Built here rather than returned, because the state literal
-    // below moves everything into the router. `set` rather than an assignment:
-    // one publisher per serve, and a second `build_app` on the same slot is a bug
-    // worth ignoring rather than one worth overwriting silently.
+    // Build the ownership publisher here because the state literal below moves
+    // everything into the router; one publisher per serve, so a second `set` is ignored.
     let pty_grid_bus = grid_bus_with_publisher(&params, &event_bus);
-    // The router's bind-time values seed the shared cells; a later reload
-    // overwrites them through the actor. Seeded from the params rather than the
-    // engine's config because a serve path or a test may pass either.
+    // Bind-time values seed the shared cells; a later reload overwrites them through
+    // the actor.
     let live_limits = engine.live_limits();
     seed_live_limits(&live_limits, &params);
     let guard_allowed_hosts = live_limits.allowed_hosts();
@@ -1154,18 +904,14 @@ pub fn build_app(
         )),
         tab_ws_counts: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         max_ws_tabs_per_agent: params.max_websocket_tabs_per_agent,
-        // `0` means unlimited: skip the semaphore entirely rather than build a
-        // zero-permit one, which would block every request forever (the
-        // opposite of the ws_*_semaphore "0 = block all" convention).
+        // `0` means unlimited: skip the semaphore, since a zero-permit one would
+        // block every request forever.
         tree_list_semaphore: optional_semaphore(params.tree_list_max_concurrency),
         // Same `0 = unlimited` convention as `tree_list_semaphore` above.
         release_notes_semaphore: optional_semaphore(params.release_notes_max_concurrency),
         file_drop_max_bytes: params.file_drop_max_bytes,
-        // Deliberately NOT the `0 = unlimited` convention of the two semaphores
-        // above. This one bounds how much upload is held in MEMORY at once, so
-        // "unlimited" would defeat its only purpose; `0` clamps to one permit
-        // instead. Switching file drop off is what `file_drop_max_bytes = 0` is
-        // for.
+        // Deliberately not the `0 = unlimited` convention above: this bounds upload
+        // memory, so `0` clamps to one permit, and `file_drop_max_bytes = 0` turns drop off.
         file_drop_semaphore: Arc::new(tokio::sync::Semaphore::new(
             crate::rest_common::usize_from_u32(
                 dux_core::config_effective::effective_file_drop_max_concurrency(
@@ -1178,9 +924,8 @@ pub fn build_app(
         resources,
         idempotency: Arc::new(crate::rest_common::IdempotencyCache::new()),
         create_await_timeout: params.create_await_timeout,
-        // Shared with the engine actor loop (see `build_actor_channels`), which
-        // overlays the owner map onto the spine so every client learns which
-        // connection is driving each agent PTY without attaching to it.
+        // Shared with the engine actor loop, which overlays the owner map onto the spine
+        // so every client learns which connection drives each agent PTY.
         pty_size_owners: engine_pty_owners,
         pty_grid_bus: Arc::clone(&pty_grid_bus),
         connections: Arc::new(match params.connections_gauge {
@@ -1199,17 +944,12 @@ pub fn build_app(
 
     let router = gated_routes(state, extra_gated);
 
-    // Host allowlist (DNS-rebinding defense): outermost layer so it runs before
-    // the access log. Active when bound_ips is non-empty; tests that do not
-    // exercise the host guard leave bound_ips empty, keeping the guard off.
-    // Installed on every router. The Host rules need a bound address to mean
-    // anything, and every serve path passes its own; a router built with
-    // neither bound addresses nor configured hosts (the in-crate test routers)
-    // skips the Host rules.
+    // Host allowlist, outermost so it runs before the access log; active when any bound
+    // address or configured host exists.
     let host_rules = !params.bound_ips.is_empty() || !params.configured_hosts.is_empty();
     {
-        // Rule 4 reads the live limits' set rather than the list handed in, so
-        // a config reload rewrites `allowed_hosts` under this router.
+        // Rule 4 reads the live limits' set rather than the list handed in, so a
+        // config reload rewrites `allowed_hosts` under this router.
         let mut allowlist = crate::host_guard::HostAllowlist::new(
             &params.bound_ips,
             &[],
@@ -1229,18 +969,16 @@ pub fn build_app(
             allowlist = allowlist.without_host_rules();
         }
         crate::host_guard::host_allowlist_layer(router, allowlist)
-            // Outermost of all: the control socket's route set is decided
-            // before anything else reads the request.
+            // Outermost of all: the control socket's route set is decided before
+            // anything else reads the request.
             .layer(middleware::from_fn(
                 crate::control_socket::control_socket_routes,
             ))
     }
 }
 
-/// Per-request access-log middleware for the main app: print
-/// `method path status latencyms` to the console after the inner stack produces a
-/// response. Reads the console + toggle off [`AppState`] and delegates to the
-/// shared [`log_request`] core.
+/// Per-request access-log middleware: print `method path status latencyms` after the
+/// inner stack answers.
 async fn access_log(State(state): State<AppState>, request: Request, next: Next) -> Response {
     log_request(&state.console, &state.live_limits, request, next).await
 }
@@ -1252,9 +990,7 @@ async fn log_request(
     request: Request,
     next: Next,
 ) -> Response {
-    // Check the cheap gates BEFORE allocating anything: a disabled access log or a
-    // no-op console pays nothing per request. /healthz is intentionally never
-    // logged (probe noise). Compared against the borrowed path, no allocation.
+    // Check the cheap gates before allocating; `/healthz` is never logged.
     let log = limits.access_log() && console.is_recording() && request.uri().path() != "/healthz";
     if !log {
         return next.run(request).await;
@@ -1276,23 +1012,8 @@ async fn log_request(
     response
 }
 
-/// Whether a WebSocket upgrade passes the same-host Origin check (cross-site
-/// WebSocket hijacking defense). `true` when the request carries no `Origin`
-/// (non-browser clients such as CLIs, tests and native apps don't send one, and the
-/// tradeoff is documented) or when the `Origin`'s `host[:port]` matches the
-/// `Host` header. `false` for a present-but-mismatched `Origin`. Browsers always
-/// send `Origin` for WS, so this only ever rejects a genuine cross-site attempt.
-// DNS-rebinding defense: the same-origin check below trusts the request's own
-// `Host` header, so on its own it does not stop a rebinding attacker who points a
-// controlled hostname at this server's IP (the browser then sends a matching
-// Origin/Host pair). The host allowlist (see `host_guard::host_allowlist_layer`)
-// runs AHEAD of the whole app on every serve path and pins the accepted `Host`
-// values to loopback, the addresses dux actually bound, this machine's own
-// MagicDNS name, and any configured `allowed_hosts`, returning 403 for a
-// mismatched Host and closing that gap. A `tailscale serve` route forwards the
-// Host and the `https` Origin unchanged, so the authority comparison below holds
-// for it as it does for a direct request. This
-// same-origin check remains the WS-specific defense layered on top.
+/// Whether a WebSocket upgrade passes the same-host Origin check; no `Origin` is allowed.
+// The host allowlist, not this check, stops DNS rebinding: a rebound name sends both headers matching.
 pub(crate) fn same_origin_allowed(headers: &HeaderMap) -> bool {
     let Some(origin) = headers.get(axum::http::header::ORIGIN) else {
         // No Origin: a non-browser client. Allowed (documented tradeoff).
@@ -1307,22 +1028,11 @@ pub(crate) fn same_origin_allowed(headers: &HeaderMap) -> bool {
     matches!((origin, host), (Some(o), Some(h)) if o == h)
 }
 
-/// Extract the `host[:port]` authority from an `Origin` header value
-/// (`scheme://host[:port]`), so it can be compared against the `Host` header.
-///
-/// NOTE: the scheme is intentionally dropped, so the comparison in
-/// [`same_origin_allowed`] is authority-only -- it does NOT distinguish an
-/// `http://` Origin from an `https://` one for the same host. A cross-protocol
-/// upgrade is not blocked here; browsers reject it via mixed-content policy, and
-/// on the TLS path the host allowlist is the complementary layer.
-///
-/// Returns `None` for the literal `"null"` (sent by sandboxed iframes / `data:`
-/// documents) and for any value without a `"://"` scheme separator, so callers
-/// can treat an unparseable Origin as a cross-origin mismatch rather than
-/// falling through to the no-Origin allow path.
+/// Extract the `host[:port]` authority from an `Origin`, dropping the scheme so http and
+/// https compare equal; `None` for `"null"` or a value without a scheme separator.
 fn origin_host(origin: &str) -> Option<String> {
     let after_scheme = origin.split_once("://").map(|(_, rest)| rest)?;
-    // Strip any path/query that shouldn't appear in an Origin but be defensive.
+    // Strip any path or query, which should not appear in an Origin.
     let authority = after_scheme
         .split(['/', '?', '#'])
         .next()
@@ -1334,21 +1044,8 @@ fn origin_host(origin: &str) -> Option<String> {
     }
 }
 
-/// Middleware: reject cross-origin REST mutations (cross-site request forgery
-/// defense). Applies to POST, PATCH, PUT, and DELETE only; GET/HEAD/OPTIONS
-/// pass through unconditionally.
-///
-/// - `Origin` absent (curl, CLI clients, server-to-server): allowed. Non-browser
-///   clients do not send `Origin`, and the tradeoff is documented.
-/// - `Origin` present and authority matches `Host` (same-origin browser): allowed.
-/// - `Origin: null` (sandboxed iframe / `data:` document): `origin_host` returns
-///   `None` (no `"://"` separator), which `same_origin_allowed` treats as a
-///   mismatch -- rejected with 403. Do NOT fall through to the no-Origin allow
-///   path when the value is present but unparseable.
-/// - `Origin` present and authority does not match `Host`: rejected with 403.
-///
-/// Shares `same_origin_allowed` with the WS upgrade handlers so one authority-
-/// comparison path serves both.
+/// Reject cross-origin REST mutations (`POST`/`PATCH`/`PUT`/`DELETE`): a present `Origin`
+/// must match `Host`; a missing `Origin` is allowed and `Origin: null` is rejected.
 async fn rest_mutation_origin_check(request: Request, next: Next) -> Response {
     use axum::http::Method;
     let is_mutation = matches!(
@@ -1367,40 +1064,12 @@ async fn rest_mutation_origin_check(request: Request, next: Next) -> Response {
 
 type SharedSink = Arc<tokio::sync::Mutex<futures_util::stream::SplitSink<WebSocket, Message>>>;
 
-/// How long the forwarder's blocking reader parks per `recv_timeout` before
-/// re-checking `shutdown`. Bounds the worst-case time a forwarder lingers after
-/// a teardown begins, so the tokio blocking pool never wedges runtime shutdown.
+/// How long the forwarder's blocking reader parks before re-checking `shutdown`,
+/// bounding how long it lingers after a teardown.
 const FORWARDER_POLL: std::time::Duration = std::time::Duration::from_millis(250);
 
-/// Forward std-mpsc PTY bytes into the socket as binary frames, off the async runtime.
-///
-/// Returns the async pump task's [`JoinHandle`]. Aborting it (or letting it end on a closed socket)
-/// drops `async_rx`, which closes the bounded `tx`. The blocking reader then ends either via a failed
-/// `blocking_send` on the next chunk OR, against a quiet PTY with no further output, via the
-/// `tx.is_closed()` check in its `recv_timeout` timeout arm within one `FORWARDER_POLL` window.
-/// Abort alone is NOT sufficient when the PTY is quiet: without the `is_closed` poll the blocking
-/// task would loop forever. Once it ends it drops its std `Receiver`, so the owning `PtyClient`
-/// prunes that stale subscriber on its next read.
-///
-/// The blocking reader parks on a bounded `recv_timeout` rather than `recv` so it can also exit on
-/// `shutdown`: the std-mpsc `Sender` lives in the `PtyClient` reader thread and, on a `ReturnToTui`
-/// flip, the engine (and thus that `Sender`) stays alive, so `recv` would never return Disconnected
-/// and would wedge the tokio blocking pool, hanging the runtime teardown. Polling `shutdown` every
-/// `FORWARDER_POLL` lets the task exit within one window of any teardown even with the engine alive.
-///
-/// The same timeout arm also checks `tx.is_closed()`: when the downstream socket closes against a
-/// QUIET PTY (the async forwarder task ends and drops `async_rx`, but no further PTY output arrives
-/// to make `blocking_send` observe the closure), polling `shutdown` alone would never fire and the
-/// blocking task would loop forever, leaking a blocking-pool thread per focus-switch/disconnect.
-/// Breaking on `is_closed` ends the blocking reader within one poll window of the socket dropping,
-/// which in turn drops the std `Receiver` so the owning `PtyClient` prunes the stale subscriber.
-/// WebSocket close code (application-private range 4000-4999, so it can never
-/// collide with a protocol close code) the server sends on a PTY socket when the
-/// provider is not available to attach to: it failed to launch (e.g. the CLI is
-/// not on PATH) or its process has exited/crashed. It tells the client NOT to
-/// auto-retry: a re-subscribe would just relaunch the doomed provider, so the
-/// client stops and surfaces a Reconnect affordance instead of looping. Must
-/// match `PROVIDER_UNAVAILABLE_CLOSE` in `crates/dux-web/web/src/lib/ptySocket.ts`.
+/// WebSocket close code (private range 4000-4999) sent when the provider is not
+/// available: do not retry. Must match `PROVIDER_UNAVAILABLE_CLOSE` in `ptySocket.ts`.
 const PROVIDER_GONE_CLOSE_CODE: u16 = 4001;
 
 /// The "provider unavailable, do not retry" close message (see
@@ -1412,11 +1081,8 @@ fn provider_gone_close() -> Message {
     }))
 }
 
-/// The close to send when a PTY forwarder ends. During server shutdown it is a
-/// plain close so the client reconnects once the server returns; otherwise the
-/// forwarder ended because the PTY was torn down (the provider crashed/exited, or
-/// a tab/agent was closed), which is a provider-gone close so the client does not
-/// relaunch it.
+/// The close to send when a PTY forwarder ends: a plain close during shutdown so the
+/// client reconnects, else the provider-gone close so it does not relaunch.
 fn forwarder_end_close(why: ForwarderEnd) -> Message {
     match why {
         ForwarderEnd::ServerShutdown => Message::Close(None),
@@ -1434,6 +1100,8 @@ enum ForwarderEnd {
     PtyGone,
 }
 
+/// Forward std-mpsc PTY bytes into the socket as binary frames, off the async runtime;
+/// the blocking reader polls `shutdown` and a closed channel, so aborting the pump also ends it.
 fn spawn_pty_forwarder(
     sink: SharedSink,
     rx: std::sync::mpsc::Receiver<Vec<u8>>,
@@ -1467,15 +1135,8 @@ fn spawn_pty_forwarder(
     })
 }
 
-/// Acquire a connection-cap permit before a WS upgrade, from the per-class
-/// `semaphore` the caller passes (events, agent-PTY, or terminal-PTY). `None`
-/// means that class's cap is exhausted (the caller responds 503); a refusal is
-/// logged here with `route` and `cap_setting` so an operator can see which
-/// endpoint hit which cap. The permit moves into the socket task and frees the
-/// slot when the task returns, so each class bounds its own live socket count
-/// independently (see the `ws_*_semaphore` fields on [`AppState`]). Returns
-/// `Option` rather than `Result<_, Response>` so the large `Response` does not
-/// bloat the `Err` variant (clippy `result_large_err`).
+/// Take a class's connection-cap permit before a WS upgrade; `None` is a refusal, logged
+/// with the route and cap setting, and the caller answers 503.
 fn acquire_ws_permit(
     semaphore: &Arc<tokio::sync::Semaphore>,
     peer_ip: std::net::IpAddr,
@@ -1493,19 +1154,15 @@ fn acquire_ws_permit(
     }
 }
 
-/// Which PTY a nested socket streams: an agent session's main provider PTY (keyed
-/// by session id) or a companion terminal's PTY (keyed by terminal id). Both
-/// resolve through the same engine write/resize routing (`pty_for`), so the socket
-/// loop treats them identically once subscribed; they differ only in how the
-/// upgrade handler validates the path and how the initial subscription is taken.
+/// Which PTY a nested socket streams: an agent session's provider PTY, a companion
+/// terminal's, or an extra tab's.
 enum PtyTarget {
     /// An agent's session-slot tab PTY, keyed by that tab's id (resolved through
     /// `EngineHandle::slot_tab_id`, never assumed to be the session id).
     Agent(String),
     Terminal(String),
-    /// An extra tab's provider PTY, keyed by tab id. Resolves through the same
-    /// tab-keyed `providers` map as `Agent` (which carries the session-slot tab's
-    /// id), so the socket loop treats it identically once subscribed.
+    /// An extra tab's provider PTY, keyed by tab id and resolved through the same
+    /// tab-keyed map as `Agent`.
     Tab(String),
 }
 
@@ -1533,9 +1190,8 @@ impl PtyTarget {
         }
     }
 
-    /// The id used to route stdin writes and resizes (the session-slot tab id for
-    /// an agent, the terminal id for a companion terminal, the tab id for an extra
-    /// tab). The engine's `pty_for` accepts any of these keyspaces.
+    /// The id that routes stdin writes and resizes: the session-slot tab id, the
+    /// terminal id, or the tab id; the engine's `pty_for` accepts all three.
     fn pty_id(&self) -> &str {
         match self {
             PtyTarget::Agent(id) | PtyTarget::Terminal(id) | PtyTarget::Tab(id) => id,
@@ -1543,115 +1199,49 @@ impl PtyTarget {
     }
 }
 
-/// A resize control frame on a PTY socket: the Text frame
-/// `{"rows":R,"cols":C}`, optionally `{"rows":R,"cols":C,"takeover":true}`,
-/// distinct from the Binary stdin frames. Routed to `engine.resize_pty` for the
-/// socket's own PTY ONLY when [`PtySizeOwners::claim_for_resize`] grants it: the
-/// sender already owns sizing, the pty is unowned, or the frame explicitly asks
-/// to take over. A non-owner's plain resize applies nothing and transfers
-/// nothing, so two viewers of one PTY cannot thrash its size last-writer-wins
-/// and an ordinary attach cannot steal the prompt.
-///
-/// `takeover` defaults to false, so a client too old to send it behaves exactly
-/// as it always did in the one case where its claim was granted anyway (an
-/// unowned pty). Its Take over button dies silently against a new server; the
-/// mitigation is the run-identity hard reload, which replaces a stale page as
-/// soon as the server run changes, so the window is one server run at most.
+/// A resize control frame on a PTY socket: the Text frame `{"rows":R,"cols":C}`,
+/// distinct from Binary stdin, routed to `engine.resize_pty` only when the claim grants it.
 #[derive(serde::Deserialize)]
 struct PtyResizeFrame {
     rows: u16,
     cols: u16,
-    /// Set by a deliberate press of Take over, and by the one press-less
-    /// re-claim the design keeps: a returning owner succeeding its own dead
-    /// connection. The latter always carries `expected_owner`; the press never
-    /// does.
+    /// Set by a press of Take over and by a returning owner re-claiming its own
+    /// dead connection.
     #[serde(default)]
     takeover: bool,
-    /// The connection id this take-over believes currently owns the pty, sent
-    /// ONLY by a returning owner succeeding the pane's previous, dead
-    /// connection. A string for the same reason `input_owner` on the spine and
-    /// `owner` on the handshake are: that is the shape the client holds ids in.
-    ///
-    /// Absent means "take from whoever holds it", which is what a PRESSED Take
-    /// over sends. Present narrows the claim to one predecessor, so a frame
-    /// delayed on a mobile radio cannot steal a pty that somebody else
-    /// legitimately claimed in the gap. See
-    /// [`PtySizeOwners::claim_for_resize`] for the decision itself.
+    /// The connection id a returning owner believes still owns the pty; absent means
+    /// "take from whoever holds it", which is what a pressed Take over sends.
     #[serde(default)]
     expected_owner: Option<String>,
 }
 
-/// A connection id no live connection can ever hold, used to spell "this frame
-/// named an expected owner that could not be understood".
-///
-/// Connection ids come from a process-global counter that starts at zero and
-/// increments once per socket open, so reaching `u64::MAX` would take more
-/// socket opens than a machine can perform. Comparing against it therefore
-/// always fails, which is exactly the verdict a malformed value deserves.
+/// A connection id no live connection can hold, so a comparison against it always fails
+/// for a malformed expected owner.
 const UNMATCHABLE_CONN_ID: u64 = u64::MAX;
 
-/// Read a resize frame's `expected_owner` into the form
-/// [`PtySizeOwners::claim_for_resize`] takes.
-///
-/// Absent stays absent ("take from anyone"). A parseable id passes through. An
-/// UNPARSEABLE value becomes [`UNMATCHABLE_CONN_ID`] rather than `None`, and
-/// that distinction is the whole point of the function: treating garbage as "no
-/// expectation" would promote a malformed frame to an unconditional take-over,
-/// which is a silent steal, and the client that sent it is by definition
-/// confused about who owns what.
+/// Read a resize frame's `expected_owner`; an unparseable value becomes
+/// [`UNMATCHABLE_CONN_ID`] rather than `None`, so it can never become an unconditional take-over.
 fn parse_expected_owner(raw: Option<&str>) -> Option<u64> {
     raw.map(|value| value.parse::<u64>().unwrap_or(UNMATCHABLE_CONN_ID))
 }
 
-/// The ONE periodic control frame on a PTY socket: the Text frame
-/// `{"beat":N,"viewed":B}`, distinct from the resize frame and the Binary stdin
-/// frames. It carries two things that happen on the same cadence.
-///
-/// `viewed` is the older half: the frontend terminal sets it while it is the
-/// input owner and its document is visible, so an agent the user is actively
-/// watching keeps its attention flag down without requiring keystrokes. Routed
-/// to `engine.note_viewed`, which self-gates on the pty id being a real agent
-/// tab. A WATCHER sends the frame too, with `viewed` false, because the other
-/// half is not about the owner: suppressing attention for everybody on a
-/// watcher's behalf would be wrong.
-///
-/// `beat` is the new half, and it exists because the server's own 30s WebSocket
-/// ping ([`WS_LIVENESS_PING_PERIOD`]) is send-only with no pong deadline. That
-/// reaps a socket the OS has already given up on, but it cannot see the
-/// half-open socket a Wi-Fi to cellular handoff leaves behind, where both ends
-/// still believe they are connected. An application-level number the server
-/// echoes back gives the browser a round trip it can time out on. Folded into
-/// the viewed frame rather than added beside it because they run on the same
-/// timer and a second periodic frame is a second thing to keep in step.
-///
-/// `viewed` carries `#[serde(default)]` so a client that sends only the beat is
-/// read as a watcher rather than rejected.
+/// The one periodic control frame on a PTY socket: the Text frame `{"beat":N,"viewed":B}`,
+/// distinct from the resize frame and Binary stdin, carrying both facts on one timer.
 #[derive(serde::Deserialize)]
-// `deny_unknown_fields` is what tells this frame apart from a resize now that
-// `beat` is optional: both of its fields have defaults, so without it a resize
-// frame that failed its own parse would fall through and be read as an empty
-// beat. The forward-compatibility cost is accepted and small: the two frames on
-// this socket are known, and a browser running against a server it was not
-// served by hard reloads.
+// `deny_unknown_fields` keeps a failed resize parse from being read as an empty beat,
+// since both fields have defaults.
 #[serde(deny_unknown_fields)]
 struct PtyBeatFrame {
-    /// Absent on a page that predates the fold of the viewed ping into this one
-    /// message, which sent a bare `{"viewed":true}`. Optional rather than
-    /// required so such a frame still parses and its `viewed` half still counts:
-    /// a required `beat` made the whole frame unparseable, silently dropping the
-    /// attention signal. That window is short (a changed server run hard reloads
-    /// the page) but it is not zero, because the run-identity check treats an
-    /// unreachable endpoint as no evidence of a change.
+    /// Absent on a page that predates the fold of the viewed ping into this frame; an
+    /// old bare `{"viewed":true}` still parses and its viewed half still counts.
     #[serde(default)]
     beat: Option<u64>,
-    /// Whether the page is being looked at, acted on only when present: a
-    /// `shown` frame says nothing about it and must leave the attachment's
-    /// viewed state as it was.
+    /// Whether the page is being looked at, acted on only when present; a `shown`
+    /// frame leaves it as it was.
     #[serde(default)]
     viewed: Option<bool>,
-    /// The pane came on screen (it was mounted off screen, or hidden since):
-    /// the same "looking at it" a subscribe from a pane on screen is, sent
-    /// whoever owns the pty.
+    /// The pane came on screen: the same "looking at it" a subscribe from a pane on
+    /// screen is.
     #[serde(default)]
     shown: bool,
 }
@@ -1702,22 +1292,16 @@ struct PtySocketContext {
     /// slot when the handler returns). Never read.
     permit: tokio::sync::OwnedSemaphorePermit,
     pty_size_owners: Arc<PtySizeOwners>,
-    /// The grid-change bus. The socket both PUBLISHES to it (when its own
-    /// resize is granted) and LISTENS on it (for every other connection's), so
-    /// a viewer of this PTY is told the authoritative grid it is not rendering
-    /// at.
+    /// The grid-change bus: the socket publishes its own granted resizes to it and
+    /// listens on it for every other connection's.
     pty_grid_bus: Arc<crate::pty_sizes::PtyGridBus>,
     bus: Arc<EventBus>,
     connections: Arc<crate::rest_common::ConnectionRegistry>,
-    /// The claiming connection's raw `User-Agent`, captured at the upgrade before the
-    /// socket split. This connection IS the claimer at both `pty.owner` emit sites, so
-    /// the value is a plain local (no per-conn map needed); it rides the handover so a
-    /// client on another device can name this one ("Chrome on macOS").
+    /// The claiming connection's raw `User-Agent`, captured at the upgrade; it rides
+    /// the handover so a client on another device can name this one.
     user_agent: Option<String>,
-    /// The reloadable `[server]` scalars. Exactly one is read by the handler, at
-    /// open: `pty_send_timeout_seconds`, which bounds the two opening sends. Read
-    /// per socket rather than frozen at bind, so a config reload retimes the next
-    /// connection.
+    /// The reloadable `[server]` scalars; only `pty_send_timeout_seconds` is read, at
+    /// open, bounding the two opening sends.
     live_limits: Arc<crate::engine_actor::LiveServerLimits>,
 }
 
@@ -1753,9 +1337,7 @@ struct PtyAttach {
 }
 
 /// Upgrade handler for `GET /ws/sessions/:id/pty`: stream the agent session's main
-/// provider PTY. Replicates the `/ws` protections (origin check, connection-cap
-/// permit, frame-size limit) and path-validates `:id` against a known session
-/// (404 otherwise, before the upgrade).
+/// provider PTY after the origin check, the cap permit and a 404 on an unknown `:id`.
 async fn ws_session_pty_upgrade(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
@@ -1772,9 +1354,8 @@ async fn ws_session_pty_upgrade(
         )
             .into_response();
     }
-    // Validate the session exists BEFORE the upgrade so a bad id is a clean HTTP
-    // 404 rather than a socket that opens and immediately closes. Length-bound the
-    // id first so a huge path can't drive an engine lookup.
+    // Validate the session before the upgrade, length-bound first, so a bad id is a clean
+    // 404 rather than a socket that opens and closes.
     if !crate::rest_common::id_within_bound(&id)
         || state.engine.session_worktree(id.clone()).await.is_none()
     {
@@ -1812,11 +1393,8 @@ async fn ws_session_pty_upgrade(
     )
 }
 
-/// Upgrade handler for `GET /ws/sessions/:id/terminals/:tid/pty`: stream a
-/// companion terminal's PTY. Same protections as the agent socket, and
-/// path-validates BOTH that `:id` is a known session AND that `:tid` belongs to it
-/// (the legacy `SubscribeTerminal` looked terminals up by id alone; here the path
-/// enforces session ownership). Either failing is a 404 before the upgrade.
+/// Upgrade handler for `GET /ws/sessions/:id/terminals/:tid/pty`: stream a companion
+/// terminal's PTY, path-validating that `:tid` belongs to `:id`; either missing is a 404.
 async fn ws_terminal_pty_upgrade(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
@@ -1839,9 +1417,7 @@ async fn ws_terminal_pty_upgrade(
     if state.engine.session_worktree(id.clone()).await.is_none() {
         return (StatusCode::NOT_FOUND, "unknown session").into_response();
     }
-    // Route membership through the owner type's exhaustive `is_at_route`: an
-    // unknown terminal, one owned by a different session, or a project terminal
-    // is a 404 (never a cross-owner attach).
+    // An unknown terminal, one owned elsewhere, or a project terminal is a 404.
     match state.engine.terminal_owner_of(tid.clone()).await {
         Some(owner) if owner.is_at_route(dux_core::model::TerminalRoute::Session(&id)) => {}
         _ => return (StatusCode::NOT_FOUND, "unknown terminal").into_response(),
@@ -1873,11 +1449,8 @@ async fn ws_terminal_pty_upgrade(
     )
 }
 
-/// Upgrade handler for `GET /ws/projects/:id/terminals/:tid/pty`: stream a
-/// project terminal's PTY. Mirrors `ws_terminal_pty_upgrade` with the project
-/// (not a session) as the path owner: same-origin check, id bounds, a
-/// project-exists check, then per-variant ownership. The PTY plumbing downstream
-/// of `PtyTarget::Terminal` is owner-blind, so the attach itself is identical.
+/// Upgrade handler for `GET /ws/projects/:id/terminals/:tid/pty`: stream a project
+/// terminal's PTY after the same checks, with the project as path owner.
 async fn ws_project_terminal_pty_upgrade(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
@@ -1900,9 +1473,7 @@ async fn ws_project_terminal_pty_upgrade(
     if state.engine.project_path(id.clone()).await.is_none() {
         return (StatusCode::NOT_FOUND, "unknown project").into_response();
     }
-    // Route membership through the same exhaustive `is_at_route`: an unknown
-    // terminal, a session-owned terminal, or one owned by a different project is
-    // a 404 (never a cross-owner attach).
+    // An unknown terminal, a session-owned one, or another project's is a 404.
     match state.engine.terminal_owner_of(tid.clone()).await {
         Some(owner) if owner.is_at_route(dux_core::model::TerminalRoute::Project(&id)) => {}
         _ => return (StatusCode::NOT_FOUND, "unknown terminal").into_response(),
@@ -1935,12 +1506,8 @@ async fn ws_project_terminal_pty_upgrade(
     )
 }
 
-/// Upgrade handler for `GET /ws/terminals/:tid/pty`: stream a STANDALONE
-/// terminal's PTY. Un-nested, because a standalone terminal has no owner to nest
-/// under, so there is no owner-exists check to run first; the ownership check
-/// that remains is the important half, and it goes the other way: the exhaustive
-/// `is_at_route` refuses an owned terminal here, so this address cannot be used
-/// to attach to a session's or a project's terminal without its path owner.
+/// Upgrade handler for `GET /ws/terminals/:tid/pty`: stream a STANDALONE terminal's
+/// PTY; the exhaustive `is_at_route` refuses an owned terminal at this address.
 async fn ws_standalone_terminal_pty_upgrade(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
@@ -1993,11 +1560,7 @@ async fn ws_standalone_terminal_pty_upgrade(
 }
 
 /// RAII guard for the per-agent live-tab-socket sub-quota
-/// (`[server] max_websocket_tabs_per_agent`). `acquire` increments the owning
-/// session's count when it is below the cap (returning `None` to refuse at/over
-/// the cap, and, because `0 >= 0`, when the cap is `0`, which blocks all tab
-/// sockets); `Drop` decrements it, so every early return and socket close releases
-/// the slot. The count map is shared via `AppState.tab_ws_counts`.
+/// (`[server] max_websocket_tabs_per_agent`); `acquire` increments under the cap and `Drop` decrements on every exit.
 struct TabWsGuard {
     counts: Arc<std::sync::Mutex<std::collections::HashMap<String, usize>>>,
     session_id: String,
@@ -2015,8 +1578,7 @@ impl TabWsGuard {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let n = map.entry(session_id.clone()).or_insert(0);
             if *n >= crate::rest_common::usize_from_u32(max_per_agent) {
-                // At/over the cap (or `max_per_agent == 0` blocks all). Don't leave
-                // a freshly-created zero entry lingering in the map.
+                // At or over the cap; don't leave a freshly-created zero entry lingering.
                 if *n == 0 {
                     map.remove(&session_id);
                 }
@@ -2043,9 +1605,8 @@ impl Drop for TabWsGuard {
     }
 }
 
-/// Upgrade handler for `GET /ws/sessions/:id/tabs/:tab/pty`, the address of every tab of `:id`.
-/// The slot tab, as of admission, takes the agent-PTY pool like the bare alias; an extra tab
-/// takes the per-agent sub-quota and the tab pool.
+/// Upgrade handler for `GET /ws/sessions/:id/tabs/:tab/pty`, the address of every tab
+/// of `:id`; the slot tab takes the agent pool, an extra tab the sub-quota and tab pool.
 async fn ws_tab_pty_upgrade(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
@@ -2068,8 +1629,7 @@ async fn ws_tab_pty_upgrade(
     if state.engine.session_worktree(id.clone()).await.is_none() {
         return (StatusCode::NOT_FOUND, "unknown session").into_response();
     }
-    // Asked first: the resolver already answers whose slot tab it is, and
-    // `EngineHandle::tab_session` knows only the stored extra tabs.
+    // Asked first: the resolver already answers whose slot tab it is.
     if state.engine.is_slot_tab(id.clone(), &tab).await {
         let Some(permit) = acquire_ws_permit(
             &state.ws_agent_semaphore,
@@ -2102,10 +1662,8 @@ async fn ws_tab_pty_upgrade(
         Some(owner) if owner == id => {}
         _ => return (StatusCode::NOT_FOUND, "unknown tab").into_response(),
     }
-    // Per-agent fairness sub-quota: refuse a new tab socket for a session already
-    // at `max_ws_tabs_per_agent` BEFORE taking a shared tab-pool permit, so one
-    // agent's tabs can't monopolize that pool. The guard decrements on drop, so a
-    // failed permit acquisition below (early return) also releases the slot.
+    // Refuse a session already at its tab quota before taking a tab-pool permit, so one
+    // agent's tabs cannot monopolize that pool; the guard releases the slot on drop.
     let Some(tab_guard) = TabWsGuard::acquire(
         Arc::clone(&state.tab_ws_counts),
         id.clone(),
@@ -2132,8 +1690,7 @@ async fn ws_tab_pty_upgrade(
     let context = PtySocketContext::of(&state, peer.ip(), permit, &headers);
     ws.max_message_size(MAX_WS_MESSAGE_SIZE)
         .on_upgrade(move |socket| async move {
-            // Hold the per-agent sub-quota guard for the socket's lifetime; it
-            // decrements the agent's tab-socket count when this future is dropped.
+            // Hold the per-agent sub-quota guard for the socket's lifetime.
             let _tab_guard = tab_guard;
             let target = PtyTarget::Tab(tab);
             let attach = PtyAttach {
@@ -2146,14 +1703,8 @@ async fn ws_tab_pty_upgrade(
         .into_response()
 }
 
-/// Drive one nested per-PTY socket. On open, subscribe to the target PTY and replay
-/// the buffered scrollback/repaint (sized to `agent_scrollback_lines` inside the
-/// `PtyClient`). Then:
-/// server→client is Binary frames of raw PTY bytes; a client→server Binary frame is
-/// PTY stdin; a client→server Text frame `{"rows":R,"cols":C}` is a resize applied
-/// only while this connection owns sizing (see [`PtySizeOwners`]). Close (or any
-/// stream end) detaches by dropping the subscription/forwarder and releasing
-/// sizing ownership.
+/// Drive one nested per-PTY socket: on open, subscribe and replay the buffered
+/// scrollback; then pump Binary PTY bytes, stdin and resize frames until close.
 async fn handle_pty_socket(
     socket: WebSocket,
     target: PtyTarget,
@@ -2175,10 +1726,8 @@ async fn handle_pty_socket(
     socket_auth: crate::auth::SocketAuth,
 ) {
     console.client_connected(peer_ip);
-    // Register this PTY socket as a live connection (its class depends on which PTY
-    // family it streams), so the liveness reaper and per-class counts see it. The
-    // id is a fresh server UUID (PTY sockets carry no client-facing id of their
-    // own); the guard deregisters on every exit path.
+    // Register this PTY socket as a live connection so liveness and per-class counts
+    // see it; the guard deregisters on every exit path.
     let registry_id = uuid::Uuid::new_v4().to_string();
     connections.insert(registry_id.clone(), target.conn_class());
     let _conn_guard = ConnectionGuard {
@@ -2186,9 +1735,7 @@ async fn handle_pty_socket(
         registry: Arc::clone(&connections),
         watchers: None,
     };
-    // The console's live-client count, decremented on every exit path including
-    // an unwind. Declared immediately after the increment above so the pair is
-    // read as one thing.
+    // The console's live-client count, released on every exit path including an unwind.
     let _client_count_guard = ClientCountGuard {
         console: console.clone(),
         peer_ip,
@@ -2196,10 +1743,8 @@ async fn handle_pty_socket(
     let (sink, stream) = socket.split();
     let sink: SharedSink = Arc::new(tokio::sync::Mutex::new(sink));
 
-    // The session is judged before anything is subscribed: subscribing to an
-    // agent's pty can launch its provider, and a signed-out socket must never
-    // start one, nor be told the provider is gone (4001) when the truth is
-    // that it is signed out (4401). Judged again before each opening send.
+    // Judge the session before subscribing, which can launch a provider: a signed-out
+    // socket must start nothing and must hear 4401, not provider-gone 4001.
     if let Some(code) = socket_auth.opening_verdict().await {
         let _ = sink.lock().await.send(auth_close(code)).await;
         return;
@@ -2209,15 +1754,11 @@ async fn handle_pty_socket(
     let conn_id = seat.id();
     let viewed = attach.client.viewed;
     let page = attach.client.page.clone();
-    // The release, on EVERY exit path. A socket that gave up on its opening
-    // sends has to let go of the pty too (it may have claimed it at the
-    // handshake), and so does one a panic unwinds through: leaving it held wedges
-    // the pty behind a client that can never see it. `PtyOwnershipGuard` also
-    // broadcasts the owner-cleared `pty.owner`, without which every other
-    // device's card keeps naming a browser tab that closed.
+    // Release ownership on every exit path, a panic included: leaving the pty held
+    // wedges it, and the guard also clears the owner for every other device.
     let _ownership_guard = PtyOwnershipGuard::new(&seat, &pty_size_owners, &bus);
-    // Attached before the subscribe, which can launch the provider: a PTY that a
-    // change has reserved turns the socket away instead of relaunching it.
+    // Attach before subscribing, which can launch the provider: a pty a change has
+    // reserved turns the socket away instead of relaunching it.
     let heard = dux_core::attachments::Heard::now();
     let Some(attachment) = AttachmentGuard::attach(
         &engine,
@@ -2246,13 +1787,12 @@ async fn handle_pty_socket(
         live_limits: Arc::clone(&live_limits),
     };
 
-    // Bind the guard for the socket's full lifetime. Dropping it when this
-    // function returns removes the subscriber immediately on disconnect.
+    // Bind the guard for the socket's full lifetime; dropping it on return removes
+    // the subscriber immediately.
     let Some((_viewer_guard, repaint, rx)) =
         subscribe_or_close(&engine, &target, (viewed, page), &sink, peer_ip).await
     else {
-        // The console's count is decremented by `_client_count_guard` above,
-        // on this return like any other; saying so again here would count
+        // The client count is released by the guard above; saying so here would count
         // this socket out twice.
         return;
     };
@@ -2265,8 +1805,8 @@ async fn handle_pty_socket(
     )
     .await;
     let handshake_grid_seq = handshake.grid_seq;
-    // Read ONCE per socket, before the two sends it bounds, so both halves of an
-    // attach share one deadline even if a reload lands between them.
+    // Read once per socket, so both opening sends share one deadline even if a reload
+    // lands between them.
     let opening_send_deadline = pty_opening_send_timeout(&live_limits);
     if send_pty_opening(
         &sink,
@@ -2305,16 +1845,8 @@ async fn handle_pty_socket(
     // The guards above release ownership and connection accounting on every exit.
 }
 
-/// Place a terminal socket's pty in its row and seat the socket at its page's
-/// seat for that row.
-///
-/// Placed in its row before anything is asked about it, so the handshake's
-/// owner, every claim and every release are the row's: a terminal opened in a
-/// row another device drives is that device's from here on. Seated before the
-/// subscribe so the attachment can carry the driver id, and not a claim: only a
-/// resize of an unowned row or a flagged take-over claims. Every socket its
-/// page has open on this row shares the id, so the page drives the row as one
-/// driver however many of its panes are mounted.
+/// Place a terminal socket's pty in its row and seat the socket at its page's seat for
+/// that row, before the subscribe, so the handshake's owner and every claim are the row's.
 fn seat_pty_socket(
     owners: &PtySizeOwners,
     target: &PtyTarget,
@@ -2324,14 +1856,8 @@ fn seat_pty_socket(
     Arc::new(owners.take_seat(attach.client.page.as_ref(), target.pty_id()))
 }
 
-/// Subscribe a terminal socket to its PTY. An agent subscribe also
-/// launches/resumes the provider if it isn't running yet (the same flow the
-/// legacy Subscribe uses), unless that would change a row another device
-/// drives: the socket's page is who asks, and a socket from anybody but the
-/// driver starts nothing there. A terminal subscribe attaches to an
-/// already-created companion terminal. A failure, a tab left unstarted
-/// included, closes the socket with the provider-gone code: there is no
-/// process to attach to, and the client must not retry into the same answer.
+/// Subscribe a terminal socket to its PTY; an agent subscribe also launches or resumes
+/// its provider, and a failure closes the socket with the provider-gone code.
 async fn subscribe_or_close(
     engine: &EngineHandle,
     target: &PtyTarget,
@@ -2343,9 +1869,8 @@ async fn subscribe_or_close(
     peer_ip: IpAddr,
 ) -> Option<crate::engine_actor::PtySubscription> {
     let subscription = match target {
-        // A tab subscribe resolves through the same tab-keyed `subscribe_pty`; for a
-        // dormant extra tab this launches it via `launch_agent`, which resolves
-        // resume vs. fresh dynamically per `tab_resume_decision` (not always fresh).
+        // A tab subscribe resolves through the same tab-keyed call; a dormant extra tab
+        // launches through `tab_resume_decision`.
         PtyTarget::Agent(id) | PtyTarget::Tab(id) => {
             engine.subscribe_pty(id.clone(), viewed, page).await
         }
@@ -2354,10 +1879,8 @@ async fn subscribe_or_close(
     match subscription {
         Ok(sub) => Some(sub),
         Err(e) => {
-            // Subscribe failed after the upgrade (e.g. the agent failed to launch,
-            // or the terminal vanished in the gap). Close with the provider-gone
-            // code so the client stops instead of reconnecting and re-launching
-            // the doomed provider forever.
+            // The provider failed to launch, or the terminal vanished: close with
+            // provider-gone so the client stops instead of reconnecting forever.
             dux_core::logger::warn(&format!(
                 "PTY socket subscribe failed for {peer_ip} (pty {:?}): {e}",
                 target.pty_id()
@@ -2383,73 +1906,20 @@ async fn read_pty_handshake(
     PtyHandshake,
     tokio::sync::broadcast::Receiver<crate::pty_sizes::PtyGridChange>,
 ) {
-    // Who is driving right now, read once for the handshake frame. This is what
-    // stops a foregrounded arrival from wedging itself as a phantom owner: with
-    // a plain claim now refused SILENTLY, the client's optimistic "I am
-    // foregrounded so I must be the owner" guess would never be corrected, and it
-    // would render typing surfaces over a pty whose every keystroke the server
-    // drops. The client seeds its verdict from this and keeps the foreground
-    // guess only for deciding whether to claim an UNOWNED pty.
-    //
-    // The ownership epoch is read in the SAME lock acquisition as the owner and
-    // travels on the frame: the handshake rides the PTY socket while `pty.owner`
-    // broadcasts ride the events socket, two TCP connections with no ordering
-    // between them. Stamping the snapshot lets a client that has already applied
-    // a strictly newer `pty.owner` recognize this frame as stale and keep the
-    // newer verdict, instead of re-seeding itself as a phantom owner from an
-    // outdated `owner: null` that nothing would ever correct.
-    // The owner's device label rides the same snapshot: it is recorded with the
-    // owner id at claim time, so this one lock acquisition answers who drives,
-    // since when, and from what device. A mere attach broadcasts no `pty.owner`,
-    // so the handshake is the only frame that can name the driving device to a
-    // watcher that simply opened the pane.
+    // One lock acquisition answers owner, epoch and device label; the stamp lets a
+    // client keep a newer `pty.owner` instead of re-seeding a phantom owner from a stale frame.
     let owner_snapshot = owners.current_owner(pty_id);
-    // The seq of the last resize that actually REACHED the child, read BEFORE the
-    // actor-queued grid read below, which makes it a valid LOWER bound for the
-    // grid the handshake carries: the grid read is enqueued behind every resize
-    // already accepted, and the actor drains in order. Seeded into this socket's
-    // forwarding filter and handed to the client on the handshake, so a stale
-    // broadcast still in flight when the handshake was sent can never regress
-    // the grid after it. Reading it early only errs towards forwarding a
-    // redundant same-geometry change, which the client de-duplicates.
-    //
-    // The APPLIED mark and not the STAMPED one, and that is a distinction with
-    // teeth. The terminal UI stamps its claim and applies in a second step, and a
-    // browser's resize is stamped and then queued, so a handshake that lands
-    // inside either window WOULD seed its filter at N while the grid it carries
-    // is still the pre-N geometry; the apply's own broadcast then arrives stamped
-    // N, is dropped as "not newer", and nothing ever re-announces it: that viewer
-    // sits on a stale grid for the life of the socket.
+    // The applied grid seq, read before the queued grid read; seeded into the filter
+    // and sent to the client so an in-flight broadcast cannot regress the grid.
     let handshake_grid_seq = owners.applied_grid_seq(pty_id);
-    // Hand the client this PTY socket's connection id as the first frame (a Text
-    // frame, distinct from the Binary PTY-byte frames), mirroring how `/ws/events`
-    // opens with a `connected` frame. The client records it and compares it against
-    // the `owner` field of every `pty.owner` event: an equal id means this client
-    // is the (new) owner, a different id means another device took over. This
-    // comparison is definitive: two devices claiming at once cannot both conclude
-    // they lost. A fresh id is allocated per
-    // socket open, so a reconnect re-issues one.
-    // Stamp this (re)open's scrollback replay with a process-monotonic generation
-    // id and hand it to the client on the `connected` handshake, immediately before
-    // the replay Binary frame it labels. The client records the last generation it
-    // applied and drops any replay whose generation it has already applied, so a
-    // duplicate replay or a late blob from a torn-down forwarder can never stack a
-    // second copy of the scrollback on top of the buffer (the mobile
-    // duplicated-text bug). A fresh generation per open makes every legitimate
-    // reconnect strictly newer, so the guard only ever fires on the anomaly.
+    // Stamp the replay with a process-monotonic generation so a duplicate replay or a
+    // late blob from a torn-down forwarder cannot stack the scrollback twice.
     let replay_generation = next_replay_generation();
-    // Subscribe to the grid-change bus BEFORE reading the grid for the
-    // handshake, and before the loop starts. A broadcast receiver does not
-    // replay sends that happened before it existed, so subscribing after the
-    // read would leave a hole: a resize landing between the read and the
-    // subscribe would be reported to nobody on this socket and its viewer would
-    // sit on a stale grid until the next change.
+    // Subscribe before reading the grid: a broadcast receiver replays nothing, so a
+    // resize landing in between would be missed by this socket.
     let grid_changes = grid_bus.subscribe();
-    // The grid the child is actually drawing for, read once for the handshake.
-    // A viewer compares it against its own xterm's grid: one PTY has one
-    // authoritative grid (the owner's), and every other attached browser is
-    // rendering the same byte stream into a differently sized terminal without,
-    // until this frame, any way to know it.
+    // The grid the child is actually drawing for: one PTY has one authoritative grid,
+    // the owner's, which every viewer compares against its own.
     let grid = engine.pty_grid_size(pty_id.to_string()).await;
     (
         PtyHandshake {
@@ -2472,22 +1942,8 @@ struct PtyHandshake {
     grid_seq: u64,
 }
 
-/// Send a terminal socket's two opening frames, the `connected` handshake and
-/// the scrollback replay, and answer whether the socket may go on to stream.
-///
-/// A client that never receives its handshake or its replay sees a
-/// permanently blank terminal pane on a connection that looks alive from both
-/// ends, so both sends are BOUNDED and CHECKED. Either one giving up answers
-/// `false`, and the socket drops straight into the ordinary teardown: the pty
-/// ownership is released and the connection permit is freed, exactly as a
-/// clean disconnect would. Proceeding into the select loop instead would park
-/// a socket nobody can ever see anything on.
-///
-/// The session is judged again before the handshake, and again before the replay:
-/// `subscribe_pty` can take a while (it may launch the provider), and a
-/// session revoked meanwhile must get its close and not one byte of the
-/// terminal (decided, after review: the loop's own watch only starts
-/// after both opening sends).
+/// Send a terminal socket's two opening frames, the handshake and the scrollback replay;
+/// a bounded send that gives up answers `false`, so the socket tears down instead of streaming.
 async fn send_pty_opening(
     sink: &SharedSink,
     socket_auth: &crate::auth::SocketAuth,
@@ -2619,16 +2075,12 @@ impl AttachedPtySocket<'_> {
         ping.tick().await;
 
         loop {
-            // Handle each received value inside its selected branch. A combined
-            // receive-and-handle future could consume a value and then be cancelled.
-            // Biased, with the revocation first: once this socket's session has
-            // ended, no queued keystroke may reach the PTY and no further frame
-            // may be sent.
+            // Handle each value inside its branch, biased with revocation first: once the
+            // session has ended, no queued keystroke may reach the PTY and no frame may be sent.
             let action = tokio::select! {
                 biased;
                 code = socket_auth.revoked() => {
-                    // The forwarder writes output on its own task, so it is
-                    // stopped before the close rather than after the loop.
+                    // The forwarder writes output on its own task, so stop it before the close.
                     pty_forwarder.0.abort();
                     self.close_for_auth(code).await
                 }
@@ -2673,18 +2125,16 @@ impl AttachedPtySocket<'_> {
         PtyLoopAction::Break
     }
 
-    /// The socket's session ended or its client stopped being allowed (see
-    /// [`crate::auth::socket`]), so it must not keep driving this PTY. Closed with
-    /// the auth code the browser recognizes.
+    /// The session ended or its client stopped being allowed, so close with the auth code
+    /// the browser recognizes.
     async fn close_for_auth(&self, code: u16) -> PtyLoopAction {
         self.attachment.end_deliberately();
         send_close(self.sink, auth_close(code)).await;
         PtyLoopAction::Break
     }
 
-    /// The peer has sent nothing, not even a pong, for longer than
-    /// [`PONG_DEADLINE`]: a half-open connection. Ended so it stops holding a
-    /// connection slot and the session's lease.
+    /// The peer has sent nothing past [`PONG_DEADLINE`]: close the half-open socket so its
+    /// connection slot and the session's lease are freed.
     async fn close_quiet_peer(&self) -> PtyLoopAction {
         dux_core::logger::info(&crate::pty_log::describe_connection_reaped(
             self.conn_id,
@@ -2754,16 +2204,16 @@ impl AttachedPtySocket<'_> {
 
     fn handle_input(&self, bytes: &[u8]) {
         let pty_id = self.target.pty_id();
-        // The owner's write decides and enqueues under one lock, so a take-over
-        // racing this frame cannot let one keystroke through after it landed.
+        // The owner's write decides and enqueues under one lock, so a take-over racing
+        // this frame cannot let a keystroke through after it landed.
         let owned = self.owners.write_if_owner(pty_id, self.conn_id, || {
             self.engine.write_pty(pty_id.to_string(), bytes.to_vec());
         });
         if owned {
             return;
         }
-        // The claiming path enqueues under the lock too, so a first writer's own
-        // bytes cannot be overtaken between the claim and the send.
+        // The claim path also enqueues under the lock, so the first writer's bytes cannot
+        // be overtaken between the claim and the send.
         let claim = self
             .owners
             .may_write(pty_id, self.conn_id, self.user_agent, || {
@@ -2808,9 +2258,8 @@ impl AttachedPtySocket<'_> {
 
     fn handle_resize_frame(&self, frame: &PtyResizeFrame) {
         let pty_id = self.target.pty_id();
-        // A grid no terminal can have is a client bug, never a window: refused
-        // before the claim, so it neither resizes nor takes the pty, and
-        // silently, like every other refused resize.
+        // A grid no terminal can have is a client bug: refused before the claim, silently
+        // like every other refused resize.
         if !dux_core::pty::grid_in_bounds(frame.rows, frame.cols) {
             dux_core::logger::info(&crate::pty_log::describe_resize_out_of_bounds(
                 pty_id,
@@ -2884,25 +2333,8 @@ impl AttachedPtySocket<'_> {
     }
 }
 
-/// A `pty.owner` signal: the connection that owns a PTY's sizing+input changed (a
-/// new device pressed Take over, a client sized an UNOWNED pty, or an uncontested
-/// first writer claimed one). A plain resize against a pty somebody else owns
-/// emits nothing at all, because it changes nothing. `id` is the pty id (the session id for an agent PTY,
-/// the terminal id for a companion); `owner` is the claiming connection's id (the
-/// `PtySizeOwners` conn id). It carries no `rev`. Delivered on the coarse
-/// `sessions` topic (every client holds it), so any other client currently viewing
-/// that PTY compares `owner` against its own PTY-socket connection id: an equal id
-/// means this client is the owner; a different id flips it to the read-only
-/// take-over placeholder. The explicit id is definitive: without it, two devices
-/// claiming at once could both end up showing the placeholder while the server
-/// held a real owner. `epoch` is the
-/// monotonic ownership epoch assigned under the owners lock (see [`OwnersState`]);
-/// it orders concurrent handovers so a client can ignore an out-of-order broadcast
-/// and keep only the latest claim, since this event is emitted AFTER the lock
-/// releases and the runtime may reorder two near-simultaneous broadcasts.
-/// `device` is the claimer's raw `User-Agent` (captured at its PTY upgrade), which
-/// the client parses into a human label ("Chrome on macOS") for the take-over
-/// placeholder; it is `None` when the claimer sent no `User-Agent`.
+/// A `pty.owner` signal: `owner` is the connection that now owns the pty's sizing and
+/// input, `epoch` orders concurrent handovers, and `device` names its `User-Agent`.
 pub(crate) fn pty_owner_event(
     pty_id: &str,
     owner_conn_id: u64,
@@ -2919,8 +2351,7 @@ pub(crate) fn pty_owner_event(
     }
 }
 
-/// Announce `owner_conn_id` as the driver of every pty in `pty_id`'s row: an
-/// ownership change through one pty is a change for all of them, and a pane
+/// Announce `owner_conn_id` as the driver of every pty in `pty_id`'s row, since a pane
 /// listens only for its own pty's `pty.owner`.
 fn emit_row_owner(
     bus: &EventBus,
@@ -2942,20 +2373,8 @@ fn emit_row_owner_cleared(bus: &EventBus, owners: &PtySizeOwners, pty_id: &str, 
     }
 }
 
-/// The OWNER-CLEARED `pty.owner`: same event, no `owner` field, emitted when the
-/// driving connection disconnects and its ownership is released. Every client
-/// reads a missing owner as "not me" (see `isOwnerAfterHandover`), so all of them
-/// converge on "nobody is driving" and show the free-PTY card until a deliberate
-/// claim or a fresh attach resize takes control.
-///
-/// It exists because ownership stopped following focus. Before that, a departed
-/// owner was corrected by the next device that happened to attach or alt-tab,
-/// which was also the silent steal; with the steal gone, this is the ONLY signal
-/// that the other device has left, and without it the take-over card becomes a
-/// permanent lie about a browser tab that closed. It carries the epoch assigned
-/// under the owners lock by the release itself, so the client's epoch ordering
-/// places it correctly against the claim it retires, and no `device` (there is
-/// no claimer to name).
+/// The owner-cleared `pty.owner`: the same event with no `owner`, so every client reads
+/// "nobody is driving" and shows the free-PTY card until a deliberate claim.
 pub(crate) fn pty_owner_cleared_event(pty_id: &str, epoch: u64) -> Event {
     Event::Resource {
         event: "pty.owner".to_string(),
@@ -2967,9 +2386,8 @@ pub(crate) fn pty_owner_cleared_event(pty_id: &str, epoch: u64) -> Event {
     }
 }
 
-/// The single `config.changed` signal emitted whenever the engine reloads config.
-/// No `id`/`rev`: it is a plain "refetch `/api/v1/bootstrap`" signal delivered on
-/// the coarse `config` topic.
+/// The one `config.changed` signal: a plain "refetch `/api/v1/bootstrap`" on the coarse
+/// `config` topic, with no id or rev.
 pub(crate) fn config_changed_event() -> Event {
     Event::Resource {
         event: "config.changed".to_string(),
@@ -2981,13 +2399,8 @@ pub(crate) fn config_changed_event() -> Event {
     }
 }
 
-/// Bridge engine config reloads onto the event bus as `config.changed`. The engine
-/// actor fires `()` on its reload broadcast after each successful reload; this task
-/// re-emits a `config.changed` event so subscribed clients refetch bootstrap. A
-/// `Lagged` recovery still only needs to say "config changed" once (the signal is
-/// value-less and idempotent), so missed reloads coalesce into a single emit.
-/// Exits when the engine (and thus the reload broadcast) is gone. Returns the
-/// task handle (used by tests; the production caller fire-and-forgets it).
+/// Bridge engine config reloads onto the event bus as `config.changed`; missed reloads
+/// coalesce into one value-less signal, since the signal is idempotent.
 fn spawn_config_changed_forwarder(
     mut reload_rx: tokio::sync::broadcast::Receiver<()>,
     bus: Arc<EventBus>,
@@ -3005,15 +2418,8 @@ fn spawn_config_changed_forwarder(
     })
 }
 
-/// A coarse `projects.changed` signal: no `id`/`rev`, just "refetch the projects
-/// read" (`/api/v1/projects` or `/api/v1/workspace`), delivered on the `projects`
-/// topic.
-///
-/// The workspace document itself is PUSHED alongside this signal (see
-/// [`workspace_frame_text`]), so a client that understands the pushed frame stops
-/// refetching on this one. It keeps firing regardless: it is what a page from an
-/// older build still needs, it costs nothing, and removing it is a separate
-/// cleanup with its own compatibility argument to make.
+/// A coarse `projects.changed` signal: no id or rev, just "refetch the projects read"
+/// (`/api/v1/projects` or `/api/v1/workspace`), on the `projects` topic.
 fn projects_changed_event() -> Event {
     Event::Resource {
         event: "projects.changed".to_string(),
@@ -3025,12 +2431,8 @@ fn projects_changed_event() -> Event {
     }
 }
 
-/// A coarse `sessions.changed` signal: no `id`/`rev`, just "refetch the sessions
-/// read" (`/api/v1/sessions` or `/api/v1/workspace`), delivered on the `sessions`
-/// topic. Covers session lifecycle/status, the `working` flag, and the terminal
-/// list (they all live in the sessions/sidebar projection). Like
-/// `projects.changed`, it now travels alongside the pushed document rather than
-/// being the only way a client learns of the change.
+/// A coarse `sessions.changed` signal: no id or rev, just "refetch the sessions read",
+/// covering lifecycle, the `working` flag and the terminal list.
 fn sessions_changed_event() -> Event {
     Event::Resource {
         event: "sessions.changed".to_string(),
@@ -3042,21 +2444,8 @@ fn sessions_changed_event() -> Event {
     }
 }
 
-/// The pushed workspace-document frame:
-/// `{"event":"workspace","rev":N,"clock":C,"workspace":{…}}`.
-///
-/// Built by splicing the cached serialization into a string rather than by
-/// serializing a struct. The document is already JSON in the engine's cache and
-/// every subscribed connection is sent the same bytes; re-serializing it per
-/// connection is exactly the cost this frame exists to remove. The revision
-/// appears twice on purpose: once at the top level, where a client reads it
-/// without touching the body, and once inside the document, where a client that
-/// FETCHED the same bytes over REST finds it.
-///
-/// `clock` is the server's run clock as the frame is sent
-/// ([`dux_core::tab_verdict::run_clock_seconds`]), which the browser ages the
-/// document's verdicts against. It sits outside the document so the cached
-/// bytes stay the same until something in them changes.
+/// The pushed workspace-document frame: the engine's cached JSON spliced in as-is, with
+/// the run `clock` outside it so the browser can age verdicts.
 fn workspace_frame_text(doc: &WorkspaceDoc) -> String {
     format!(
         r#"{{"event":"workspace","rev":{},"clock":{},"workspace":{}}}"#,
@@ -3066,22 +2455,14 @@ fn workspace_frame_text(doc: &WorkspaceDoc) -> String {
     )
 }
 
-/// Whether this connection asked for the workspace document. It rides the two
-/// coarse topics that carry the `projects.changed` / `sessions.changed` pings,
-/// because it is the document those pings tell the client to refetch. Either
-/// topic is enough: the document is not split in half.
+/// Whether this connection asked for the workspace document, which rides either coarse
+/// topic because the document is not split in half.
 fn holds_workspace_topic(subscribed: &std::collections::HashSet<String>) -> bool {
     subscribed.contains("sessions") || subscribed.contains("projects")
 }
 
 /// Bridge engine spine changes onto the event bus as coarse `projects.changed` /
-/// `sessions.changed` events. The engine loop fires a [`SpineChange`] per changed
-/// side; this task re-emits the matching event so subscribed clients refetch
-/// `/api/v1/workspace` (a page too old to read the pushed document). On `Lagged`
-/// it re-emits BOTH coarse signals once (the signals
-/// are value-less and idempotent, so a missed run coalesces into a single refetch
-/// of each side). Exits when the engine (and thus the broadcast) is gone. Returns
-/// the task handle (used by tests; the production caller fire-and-forgets it).
+/// `sessions.changed`; a lagged run re-emits both once, since the signals are idempotent.
 fn spawn_spine_changed_forwarder(
     mut spine_rx: tokio::sync::broadcast::Receiver<SpineChange>,
     bus: Arc<EventBus>,
@@ -3106,15 +2487,12 @@ fn spawn_spine_changed_forwarder(
 const MAX_EVENT_TOPICS_PER_FRAME: usize = 64;
 const MAX_EVENT_TOPICS_PER_CONN: usize = 64;
 
-/// Max length (chars) of a single topic string. A topic that exceeds this is
-/// ignored before it is inserted into the set or used for a `session_worktree`
-/// round-trip, so a client cannot push huge strings into the per-connection set or
-/// trigger expensive lookups with them.
+/// Max length (in chars) of one topic string; an over-long topic is ignored before it
+/// reaches the per-connection set or a `session_worktree` lookup.
 const MAX_TOPIC_LEN: usize = 256;
 
-/// Inbound `/ws/events` control frame: subscribe and/or unsubscribe sets. Both
-/// arrays are optional so `{ "subscribe": [...] }` and `{ "unsubscribe": [...] }`
-/// each parse, and a frame may carry both.
+/// Inbound `/ws/events` control frame: optional subscribe and unsubscribe sets, and a
+/// frame may carry both.
 #[derive(serde::Deserialize)]
 struct EventsClientFrame {
     #[serde(default)]
@@ -3123,9 +2501,7 @@ struct EventsClientFrame {
     unsubscribe: Vec<String>,
 }
 
-/// Outbound `/ws/events` resource-change signal. Mirrors the event envelope:
-/// `{ "event": "session.changes", "id": "s1", "rev": 42 }`. Also carries the
-/// `connected` handshake (`{ "event": "connected", "id": "<conn>" }`).
+/// Outbound `/ws/events` resource-change signal; also carries the `connected` handshake.
 #[derive(serde::Serialize)]
 struct WireEvent {
     event: String,
@@ -3137,16 +2513,12 @@ struct WireEvent {
     /// [`pty_owner_event`]). Omitted from the wire for every other event.
     #[serde(skip_serializing_if = "Option::is_none")]
     owner: Option<String>,
-    /// The monotonic ownership epoch on a `pty.owner` handover (see
-    /// [`pty_owner_event`]). The client keeps only the highest epoch seen per pty
-    /// and ignores any older arrival, so a reordered broadcast cannot resurrect a
-    /// stale owner. Omitted from the wire for every other event.
+    /// The monotonic ownership epoch on a `pty.owner` handover; the client keeps the
+    /// highest per pty. Omitted from every other event.
     #[serde(skip_serializing_if = "Option::is_none")]
     epoch: Option<u64>,
-    /// The claiming connection's raw `User-Agent` on a `pty.owner` handover (see
-    /// [`pty_owner_event`]), captured server-side. The client parses it into a
-    /// human label for the take-over placeholder. Omitted from the wire for every
-    /// other event and when the claimer sent no `User-Agent`.
+    /// The claimer's raw `User-Agent` on a `pty.owner` handover, which the client parses
+    /// into a label; omitted from every other event and when no header was sent.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     device: Option<String>,
 }
@@ -3166,116 +2538,54 @@ impl WireEvent {
     }
 }
 
-/// Process-monotonic id stamped on every PTY scrollback replay (see the
-/// `connected`-frame send in [`handle_pty_socket`]). Global rather than per-PTY on
-/// purpose: the client only ever compares generations WITHIN one socket's lifetime
-/// (drop a replay whose generation it already applied), and a single global counter
-/// makes each open strictly newer than any earlier one with no per-target
-/// bookkeeping. Starts at 1 so 0 can never be confused with "unset".
+/// Process-monotonic id stamped on every PTY scrollback replay; a global counter makes
+/// each open strictly newer than any earlier one. Starts at 1 so 0 means "unset".
 static PTY_REPLAY_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-/// Allocate the next replay generation. `Relaxed` is sufficient: the value only has
-/// to be unique and monotonically increasing per allocation, not synchronized with
-/// any other memory.
+/// Allocate the next replay generation; `Relaxed` suffices since the value only needs to
+/// be unique and increasing per allocation.
 fn next_replay_generation() -> u64 {
     PTY_REPLAY_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
-/// The opening handshake frame on a PTY socket:
-/// `{event:"connected", id, gen, owner}`. A superset of the events-socket
-/// `connected` frame (which is a [`WireEvent`] and carries no generation): a PTY
-/// socket also stamps the scrollback replay that follows with its `gen` so the
-/// client can drop an already-applied replay, and names the pty's current
-/// `owner` so the arriving client knows whether it is joining as the driver or
-/// as a watcher. Adding a field is backward-safe (an older client ignores both).
+/// The opening handshake frame on a PTY socket: `{event:"connected", id, gen, owner}`
+/// plus the owner's device and the attach-time grid.
 #[derive(serde::Serialize)]
 struct PtyConnectedFrame {
     event: &'static str,
     id: String,
-    /// The generation of the replay Binary frame that follows this handshake.
-    /// Serialized as `gen` on the wire (`gen` is a reserved keyword in the Rust
-    /// 2024 edition, so the field is spelled out and renamed for JSON).
+    /// The generation of the replay Binary frame that follows; serialized as `gen`,
+    /// which is a reserved keyword in Rust 2024.
     #[serde(rename = "gen")]
     generation: u64,
-    /// Who currently owns sizing+input for this pty: the owning connection's id,
-    /// or `null` when nobody is driving it. Deliberately serialized even when
-    /// null, so the field's PRESENCE tells the client it is talking to a server
-    /// that answers the question at all; a client that finds it absent falls back
-    /// to the old foreground guess rather than assuming an unowned pty.
+    /// Who owns sizing and input for this pty, or null when nobody is driving. Always
+    /// serialized, so its presence tells the client this server answers the question.
     owner: Option<String>,
-    /// The ownership epoch as of the same owners-lock read that produced
-    /// `owner`, the SAME counter every `pty.owner` broadcast is stamped with.
-    /// Named `owner_epoch` rather than a bare `epoch` because this frame already
-    /// carries a second counter (`gen`, the replay generation) and the two must
-    /// not be mistaken for each other. Always serialized alongside `owner`: the
-    /// handshake and the `pty.owner` broadcasts travel on different sockets, so
-    /// a client that has already applied a strictly newer `pty.owner` uses this
-    /// to recognize the handshake's owner snapshot as stale and keep the newer
-    /// verdict. An old server omits both keys together, which is the client's
-    /// mixed-version fallback signal.
+    /// The ownership epoch from the same owners-lock read as `owner`, always serialized,
+    /// so a client can recognize this handshake's snapshot as stale and keep a newer verdict.
     owner_epoch: u64,
-    /// The owner's device label: the raw `User-Agent` the owning connection
-    /// presented at its upgrade, recorded at claim time and read here under the
-    /// SAME owners-lock acquisition as `owner` and `owner_epoch`. It is the
-    /// same string the claim's own `pty.owner` broadcast carried as `device`,
-    /// and it exists because a mere attach emits no such broadcast: without it
-    /// a watcher that simply opened the pane could only title its take-over
-    /// card "Active on another device". Unlike `owner`, absence needs no
-    /// second meaning (the owner key already tells an old server apart), so it
-    /// is omitted rather than null when there is no owner or the owner sent no
-    /// `User-Agent`; a client treats an absent key as "no name known" and
-    /// falls back to the generic title.
+    /// The owner's raw `User-Agent`, read under the same lock as `owner`; omitted when
+    /// there is no owner or the owner sent no header.
     #[serde(skip_serializing_if = "Option::is_none")]
     owner_device: Option<String>,
-    /// The PTY's grid at attach time, the geometry the child is drawing for.
-    /// Deliberately serialized even when null, for the same reason `owner` is:
-    /// the field's PRESENCE tells the client this server answers the question
-    /// at all, and a client that finds it absent knows nothing about the grid
-    /// rather than assuming it agrees. Null is the honest answer when the pty
-    /// could not be read (it is not running, or its terminal lock is poisoned);
-    /// inventing a size would make a viewer certain it agreed when it did not.
-    ///
-    /// This is the attach-time snapshot ONLY. Later changes arrive as `size`
-    /// event frames on this same socket (see [`PtySizeFrame`]), and a client
-    /// deliberately treats the two differently: the handshake is what its fresh
-    /// attach is already sized against, while a later change is what makes a
-    /// viewer re-attach to heal.
+    /// The PTY's grid at attach time, null when it could not be read; later changes
+    /// arrive as `size` frames on this socket.
     rows: Option<u16>,
     cols: Option<u16>,
-    /// The per-pty grid sequence as of this handshake, the SAME counter every
-    /// `size` event's `seq` is drawn from (stamped under the owners lock in
-    /// apply order; see [`PtySizeFrame::seq`]). Read server-side BEFORE the
-    /// grid above, so it is a lower bound for what `rows`/`cols` reflect: the
-    /// client seeds its last-seen seq from it and drops any `size` event at or
-    /// below it, which is what stops a stale broadcast, buffered on this socket
-    /// from before the handshake, from regressing the grid after the attach.
-    /// Named `grid_seq` rather than a bare `seq` because this frame already
-    /// carries two other counters (`gen` and `owner_epoch`).
+    /// The per-pty grid sequence as of this handshake, a lower bound for the grid above:
+    /// the client drops any `size` event at or below it.
     grid_seq: u64,
 }
 
-/// A grid-change event frame pushed to every socket attached to one PTY:
-/// `{"event":"size","rows":R,"cols":C}`. Named `event` to match the `connected`
-/// handshake beside it on this socket and the `pty.owner` events on
-/// `/ws/events`, so one client-side parse can tell the frames apart by that key
-/// alone.
-///
-/// Emitted only where a resize was really APPLIED to the child. A refused
-/// resize (a non-owner's plain frame) changed nothing and says nothing, exactly
-/// like the `pty.owner` broadcast beside it, or every viewer would be told the
-/// grid had moved to a size the PTY never took.
+/// A grid-change event frame pushed to every socket attached to one PTY, emitted only for
+/// a resize that was really applied; a refused one says nothing.
 #[derive(serde::Serialize)]
 struct PtySizeFrame {
     event: &'static str,
     rows: u16,
     cols: u16,
-    /// The per-pty grid sequence, stamped by `claim_for_resize` under the
-    /// owners lock in apply order, exactly as `epoch` is documented on
-    /// `pty.owner`: the broadcasts behind these frames are emitted AFTER the
-    /// lock releases and the runtime may reorder two near-simultaneous ones,
-    /// so the client keeps only the highest seq seen per socket (seeded from
-    /// the handshake's `grid_seq`) and ignores any older arrival, and a stale
-    /// announcement can never become its last word on the grid.
+    /// The per-pty grid sequence, in apply order; the client keeps only the highest seq
+    /// seen per socket, so a reordered broadcast cannot become its last word.
     seq: u64,
 }
 
@@ -3291,27 +2601,14 @@ fn pty_size_frame_text(rows: u16, cols: u16, seq: u64) -> String {
     .unwrap_or_default()
 }
 
-/// The answer to a [`PtyBeatFrame`]: `{"event":"beat","n":N}`, echoing the
-/// client's own number so an answer to a stale beat can never be counted as an
-/// answer to the current one. Keyed by `event` like every other Text frame this
-/// socket sends, so one client-side parse tells them all apart.
-///
-/// Built by hand rather than through a serde struct because it has exactly two
-/// fields and one of them is a literal; the unit test pins the bytes.
+/// The answer to a [`PtyBeatFrame`], echoing the client's own number so an answer to a
+/// stale beat cannot be counted as the current one.
 fn pty_beat_frame_text(n: u64) -> String {
     format!(r#"{{"event":"beat","n":{n}}}"#)
 }
 
-/// Serialize and send the PTY-socket `connected` handshake carrying this socket's
-/// connection id, the replay generation for the repaint that follows, the
-/// pty's current owner plus the ownership epoch and the owner's device label of
-/// that snapshot (all three read under ONE owners-lock acquisition by the
-/// caller), the grid the child is currently drawing for, and the grid sequence
-/// that grid is at least as new as (see [`PtyConnectedFrame::grid_seq`]).
-///
-/// `owner_snapshot` is [`PtySizeOwners::current_owner`]'s answer verbatim, kept
-/// as one value so the three fields that were read under one lock acquisition
-/// travel together and cannot be recombined from different snapshots.
+/// Serialize and send the PTY-socket `connected` handshake: connection id, replay
+/// generation, the owner snapshot read under one lock, and the attach-time grid.
 async fn send_pty_connected(
     sink: &SharedSink,
     conn_id: u64,
@@ -3337,14 +2634,8 @@ async fn send_pty_connected(
     guard.send(Message::Text(text.into())).await.map_err(|_| ())
 }
 
-/// Outbound `/ws/events` status event: the one event carrying an inline payload
-/// (a toast has nothing to GET). Shape:
-/// `{ "event": "status", "key": "op-7", "tone": "info", "message": "…", "scope": "all",
-/// "sticky": false }`.
-/// The server has already filtered on `scope`, but it is serialized for wire
-/// parity so a client may render/correlate it. `sticky` tells the client to hold
-/// the toast until the user dismisses it instead of retiring it on a timer; see
-/// [`dux_core::statusline::KeyedWireStatus::sticky`].
+/// Outbound `/ws/events` status event, carrying the toast inline: the server has
+/// already filtered on `scope`, and `sticky` asks the client to hold it until dismissed.
 #[derive(serde::Serialize)]
 struct WireStatusEvent {
     event: &'static str,
@@ -3364,9 +2655,8 @@ struct WireStatusEvent {
     sticky: bool,
 }
 
-/// Outbound `/ws/events` status-clear event: dismiss the toast for `key` (a keyed
-/// op resolved or was cleared). `None` clears the anonymous slot. Shape:
-/// `{ "event": "status_cleared", "key": "op-7" }`.
+/// Outbound `/ws/events` status-clear event: dismiss the toast for `key`, or the
+/// anonymous slot when `key` is `None`.
 #[derive(serde::Serialize)]
 struct WireStatusClearedEvent {
     event: &'static str,
@@ -3374,11 +2664,8 @@ struct WireStatusClearedEvent {
     key: Option<String>,
 }
 
-/// Upgrade handler for `/ws/events`. Replicates the WS protections (origin
-/// check, connection-cap permit, frame-size limit). The per-connection
-/// `connection_id` (minted inside [`handle_events_socket`]) is sent as the first
-/// frame and drives status-toast scoping: a REST action echoes it via
-/// `X-Connection-Id` so its status reaches only the originating connection.
+/// Upgrade handler for `/ws/events`: the same WS protections as the PTY sockets; the
+/// connection id is sent as the first frame and scopes status toasts.
 async fn ws_events_upgrade(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
@@ -3456,15 +2743,8 @@ async fn close_signed_out_events_socket(
     console.client_disconnected(peer_ip);
 }
 
-/// Drive one `/ws/events` connection as a single `tokio::select!` loop owning the
-/// subscription `HashSet` and the only path that drains held interests on exit.
-/// There is no separate forwarder task (no double-decrement, no forwarder-dies-
-/// but-handler-lives leak).
-///
-/// Besides resource-change events, this socket also delivers status toasts: the
-/// live status broadcast, the status-clear broadcast, and the on-connect status
-/// snapshot, all filtered by the per-connection scope rule ([`scope_delivers`])
-/// so one client's operation toasts never leak to another.
+/// Drive one `/ws/events` connection as a single select loop owning the subscription
+/// set; it also delivers status toasts, scoped to this connection.
 async fn handle_events_socket(
     socket: WebSocket,
     EventsSocketContext {
@@ -3478,29 +2758,23 @@ async fn handle_events_socket(
         facts,
         after,
     }: EventsSocketContext,
-    // Closes the socket the moment its session ends or its client stops being
-    // allowed, and holds the session's lease while it is open: an open tab is
-    // what keeps a signed-in browser from going idle.
+    // Closes the socket when its session ends or its client stops being allowed, and
+    // holds the session's lease while open.
     socket_auth: crate::auth::SocketAuth,
 ) {
     console.client_connected(peer_ip);
-    // A server-assigned random id correlating REST actions with the statuses they
-    // mint, so an operation's toasts (push/commit/launch) are delivered ONLY back
-    // to the originating connection (`StatusScope::Connection`). The client echoes
-    // it as the `X-Connection-Id` header on REST mutations. Never client-supplied.
+    // A server-assigned id, echoed by REST mutations as `X-Connection-Id`, so their
+    // statuses reach only this connection; it is never client-supplied.
     let connection_id = uuid::Uuid::new_v4().to_string();
-    // Register this id as a live connection so `scope_from_headers` validates the
-    // echoed `X-Connection-Id` against it. The guard deregisters on EVERY exit path
-    // (loop break or task cancellation), freeing the slot.
+    // Register the id as a live connection so `scope_from_headers` validates it; the
+    // guard deregisters on every exit path.
     connections.insert_events(
         connection_id.clone(),
         facts.browser.as_ref(),
         after.as_deref(),
     );
-    // Bumped beside the registry insert and dropped by the same guard, so the
-    // status emitter's "was anybody watching" answer cannot drift from the
-    // registry. It is what decides whether a warning or an error raised now is
-    // held for the next page to open.
+    // Bumped beside the registry insert and dropped by the same guard, so the status
+    // emitter's "was anybody watching" answer cannot drift from the registry.
     let watchers = engine.events_watchers();
     watchers.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let _conn_guard = ConnectionGuard {
@@ -3520,36 +2794,23 @@ async fn handle_events_socket(
     let sink: SharedSink = Arc::new(tokio::sync::Mutex::new(sink));
     let bus_rx = bus.subscribe();
 
-    // The session is judged again before any opening frame, and again before
-    // each of the snapshot and the late warnings (decided, after review): the
-    // loop's own watch starts only after them, and a socket signed out in the
-    // meantime must get its close and nothing else. Checked before the late
-    // warnings are TAKEN, too, so a refused socket cannot consume them.
+    // Judge the session before any opening frame, and again before the snapshot and
+    // the late warnings, which a refused socket must not consume.
     if let Some(code) = socket_auth.opening_verdict().await {
         close_signed_out_events_socket(&presence, &sink, &console, peer_ip, code).await;
         return;
     }
 
-    // First frame: hand the client its connection id (the `X-Connection-Id` REST
-    // mutations echo back so their status toasts scope to this connection only).
+    // First frame: the connection id that REST mutations echo back.
     let _ = send_json(&sink, &WireEvent::connected(&connection_id)).await;
 
-    // Subscribe to the live status + status-clear broadcasts BEFORE reading the
-    // snapshot: the broadcast does not replay to a receiver created after a send,
-    // so a status/clear emitted in the gap (notably during a snapshot
-    // `send_json().await`) would be lost. Subscribing first buffers it for this
-    // receiver; any overlap with the snapshot is a harmless duplicate.
+    // Subscribe to the status broadcasts before reading the snapshot: a broadcast
+    // replays nothing, so a status emitted in the gap would be lost.
     let status_rx = engine.subscribe_status();
     let status_clear_rx = engine.subscribe_status_clears();
 
-    // The pushed workspace document. A cloned `watch` receiver copies the
-    // SOURCE receiver's seen-version (the handle's long-lived receiver, which
-    // never reads), so the first `changed()` here fires immediately with the
-    // current document rather than waiting for a new one. That is harmless by
-    // construction: with no coarse topic held yet the frame is filtered, and
-    // once one is held the replay/dedup-by-rev absorbs the duplicate. `workspace_alive` retires the arm if the engine goes away: a
-    // `watch` whose sender is dropped returns `Err` from `changed()` forever,
-    // which would spin this select loop.
+    // The pushed workspace document: a cloned watch receiver first fires with the
+    // current document, filtered until a coarse topic is held.
     let workspace_rx = engine.workspace_docs();
     let workspace_alive = true;
 
@@ -3558,9 +2819,8 @@ async fn handle_events_socket(
         return;
     }
 
-    // Initial statuses: a client connecting mid-operation sees ALL active toasts
-    // (keyed and anonymous) immediately, scoped to itself. An empty/fully-filtered
-    // snapshot sends nothing.
+    // Initial statuses: a client connecting mid-operation sees all active toasts,
+    // scoped to itself.
     for ev in status_events(&engine.status_snapshot(), &connection_id, &connections) {
         if send_json(&sink, &ev).await.is_err() {
             console.client_disconnected(peer_ip);
@@ -3573,14 +2833,8 @@ async fn handle_events_socket(
         return;
     }
 
-    // The warning and the error that were raised while NO browser was
-    // connected. Taking them is what removes them, so this FIRST page to open
-    // learns what went wrong while nobody was looking and no later page is told
-    // again. While the terminal UI serves in its background, a failure can be
-    // raised with no browser open at all, and the terminal keeps showing it
-    // until something replaces it; without this the browser that opens
-    // afterwards is the one surface that never learns of it. The Lagged resend
-    // deliberately does not carry them: that client was already here.
+    // The warning and error raised while no browser was connected: taking them removes
+    // them, so only the first page to open learns of them.
     for ev in status_events(
         &engine.take_late_status_finals().await,
         &connection_id,
@@ -3592,11 +2846,8 @@ async fn handle_events_socket(
         }
     }
 
-    // This connection's fine + coarse topic set (the sole owner), wrapped in a Drop
-    // guard so the held fine-topic interests are drained on EVERY exit, including
-    // task cancellation (a runtime shutdown drops this future at an `.await`), not
-    // just the normal loop break. Leaking interest would keep the poller computing
-    // for a gone connection forever.
+    // The connection's topic set, in a Drop guard so held interests drain on every
+    // exit, task cancellation included.
     let interest = InterestGuard {
         subscribed: std::collections::HashSet::new(),
         bus: Arc::clone(&bus),
@@ -3620,8 +2871,7 @@ async fn handle_events_socket(
         heard,
         deliberate: Arc::clone(&presence.deliberate),
     };
-    // A tab whose events connection was lost takes over what the lost one
-    // still counted as attached to, once it is past its opening checks.
+    // A tab whose events connection was lost inherits what it still counted as attached.
     if let Some(after) = &after {
         engine_attachments.inherit(after, &connection.connection_id);
     }
@@ -3701,9 +2951,8 @@ impl EventsSocketLoop {
         ping.tick().await;
 
         loop {
-            // Biased, with the revocation first: once this socket's session has
-            // ended, no queued frame is sent and no queued client message is
-            // acted on.
+            // Biased, revocation first: once the session has ended, no queued frame is sent
+            // and no client message is acted on.
             let input = tokio::select! {
                 biased;
                 code = self.socket_auth.revoked() => EventsLoopInput::Revoked(code),
@@ -3922,10 +3171,7 @@ fn subscribed_resource_frame(
 }
 
 /// Drains a `/ws/events` connection's held fine-topic interests on Drop, so the
-/// global poll-interest refcount is balanced on EVERY exit path: the normal loop
-/// break and task cancellation alike (a runtime shutdown drops the connection
-/// future at an `.await`, which would otherwise skip a hand-written cleanup at the
-/// end of the function). Holds an `Arc<EventBus>` clone so the bus outlives it.
+/// poll-interest refcount balances on every exit path.
 struct InterestGuard {
     subscribed: std::collections::HashSet<String>,
     bus: Arc<EventBus>,
@@ -3941,18 +3187,8 @@ impl Drop for InterestGuard {
     }
 }
 
-/// Apply one subscribe/unsubscribe frame to the connection's topic set, keeping
-/// the global interest refcount exact (`add_interest` only on a genuine insert,
-/// `drop_interest` only on a genuine removal). Validates a `session:<id>:changes`
-/// subscription against a live session before registering interest, and enforces
-/// the per-frame and per-connection topic caps.
-///
-/// Returns what this frame newly registered (see [`NewSubscriptions`]): the
-/// fine `session:<id>:changes` topics, so the caller can send one
-/// `session.changes` catch-up frame per newly-subscribed session, and whether a
-/// coarse workspace topic was newly registered, so the caller can replay the
-/// current workspace document. Both close the same race window: the gap between
-/// a client's REST read and its subscription registering.
+/// Apply one subscribe/unsubscribe frame, keeping the global interest refcount exact,
+/// validating sessions and enforcing the caps; returns what the frame newly registered.
 async fn apply_events_frame(
     frame: &EventsClientFrame,
     subscribed: &mut std::collections::HashSet<String>,
@@ -4057,21 +3293,13 @@ async fn subscribe_event_topic(
 struct NewSubscriptions {
     /// Newly inserted `session:<id>:changes` fine topics.
     fine: Vec<String>,
-    /// Whether a coarse workspace topic (`sessions`/`projects`) was newly
-    /// inserted, so the current workspace document should be replayed. A
-    /// re-subscribe to a topic already held is deliberately not a replay: the
-    /// connection is already being pushed every change to it.
+    /// Whether a coarse workspace topic (`sessions`/`projects`) was newly inserted;
+    /// a re-subscribe to a topic already held is not a replay.
     workspace: bool,
 }
 
-/// Build the set of per-subscribe catch-up frames for `new_fine`: for each newly
-/// inserted `session:<id>:changes` fine topic, parse the session id and read the
-/// current cached rev from `changes`. Returns one [`WireEvent`] per topic; topics
-/// that do not parse as a changes topic (should not happen in practice) are silently
-/// skipped.
-///
-/// This is the SHARED production+test path for the catch-up emit, so tests exercise
-/// the topic-parse + rev-read integration rather than just serialization.
+/// Build one catch-up frame per newly inserted fine topic, reading each current cached
+/// rev from `changes`; this is the shared production and test path.
 fn catchup_frames(new_fine: &[String], changes: &ChangesService) -> Vec<WireEvent> {
     new_fine
         .iter()
@@ -4089,23 +3317,8 @@ fn catchup_frames(new_fine: &[String], changes: &ChangesService) -> Vec<WireEven
         .collect()
 }
 
-/// Every catch-up frame a connection that lagged the event bus needs, in send
-/// order, already serialized.
-///
-/// A lagged connection missed an unknown number of events, so recovery is "here
-/// is where everything stands": one `session.changes` per held fine topic
-/// (carrying the current rev), one refetch nudge per held coarse topic, and the
-/// current workspace document itself.
-///
-/// The document is sent ALONGSIDE the `projects.changed`/`sessions.changed`
-/// nudges rather than instead of them. A client that does not understand the
-/// pushed document still needs its nudge, and one that does simply discards the
-/// second copy: its revision is not newer than the one it just applied. Paying
-/// for one redundant frame on a rare lag is much cheaper than deciding, per
-/// connection, which kind of client is on the other end.
-///
-/// This is the SHARED production+test path, like [`catchup_frames`], so the
-/// tests exercise the real assembly rather than a re-description of it.
+/// Every catch-up frame a connection that lagged the event bus needs, in send order and
+/// already serialized: the held fine topics, a nudge per coarse topic, and the workspace document.
 fn lagged_catchup_texts(
     subscribed: &std::collections::HashSet<String>,
     changes: &ChangesService,
@@ -4124,10 +3337,8 @@ fn lagged_catchup_texts(
             });
         }
     }
-    // The coarse topics carry no per-resource rev, so the fine-topic loop above
-    // never covers them. A lagged client holding `config` would keep a stale
-    // bootstrap, and one holding `projects`/`sessions` a stale workspace, unless
-    // told explicitly to refetch (mirroring how the forwarders recover).
+    // The coarse topics carry no per-resource rev, so a lagged client holding one is
+    // told explicitly to refetch.
     for (topic, event) in [
         ("config", "config.changed"),
         ("projects", "projects.changed"),
@@ -4156,13 +3367,8 @@ fn lagged_catchup_texts(
     texts
 }
 
-/// How long one text frame may take to send, the wait for the sink lock
-/// included. A peer that stops reading fills the TCP send buffer, and an
-/// unbounded send then parks the socket's whole loop, holding its connection
-/// slot and its session's lease and never seeing a sign-out, while the kernel
-/// retries for many minutes. It is the window after which a silent peer is
-/// already judged half-open, which a workspace frame on a live but slow link
-/// fits inside many times over.
+/// How long one text frame may take to send, the sink-lock wait included: a peer that
+/// stops reading would otherwise park the whole loop while the kernel retries.
 const FRAME_SEND_DEADLINE: std::time::Duration = PONG_DEADLINE;
 
 /// Send one already-serialized text frame, giving up after
@@ -4201,18 +3407,8 @@ async fn send_json<T: serde::Serialize + ?Sized>(sink: &SharedSink, value: &T) -
     send_text(sink, text).await
 }
 
-/// Whether a status of the given [`StatusScope`] is delivered to the connection
-/// with id `conn_id`. Shared by the live status arm and the on-connect snapshot
-/// so both delivery paths filter identically.
-///
-/// `All` reaches everyone. `Connection(id)` reaches the matching connection, and
-/// ALSO everyone else once that connection is no longer live: a scope is an
-/// address, and an address nobody is at cannot be allowed to swallow the
-/// message. The tab that asked for a long operation routinely closes or reloads
-/// while it runs, and without this fallback the outcome reaches no browser at
-/// all while the terminal, which has no notion of scope, shows it. Broadcasting
-/// is safe here for the reason the scope is only a courtesy in the first place:
-/// dux is single-tenant and every client shares the one workspace.
+/// Whether a status of this scope reaches the connection `conn_id`; a `Connection`
+/// scope also reaches everyone once its connection is no longer live.
 fn scope_delivers(
     scope: &StatusScope,
     conn_id: &str,
@@ -4224,18 +3420,8 @@ fn scope_delivers(
     }
 }
 
-/// Re-send the current scoped status snapshot to one connection, after a
-/// `Lagged` on either the status or the status-clear broadcast.
-///
-/// Be precise about what this does and does not fix, because the previous
-/// wording promised more than the code delivers. It re-asserts every operation
-/// still IN FLIGHT plus any final still inside `FINAL_REPLAY_WINDOW`, each
-/// replacing the client's toast for that key. It does NOT recover an outcome
-/// older than the window, and it does NOT recover a missed DISMISSAL: the client
-/// adds a toast per `status` frame and removes one on `status_cleared`, it never
-/// reconciles itself to the snapshot as a set, so nothing the server re-sends can
-/// retract a toast. Returns `Err(())` if the sink is dead so the caller can break
-/// the connection loop.
+/// Re-send the current scoped status snapshot after a `Lagged`; it re-asserts in-flight
+/// and recent finals but cannot retract a missed dismissal.
 async fn resend_status_snapshot(
     sink: &SharedSink,
     engine: &EngineHandle,
@@ -4248,25 +3434,8 @@ async fn resend_status_snapshot(
     Ok(())
 }
 
-/// Build the status events to replay on connect from a status snapshot.
-///
-/// Each `KeyedWireStatus` in `snapshot` (non-empty message) whose scope is
-/// deliverable to `conn_id` maps to one [`WireStatusEvent`]. The snapshot holds
-/// operations still in flight plus finals still inside `FINAL_REPLAY_WINDOW`, so
-/// this is what tells a mid-operation joiner about running work AND what tells a
-/// reconnecting tab how the operation it was watching ended. The scope filter
-/// mirrors the live status arm, so a client connecting mid-operation does not
-/// receive the in-progress `Busy` of a connection that is still there (a ghost
-/// spinner it has no business showing).
-///
-/// It DOES receive the `Busy` of a connection that has GONE, for the same reason
-/// the live arm delivers one: an address nobody is at cannot swallow the
-/// message. That spinner is not stranded, because the operation's final and the
-/// busy timeout both reach this joiner through the same fallback. The cost,
-/// accepted: a joiner briefly shows a spinner for work somebody else started.
-///
-/// Pure and side-effect-free so it can be unit-tested without a WebSocket. An
-/// empty (or fully-filtered) snapshot produces an empty `Vec`.
+/// Build the status events to replay on connect: every snapshot entry deliverable to
+/// `conn_id`, so a joiner sees running work and a reconnecting tab its outcome.
 fn status_events(
     snapshot: &[KeyedWireStatus],
     conn_id: &str,
@@ -4289,10 +3458,8 @@ fn status_events(
         .collect()
 }
 
-/// Send one Binary frame. `Err(())` when the send fails, exactly like
-/// [`send_text`] and [`send_ping`], so a caller for whom a failed send strands
-/// the client can act on it. Callers that legitimately do not care discard the
-/// result.
+/// Send one Binary frame; `Err(())` on a failed send, exactly like [`send_text`] and
+/// [`send_ping`].
 async fn send_binary(sink: &SharedSink, bytes: Vec<u8>) -> Result<(), ()> {
     let mut guard = sink.lock().await;
     guard
@@ -4301,30 +3468,8 @@ async fn send_binary(sink: &SharedSink, bytes: Vec<u8>) -> Result<(), ()> {
         .map_err(|_| ())
 }
 
-/// Resolve the deadline for a PTY socket's OPENING sends (the `connected`
-/// handshake and the scrollback replay), from `[server]
-/// pty_send_timeout_seconds`.
-///
-/// WHY THERE IS A BOUND AT ALL. An unbounded send against a wedged socket never
-/// returns, and it holds the sink lock while it waits, so nothing else on that
-/// socket can write either. The client is then left in front of a permanently
-/// blank terminal pane with a connection that looks alive from both ends, which
-/// is the exact bug report this exists to answer.
-///
-/// WHY IT IS CONFIGURABLE, AND GENEROUS. A send completes when the bytes reach
-/// the peer, so on a degraded link this measures THROUGHPUT and not liveness,
-/// and what it is measuring is the whole scrollback replay
-/// (`agent_scrollback_lines` defaults to 10000 lines and may be set as high as
-/// 100000). At cellular speeds a fixed ten seconds was exceeded
-/// DETERMINISTICALLY on a large buffer, and the client then retried forever,
-/// rebuilding and re-sending the same replay each time: a terminal that could
-/// never attach at all. A minute is far longer than any healthy send of that
-/// needs and still far shorter than forever, and a user on a genuinely slow link
-/// can raise it.
-///
-/// The stored value is the effective one, so a zero means not seeded yet, and
-/// it falls back to the compiled default rather than removing the bound: no
-/// bound is the one answer this must not give.
+/// Resolve the deadline for a PTY socket's opening sends from
+/// `[server] pty_send_timeout_seconds`; a zero falls back to the compiled default.
 fn pty_opening_send_timeout(limits: &crate::engine_actor::LiveServerLimits) -> std::time::Duration {
     let seconds = limits.pty_send_timeout_seconds();
     let seconds = if seconds == 0 {
@@ -4335,42 +3480,12 @@ fn pty_opening_send_timeout(limits: &crate::engine_actor::LiveServerLimits) -> s
     std::time::Duration::from_secs(crate::rest_common::u64_from_usize(seconds))
 }
 
-/// The deadline for the BEAT ECHO, and the reason it is not the one above.
-///
-/// The two sends are measuring different things. An opening send is a whole
-/// scrollback replay, so its deadline is a THROUGHPUT allowance and has to be
-/// generous enough for a hundred thousand lines over a cellular link. The echo
-/// is roughly twenty-five bytes; nothing about a healthy link takes seconds to
-/// put those on the wire, so its deadline is a LIVENESS check and wants to be
-/// short.
-///
-/// It matters because this send holds the shared sink lock while it waits. On
-/// the generous deadline, one wedged peer parks every other write on that socket
-/// (a `size` event, the next replay) behind a beat answer the browser has long
-/// since stopped waiting for: the client's own answer deadline defaults to
-/// thirty seconds and it drops the socket when it passes. Waiting a minute to
-/// answer a question nobody is still asking is the worst of both.
-///
-/// The CEILING is a compile-time constant rather than a setting, deliberately:
-/// it is a bound on a fixed twenty-five byte write, so there is no link slow
-/// enough to make raising it the right answer, and the configurable knob beside
-/// it already covers the send whose size a user can actually change.
+/// The ceiling on the beat echo's deadline: a roughly twenty-five byte write never needs
+/// longer, and the setting beside it covers the sends a user can size.
 const PTY_BEAT_ECHO_CEILING: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// The bound actually used, and why it is DERIVED rather than fixed.
-///
-/// `[server] heartbeat_deadline_seconds` is how long the browser waits for this
-/// exact answer before it declares the socket half-open and reconnects. A fixed
-/// ceiling can therefore be arbitrarily unrelated to it: a user who tightens the
-/// deadline to two seconds has said, in the one setting that speaks about this
-/// round trip, that an answer arriving later is worthless, and holding the
-/// shared sink lock past that point holds it for nobody. So the bound is
-/// `min(ceiling, deadline)`: never longer than the client's own patience, and
-/// never longer than a twenty-five byte write can honestly need.
-///
-/// The stored deadline is the effective one, so a `0` means not seeded yet,
-/// and it falls back to the compiled default rather than collapsing the bound
-/// to nothing.
+/// The beat echo's bound, `min(ceiling, [server] heartbeat_deadline_seconds)`: never
+/// longer than the client's own patience; a zero falls back to the compiled default.
 fn pty_beat_echo_timeout(limits: &crate::engine_actor::LiveServerLimits) -> std::time::Duration {
     let seconds = limits.heartbeat_deadline_seconds();
     let seconds = if seconds == 0 {
@@ -4384,10 +3499,8 @@ fn pty_beat_echo_timeout(limits: &crate::engine_actor::LiveServerLimits) -> std:
     )
 }
 
-/// Bound one send by `deadline`, flattening "timed out" and "the send failed"
-/// into the one verdict the caller acts on: give up on this socket. Kept as a
-/// tiny generic wrapper so the deadline can be unit-tested without a live
-/// WebSocket, which the test harness cannot stall.
+/// Bound one send by `deadline`, flattening a timeout and a failed send into the one
+/// verdict the caller acts on; generic so the deadline is testable without a live socket.
 async fn with_send_deadline<F>(deadline: std::time::Duration, send: F) -> Result<(), ()>
 where
     F: std::future::Future<Output = Result<(), ()>>,
@@ -4404,11 +3517,8 @@ async fn send_close(sink: &SharedSink, frame: Message) {
     let _ = send_bounded(sink, frame, LIVENESS_SEND_DEADLINE).await;
 }
 
-/// Send one WebSocket Ping frame on `sink` for the liveness reaper. `Err(())` when
-/// the send fails (a dead/half-open peer or an already-closed socket), so the
-/// caller breaks its loop and the socket tears down (freeing its permit + registry
-/// slot). The peer auto-responds with a Pong at the protocol layer; we do not read
-/// the Pong (send-failure reap, see [`WS_LIVENESS_PING_PERIOD`]).
+/// Send one Ping frame; `Err(())` on a failed send, which is how a peer gone without a
+/// close frame is reaped. The Pong is answered by protocol and never read.
 async fn send_ping(sink: &SharedSink) -> Result<(), ()> {
     let mut guard = sink.lock().await;
     guard
@@ -4417,19 +3527,13 @@ async fn send_ping(sink: &SharedSink) -> Result<(), ()> {
         .map_err(|_| ())
 }
 
-/// Removes a live connection's id from the [`ConnectionRegistry`] on Drop, so the
-/// id is deregistered on EVERY socket exit path: the normal loop break AND task
-/// cancellation (a runtime shutdown drops the socket future at an `.await`). Mirrors
-/// the `InterestGuard` pattern. Holds an `Arc` clone of the registry so it outlives
-/// the socket task.
+/// Removes a live connection's id from the registry on Drop, so it leaves on every exit
+/// path, task cancellation included.
 struct ConnectionGuard {
     id: String,
     registry: Arc<crate::rest_common::ConnectionRegistry>,
-    /// The status emitter's watcher count, decremented here so it leaves on
-    /// EVERY exit path the registry entry leaves on. A count that outlived a
-    /// closed socket would tell the emitter somebody was watching when nobody
-    /// was, and a failure raised then would be held for nobody. `None` for a PTY
-    /// socket, which is not a browser tab watching for statuses.
+    /// The status emitter's watcher count, decremented here so it leaves on every exit
+    /// path the registry entry leaves on; `None` for a PTY socket, which watches nothing.
     watchers: Option<Arc<std::sync::atomic::AtomicUsize>>,
 }
 
@@ -4442,19 +3546,8 @@ impl Drop for ConnectionGuard {
     }
 }
 
-/// Releases this PTY socket's sizing/input ownership on Drop, for the same reason
-/// [`ConnectionGuard`] deregisters on Drop: a socket that leaves by any path
-/// other than the normal loop break (a panic unwinding through the handler, task
-/// cancellation at an `.await` during a runtime shutdown) would otherwise leave
-/// the pty recorded to a connection that no longer exists, wedging it behind a
-/// client that can never see it for the rest of the process's life.
-///
-/// A release that really cleared an owner is BROADCAST as an owner-cleared
-/// `pty.owner`. Ownership no longer follows focus, so nothing else would ever
-/// tell the other devices that the driver has gone: their "Active on another
-/// device" card would stay up, naming a browser tab that closed, until somebody
-/// pressed Take over. Nobody claims the freed pty passively; the broadcast only
-/// re-titles the card.
+/// Releases this PTY socket's sizing and input ownership on Drop and, when it really
+/// cleared an owner, broadcasts the owner-cleared `pty.owner`.
 struct PtyOwnershipGuard {
     seat: Arc<dux_core::pty_owners::Seat>,
     owners: Arc<PtySizeOwners>,
@@ -4481,9 +3574,8 @@ impl Drop for PtyOwnershipGuard {
     }
 }
 
-/// Count a terminal socket out of its page's seat and, when that let go of
-/// the row, log it and announce the owner-cleared `pty.owner` for every pty
-/// of the row. Once per socket, however many exit paths reach it.
+/// Count a terminal socket out of its page's seat and, when that let go of the row,
+/// announce the owner-cleared `pty.owner` for every pty of the row.
 fn leave_seat_announcing(
     owners: &Arc<PtySizeOwners>,
     bus: &Arc<EventBus>,
@@ -4562,9 +3654,8 @@ impl AttachmentGuard {
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// Record what a beat frame said about being looked at, and answer whether
-    /// it said "looked at" (so the engine is told too). A frame that says
-    /// nothing (a `shown` frame) leaves the attachment's viewed state as it was.
+    /// Record what a beat frame said about being looked at, and answer whether it said
+    /// "looked at"; `None` leaves the attachment's viewed state as it was.
     fn note_beat_viewed(&self, viewed: Option<bool>) -> bool {
         match viewed {
             Some(true) => self.note_viewed(),
@@ -4711,10 +3802,7 @@ impl Drop for QuietWatchdog {
     }
 }
 
-/// Logs the client's leaving on Drop, so every connect line a serving dux
-/// prints gets its disconnect line. Same reasoning as its two siblings above:
-/// the connect is logged on one line at the top of the handler, and every exit
-/// path owes the matching disconnect.
+/// Logs the client's leaving on Drop, so every connect line gets its disconnect line.
 struct ClientCountGuard {
     console: Console,
     peer_ip: std::net::IpAddr,
