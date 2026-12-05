@@ -25,10 +25,8 @@ module.exports = {
     await takeOver(page)
     await sleep(2500)
     await clearToasts(page)
-    // The six rows the caption counts beside its terminal UI twin, and the one
-    // whose pane is on screen. Half this staging's agents are idle, so the
-    // default active-first sort shows them after the three still working; the
-    // pinned order is asked for through the sort rather than read as the answer.
+    // The six rows the caption counts and the one whose pane is on screen: the
+    // active-first sort puts idle agents last, and the pinned order comes from it.
     await expectNoCover(page)
     await expectPanePainted(page)
     await expectRows(page, displayOrder("twin"))

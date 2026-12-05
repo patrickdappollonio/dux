@@ -3,9 +3,8 @@ const path = require("path")
 const puppeteer = require("puppeteer-core")
 const { captureProblem } = require("./screens/ink.js")
 
-// The exit code that means the capture refused itself: the cells do not say what
-// the scene said they must, or the picture came back empty. reshoot.sh reads it
-// to tell a wrong picture from a run that never got there.
+// The exit code a capture uses to refuse itself: the cells or the picture do not
+// say what the scene requires, and reshoot.sh reads it to tell that from a crash.
 const REFUSED = 65
 
 function refuse(sentence) {
@@ -35,25 +34,18 @@ if (!chrome) {
 }
 
 const DEVICE_SCALE = 2
-// The capture's own frame, in CSS pixels, around the terminal grid. A crop gets
-// none: everything outside its cell rect is other cells of the same screen, so a
-// margin would drag in half a row of the header and half a column of the next pane.
+// The capture's own frame in CSS pixels. A crop gets none: everything outside its
+// cell rect is other cells, so a margin would drag half a row of the next pane in.
 const FRAME = 18
 
-// The preferred face. Commercial and not vendored: named here and resolved by
-// the host, so a machine without it falls back to the bundled Dux Mono stack.
-// The exact family name is what `fc-list` reports.
+// The preferred face, commercial and not vendored: named here and resolved by the
+// host, so a machine without it falls back to the bundled Dux Mono stack.
 const PREFERRED_FAMILY = "MonoLisa Nerd Font Mono"
 const DUX_STACK = '"Dux Mono Symbols", "Dux Mono", "Dux Mono Fill", monospace'
 const FONT_STACK = `"${PREFERRED_FAMILY}", ${DUX_STACK}`
 
-// xterm's DOM renderer lays every cell out at the font's own unrounded advance,
-// and any size whose advance misses a whole device pixel makes Chromium
-// antialias every glyph box edge, turning a row of block glyphs into a comb of
-// seams. Dux Mono's advance is exactly 0.6em and MonoLisa's exactly 0.64em, so a
-// size is seam-free for both only when 1.2*size and 1.28*size are both whole.
-// Changing this size means re-measuring: `(advance in CSS px) * 2` must be a
-// whole number for both stacks, or the comb comes back.
+// xterm lays cells at the font's unrounded advance; a size whose advance misses a
+// device pixel turns block rows into a comb of seams. 12.5 is seam-free for both faces.
 const FONT_SIZE = 12.5
 
 const ansi = fs.readFileSync(ansiPath, "utf8").replace(/\n$/, "")
@@ -68,12 +60,8 @@ const xtermJs = require.resolve("@xterm/xterm")
 const packageRoot = path.dirname(path.dirname(xtermJs))
 const xtermCss = fs.readFileSync(path.join(packageRoot, "css", "xterm.css"), "utf8")
 
-// A crop is expressed in CELLS, computed from the plain-text grid the capture
-// writes beside the ANSI and multiplied by cell metrics measured off the live
-// terminal, so a crop edge lands on an exact cell boundary rather than slicing a
-// border column down its middle. "sidebar" frames the left pane down to its last
-// row with content plus one row of air, deliberately excluding the pane's own
-// bottom border: the pane runs to the bottom of a 45-row screen with nothing in it.
+// A crop is expressed in cells from the text grid, so its edge lands on a cell
+// boundary; "sidebar" frames the pane to its last content row plus one row of air.
 const MAX_ASPECT = 1.5
 
 function readGrid(textPath) {
@@ -110,9 +98,8 @@ function sidebarCropCells(grid, cell) {
 
   const endRow = lastContentRow + 1
   const height = (endRow - topRow + 1) * cell.height
-  // Measured in PIXELS, not cell counts: cells are much taller than they are
-  // wide, so a rect that looks square in cells is over 2:1 on screen. A crop
-  // that runs out of room should widen into the neighbouring pane, not cut rows.
+  // Measured in pixels: cells are much taller than wide, so a square-looking cell
+  // rect is over 2:1 on screen. A crop out of room widens, never cuts rows.
   const gridWidth = Math.max(...grid.map((line) => line.length))
   let endColumn = rightColumn
   while (height > MAX_ASPECT * (endColumn + 1) * cell.width && endColumn + 1 < gridWidth) {
@@ -127,11 +114,8 @@ function sidebarCropCells(grid, cell) {
   return { column: 0, row: topRow, columns: endColumn + 1, rows: endRow - topRow + 1 }
 }
 
-// "content" frames what a command printed into a plain terminal: from the top
-// row down to the last row with anything in it, and from the left edge to two
-// columns past the widest such row, plus one cell of air on each of those two
-// sides. A shell transcript fills a few rows of a screen that has to be at least
-// 24 tall, and the rest is a blank the docs would carry for nothing.
+// "content" frames what a command printed: from the top-left down to the last
+// filled row and two columns past the widest one, with a cell of air.
 function contentCropCells(grid) {
   const filled = (line) => {
     let last = -1
@@ -158,12 +142,8 @@ function contentCropCells(grid) {
   }
 }
 
-// --- What the picture has to say -------------------------------------------
-//
-// A journey that ends on the wrong screen captures a perfectly valid grid of it,
-// so a scene names the words its picture is about. The check lives here rather
-// than in the driver because only this side knows the CROP: a sidebar shot is a
-// picture of thirty columns, and text in the pane beside it is not in it.
+// A journey that ends on the wrong screen still captures a valid grid, so a scene
+// names the words its picture must contain; only this side knows the crop.
 const journeyPath = process.env.DUX_TUI_JOURNEY
 
 function expectedText() {
@@ -173,7 +153,6 @@ function expectedText() {
   return Array.isArray(wanted) && wanted.length ? wanted : null
 }
 
-// The cells the picture will actually contain, as one string.
 function croppedText(grid, cells) {
   if (!cells) return grid.map((line) => line.join("")).join("\n")
   return grid
@@ -198,8 +177,7 @@ function checkCells(grid, cells) {
   }
 }
 
-// The artifact, once it exists. Every check above reads the cells; this reads
-// the picture, which is a separate thing that can come back empty on its own.
+// The artifact itself: a picture can come back empty even when its cells are right.
 function checkPicture(png) {
   const problem = captureProblem(png)
   if (problem) refuse(`${path.basename(pngPath)}: ${problem}`)
@@ -230,20 +208,8 @@ function checkPicture(png) {
     .xterm { padding: 0; }
   ` })
   await page.addScriptTag({ path: xtermJs })
-  // Every bundled face must be fetched before the Terminal is constructed.
-  // `document.fonts.ready` settles once no load is pending, and a
-  // `unicode-range`-restricted face nothing has rendered has no load pending, so
-  // xterm's DOM renderer measures glyph advances against the fallback, caches
-  // them, and drags whole rows left once the real face arrives.
-  //
-  // Each load names one family with a sample inside that family's own
-  // unicode-range, so no face depends on where it sits in the stack; the range
-  // literals above mirror crates/dux-web/web/src/index.css, so a range that
-  // moves there moves here too. A load matching no declared face resolves to an
-  // empty array rather than rejecting, so every result is checked and an empty
-  // one fails the capture out loud. Only bundled faces can be checked this way:
-  // an OS-provided face is never in `document.fonts`, so the preferred family is
-  // probed by measurement further down.
+  // Every bundled face must load before the Terminal, or xterm caches fallback
+  // advances and drags rows left; the ranges mirror `crates/dux-web/web/src/index.css`.
   await page.evaluate(async () => {
     const preloads = [
       { shorthand: '14px "Dux Mono"', sample: "Ag" },
@@ -264,10 +230,8 @@ function checkPicture(png) {
   })
   await page.evaluate(() => document.fonts.ready)
 
-  // The preferred face is installed on the host, so its absence is a warning and
-  // not a failure. It cannot be detected through `document.fonts`, which only
-  // holds CSS-declared faces, so a run of glyphs is measured against a family
-  // that certainly does not exist to see whether naming the face changes it.
+  // The preferred face is installed on the host, so its absence is a warning, not a
+  // failure; it is not in `document.fonts`, so it is probed by measuring glyphs.
   const preferredPresent = await page.evaluate((family) => {
     const context = document.createElement("canvas").getContext("2d")
     const sample = "M".repeat(20)
@@ -334,9 +298,8 @@ function checkPicture(png) {
         ? sidebarCropCells(grid, { width: metrics.cellWidth, height: metrics.cellHeight })
         : contentCropCells(grid)
     checkCells(grid, cells)
-    // A content crop starts at the screen's own top-left corner, so it keeps the
-    // capture's frame on every side: there are no neighbouring cells for it to
-    // drag in, only the frame's padding, which is the terminal's background.
+    // A content crop starts at the screen's top-left, so it keeps the frame on every
+    // side; there are no neighbouring cells to drag in, only the padding.
     const margin = cropArg === "content" ? FRAME : 0
     const clip = {
       x: metrics.left + cells.column * metrics.cellWidth - margin,
@@ -349,8 +312,7 @@ function checkPicture(png) {
         throw new Error(`crop ${name} is ${value} CSS px, which is not a whole device pixel`)
       }
     }
-    // Into memory and read before it is kept, like every browser scene's
-    // capture: a picture nobody looked at is how an empty frame ships.
+    // Read before it is kept: a picture nobody looked at is how an empty frame ships.
     const png = Buffer.from(
       await page.screenshot({ clip, captureBeyondViewport: true }),
     )
@@ -369,9 +331,8 @@ function checkPicture(png) {
   }
   await browser.close()
 })().catch((error) => {
-  // A refusal is a sentence about the picture and carries its own exit code; a
-  // stack is for everything else, which is the tool failing rather than a
-  // verdict on what was captured.
+  // A refusal is a sentence about the picture with its own exit code; a stack is
+  // the tool failing rather than a verdict on what was captured.
   if (error && error.refusal) {
     console.error(error.message)
     process.exit(REFUSED)

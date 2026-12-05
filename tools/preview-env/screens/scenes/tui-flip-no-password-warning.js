@@ -1,16 +1,10 @@
-// The start-web-server flip's log viewer with no password set: the flip binds
-// this machine and its Tailscale address, the second of which reaches beyond
-// this machine, so the log carries the same red warning `dux server` prints.
-//
-// There is no tailnet in the capture container, so the Tailscale CLI is a
-// stand-in answering with an obviously fake machine and tailnet, in the shapes
-// the real CLI prints. Nothing here is a real name or address.
+// The start-web-server log with no password set, carrying the red warning
+// `dux server` prints when it binds beyond this machine; the Tailscale CLI is a fake.
 module.exports = async ({ palette, sendKeys, sleep, waitFor }) => {
   await palette("start-web-server")
   await waitFor("dux server running", 30000)
-  // The log follows its latest line, and the QR codes printed after the
-  // warning push it off the top, so the viewer is moved back to its oldest
-  // line, where the warning sits under the listeners it is about.
+  // The log follows its latest line and the QR codes push the warning off the
+  // top, so Home returns to the oldest line, where the warning sits.
   await sleep(3000)
   sendKeys("Home")
   await waitFor("No password is set", 30000)
@@ -39,10 +33,9 @@ module.exports.tailscale = {
   serve: JSON.stringify({}),
 }
 
-// The port the URLs carry.
+// The flip serves on the configured port; no journey keypress changes it.
 module.exports.config = (text) => text.replace(/^port = \d+$/m, "port = 3890")
 
-// The flip's heading and the warning in its log.
 module.exports.expectText = [
   "dux server running",
   "No password is set and dux is reachable beyond this machine",

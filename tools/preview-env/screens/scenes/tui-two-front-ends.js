@@ -1,6 +1,5 @@
-// The terminal UI half of the introduction's pair, showing the same workspace
-// the browser shot shows: six agents, three of them working, one of them living
-// in a plain folder.
+// The terminal UI half of the introduction's pair: six agents, three working and
+// one living in a plain folder.
 module.exports = async ({
   createAgent,
   createStandaloneAgent,
@@ -8,9 +7,8 @@ module.exports = async ({
   setFixture,
   sleep,
 }) => {
-  // Idle first, working second: the sidebar floats the working agents to the
-  // top, which is what makes the three that are working the three at the top,
-  // as the browser shot reads too.
+  // Idle first, working second: the sidebar floats working agents to the top, so
+  // the three working agents read at the top, as in the browser shot.
   await createAgent(0, "review-billing")
   await createAgent(0, "polish-onboarding")
   await createStandaloneAgent("/root/design-notes", "design-notes")
@@ -20,15 +18,13 @@ module.exports = async ({
   await createAgent(0, "add-rate-limits")
   await createAgent(0, "fix-login-redirect")
 
-  // The shot is of the agent whose pane is streaming, picked by name: which row
-  // it lands on is the sidebar's sort talking.
+  // The shot is of the agent whose pane is streaming, picked by name; its row is
+  // the sidebar's sort to decide.
   await selectAgent("add-rate-limits")
   // The pane is a live stream, so this is how many test batches end up on it.
   await sleep(6000)
 }
 
-// All six agents, because the caption counts them, and the one the pane is
-// showing.
 module.exports.expectText = [
   "review-billing",
   "polish-onboarding",

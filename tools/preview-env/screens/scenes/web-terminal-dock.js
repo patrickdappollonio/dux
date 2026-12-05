@@ -1,6 +1,5 @@
-// An agent with two terminals of its own docked under it: the agent and its tab
-// strip on top, the dock's strip and the terminal in front below, the layout
-// buttons at the dock strip's right end.
+// An agent with two terminals docked under it: its tab strip on top, the dock's
+// strip and the terminal below, and the layout buttons at the strip's right end.
 const {
   api,
   agents,
@@ -28,8 +27,6 @@ module.exports = {
     await sleep(2500)
     await clearToasts(page)
     await expectNoCover(page)
-    // Two terminals bring both strips up: the dock's, with its two pills and
-    // the layout buttons the caption names.
     await expectVisible(page, '[data-testid="dock-strip"]', "the dock strip")
     await expectVisible(page, '[aria-label="Maximize terminal"]', "the maximize button")
     await expectVisible(page, '[aria-label="Hide terminals"]', "the hide button")

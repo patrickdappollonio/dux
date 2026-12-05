@@ -1,6 +1,5 @@
 // The confirmation for closing every tab of a standalone terminal, with a
-// program still running in the third tab, so the dialog names it and says it
-// will be killed.
+// program still running in the third tab, so the dialog names it.
 module.exports = async ({ palette, sendKeys, sendText, sleep, waitFor }) => {
   await palette("new-standalone-terminal")
   await waitFor("Launched a standalone terminal", 15000)
@@ -21,7 +20,6 @@ module.exports = async ({ palette, sendKeys, sendText, sleep, waitFor }) => {
   await sleep(800)
 }
 
-// The dialog's question, the running program and the confirming button.
 module.exports.expectText = ["Close Terminal Tabs", "Close all 3 tabs of", "sleep", "Close 3 tabs"]
 
 module.exports.file = "tui-close-terminal-tabs.png"

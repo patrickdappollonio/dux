@@ -1,9 +1,5 @@
-// The same sidebar filtered: only the matching rows survive, with the matched
-// letters picked out in each row.
-//
-// The workspace is built inline rather than shared with
-// tui-agent-list-two-line.js: the capture container mounts one journey file and
-// nothing beside it, so a scene cannot require a helper.
+// The sidebar filtered, with the matched letters picked out; the workspace is built
+// inline because the capture container mounts only this journey file.
 module.exports = async ({
   addTab,
   createAgent,
@@ -38,14 +34,11 @@ module.exports = async ({
   // and took the text.
   await waitFor("/ retry", 10000)
   await sleep(800)
-  // The filter leaves the selection where it was; the shot is of the second
-  // surviving row.
+  // The filter leaves the selection where it was; this moves to the second surviving row.
   sendKeys("Down")
   await sleep(1000)
 }
 
-// The filter field holding the query, and the two rows that survived it. A
-// capture where the filter never took shows no field.
 module.exports.expectText = ["/ retry", "retry-budget", "retry-tests"]
 
 module.exports.file = "tui-sidebar-search.png"

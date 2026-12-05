@@ -9,7 +9,6 @@ module.exports = async ({ palette, sleep, waitFor }) => {
   await sleep(1500)
 }
 
-// The strip's third pill and the row's count.
 module.exports.expectText = ["3 tabs", "terminal 3"]
 
 module.exports.file = "tui-terminal-row-tabs.png"

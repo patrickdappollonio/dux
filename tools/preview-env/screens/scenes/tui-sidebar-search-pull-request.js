@@ -1,8 +1,5 @@
-// The same search in the terminal UI: the row grows by a line that says what
-// matched, with the matched characters lit.
-//
-// The workspace is built inline: the capture container mounts one journey file
-// and nothing beside it, so a scene cannot require a helper.
+// The sidebar search in the terminal UI: the matched row grows a line saying why,
+// with the matched characters lit; the workspace is inline because only this file is mounted.
 const { execFileSync } = require("child_process")
 
 module.exports = async ({
@@ -31,7 +28,7 @@ module.exports = async ({
   sendText("acme/infra#77")
   sendKeys("Enter")
   // Attaching closes the picker; the sync finds the other two on its next poll,
-  // which the config below brings down to the shortest there is.
+  // which the config below shortens.
   await waitFor("1/3", 120000)
   await createAgent(0, "polish-onboarding")
 
@@ -43,8 +40,7 @@ module.exports = async ({
   await sleep(1500)
 }
 
-// The row that survived, with the line saying why, whole: the pane is widened by
-// the config below so the line is not cut.
+// The config below widens the pane so the surviving row's reason line is not cut.
 module.exports.expectText = ["/ #77", "fix-login-redirect", "Pull request #77 from acme/infra"]
 
 module.exports.github = true

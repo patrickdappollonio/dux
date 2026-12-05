@@ -5,9 +5,8 @@ module.exports = async ({ createAgent, palette, seedLooseWorktree, sendKeys, sen
   await createAgent(0, "cache-warmup")
   seedLooseWorktree("demo-api", "docs-pass")
   await palette("manage-worktrees")
-  // The command asks which project first. demo-api is picked by name through
-  // the chooser's search rather than trusted to be the row it opens on, which
-  // is the selected project and therefore the app's call.
+  // The command asks which project first; demo-api is searched by name rather than
+  // trusted to be the row the chooser opens on, which is the app's call.
   await waitFor("Manage worktrees in project", 15000)
   sendKeys("/")
   await sleep(300)
@@ -23,7 +22,6 @@ module.exports = async ({ createAgent, palette, seedLooseWorktree, sendKeys, sen
   await sleep(1000)
 }
 
-// The confirmation and the worktree it is about.
 module.exports.expectText = ["Delete Worktree", "docs-pass"]
 
 module.exports.file = "tui-worktree-delete-confirm.png"

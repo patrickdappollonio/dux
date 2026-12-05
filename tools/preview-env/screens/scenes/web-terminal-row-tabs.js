@@ -1,6 +1,5 @@
-// A standalone terminal row with three tabs: the strip above the terminal with
-// one pill per tab and the + at its end, and the list keeping one row for them
-// that says how many tabs it has.
+// A standalone terminal row with three tabs: a pill per tab and the + at the
+// strip's end, and one list row that says how many tabs it has.
 const {
   clearToasts,
   expectNoCover,
@@ -22,9 +21,8 @@ module.exports = {
     await goto(page, row.hash)
     await takeOver(page)
     await sleep(2000)
-    // A bare prompt is too little ink for the pane's guard, and a listing says
-    // the tab is a live shell. It goes into the row's last tab, which the undo
-    // closes, so the seeded first tab's scrollback stays as it was.
+    // A bare prompt is too little ink for the pane's guard, so `ls` goes into the
+    // last tab, which the undo closes, leaving the seeded first tab untouched.
     await page.evaluate(() => {
       const pills = [...document.querySelectorAll('[data-testid="terminal-row-strip"] [role="tab"]')]
       pills.at(-1).click()

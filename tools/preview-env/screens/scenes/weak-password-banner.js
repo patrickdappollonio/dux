@@ -1,7 +1,5 @@
-// The banner a signed-in browser gets when the password is weaker than today's
-// minimums. dux refuses to store such a password, so the scene stores it with
-// the minimums lowered, puts them back, and signs in with it: the first sign-in
-// is when dux measures it and raises the banner.
+// The banner a signed-in browser gets when its password is weaker than today's
+// minimums: the scene stores one with the minimums lowered, restores them, signs in.
 const { clearToasts, expectBanner, goto } = require("../lib.js")
 const { WEAK_PASSWORD, bannerClip, requireWeakPassword, resetAuth, signIn } = require("../auth.js")
 
