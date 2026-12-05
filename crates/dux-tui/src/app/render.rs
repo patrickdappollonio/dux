@@ -21644,12 +21644,12 @@ mod tests {
         let (_, shown) = folder_strip_rows(&mut app, 33);
         assert!(
             shown.contains("Claude agent"),
-            "three columns clear of the opening must show the title: {shown:?}"
+            "two border cells after the opening must show the title: {shown:?}"
         );
         let (_, hidden) = folder_strip_rows(&mut app, 32);
         assert!(
             !hidden.contains("Claude agent"),
-            "two columns clear of the opening must hide the title: {hidden:?}"
+            "one border cell after the opening must hide the title: {hidden:?}"
         );
     }
 
