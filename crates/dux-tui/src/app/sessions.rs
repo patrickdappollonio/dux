@@ -1618,19 +1618,9 @@ impl App {
         let status_op_id = if let Some(id) = carried_op_id {
             id
         } else {
-            // The keyed busy is dismissed by the op's final; the visible outcome
-            // is authored elsewhere.
-            let op = dux_core::engine::status_op(format!(
+            self.begin_checkout_inspect_op(format!(
                 "Checking out \"{target_branch}\" in {path} {reason}..."
             ))
-            .resolve_in_handler(|o: &TuiCheckoutInspectOutcome| match o {
-                TuiCheckoutInspectOutcome::Done => dux_core::engine::Final::clear(),
-            });
-            let pending = self.engine.begin_status_op(&op);
-            let id = op.id().to_string();
-            self.pending_checkout_inspect_ops.insert(id.clone(), op);
-            self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
-            id
         };
         let worker_tx = self.engine.worker_tx.clone();
         let guard = self.engine.checkout_move_guard();

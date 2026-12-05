@@ -1,17 +1,6 @@
 //! A binding that conflicts with another is never repeated in an error.
-use super::test_support::NoSecrets;
+use super::test_support::{NoSecrets, paths_in};
 use super::*;
-
-fn paths(dir: &std::path::Path) -> DuxPaths {
-    DuxPaths {
-        root: dir.to_path_buf(),
-        config_path: dir.join("config.toml"),
-        sessions_db_path: dir.join("sessions.sqlite3"),
-        worktrees_root: dir.join("worktrees"),
-        lock_path: dir.join("dux.lock"),
-        socket_path: dir.join("dux.sock"),
-    }
-}
 
 fn set(p: &DuxPaths, args: &[&str]) -> (Result<()>, String) {
     let mut out = Vec::new();
@@ -25,7 +14,7 @@ fn set(p: &DuxPaths, args: &[&str]) -> (Result<()>, String) {
 #[test]
 fn a_conflicting_binding_value_is_never_printed() {
     let tmp = tempfile::tempdir().unwrap();
-    let p = paths(tmp.path());
+    let p = paths_in(tmp.path());
     let value = "ctrl-alt-y";
     std::fs::write(
         &p.config_path,
