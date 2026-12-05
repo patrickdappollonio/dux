@@ -310,6 +310,15 @@ fn find_terminal_row<'a>(
     Ok(TerminalRow { id, tabs })
 }
 
+/// Whether an agent is working or waits for the user, as the list states it.
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+struct Activity {
+    #[serde(default)]
+    working: bool,
+    #[serde(default)]
+    needs_attention: bool,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 struct Agent {
     id: String,
@@ -324,10 +333,8 @@ struct Agent {
     status: String,
     #[serde(default)]
     slot_tab_id: String,
-    #[serde(default)]
-    working: bool,
-    #[serde(default)]
-    needs_attention: bool,
+    #[serde(flatten)]
+    activity: Activity,
     #[serde(default)]
     created_at: String,
     #[serde(default)]
@@ -3693,7 +3700,7 @@ fn sidebar_plan(state: &SidebarState) -> SidebarPlan {
     let hot: Vec<bool> = state
         .sessions
         .iter()
-        .map(|agent| agent.working || agent.needs_attention)
+        .map(|agent| agent.activity.working || agent.activity.needs_attention)
         .collect();
     let own_terminal: Vec<bool> = state
         .sessions
@@ -4093,7 +4100,12 @@ fn predicted_rows(
     let hot_by_id: BTreeMap<&str, bool> = state
         .sessions
         .iter()
-        .map(|agent| (agent.id.as_str(), agent.working || agent.needs_attention))
+        .map(|agent| {
+            (
+                agent.id.as_str(),
+                agent.activity.working || agent.activity.needs_attention,
+            )
+        })
         .collect();
     let terminal_by_id: BTreeMap<&str, bool> = state
         .sessions

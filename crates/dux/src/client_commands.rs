@@ -812,6 +812,16 @@ pub(crate) fn projects(
     }
 }
 
+/// What a pair of opposite flags answers: the first when given, else the
+/// second's opposite, else nothing.
+fn flag_pair_answer(pair: (bool, bool)) -> Option<bool> {
+    match pair {
+        (true, _) => Some(true),
+        (_, true) => Some(false),
+        _ => None,
+    }
+}
+
 pub(crate) fn agents(
     command: AgentsSub,
     selection: &Selection,
@@ -855,11 +865,7 @@ pub(crate) fn agents(
             no_auto_reopen,
             guarded,
         } => {
-            let auto_reopen = match (auto_reopen, no_auto_reopen) {
-                (true, _) => Some(true),
-                (_, true) => Some(false),
-                _ => None,
-            };
+            let auto_reopen = flag_pair_answer((auto_reopen, no_auto_reopen));
             guarded_answer_on_dux(selection, &guarded, |client, force| {
                 workspace::agents_set(client, &agent, provider.as_deref(), auto_reopen, force)
             })
@@ -884,14 +890,9 @@ pub(crate) fn agents(
         } => {
             // Neither flag of a pair leaves that box to how the branch came
             // to be, as the delete dialogs' defaults do.
-            let answer = |delete: bool, keep: bool| match (delete, keep) {
-                (true, _) => Some(true),
-                (_, true) => Some(false),
-                _ => None,
-            };
-            let branch = answer(delete_branch, keep_branch);
-            let others = answer(delete_other_branches, keep_other_branches);
-            let folder = answer(delete_folder, keep_folder);
+            let branch = flag_pair_answer((delete_branch, keep_branch));
+            let others = flag_pair_answer((delete_other_branches, keep_other_branches));
+            let folder = flag_pair_answer((delete_folder, keep_folder));
             let worktree = if delete_worktree {
                 workspace::Worktrees::Delete
             } else {
