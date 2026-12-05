@@ -28,9 +28,9 @@
 //! bar, else the focused pane and input target and, while keys are typed into
 //! a program, which program; held input survives every other change, such as
 //! a program starting or exiting or focus moving under an open dialog or the
-//! macro bar. The
-//! `resize` module says how each half is tested: the first by a signal that
-//! cannot interrupt the waiting thread, so only the wake can end the wait.
+//! macro bar. The `resize` module says how each half is tested: the first by
+//! a signal that cannot interrupt the waiting thread, so only the wake can end
+//! the wait.
 //!
 //! Run the suite with `cargo test -p dux-tui input_handover`. Each case drives
 //! the run loop's own input poll against a socket standing in for the
@@ -52,7 +52,7 @@ use dux_core::pty::PtyClient;
 use super::test_support::{default_bindings, test_app};
 use super::*;
 
-/// Where the agent pane starts.
+/// Whether the agent pane starts windowed or maximized.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Pane {
     Windowed,
@@ -216,8 +216,6 @@ impl Rig {
         polls
     }
 
-    /// Panic unless the run loop's input poll waits when nothing more is
-    /// typed.
     fn assert_poll_waits(&mut self) {
         let polls = self.polls_in(WAIT_CHECK);
         assert!(
@@ -233,7 +231,6 @@ impl Rig {
             .expect("draw a frame");
     }
 
-    /// One turn of the run loop: a frame, then one input poll.
     pub(super) fn turn(&mut self) {
         self.draw();
         assert!(
@@ -257,7 +254,6 @@ impl Rig {
             && !self.app.debug_raw_input.holds_partial_sequence()
     }
 
-    /// Turn the loop until everything typed so far has been read and acted on.
     pub(super) fn settle(&mut self) {
         for _ in 0..40 {
             if self.settled() {
@@ -312,7 +308,6 @@ impl Rig {
 /// lands whole in one go on both.
 const TYPING_ROOM: usize = 64 * 1024;
 
-/// Give `socket` [`TYPING_ROOM`] bytes of the buffer `option` names.
 fn set_socket_room(socket: &impl std::os::fd::AsRawFd, option: libc::c_int) {
     let room = libc::c_int::try_from(TYPING_ROOM).expect("the room fits a C int");
     let size = libc::socklen_t::try_from(std::mem::size_of::<libc::c_int>())
@@ -603,7 +598,6 @@ mod resize {
         }
     }
 
-    /// Whether a resize has written to the app's wake and nothing has read it.
     fn wake_is_pending(app: &App) -> bool {
         let wake = app.resize_wake.as_ref().expect("a resize wake");
         input::wait_for_input_or_wake(wake.as_fd(), None, Duration::ZERO)
@@ -791,7 +785,6 @@ mod resize {
         );
     }
 
-    /// The same without a wake under a storm: the timeout still bounds a poll.
     #[test]
     fn without_its_resize_wake_a_resize_storm_cannot_hold_a_wait_past_its_timeout() {
         let _turn = one_at_a_time();
@@ -1147,7 +1140,6 @@ mod maximize_and_back {
         assert_every_cut_matches(setup, &pieces.concat(), &want);
     }
 
-    /// With extended keys off the maximized pane forwards a `CSI … u` as it came.
     #[test]
     fn chords_after_the_maximize_key_with_extended_keys_off_are_forwarded_as_sent() {
         let want = assert_burst_matches_paced(WINDOWED, &[TOGGLE, b"\x1b[103;6u", b"z"]);
@@ -1264,7 +1256,6 @@ mod maximize_and_back {
         assert_eq!(want.received, "漢字é");
     }
 
-    /// Nothing is left in any reader's queue once a burst has been read.
     #[test]
     fn nothing_is_left_held_after_a_burst_across_either_key() {
         for setup in [WINDOWED, MAXIMIZED] {
@@ -1435,7 +1426,6 @@ mod dialogs_and_take_over {
         assert_every_cut_matches(WINDOWED, &pieces.concat(), &want);
     }
 
-    /// The macro bar key with no macros to show leaves typing with the program.
     #[test]
     fn the_macro_bar_key_with_nothing_to_show_keeps_typing_with_the_program() {
         let macro_bar = default_key(Action::OpenMacroBar);
@@ -1571,7 +1561,6 @@ mod hand_overs_without_a_key {
         assert_eq!(prompt_name(&rig.app.prompt), "ConfigReloadFailed");
     }
 
-    /// Escape, in a read of its own, closes the dialog.
     fn close_the_dialog(rig: &mut Rig) {
         rig.type_bytes(b"\x1b");
         rig.settle();
@@ -2079,7 +2068,6 @@ mod hand_overs_without_a_key {
         rig
     }
 
-    /// Press the take-over key and draw the frame that carries the claim.
     fn take_over_from_the_card(rig: &mut Rig) {
         let take_over = default_bindings()
             .byte_patterns_for(Action::FocusAgent)
@@ -2093,7 +2081,6 @@ mod hand_overs_without_a_key {
         assert_eq!(rig.app.focused_pty_takeover_card(), None);
     }
 
-    /// A browser takes the row over from this window.
     fn a_browser_takes_over(rig: &mut Rig) {
         let seat = rig.app.pty_ownership().expect("dux serves the web");
         let browser = seat.owners.next_conn_id();
@@ -2239,10 +2226,9 @@ mod hand_overs_without_a_key {
         assert_eq!(rig.outcome().received, "abcx");
     }
 
-    /// The rest of a cut-off paste arriving as a slow link delivers it, in
-    /// reads of paste size with a stall just short of the quiet wait between
-    /// them, is dropped to its end marker: none of its line breaks closes the
-    /// dialog.
+    /// A slow link delivers the rest of a cut-off paste in reads of paste
+    /// size, with a stall just short of the quiet wait between them; it is
+    /// dropped to its end marker, so none of its line breaks closes the dialog.
     #[test]
     fn the_rest_of_a_paste_arriving_with_stalls_is_dropped_to_its_end_marker() {
         let mut clock = PasteClock::stopped();
@@ -2370,7 +2356,6 @@ mod hand_overs_without_a_key {
             .expect("the action has a default key")
     }
 
-    /// Open `taker` from the agents list.
     fn open(rig: &mut Rig, taker: Taker) {
         rig.app.focus = FocusPane::Left;
         match taker {
@@ -2395,7 +2380,6 @@ mod hand_overs_without_a_key {
         }
     }
 
-    /// The text typed into `taker`'s field.
     fn typed_into(app: &App, taker: Taker) -> String {
         match (taker, &app.prompt) {
             (Taker::Palette, PromptState::Command { input, .. })
@@ -2779,7 +2763,6 @@ mod status_screen {
         assert_eq!(child.finish(), "done");
     }
 
-    /// A flip and a return with nothing typed leave nothing behind.
     #[test]
     fn a_flip_and_a_return_with_nothing_typed_carry_nothing() {
         let _turn = take_turn();
@@ -2817,8 +2800,6 @@ mod input_debugger {
         rig.outcome()
     }
 
-    /// Whatever follows the closing Escape in its read does what it does when
-    /// it arrives after the debugger has closed.
     #[test]
     fn keys_read_with_the_closing_escape_act_as_they_do_after_it() {
         for rest in [
@@ -3084,7 +3065,6 @@ mod host_replies {
         assert_eq!(want.fullscreen, FullscreenOverlay::Agent);
     }
 
-    /// The maximized pane knows a reply's shape and types none of it.
     #[test]
     fn the_maximized_pane_types_none_of_a_late_reply() {
         let want = burst(MAXIMIZED, COLOUR_REPLY);
