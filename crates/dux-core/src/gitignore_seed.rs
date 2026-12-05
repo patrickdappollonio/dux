@@ -20,7 +20,7 @@ pub struct IgnoreCandidate {
 }
 
 /// Dependency and build-artifact directories only; nothing contentious (no
-/// `.idea/`, no Go `vendor/`). Extend via pull request.
+/// `.idea/`, no Go `vendor/`).
 pub(crate) const STARTER_IGNORES: &[IgnoreCandidate] = &[
     IgnoreCandidate {
         dir: "node_modules",
@@ -92,20 +92,17 @@ pub fn matched_candidates(dir: &Path) -> Vec<&'static IgnoreCandidate> {
 
 /// Append a commented starter block to `<repo>/.gitignore` covering the
 /// matched candidates that are not already ignored. Returns `Ok(true)` iff it
-/// wrote anything.
-///
-/// Must run after `git init` and before the initial commit: `check-ignore`
-/// needs a repository, and an untracked `.gitignore` already filters
-/// `git status` (both measured). The seed is deliberately not committed.
+/// wrote anything. Must run after `git init` and before the initial commit:
+/// `check-ignore` needs a repository, and the untracked file already filters
+/// `git status`.
 pub(crate) fn seed_gitignore(repo: &Path) -> Result<bool> {
     let matched = matched_candidates(repo);
     if matched.is_empty() {
         return Ok(false);
     }
-    // Skip candidates a pre-existing .gitignore (or excludes file) already
-    // covers. check-ignore exits 0 when ignored, 1 when not; any other outcome
-    // keeps the candidate (a harmless duplicate beats a silently unfiltered
-    // dependency tree).
+    // `check-ignore` exits 0 when ignored and 1 when not; any other outcome
+    // keeps the candidate, so a git failure never leaves a dependency tree
+    // unfiltered.
     let kept: Vec<&IgnoreCandidate> = matched
         .into_iter()
         .filter(|c| {
@@ -123,12 +120,9 @@ pub(crate) fn seed_gitignore(repo: &Path) -> Result<bool> {
         return Ok(false);
     }
     let gitignore = repo.join(".gitignore");
-    // No-follow write discipline (measured hazard): an append-open FOLLOWS a
-    // .gitignore symlink and writes outside the repo, even through a dangling
-    // link. Probe with symlink_metadata first and refuse anything that is not
-    // a regular file or absent; the opens themselves refuse a link that
-    // appears after the probe (`create_new` never follows one, and the append
-    // open is `O_NOFOLLOW`, read through its own handle).
+    // A plain append-open follows a `.gitignore` symlink out of the repo.
+    // Probe with `symlink_metadata` and refuse anything not a regular file or
+    // absent; `create_new` and `O_NOFOLLOW` close the race the probe leaves.
     let mut file = match std::fs::symlink_metadata(&gitignore) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             let mut opts = std::fs::OpenOptions::new();
@@ -137,10 +131,8 @@ pub(crate) fn seed_gitignore(repo: &Path) -> Result<bool> {
                 .with_context(|| format!("failed to create {}", gitignore.display()))?
         }
         Ok(meta) if meta.is_file() => {
-            // Append-only: structurally incapable of truncating a .gitignore
-            // that predates dux. If the existing bytes do not end in a
-            // newline, write one first so the block never merges into the
-            // user's last pattern.
+            // Append-only, and a newline separator keeps the block from
+            // merging into the user's last pattern.
             use std::io::Read;
             use std::os::unix::fs::OpenOptionsExt;
             let mut opts = std::fs::OpenOptions::new();

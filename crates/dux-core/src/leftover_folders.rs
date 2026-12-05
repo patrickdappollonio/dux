@@ -1,25 +1,12 @@
 //! Worktree folders a delete left behind, and the worktree manager's
 //! confirmed delete of one.
 //!
-//! When something keeps writing into a worktree while git removes it, git lets
-//! go of the worktree and cannot delete the folder (see
-//! [`git::LeftoverWorktreeFolder`]). The folder is then invisible to `git
-//! worktree list`, so the removal records it in the session database, with the
-//! branches it kept because of it (each at the commit it pointed at) and the
-//! folder's identity (device, inode and, where the filesystem keeps one, birth
-//! time), and both worktree managers list it as a row of its own.
-//!
-//! dux never deletes such a folder on its own. The user may, from the manager,
-//! behind a confirmation that names it, and only while every check below still
-//! holds right before the delete: the record names exactly this folder, it is
-//! inside dux's worktrees root for the project with no symbolic link on the
-//! way, git lists no worktree at or inside it, it holds no other repository,
-//! and nothing occupies it.
-//!
-//! A folder that is gone (deleted by hand, or replaced by a different folder
-//! or a link) is never deleted. Its record stays listed while a branch it kept
-//! is still there, so that branch can still be deleted from the manager, and
-//! is forgotten once none is.
+//! A folder git could not remove is recorded in the session database with the
+//! branches it kept and its identity (device, inode, birth time), and both
+//! worktree managers list it as a row. dux deletes one only on the user's
+//! confirmed request, and only while the record still matches the folder on
+//! disk; a folder that is gone or replaced is never deleted, and its record
+//! stays while a branch it kept is still there.
 
 use std::path::{Path, PathBuf};
 
@@ -44,9 +31,8 @@ pub struct FolderIdentity {
 }
 
 impl FolderIdentity {
-    /// Whether `now` is the folder this identity was recorded for. A birth
-    /// time recorded must still be there and equal; none recorded leaves the
-    /// device and inode to decide.
+    /// Whether `now` is the folder this identity was recorded for: a recorded
+    /// birth time must still match, and none leaves device and inode to decide.
     fn is(&self, now: &FolderIdentity) -> bool {
         self.dev == now.dev
             && self.ino == now.ino
@@ -111,12 +97,11 @@ fn folder_state(record: &LeftoverFolderRecord) -> FolderState {
     }
 }
 
-/// Record the folder `leftover` names for `project_id`'s worktree manager, and
-/// mark the error as listed there when the record was written, so its message
-/// sends the user to the manager only when the manager will show it. Nothing
-/// is written (and the message keeps sending the user to delete it by hand)
-/// when the project is gone, the folder is not a real directory, its path is
-/// not text, or the database cannot be written. A worker thread's call.
+/// Record the folder `leftover` names for `project_id`'s worktree manager and
+/// mark the error as listed there when the record was written. Nothing is written
+/// (and the message sends the user to delete it by hand) when the project is
+/// gone, the folder is not a real directory, its path is not text, or the
+/// database cannot be written. A worker thread's call.
 pub(crate) fn record_leftover(
     db_path: &Path,
     repo: &Path,
@@ -142,8 +127,8 @@ pub(crate) fn record_leftover(
             })
             .collect();
         // A path recorded before keeps the branches of that record that are
-        // still there, each with its own commit and provenance: the new
-        // record must not make them invisible.
+        // still there, each with its own commit and provenance, so they stay
+        // visible.
         if let Some(earlier) = store
             .load_leftover_folders(project_id)?
             .into_iter()
@@ -206,8 +191,7 @@ pub struct LeftoverFolder {
     /// The kept branches a delete would keep, each with why.
     pub undeletable: Vec<UndeletableBranch>,
     /// The provenance the dialog warns by and defaults its box from: the
-    /// first deletable branch's that is not dux's, else the record's. `None`
-    /// when the manager's own removal kept them.
+    /// first deletable branch's that is not dux's, else the record's.
     pub provenance: Option<BranchProvenance>,
     /// What left the folder behind.
     pub left_by: LeftBy,
@@ -245,9 +229,9 @@ pub enum BranchBlock {
 }
 
 impl LeftoverFolder {
-    /// Whether the delete dialog ticks "also delete the branch" to begin
-    /// with: for a branch dux created, and for one the user had already asked
-    /// the manager to delete; never for one that predates its agent.
+    /// Whether the delete dialog ticks "also delete the branch" to begin with:
+    /// for a branch dux created or the user already asked to delete, never for
+    /// one that predates its agent.
     pub fn deletes_branches_by_default(&self) -> bool {
         self.provenance
             .is_none_or(|provenance| provenance.dux_may_delete_branch())
@@ -293,12 +277,10 @@ fn kept_state(repo: &Path, kept: &KeptBranch) -> KeptState {
     }
 }
 
-/// The left-over folders recorded for `project`, for its worktree manager.
-/// A record whose folder is a registered worktree again is forgotten; so is
-/// one whose folder is gone (or replaced) once none of its branches remain.
-/// Reads the database and runs git: worker threads only. A database that
-/// cannot be read lists none (the worktree rows are still useful) and is
-/// logged.
+/// The left-over folders recorded for `project`, for its worktree manager; a
+/// record whose folder is a registered worktree again, or is gone with none of
+/// its branches left, is forgotten. Reads the database and runs git, so worker
+/// threads only.
 pub fn list_leftover_folders(
     project: &Project,
     paths: &DuxPaths,
@@ -528,12 +510,10 @@ fn contained_without_links(root: &Path, path: &Path) -> bool {
     true
 }
 
-/// A repository inside `folder`: a `.git` entry below its top level (a
-/// worktree or clone of anything), or a `.git` DIRECTORY at it (a whole
-/// repository; a worktree's own `.git` is a file, and git no longer lists this
-/// one). Walked without following links.
-/// A subfolder the walk could not read is an answer it cannot give, so it
-/// refuses rather than skips it.
+/// A repository inside `folder`: a `.git` entry below its top level (a worktree
+/// or clone of anything), or a `.git` directory at it (a whole repository).
+/// Walked without following links; a subfolder the walk cannot read refuses
+/// rather than being skipped.
 fn repository_inside(folder: &Path) -> Option<LeftoverRemovalOutcome> {
     for entry in walkdir::WalkDir::new(folder)
         .follow_links(false)
@@ -622,10 +602,10 @@ impl AdmittedLeftoverRemoval {
     /// Check, claim, wait, check again, delete. Blocking: worker threads only.
     ///
     /// The checks run again under the claim immediately before the delete.
-    /// `remove_dir_all` walks the tree relative to the folder it opened, so
-    /// what is left is an ancestor swapped for a link between the last check
-    /// and that open, which takes a process of this same user acting against
-    /// dux: outside the single-tenant trust model, and accepted.
+    /// `remove_dir_all` walks the tree relative to the folder it opened, so what
+    /// is left is an ancestor swapped for a link in the gap, which takes a
+    /// process of this same user acting against dux: outside dux's single-tenant
+    /// trust model, and accepted.
     ///
     /// # Errors
     ///
@@ -715,8 +695,8 @@ impl AdmittedLeftoverRemoval {
     }
 
     /// Delete the ticked branches the record kept, each only while it still
-    /// points where it did, and say what became of every one of them. A git
-    /// that cannot answer is never read as "gone".
+    /// points where it did, and say what became of every one; a git that cannot
+    /// answer is never read as "gone".
     fn branch_fates(&self, record: &LeftoverFolderRecord) -> Vec<LeftoverBranchOutcome> {
         let repo = Path::new(&self.project.path);
         record
@@ -754,9 +734,8 @@ impl AdmittedLeftoverRemoval {
     }
 }
 
-/// What a delete leaves of a record: it lives on while a kept branch still
-/// exists, since there is still something to do with it, holding only the
-/// branches that may still be there; with none, it is forgotten.
+/// What a delete leaves of a record: it lives while a kept branch still exists,
+/// holding only the branches that may still be there, and is forgotten with none.
 fn settle(
     store: &crate::storage::SessionStore,
     record: &LeftoverFolderRecord,
@@ -1065,9 +1044,9 @@ pub fn leftover_removal_report(
     }
 }
 
-/// `opening`, then what became of each branch. With the folder there (and now
-/// deleted), the deleted branches finish the opening sentence; with it already
-/// gone they get one of their own.
+/// `opening`, then what became of each branch: deleted branches finish the
+/// opening sentence when the folder was there, and get a sentence of their own
+/// when it was already gone.
 fn branches_report(
     mut message: crate::status_text::StatusText,
     folder: FolderOnDisk,

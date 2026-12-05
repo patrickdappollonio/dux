@@ -1,40 +1,19 @@
 //! The two questions dux asks about the user's home directory when it opens a
-//! standalone terminal: WHERE that terminal starts, and how the directory is
-//! WRITTEN in the sidebar row that names it.
+//! standalone terminal: where that terminal starts, and how the directory is
+//! written in the sidebar row that names it.
 //!
-//! Both are deliberately answered from `home::home_dir()` and nothing else.
-//! `Paths::config_root` (see [`crate::config`]) also consults `DUX_HOME` and
-//! `XDG_CONFIG_HOME`, because it answers a different question: where dux keeps
-//! its own files. A terminal opening under `$XDG_CONFIG_HOME` because the user
-//! redirected dux's config would surprise everybody.
-//!
-//! Each question is split into a function TAKING the resolved home and a thin
-//! wrapper that resolves it, so "the home directory cannot be resolved" is
-//! testable without mutating the process environment, which is unsafe in a
-//! threaded test runner. The WHERE half also probes the filesystem, because a
-//! path is not yet a directory a shell can start in (see [`dir_is_usable`]); the
-//! WRITTEN half stays pure string work.
+//! Both are answered from `home::home_dir()` and nothing else, never from the
+//! config root that also consults `DUX_HOME` and `XDG_CONFIG_HOME`: a terminal
+//! opening under `$XDG_CONFIG_HOME` because the user redirected dux's config
+//! would surprise everybody.
 
 use std::path::{Path, PathBuf};
 
 /// Whether `path` is a directory dux could actually start a shell in: it
-/// resolves, it is a directory, and dux may search it.
-///
-/// One `stat` on `path/.` answers all three, using the process's EFFECTIVE
-/// credentials (unlike `access(2)`, which asks about the real ones). Resolving
-/// the trailing `.` component requires SEARCH permission on the directory, so a
-/// `0o000` directory reports `EACCES`; a regular file reports `ENOTDIR`; and
-/// because the walk follows symlinks, a dangling link reports `ENOENT`. The
-/// `is_dir` check is then belt and braces rather than the load-bearing part.
-///
-/// The EMPTY path is rejected before the probe runs: it has no components, so
-/// `"".join(".")` is `"."`, the current directory, and the probe would answer yes
-/// about a directory nobody asked about while the empty path itself went on to
-/// fail the spawn. Every other shape keeps its subject (see
-/// `joining_a_dot_only_changes_the_subject_for_the_empty_path`).
-///
-/// This is a probe, so it is a moment in time: a directory can be removed between
-/// the check and the spawn. It is not a guarantee.
+/// resolves, is a directory, and dux may search it, all from one `stat` on
+/// `path/.` with the process's effective credentials. The empty path is rejected
+/// first, because joining `.` onto it would ask about the current directory;
+/// the answer is a moment in time, not a guarantee.
 pub(crate) fn dir_is_usable(path: &Path) -> bool {
     if path.as_os_str().is_empty() {
         return false;
@@ -42,23 +21,10 @@ pub(crate) fn dir_is_usable(path: &Path) -> bool {
     std::fs::metadata(path.join(".")).is_ok_and(|meta| meta.is_dir())
 }
 
-/// The directory a standalone terminal opens in, given the resolved home.
-///
-/// `None` means the home directory could not be resolved at all (no `$HOME`, no
-/// passwd entry). That is not a reason to refuse to open a terminal: the user
-/// asked for a shell and a shell can run anywhere, so it falls back to the
-/// filesystem root, which exists on every platform dux supports.
-///
-/// A home that resolves but is NOT USABLE ([`dir_is_usable`]) takes the same
-/// fallback, because it is the same situation from the user's side. An EMPTY path
-/// is one of those, treated as no home at all rather than as the current
-/// directory. The result is handed to the spawn as the child's working directory,
-/// so without the fallback a home that is a regular file, a dangling symlink, or a
-/// directory dux may not search would fail the spawn and no terminal would exist.
-///
-/// This chooses a DIRECTORY; it does not retry a failed spawn. A missing shell or
-/// a bad `[terminal] command` is a configuration problem the user needs to see,
-/// and retrying it at `/` would bury it.
+/// The directory a standalone terminal opens in, given the resolved home. A
+/// home that is missing or not usable falls back to `/`, because the user asked
+/// for a shell and a shell runs anywhere; the result becomes the child's working
+/// directory, so an unusable home would otherwise fail the spawn.
 pub(crate) fn standalone_terminal_dir_from(home: Option<PathBuf>) -> PathBuf {
     match home {
         Some(home) if dir_is_usable(&home) => home,
@@ -73,19 +39,10 @@ pub fn standalone_terminal_dir() -> PathBuf {
     standalone_terminal_dir_from(home::home_dir())
 }
 
-/// `path` written for a human, with the home directory collapsed to `~`, given
-/// the resolved home. The home directory itself is exactly `~`; a path beneath
-/// it is `~/code`; anything else (including every path when home cannot be
-/// resolved, or is `/`) is returned verbatim.
-///
-/// This is the standalone terminal's second sidebar line, so it is also what the
-/// sidebar search matches. It ellipsizes from the right like every other left
-/// element on that line, which is why the SHORT end (`~/…`) is the end kept.
-///
-/// Not to be confused with `engine::portable_project_path`, which writes the
-/// same collapse as `$HOME/...` for config.toml. That one is machine-portable
-/// desired state that gets expanded again on load; this one is display text
-/// nothing ever parses back.
+/// `path` written for a human, with the home directory collapsed to `~`: home
+/// itself is exactly `~`, a path beneath it `~/code`, and anything else (home
+/// unresolved, or `/`) verbatim. This is display text nothing ever parses back,
+/// unlike the `$HOME/...` paths in config.toml.
 pub(crate) fn shorten_home_from(path: &Path, home: Option<&Path>) -> String {
     // A home of `/` holds every path, so collapsing it says nothing.
     let Some(home) = home.filter(|home| home.parent().is_some()) else {
@@ -177,7 +134,7 @@ mod tests {
         );
     }
 
-    /// The other half of the empty-path finding, and the reason the guard is
+    /// The other half of the empty-path rule, and the reason the guard is
     /// only needed there. For every other shape a home can take, joining `.`
     /// asks about the same directory: `Path::join` appends rather than
     /// normalizing, and a non-leading `.` is not a component, so the joined

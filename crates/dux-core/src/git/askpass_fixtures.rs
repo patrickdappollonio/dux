@@ -11,15 +11,9 @@ use std::sync::{Arc, Mutex};
 pub(crate) const PROMPTLESS: &str = "DUX_TEST_PROMPTLESS_PROCESS";
 
 /// Whether the calling test's body runs in this process. The first call runs
-/// the test `name` (its full path, as `cargo test` prints it) again in a test
-/// process of its own whose environment names no askpass, display or git
-/// configuration of the developer's, asserts it passed there, and returns
-/// false; in that process it returns true.
-///
-/// The production git a test runs inherits this process's environment, and a
-/// test can add variables to it but not take any away, so a developer's
-/// `SSH_ASKPASS` or `GIT_ASKPASS` would otherwise be what git and a stand-in
-/// ssh ask, in a window on their desktop.
+/// `name` in a test process of its own with none of the developer's askpass,
+/// display or git configuration, asserts it passed there, and returns false;
+/// in that process it returns true.
 pub(crate) fn runs_here_without_the_developers_prompts(name: &str) -> bool {
     if std::env::var_os(PROMPTLESS).is_some() {
         return true;
@@ -68,11 +62,10 @@ pub(crate) fn times_asked(dir: &Path) -> usize {
     std::fs::read_to_string(dir.join("asked")).map_or(0, |text| text.lines().count())
 }
 
-/// A remote at `127.0.0.1` that answers every request with a 401 asking for
-/// Basic credentials, except one carrying `user:stored`. That one gets
-/// `refs` as a dumb-HTTP ref advertisement when it asks for `info/refs` and
-/// `refs` is given, and a 404 otherwise. The `Authorization` header of each
-/// request, or `none`, is recorded.
+/// A remote at `127.0.0.1` answering every request with a 401 that asks for
+/// Basic credentials, except one carrying `user:stored`: that one gets `refs`
+/// for `info/refs` when `refs` is given and a 404 otherwise. Every request's
+/// `Authorization` header, or `none`, is recorded.
 pub(crate) fn credential_wanting_remote(refs: Option<String>) -> (String, Arc<Mutex<Vec<String>>>) {
     use std::io::{BufRead as _, Write as _};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

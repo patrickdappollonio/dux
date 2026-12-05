@@ -1,11 +1,8 @@
-//! Distinct id types for two keyspaces the engine must not confuse: **session
-//! ids** (an agent's primary key) and **tab ids** (a provider tab's key, and the
-//! key of every tab-scoped runtime map).
-//!
-//! An agent's first tab is named by a stored pointer
-//! ([`crate::model::AgentSession::slot_tab_id`]), so a session id and a tab id
-//! are unrelated strings; these types make swapping them a compile error at the
-//! seams where two ids sit side by side.
+//! Distinct id types for two keyspaces the engine must not confuse: session
+//! ids (an agent's primary key) and tab ids (a provider tab's key, and the key
+//! of every tab-scoped runtime map). An agent's first tab is named by a stored
+//! pointer ([`crate::model::AgentSession::slot_tab_id`]), so the two are
+//! unrelated strings; these types make swapping them a compile error.
 //!
 //! # Scope
 //!
@@ -13,24 +10,15 @@
 //! plain strings, because an id arriving from outside has not been classified
 //! yet. `pty_activity`, `pty_input` and `pty_pointer` also stay string-keyed:
 //! they are keyed by the wider PTY keyspace, which holds tab ids and companion
-//! terminal ids alike, and calling a terminal id a tab id is the lie this module
-//! exists to stop.
-//!
-//! [`SessionId`] is applied narrowly, where a session id and a tab id are
-//! adjacent parameters. A function taking a single id keeps `&str`: with one id
+//! terminal ids alike. A function taking a single id keeps `&str`: with one id
 //! there is nothing to swap it with.
 //!
 //! # Shape
 //!
-//! Each kind is an owned/borrowed pair modelled on `String`/`str` and
-//! `PathBuf`/`Path`: [`TabId`] owns, [`TabIdRef`] borrows, and `TabId` derefs and
-//! borrows to `TabIdRef`, so a `HashMap<TabId, V>` is probed with a `&TabIdRef`
-//! at no allocation cost.
-//!
-//! `as_str` is the one way back to a plain string: there is no
-//! `Deref<Target = str>`, no `From<&str>` and no `AsRef<str>`, so constructing an
-//! id names its kind at the call site. Reach for `as_str` at a storage or wire
-//! boundary, where the value stops being an id dux reasons about.
+//! Each kind is an owned/borrowed pair modelled on `String`/`str`: the owned form
+//! derefs and borrows to the borrowed one, so a `HashMap<TabId, V>` is probed with
+//! a `&TabIdRef` at no allocation cost. `as_str` is the one way back to a plain
+//! string, for a storage or wire boundary.
 //!
 //! # The guarantee, as a test
 //!
@@ -76,12 +64,9 @@
 use std::borrow::Borrow;
 use std::fmt;
 
-/// Define an owned/borrowed id pair over `String`/`str`.
-///
-/// The borrowed half is an unsized `#[repr(transparent)]` wrapper around `str`,
-/// which is the standard shape for this (`std`'s own `Path` and `OsStr` are
-/// built the same way) and the only one that lets a map keyed by the owned form
-/// be probed with a borrowed one without allocating.
+/// Define an owned/borrowed id pair over `String`/`str`: the borrowed half is
+/// an unsized `#[repr(transparent)]` wrapper around `str`, so a map keyed by
+/// the owned form can be probed with a borrowed one without allocating.
 macro_rules! id_pair {
     ($owned:ident, $borrowed:ident, $what:literal) => {
         #[doc = concat!("An owned ", $what, ". See the [module docs](self).")]
@@ -111,9 +96,7 @@ macro_rules! id_pair {
             }
 
             /// Unwrap into the owned string, for a boundary that wants `String`
-            /// and already owns this id. Costs no allocation, unlike
-            /// `as_str().to_string()`, which matters on the render paths that
-            /// convert a whole session's ids every frame.
+            /// and already owns this id; no allocation, unlike `as_str().to_string()`.
             pub fn into_string(self) -> String {
                 self.0
             }
@@ -204,8 +187,7 @@ macro_rules! id_pair {
         }
 
         // Debug prints the kind, so a log line or a failing assertion says which
-        // keyspace the id came from rather than showing a bare string that could
-        // have been either.
+        // keyspace the id came from rather than showing a bare string.
         impl fmt::Debug for $owned {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 write!(f, "{}({:?})", stringify!($owned), self.0)
