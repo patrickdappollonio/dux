@@ -27,7 +27,6 @@ if (!Element.prototype.getAnimations) {
   Element.prototype.getAnimations = () => []
 }
 
-// A Monaco stand-in that fires the four events the bar listens to.
 function fakeEditor() {
   const listeners = new Set<() => void>()
   const subscribe = (cb: () => void) => {
@@ -155,7 +154,6 @@ describe("the editor status bar", () => {
     expect(
       screen.getByRole("button", { name: "Syntax language: Rust" }),
     ).toBeTruthy()
-    // No encoding item: a plain UTF-8 file says nothing about it.
     expect(screen.queryByText(/utf-?8/i)).toBeNull()
   })
 

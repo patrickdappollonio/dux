@@ -9,9 +9,7 @@ interface InlineSegment {
   code: boolean
 }
 
-// Splits single-backtick-delimited spans out of the text. Parts alternate
-// plain/code when every opening backtick found a partner. A dangling last
-// backtick and everything after it stay literal text rather than being dropped.
+// Splits single-backtick spans; an unmatched trailing backtick stays literal text.
 function inlineSegments(text: string): InlineSegment[] {
   const parts = text.split("`")
   const total = parts.length
@@ -23,34 +21,21 @@ function inlineSegments(text: string): InlineSegment[] {
       segments.push({ text: part, code: true })
       return
     }
-    // Dangling trailing backtick: restore the literal backtick character that
-    // `split` consumed, so the plain text renders exactly as written.
     const literal = hasDanglingBacktick && isLastPart ? `\`${part}` : part
     if (literal.length > 0) segments.push({ text: literal, code: false })
   })
   return segments
 }
 
-/** The text as `renderInlineCode` shows it, with the delimiting backticks gone:
- * what a search over that prose has to match, so a hit is something on screen. */
+/** Rendered text with delimiting backticks stripped, for search matching against visible text. */
 export function inlineCodeDisplayText(text: string): string {
   return inlineSegments(text)
     .map((segment) => segment.text)
     .join("")
 }
 
-// Renders single-backtick-delimited spans as <code> elements. The one backtick-to-chip
-// converter in the browser, for text whose backticks are dux's own markup: copy it ships
-// (setting descriptions, dialog notes) and the fixed sentences it words the same way every
-// time. A place asks for it by calling it; no shared component applies it to the text it is
-// handed, because text that echoes something a person typed (a file name, a parser's
-// message) has backticks that are not dux's, and nothing in the string tells them apart.
-// `ErrorLine`, `Notice`, the toasts and a disabled control's hint show their text exactly
-// as it arrives. Not a markdown parser: no bold, no italic, no links, and no dependency.
-//
-// With `needles`, every occurrence of each one in the shown text is lit through the shared
-// `MatchHighlight`, a chip's text included; a hit that runs across a chip's edge is lit on
-// both sides of it.
+// Renders single-backtick spans as `<InlineCode>`; call only on dux-authored copy, not user text.
+// When `needles` is non-empty, highlights matches across plain and code-chip boundaries.
 export function renderInlineCode(text: string, needles: readonly string[] = []): ReactNode[] {
   const segments = inlineSegments(text)
   if (segments.length === 0) return [text]

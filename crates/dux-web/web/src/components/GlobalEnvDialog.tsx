@@ -25,7 +25,6 @@ export function GlobalEnvDialog() {
 
 function GlobalEnvForm({ open, onClosed }: { open: boolean; onClosed: () => void }) {
   const { bootstrap, globalEnvDraft, globalEnvConflict, globalEnvEpoch } = useDux()
-  // The refusal stays on screen while the close animates.
   const conflict = useHeldWhileClosed(open, globalEnvConflict)
   // Reseeded whenever the store bumps the epoch: a refused save reopening it
   // with its edits, or a reload from the server's table.
@@ -41,21 +40,18 @@ function GlobalEnvForm({ open, onClosed }: { open: boolean; onClosed: () => void
     setSeeded(next)
     setText(next.text)
   }
-  // Opened by a refused save rather than by the person, so Back must not be
-  // what answers it.
+  // A non-null draft means a refused save reopened the dialog, so it takes no
+  // browser history entry.
   const [historyEntry] = useState(globalEnvDraft === null)
   const keepEditing = useRef<HTMLButtonElement | null>(null)
   const field = useRef<HTMLTextAreaElement | null>(null)
   const coarse = useIsCoarsePointer()
   const edit = envEdit(seeded.saved, seeded.text, text)
   const leftOutNote = envLeftOutNote(edit.leftOut)
-  // On a phone the text takes the height the covering dialog leaves.
   const phone = useIsMobile()
 
-  // A reload reseeds the text and takes the Reload button away with its
-  // banner, so focus is placed again as an open places it: the text under a
-  // mouse, and the dialog itself under a finger, where the text would raise
-  // the keyboard.
+  // Reload unmounts the focused Reload button; restore focus to the dialog on
+  // coarse pointers so the soft keyboard does not pop up, else to the textarea.
   const placedFor = useRef(seeded.epoch)
   useLayoutEffect(() => {
     if (placedFor.current === seeded.epoch) return
@@ -115,8 +111,6 @@ function GlobalEnvForm({ open, onClosed }: { open: boolean; onClosed: () => void
         )}
       </FormGroup>
       {conflict ? (
-        // The table changed after the dialog read it and nothing was saved.
-        // Reloading throws these edits away, so "Keep editing" has focus.
         <StaleSaveNotice
           message={conflict}
           reloadLabel="Reload the environment"

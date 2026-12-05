@@ -28,7 +28,6 @@ export function ProjectRows({
   menu,
 }: {
   search: ProjectSearch
-  /** The heading over the rows, where the list asks the person something. */
   heading?: string
   onPick?: (id: string) => void
   menu: (id: string) => ReactNode
@@ -74,8 +73,6 @@ export function ProjectRows({
   )
 }
 
-// One row: the project's own button and its `⋯`. Where the list has no `onPick`,
-// the button opens the same menu the `⋯` does, and says so to assistive tech.
 function ProjectRow({
   row,
   onPick,
@@ -94,18 +91,15 @@ function ProjectRow({
   menuOpen: boolean
   setMenuOpen: (open: boolean) => void
   menu: (id: string) => ReactNode
-  // The filter's normalized query, lit in the name it matched.
   needle: string
 }) {
   const nameId = useId()
   const labelId = useId()
   const detailId = useId()
   const triggerRef = useRef<HTMLButtonElement>(null)
-  // Whether the menu's last close came from pressing one of its items.
   const closedByItem = useRef(false)
-  // Whether this row's menu was open when the name button was last pressed. The
-  // press is an outside press to the menu, which closes it before the click
-  // runs, so the click cannot tell "open, close it" from "closed, open it".
+  // Snapshot menuOpen on pointerdown capture: outside-press closes the menu
+  // before onClick runs, so onClick alone would immediately reopen it.
   const openAtPress = useRef(false)
   const opensMenu = onPick === undefined
   const describedBy = [row.label ? labelId : null, row.detail ? detailId : null]
@@ -127,16 +121,10 @@ function ProjectRow({
       <button
         type="button"
         id={pickId}
-        // Named by the project alone; the count and the second line describe
-        // it, so a screen reader says the name first and the rest after.
         aria-labelledby={nameId}
         aria-describedby={describedBy || undefined}
         aria-haspopup={opensMenu ? "menu" : undefined}
         aria-expanded={opensMenu ? menuOpen : undefined}
-        // A second press while the menu is open closes it rather than closing
-        // and reopening it.
-        // Captured so it reads the state before the menu's outside-press
-        // handler closes it.
         onPointerDownCapture={() => {
           openAtPress.current = menuOpen
         }}
@@ -149,10 +137,7 @@ function ProjectRow({
           openAtPress.current = false
           setMenuOpen(!wasOpen)
         }}
-        // The shared Button's focus ring, so a keyboard user can see which
-        // project Enter would pick. The row's own px-2 and the list's p-2 leave
-        // the ring room on every side. It stretches to the row's height, so a
-        // finger's 40px row is a 40px target and rows meet with no gap.
+        // Stretches to the row's 40px touch height; row/list padding leaves room for FOCUS_RING.
         className={cn(
           "flex min-w-0 flex-1 items-center gap-2.5 self-stretch rounded-md border border-transparent py-2 text-left",
           FOCUS_RING,
@@ -191,12 +176,8 @@ function ProjectRow({
         />
         <DropdownMenuContent
           align="end"
-          // Most items open a project dialog over this list, and the menu's
-          // usual hand-back to its trigger can land AFTER that dialog took
-          // focus, leaving Escape closing the list behind the dialog instead
-          // of the dialog. So an item press hands focus back only if nothing
-          // took it. Escape returns focus to the trigger; an outside press that
-          // landed on something focusable leaves focus there.
+          // On item press, defer focus return so a newly opened dialog keeps
+          // focus; on Escape or bare-page clicks, return focus to the trigger.
           finalFocus={() => {
             if (!closedByItem.current) return focusBelongsToMenuOrNothing()
             refocusTriggerIfUnclaimed(triggerRef.current)
@@ -210,9 +191,6 @@ function ProjectRow({
   )
 }
 
-// True when focus is still on the menu or on nothing (Escape, or a click on bare
-// page), so it goes back to the trigger; false when a click moved it to another
-// control, which keeps it.
 function focusBelongsToMenuOrNothing(): boolean {
   const active = document.activeElement
   if (!active || active === document.body) return true

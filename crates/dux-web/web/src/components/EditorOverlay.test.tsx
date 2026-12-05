@@ -72,7 +72,6 @@ const closeEditorMock = vi.fn()
 // dirty-tab confirm when there is.
 const editorCloseTabMock = vi.fn()
 const openEditorCloseTabMock = vi.fn()
-// The view reports the editor makes up to the address.
 const editorSyncViewMock = vi.fn()
 const editorConsumeArrivalMock = vi.fn()
 // On for the cases that run the REAL store loop: the editor's reports land in
@@ -497,7 +496,6 @@ describe("a save the server refuses", () => {
     await waitFor(() => expect(writeMock).toHaveBeenCalled())
     await waitFor(() => expect(toastError).toHaveBeenCalled())
 
-    // The whole promise of the docs page: the buffer is untouched.
     expect(box.value).toBe(TYPED)
     // And the tab is never marked clean, so the unsaved-changes guard still
     // protects it on close.
@@ -505,7 +503,6 @@ describe("a save the server refuses", () => {
       TAB_ID,
       false,
     )
-    // The refusal is reported, and it says what the limit is.
     expect(String(toastError.mock.calls[0][0])).toContain("too large")
   })
 
@@ -531,7 +528,7 @@ describe("a save the server refuses", () => {
   })
 })
 
-// (f) closing the editor is non-destructive: drafts move to the module-level
+// Closing the editor is non-destructive: drafts move to the module-level
 // cache (lib/editorDrafts.ts), so the overlay-close discard dialog is retired
 // (Close/Esc/Back close immediately) and reopening restores the typed text
 // without another /read.
@@ -555,7 +552,6 @@ describe("drafts survive the editor closing", () => {
     // close it by pushing the closed position instead.
     expect(openModals()).toEqual([])
     fireEvent.click(screen.getByRole("button", { name: /^close$/i }))
-    // No discard dialog: the close is immediate and non-destructive.
     expect(screen.queryByText(/discard unsaved changes/i)).toBeNull()
     expect(closeEditorMock).toHaveBeenCalledTimes(1)
   })
@@ -598,7 +594,7 @@ describe("drafts survive the editor closing", () => {
   })
 })
 
-// (d) image + SVG preview. An image tab must never fetch /read: the server
+// Image + SVG preview. An image tab must never fetch /read: the server
 // refuses anything over the 5 MiB editable cap BEFORE the binary flag exists,
 // so a buffer-gated image tab would park on a spinner forever. Instead the
 // pane renders straight from /raw. SVG stays a TEXT tab (Monaco) whose
@@ -641,7 +637,6 @@ async function mountWithTab(
   return render(<EditorOverlay />)
 }
 
-// A TERMINAL-rooted editor, for the affordances that must not be there.
 const TERMINAL_ROOT = {
   kind: "terminal" as const,
   terminalId: "t1",
@@ -902,22 +897,20 @@ describe("image and svg preview", () => {
 
   it("an svg tab opens as text and its Preview renders the draft as an image", async () => {
     await mountWithTab("icons/logo.svg")
-    // SVG is a text tab: /read is fetched and Monaco (the stub) mounts.
     const box = await screen.findByTestId("code-editor")
     await waitFor(() =>
       expect((box as HTMLTextAreaElement).value).toBe(ON_DISK),
     )
     expect(readMock).toHaveBeenCalled()
-    // The preview toggle extends beyond markdown to .svg.
     fireEvent.click(screen.getByRole("button", { name: /preview/i }))
     const img = await screen.findByAltText("icons/logo.svg")
     expect(img.getAttribute("src")).toMatch(/^blob:/)
   })
 
   it("the svg preview renders the EDITED draft, not the loaded file", async () => {
-    // The plan's core SVG decision: preview parity with markdown means the
-    // Blob is built from the CURRENT DRAFT, unsaved edits included. This
-    // pins it against a draft-to-loaded regression.
+    // Preview parity with markdown means the Blob is built from the current
+    // draft, unsaved edits included; this pins against a draft-to-loaded
+    // regression.
     const EDITED = '<svg xmlns="http://www.w3.org/2000/svg"><g/></svg>'
     await mountWithTab("icons/logo.svg")
     const box = await screen.findByTestId("code-editor")
@@ -1012,7 +1005,6 @@ describe("preview in diff mode", () => {
     // Diff mode never loads a file buffer; the toggle must not wait on one.
     expect(readMock).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole("button", { name: /preview/i }))
-    // The end state renders: the modified side, never the original.
     await screen.findByText("From the modified side")
     expect(screen.queryByText("The old heading")).toBeNull()
   })
@@ -1194,7 +1186,6 @@ describe("a deleted file in the editor", () => {
     await screen.findByText(/file not found in the worktree or at HEAD/i)
     const callsAfterSettle = diffMock.mock.calls.length
 
-    // Retry re-fires the diff request; on success the viewer renders.
     diffMock.mockResolvedValue({
       path: "src/gone.txt",
       original: "the content at HEAD\n",
@@ -1485,7 +1476,6 @@ describe("the overlay's header names the root, and the status bar names the file
     // which is poor but truthful.
     const chip = within(header).getByText(SESSION)
     expect(chip.getAttribute("data-slot")).toBe("inline-code")
-    // The path is no longer the header's.
     expect(within(header).queryByText(PATH)).toBeNull()
     // The overlay is desktop-only and keeps Open in new tab and Close; the
     // phone's Back is the standalone tab's alone.
@@ -1796,7 +1786,7 @@ describe("editor header keeps a stable height", () => {
   })
 })
 
-// (a) the explorer is a collapsible resizable panel with an explicit header
+// The explorer is a collapsible resizable panel with an explicit header
 // toggle. Layout drag behavior belongs to the preview-env visual pass; what
 // is pinned here is that the toggle exists, meets the touch floor, and the
 // overlay starts expanded when nothing is stored.
@@ -1925,7 +1915,6 @@ describe("file mutations confirm themselves when nothing else does", () => {
     treeMock.mockImplementation(async () => ({ dir: "", entries: [] }))
   })
 
-  // Opens the tree row's context menu and clicks one of its items.
   async function rowMenu(item: RegExp): Promise<void> {
     treeMock.mockImplementation(async () => ({ dir: "", entries: [ENTRY] }))
     await mountWithTab(PATH)
@@ -3066,7 +3055,6 @@ describe("when the file changes on disk underneath the editor", () => {
 
     fireEvent(window, new Event("focus"))
     await waitFor(() => expect(infoMock).toHaveBeenCalled())
-    // Nothing moved, so nothing is offered and nothing is re-read.
     await waitFor(() => expect(editor().value).toBe(TYPED))
     expect(screen.queryByRole("status")).toBeNull()
     expect(readMock).toHaveBeenCalledTimes(1)
@@ -3343,7 +3331,6 @@ describe("the file tree follows what the agent writes", () => {
     fireEvent.change(screen.getByPlaceholderText("Search files…"), {
       target: { value: "one.txt" },
     })
-    // The result row, with the part of its path the search matched lit.
     const mark = await screen.findByText("one.txt", { selector: "mark" })
     expect(mark.parentElement?.textContent).toBe("newdir/one.txt")
   })
@@ -3502,8 +3489,6 @@ describe("a file that is not plain UTF-8", () => {
     fireEvent.click(await screen.findByRole("menuitem", { name: row }))
   }
 
-  // The Latin-1 file, open with an edit typed into it, in the dirty state the
-  // store reports for it.
   async function mountDirty(onDisk = "café\n", typed = "thé\n"): Promise<HTMLTextAreaElement> {
     const { EditorOverlay } = await import("@/components/EditorOverlay")
     const { getSnapshot } = await import("@/lib/store")
@@ -3920,8 +3905,6 @@ describe("a file that is not plain UTF-8", () => {
     })
   })
 
-  /// Two reopens out at once: only the later one's answer may touch the
-  /// buffer, and typing stays locked until it lands.
   /// An editor closed and opened again is a new one. A save the old one
   /// sent must not touch the new one's tab when it answers: not its unsaved
   /// mark (or the typing done since closes without a confirm), not a
@@ -4254,7 +4237,6 @@ describe("a file that is not plain UTF-8", () => {
     expect((await encodingButton()).textContent).toContain("Windows-1252")
   })
 
-  // One line above both rows, worded for what the file is busy with; idle, none.
   it("says what the file is busy with once, above both encoding rows, and nothing when idle", async () => {
     const SAVING = "This file is being saved. Choose an encoding once the save has finished."
     const REOPENING =
@@ -4380,7 +4362,6 @@ describe("the editor's view travels with its address", () => {
     removeObjectUrlMocks()
   })
 
-  // Mount with the store naming `path` and, optionally, a view for it.
   async function mountRouted(
     path: string,
     routeView?: Record<string, unknown>,
@@ -4709,8 +4690,6 @@ describe("the editor while this page does not drive the row", () => {
     expect(writeMock.mock.calls[0]![2]).toBe(TYPED)
   })
 
-  // The standing read-only line says why; the encoding menu's greyed item says
-  // it too, in the same words, beneath itself.
   it("says the read-only sentence beneath Save with encoding while it is greyed", async () => {
     await mountWithDirtyTab()
     drive("agent:s1", "other")
@@ -4722,8 +4701,6 @@ describe("the editor while this page does not drive the row", () => {
     expect(item.nextElementSibling?.contains(why ?? null)).toBe(true)
   })
 
-  // Busy and read-only together: the busy line covers both rows, and Save with
-  // encoding, greyed by the read-only cause too, names that sentence as well.
   it("says both causes for Save with encoding while read-only and busy, each once", async () => {
     await mountWithDirtyTab()
     drive("agent:s1", "other")

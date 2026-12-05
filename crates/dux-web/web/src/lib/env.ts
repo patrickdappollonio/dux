@@ -1,8 +1,5 @@
-// Shared helpers for editing environment variables as `KEY=VALUE` text. Used by
-// the global-env and per-project settings dialogs so the parse/serialize rules
-// stay identical.
+// Shared KEY=VALUE parse/serialize helpers for global and per-project env editors.
 
-// Render an env map as sorted `KEY=VALUE` lines for a textarea.
 export function envToText(env: Record<string, string>): string {
   return Object.entries(env)
     .sort(([a], [b]) => a.localeCompare(b))
@@ -10,9 +7,7 @@ export function envToText(env: Record<string, string>): string {
     .join("\n")
 }
 
-// One line of `KEY=VALUE` text: a variable, nothing (a blank line), or null for
-// a line that is not a variable (a `#` comment, or no key before an `=`). The
-// first `=` splits, so a value may itself contain `=`.
+// Returns null for non-variable lines (comments or missing KEY=) so callers can flag them.
 function parseLine(raw: string): [string, string] | "blank" | null {
   const line = raw.trim()
   if (line === "") return "blank"
@@ -22,8 +17,6 @@ function parseLine(raw: string): [string, string] | "blank" | null {
   return [line.slice(0, eq).trim(), line.slice(eq + 1)]
 }
 
-// Parse `KEY=VALUE` text back to an object, skipping every line that is not a
-// variable.
 export function parseEnv(text: string): Record<string, string> {
   const env: Record<string, string> = {}
   for (const raw of text.split("\n")) {
@@ -33,8 +26,6 @@ export function parseEnv(text: string): Record<string, string> {
   return env
 }
 
-// How many variables differ between two env maps: added, removed or given
-// another value.
 export function envChangeCount(
   before: Record<string, string>,
   after: Record<string, string>,
@@ -55,9 +46,7 @@ export interface EnvEdit {
   changed: number
   /** The 1-based numbers of the lines Save leaves out. */
   leftOut: number[]
-  /** What closing would lose: a change per variable and per line left out,
-   * and at least one whenever the text differs from what the field opened
-   * with, whatever it parses to. */
+  /** Count of changes closing would lose; at least 1 whenever text differs from opened. */
   edits: number
 }
 
@@ -76,8 +65,6 @@ export function envEdit(
   return { env, changed, leftOut, edits: edits === 0 && text !== opened ? 1 : edits }
 }
 
-/** The sentence under an environment field that names the lines Save leaves
- * out, or null when it keeps every line. */
 export function envLeftOutNote(leftOut: readonly number[]): string | null {
   if (leftOut.length === 0) return null
   if (leftOut.length === 1) return `Line ${leftOut[0]} is not KEY=VALUE, so Save leaves it out.`

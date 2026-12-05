@@ -9,20 +9,12 @@ import { rootKey } from "@/lib/editorRoot"
 import { keyboardLikelyOpen } from "@/lib/viewport"
 import { SHELL_SAFE_TOP, shellHeight } from "@/lib/appViewport"
 
-// The standalone editor surface: a whole browser tab that is nothing but the
-// editor, at `#/editor/<root>[/<mode>/<encoded-path>]`. It is a full second SPA
-// instance, and that cost is accepted. On a computer there is deliberately no
-// in-app way out: the browser's own Back and tab close are the exit. A phone's
-// editor header leads with the Back every phone screen has, an Up control that
-// pushes the editor's named parent (see `leaveStandaloneEditor`) rather than
-// returning wherever the editor was opened from. Phones reach it best-effort, so the
-// shell carries `MobileApp`'s two mobile-root behaviors, the safe-area
-// padding and the visual-viewport pin that keeps Monaco clear of the keyboard.
+// Full-tab editor surface (`#/editor/<root>[/<mode>/<encoded-path>]`); carries
+// `MobileApp`'s safe-area padding and visual-viewport pin on phones.
 export function StandaloneEditorShell() {
   const { editorTarget, routeNotFound } = useDux()
   const isMobile = useIsMobile()
-  // The editor IS the whole surface and always holds a focusable input, so the
-  // pin applies whenever the API reports a height on a phone.
+  // The editor always holds a focusable input, so pin whenever the phone reports a viewport height.
   const viewportHeight = useVisualViewportHeight()
   const constrainToKeyboard = isMobile && viewportHeight !== null
   // Keep the bottom inset for the home indicator, except while pinned above an
@@ -35,8 +27,7 @@ export function StandaloneEditorShell() {
   return (
     <div
       className="flex min-h-0 flex-col overflow-hidden bg-background"
-      // A file dropped anywhere but the tree's own rows would navigate this tab to
-      // it and discard every unsaved buffer. See `swallowMissedFileDrop`.
+      // Prevent missed file drops from navigating the tab and discarding unsaved buffers.
       onDragOver={swallowMissedFileDrop}
       onDrop={swallowMissedFileDrop}
       style={{
@@ -50,8 +41,6 @@ export function StandaloneEditorShell() {
       }}
     >
       {routeNotFound !== null ? (
-        // The address names an agent or a terminal this workspace does not have: the same
-        // truthful screen the main app renders, filling the tab.
         <RouteNotFoundScreen missing={routeNotFound} />
       ) : editorTarget === null ? (
         // Booting: the spine has not resolved the deep link yet.
@@ -59,7 +48,6 @@ export function StandaloneEditorShell() {
           <Spinner kind="ring" size="lg" />
         </div>
       ) : (
-        // The body's own header names what this editor is rooted at.
         <EditorBody
           key={rootKey(editorTarget.root)}
           root={editorTarget.root}

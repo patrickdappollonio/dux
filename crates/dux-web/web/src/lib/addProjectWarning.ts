@@ -1,14 +1,5 @@
-// Branch-warning copy and decision helpers for the add-project pre-flight.
-//
-// The branch warning's three sentences are the terminal UI's too: dux-core builds
-// them in `add_project_prose.rs`, and the segments here are pinned against those
-// word for word by the shared fixture both suites read
-// (crates/dux-core/tests/fixtures/prose_cross_language.json). A line break inside
-// one of them is where the terminal UI breaks its row; HTML renders it as a space.
-//
-// The no-commits, init-repository and inside-a-repository sentences are this
-// dialog's own wording: the terminal UI words those dialogs differently, so no
-// parity is claimed for them.
+// Branch-warning sentences mirror dux-core's add_project_prose.rs (pinned by
+// prose_cross_language.json); embedded `\n` wraps TUI lines and renders as space in HTML.
 
 import { chip, type Prose, proseText, quotedChip } from "./prose"
 import type { BranchWarningView, InspectKind } from "./types"
@@ -16,21 +7,13 @@ import type { BranchWarningView, InspectKind } from "./types"
 export type WorktreeNoteTone = "neutral" | "warning"
 
 export interface BranchWarningCopy {
-  // The headline sentence describing the situation.
   message: string
-  // The same sentence with its branch names marked, for the web to chip.
   messageProse: Prose
-  // The always-present note naming the branch new worktrees will fork from.
   worktreeNote: string
   worktreeNoteProse: Prose
-  // "neutral" when that branch is the remote default, "warning" otherwise.
   worktreeTone: WorktreeNoteTone
-  // The dim explanatory note shown only on the heuristic path; null otherwise.
   heuristicNote: string | null
-  // True when the warning offers a "check out the default branch first" action
-  // (only the Known variant, matching the TUI's checkbox availability).
   canCheckoutDefault: boolean
-  // The default branch name, present only on the Known variant.
   defaultBranch: string | null
 }
 
@@ -54,23 +37,16 @@ export function branchWarningProse(
       ]
 }
 
-/** The note naming the branch new worktrees will start from. */
 export function worktreeBaseNoteProse(branch: string): Prose {
   return ["New worktrees will branch from ", quotedChip(branch), "."]
 }
 
-/** The dim note under a warning dux could not be sure of. */
 export const HEURISTIC_BRANCH_NOTE_PROSE: Prose = [
   "Dux can't confidently identify this repo's default\nbranch, so it won't change branches for you.",
 ]
 
-/**
- * Map a branch warning + current branch to the exact user-facing copy and the
- * available choices, mirroring the TUI's `ConfirmNonDefaultBranch` rendering.
- * `checkoutSelected` is the "Check out … before adding" box: it decides which
- * branch new worktrees start from, the same rule the server records
- * (`project_base_at_add` in dux-core), so the sentence follows the box live.
- */
+/** Maps a branch warning and checkout toggle to dialog copy, mirroring the TUI's
+ *  `ConfirmNonDefaultBranch` and `dux-core`'s `project_base_at_add` rule. */
 export function branchWarningCopy(
   warning: BranchWarningView,
   currentBranch: string,
@@ -108,16 +84,10 @@ export function branchWarningCopy(
 }
 
 export interface NoCommitsCopy {
-  // Headline: the repo has no commits yet.
   message: string
-  // Reassurance: the commit dux makes is empty and won't touch existing files.
   note: string
 }
 
-/**
- * Copy for the unborn-HEAD case: a repo with no commits cannot back a worktree
- * until it has a root commit, so dux offers an empty initial commit.
- */
 export function noCommitsCopy(): NoCommitsCopy {
   return {
     message:
@@ -127,18 +97,11 @@ export function noCommitsCopy(): NoCommitsCopy {
 }
 
 export interface InitRepoCopy {
-  // Headline: the folder is not a git repository.
   message: string
-  // What dux will do: init, seed (when candidates exist), empty commit.
   note: string
-  // The same note with each seeded candidate marked, for the web to chip.
   noteProse: Prose
 }
 
-/**
- * Copy for the plain-folder case: dux offers to initialize a repository. The seed
- * clause is omitted when there are no candidates, never promising a seed that will not happen.
- */
 export function initRepoCopy(candidates: string[]): InitRepoCopy {
   const seedClause: Prose =
     candidates.length > 0
@@ -164,14 +127,10 @@ export function initRepoCopy(candidates: string[]): InitRepoCopy {
 
 export interface InsideRepoCopy {
   message: string
-  // The same sentence with the enclosing root marked, for the web to chip.
   messageProse: Prose
 }
 
-/**
- * Copy for the blocked case: the folder sits inside an existing repository. A null
- * `root` means git's internal directory, and the copy degrades to not naming a root.
- */
+/** Dialog copy when the folder sits inside a git repo (`root === null` for a git-internal dir). */
 export function insideRepoCopy(root: string | null): InsideRepoCopy {
   const messageProse: Prose = root
     ? [
@@ -197,12 +156,6 @@ export interface AddProjectPrimaryAction {
   label: string
 }
 
-/**
- * The add dialog's primary action and button label, in precedence order:
- * `blocked` (a folder inside a repository) outranks everything; a `plain` kind
- * outranks `hasCommits`, because init subsumes the commit; an unborn repo
- * outranks a branch warning, because there is no default branch to check out.
- */
 export function addProjectPrimaryAction(opts: {
   kind: InspectKind
   hasCommits: boolean

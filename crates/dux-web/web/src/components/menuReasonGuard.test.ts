@@ -73,8 +73,6 @@ function openingTag(source: string, start: number): string {
   return source.slice(start)
 }
 
-// The attribute names of an opening tag, skipping each value (a quoted string,
-// or a braced expression that may hold quotes and braces of its own).
 function attributeNames(tag: string): string[] {
   const names: string[] = []
   let i = tag.search(/[\s>/]/)
@@ -110,7 +108,6 @@ function skipBraces(tag: string, at: number): number {
   return tag.length
 }
 
-// The braced expression after `aria-describedby=` in a tag, or the quoted value.
 function describedByValues(tag: string): string[] {
   const out: string[] = []
   const attr = /aria-describedby=/g

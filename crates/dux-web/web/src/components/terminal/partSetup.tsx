@@ -130,8 +130,6 @@ function terminalTargetView(
     hasOutput: terminalHasOutput(props, records),
     providerName: terminalProviderName(props.kind, records),
     spineInputOwner: terminalSpineInputOwner(props.kind, records),
-    // Slot-ness comes from the session record, never an id comparison: the slot
-    // tab's id is generated. Before the spine arrives the safe answer is false.
     isSessionSlotTab:
       props.kind === "agent" &&
       !!records.session &&
@@ -197,22 +195,16 @@ function terminalTouchSettings(
 type TerminalInputLayoutInputs = {
   isOwner: boolean
   composeMode: ReturnType<typeof composeBarMode>
-  /// Do the terminal keys belong under this terminal at all on this device
-  /// (see `terminalKeysApply`)? Independent of the message box.
   keysApply: boolean
   accessoryBarVisible: boolean
   composeBarEnabled: boolean
 }
 
 export function terminalInputLayout(input: TerminalInputLayoutInputs) {
-  // Two rows, two switches, four legal states: neither is the other's on-switch,
-  // and keys with no box is a finger on a virtual Ctrl beside a real keyboard.
   const accessoryBarShown =
     input.isOwner && input.keysApply && input.accessoryBarVisible
   const composeBarShown = input.isOwner && input.composeBarEnabled
-  // What the top menu's INPUT group carries for this pane. Always on offer to
-  // the owner whatever is up under the terminal, because the way back from direct
-  // typing and from hidden keys must not depend on a row that is itself gone.
+  // Keep menu toggles available whenever the owner is eligible, even if both bars are hidden.
   const topInputGates = {
     surfaceSwitch: input.isOwner && inputMenuSurfaceSwitchOffered(input.composeMode),
     keysToggle: input.isOwner && input.keysApply,
@@ -225,10 +217,8 @@ export function terminalInputLayout(input: TerminalInputLayoutInputs) {
   }
 }
 
-// Whether a just-failed socket is still inside the window in which the spine
-// removes its pane (a promotion, a closed terminal). Armed during render, so the
-// box never paints for one frame on its way to being held, and released by the
-// clock or by the socket coming back.
+// Holds the failure box briefly while a closing pane or promotion unmounts;
+// armed during render so the box does not flash for one frame.
 export function useHandoffGrace(failing: boolean): boolean {
   const [holding, setHolding] = useState(false)
   const [wasFailing, setWasFailing] = useState(failing)
@@ -347,8 +337,6 @@ export function useTerminalPaneSetup(props: TerminalPartProps) {
     setViewerOverflow,
     liveSettingsFor,
     isSessionSlotTab: target.isSessionSlotTab,
-    // The server's verdict on this pane's own tab: its last run ended badly, so
-    // the dormant card is what the user should meet when the process goes.
     lastRunFailed: target.focusedTab?.last_run_failed === true,
   }
 }

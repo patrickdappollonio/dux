@@ -24,19 +24,16 @@ import {
 } from "@/lib/imageZoom"
 import { cn } from "@/lib/utils"
 
-// Raster pictures switch to nearest-neighbour sampling from this scale up, so
-// a zoomed screenshot shows crisp pixels instead of a blur. Below it the
-// browser's smoothing reads better (and a downscale needs it).
+// Scale at which raster images switch to nearest-neighbour sampling for crisp
+// zoomed pixels; lower scales keep browser smoothing.
 const PIXELATED_FROM = 2
 
-// Two taps closer than this in time and distance are a double tap.
+// Max gap (ms and CSS px) between two taps to count as a double tap.
 const DOUBLE_TAP_MS = 300
 const DOUBLE_TAP_SLOP = 30
-// A touch that travels further than this is a pan, not a tap.
+// Max touch travel (CSS px) that still counts as a tap rather than a pan.
 const TAP_MOVE_SLOP = 10
 
-// One height token for the whole cluster. Every control meets the 40px floor
-// on a phone or a coarse pointer, on both axes, so no exemption is needed.
 const ZOOM_CONTROL =
   "h-7 min-w-7 px-2 text-xs max-md:h-10 max-md:min-w-10 pointer-coarse:h-10 pointer-coarse:min-w-10"
 
@@ -52,16 +49,8 @@ interface Live {
   mode: ZoomMode
 }
 
-/**
- * The editor's picture viewer, shared by the raster image tab and the SVG
- * preview. It opens in Fit (the whole picture, never enlarged), offers Fit
- * width, 100% and stepped zoom from a corner toolbar, zooms around the pointer
- * on Ctrl/Cmd+wheel and on a pinch (a trackpad pinch arrives as Ctrl+wheel),
- * pans by drag when the picture is bigger than the pane, and toggles Fit and
- * 100% on a double click or double tap. Nothing animates, so reduced motion
- * needs no special case. Zoom is component state only: the caller keys the
- * viewer by path, so every file opens in Fit.
- */
+/** Pan-and-zoom image viewer shared by raster and SVG tabs. Zoom is local state,
+ * so callers key this component by path to reset each file to Fit. */
 export function ImageZoomViewer({
   src,
   alt,
@@ -97,8 +86,6 @@ export function ImageZoomViewer({
     live.current = { natural, viewport, scale, layout, mode }
   })
 
-  // Fit and Fit width follow the pane: the viewport size is state, so a resize
-  // re-derives their scale on the next render.
   useLayoutEffect(() => {
     const el = scrollRef.current
     if (!el) return
@@ -215,7 +202,7 @@ export function ImageZoomViewer({
   const gesture = useRef<Gesture | null>(null)
   const touchDown = useRef<{ x: number; y: number; time: number; moved: boolean } | null>(null)
   const lastTap = useRef<{ x: number; y: number; time: number } | null>(null)
-  // A double tap also produces a dblclick on some browsers; it must not toggle twice.
+  // Suppresses the synthetic `dblclick` some browsers fire after a touch double tap.
   const ignoreDblClickUntil = useRef(0)
 
   function startPinch() {
@@ -304,7 +291,6 @@ export function ImageZoomViewer({
     const wasPinch = gesture.current?.kind === "pinch"
     const remaining = [...pointers.current.values()]
     if (remaining.length === 1) {
-      // Lifting one finger of a pinch carries on as a pan with the other.
       startPan(remaining[0])
       return
     }

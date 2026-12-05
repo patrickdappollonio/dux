@@ -1,31 +1,12 @@
-// Where the user last left the typing-surface toggle, on this device.
-//
-// Transient per-device UI state, and it must stay that way: `ui.compose_bar`
-// (auto/always/never) is the one configuration surface for the compose bar and
-// this toggle never writes it. Kept in `localStorage` only so a reload does not
-// snap the surface back mid-session.
-//
-// A module-level listener set, read through `useSyncExternalStore`, so every
-// open pane in the tab agrees the moment one flips it. The snapshot reads
-// storage on every call: it returns a string or null, compared by value, so a
-// second tab's write shows on the next render with no cache to invalidate.
+// Transient per-device typing-surface override in `localStorage` (separate from `ui.compose_bar`).
+// Exposed via `useSyncExternalStore`; snapshots read storage directly so cross-tab writes reflect without cache invalidation.
 
-/** The `localStorage` key. */
 export const TYPING_SURFACE_KEY = "dux:typing-surface"
 
-/**
- * Which typing surface the user chose on this device, or `null` while they
- * have not chosen and the pointer capability answers for them.
- *
- * `compose` is the buffered message box, `direct` is typing straight into the
- * terminal.
- */
+/** Device-local typing mode: `"compose"` (message box) or `"direct"` (terminal input). */
 export type TypingSurface = "compose" | "direct"
 
-// Storage can be missing (SSR, a test that never stubbed it) or throw outright
-// (Safari private mode), and neither is a reason for a terminal pane to fail to
-// render. Both degrade to "nothing chosen", which lands on the capability
-// answer, exactly where the feature started.
+// Degrades to null when localStorage is unavailable or throws (e.g. private mode).
 function storage(): Storage | null {
   try {
     return typeof localStorage === "undefined" ? null : localStorage
@@ -34,17 +15,13 @@ function storage(): Storage | null {
   }
 }
 
-// The chosen value while storage refuses to keep it, so a private-mode browser
-// still gets a working toggle for the life of the page.
+// In-memory fallback used for the page lifetime when storage refuses writes.
 let fallback: TypingSurface | null = null
 
 const listeners = new Set<() => void>()
 
-/**
- * Read the device-local choice. Only a value this module wrote counts; missing
- * or garbage falls through to the in-memory answer, which is what a storage
- * that allows reads and refuses writes needs so the toggle keeps working.
- */
+/** Reads the device-local choice, falling back to in-memory state on missing
+ * or unrecognized stored values (needed when storage allows reads but blocks writes). */
 export function readTypingSurface(): TypingSurface | null {
   let raw: string | null
   try {
@@ -71,15 +48,11 @@ export function setTypingSurface(next: TypingSurface | null): void {
   }
 }
 
-/**
- * The one gesture that changes the typing surface: every surface that flips the
- * choice calls this rather than `setTypingSurface`, so they cannot drift.
- */
+/** Shared entry point for UI controls that flip the typing surface. */
 export function switchTypingSurface(next: TypingSurface): void {
   setTypingSurface(next)
 }
 
-/** Subscribe to changes; returns the unsubscribe. */
 export function subscribeTypingSurface(listener: () => void): () => void {
   listeners.add(listener)
   return () => listeners.delete(listener)

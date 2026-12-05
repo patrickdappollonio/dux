@@ -1,5 +1,4 @@
-// The app's page: what an open dialog covers, as against the layers drawn over
-// it (the offline cover, the sign-in gate, the toasts).
+// Marks the app page layer beneath overlays (offline cover, sign-in gate, toasts).
 export const PAGE_LAYER_ATTR = "data-dux-page"
 
 export function isInPage(target: Element): boolean {

@@ -41,9 +41,9 @@ hand. Open the cog menu and choose **Configuration → Edit agent providers…**
   or a project (creating an agent, a pull request lookup for one included, starting,
   stopping, restarting or removing one, closing a tab, pulling, switching or renaming a
   branch, adding or deleting a project, or saving a project setting), a save that renames
-  or deletes a provider is refused with a note that dux is busy: wait a moment and save
-  again. A renamed provider keeps its section of `config.toml`, comments and keys you added
-  by hand included, under its new name.
+  or deletes a provider is refused, noting that dux is in the middle of another change and
+  nothing was lost: wait a moment and save again. A renamed provider keeps its section of
+  `config.toml`, comments and keys you added by hand included, under its new name.
 - **Applied at once:** saving writes `config.toml` and updates dux immediately. New agents
   and tabs pick up the change; running ones keep what they started with until their next
   start.

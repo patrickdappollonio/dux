@@ -105,7 +105,6 @@ describe("withinAttentionGrace", () => {
 
 describe("visibleSinceAfterTransition", () => {
   it("returns undefined on initial load while visible (no observed transition)", () => {
-    // prevVisible is undefined the first time this runs (no prior sample).
     expect(
       visibleSinceAfterTransition(undefined, true, undefined, 1000),
     ).toBeUndefined()

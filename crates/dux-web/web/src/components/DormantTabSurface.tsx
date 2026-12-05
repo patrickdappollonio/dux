@@ -5,11 +5,6 @@ import { startDormantTab } from "@/lib/store"
 import { chip, prose, renderProse } from "@/lib/prose"
 import type { TabRunVerdict } from "@/lib/types"
 
-// What a dormant tab looks like, in one decision both shells read:
-//   - simply NOT RUNNING is the workspace at rest, so it gets the idle screen
-//     the terminal UI paints, plus the one act that starts the tab;
-//   - a LAST RUN THAT ENDED BADLY gets the card: what the run did, how long ago,
-//     its last output, and the same button.
 export function DormantTabSurface({
   sessionId,
   tabId,

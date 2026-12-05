@@ -7,15 +7,23 @@
 
 use std::net::SocketAddr;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dux_core::config::{DuxPaths, ProjectConfig};
 use dux_core::storage::SessionStore;
 use dux_web::bootstrap::bootstrap_engine;
-use dux_web::engine_actor::spawn_engine_thread;
+use dux_web::changes::{PollTimings, with_poll_timings};
+use dux_web::engine_actor::spawn_engine_thread_with_tick;
 use dux_web::server::{RouterParams, build_app};
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
+
+const TEST_ENGINE_TICK: Duration = Duration::from_millis(5);
+const TEST_POLL_TIMINGS: PollTimings = PollTimings {
+    active: Duration::from_millis(40),
+    idle: Duration::from_millis(200),
+    existence: Duration::from_millis(40),
+};
 
 fn run_git(cwd: &Path, args: &[&str]) {
     let out = dux_core::test_git::fixture_git()
@@ -125,8 +133,10 @@ async fn boot_with_repo() -> (
     }
     let mut engine = bootstrap_engine(&paths).expect("bootstrap the test engine");
     dux_core::test_provider::defuse_config(&mut engine.config);
-    let (handle, _join) = spawn_engine_thread(engine);
-    let app = build_app(handle, axum::Router::new(), RouterParams::plain_http());
+    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
+    let app = with_poll_timings(TEST_POLL_TIMINGS, || {
+        build_app(handle, axum::Router::new(), RouterParams::plain_http())
+    });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind a loopback port");
@@ -153,13 +163,14 @@ enum WorkingCopy {
 
 /// Poll until the server has noticed what is at the agent's directory.
 ///
-/// Asking for the agent's changes is what refreshes the classification, exactly
-/// as an open changes panel does; the answer runs off the engine thread, so the
-/// first ask reports the previous verdict by design.
+/// The tests without a browser subscription still rely on the cold `/changes`
+/// read to trigger a probe; the one with a subscription lets the short
+/// existence-check timer detect the change on its own.
 async fn wait_for_missing(addr: SocketAddr, copy: WorkingCopy) -> serde_json::Value {
     let missing = copy == WorkingCopy::Missing;
     let client = reqwest::Client::new();
-    for _ in 0..100 {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
         let _ = client
             .get(format!("http://{addr}/api/v1/sessions/s1/changes"))
             .send()
@@ -176,7 +187,7 @@ async fn wait_for_missing(addr: SocketAddr, copy: WorkingCopy) -> serde_json::Va
         if workspace["worktree_missing"] == serde_json::Value::Bool(missing) {
             return workspace;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("the server never reported worktree_missing = {missing}");
 }
@@ -236,7 +247,8 @@ async fn a_deleted_working_copy_answers_with_its_own_verdict() {
     // had looked is a real error and reports as one; what this pins is that it
     // does not repeat, which is the whole bug.
     let mut settled = false;
-    for _ in 0..200 {
+    let settle_deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < settle_deadline {
         let resp = client
             .get(format!("http://{addr}/api/v1/sessions/s1/changes"))
             .send()
@@ -249,7 +261,7 @@ async fn a_deleted_working_copy_answers_with_its_own_verdict() {
             settled = true;
             break;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(
         settled,
@@ -262,12 +274,12 @@ async fn a_deleted_working_copy_answers_with_its_own_verdict() {
             .await
             .unwrap();
         assert_eq!(resp.status(), 200, "and must stay settled");
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
     // Several more poll cycles with nobody touching anything: whatever the
     // browser is told about this agent has to stop too.
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    tokio::time::sleep(TEST_POLL_TIMINGS.idle * 3).await;
     let seen = frames.lock().unwrap().clone();
 
     let statuses: Vec<&serde_json::Value> = seen
@@ -349,11 +361,12 @@ async fn recreating_the_working_copy_puts_it_back_at_the_same_path() {
         .unwrap();
     assert_eq!(resp.status(), 200);
 
-    for _ in 0..100 {
+    let recreate_deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < recreate_deadline {
         if worktree.join("seed.txt").exists() {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(
         worktree.join("seed.txt").exists(),

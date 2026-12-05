@@ -210,7 +210,6 @@ describe("orderFlatRows", () => {
   })
 })
 
-// The baseline a drop is made against, and what the drop then asks for.
 describe("listDragBaseline and planListDrop", () => {
   const sessions = [
     makeSession({ id: "zeta", title: "Zeta" }),
@@ -389,7 +388,6 @@ describe("stateWord", () => {
   it("prefers typing over working for an active agent", () => {
     const word = stateWord(makeSession({ id: "a", working: true, typing: true }))
     expect(word.label).toBe("Typing")
-    // Styled through the soft-violet typing token, never a hardcoded hue.
     expect(word.className).toBe("text-dux-typing")
   })
 

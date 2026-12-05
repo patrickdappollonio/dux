@@ -11,19 +11,12 @@ interface CheckboxRowProps {
   onCheckedChange: (checked: boolean) => void
   disabled?: boolean
   children: ReactNode
-  /** A line under the words, read with the box. */
   help?: ReactNode
-  /** A "warning" help line is drawn in the warning colour behind a warning sign. */
   helpTone?: "warning"
 }
 
-// A dialog's option row: the box and a label that is the whole rest of the row.
-// At phone width and under a coarse pointer the row is the 40px touch floor,
-// the label stretches across its height, and the box's invisible tap margin
-// grows to the same 40px (13px per side, counted from inside its 1px border),
-// so a tap anywhere on the row lands on the control. The label's text sits in
-// a span of its own so a sentence with names in it wraps as one run rather
-// than as flex items, and a disabled box dims its label with it.
+// Touch target extends 13px vertically from inside the 1px border to match the
+// 40px row; children sit in one span so inline chips wrap as text, not flex items.
 export function CheckboxRow({
   id,
   checked,

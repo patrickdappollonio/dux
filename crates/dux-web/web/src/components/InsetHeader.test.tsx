@@ -141,8 +141,6 @@ describe("InsetHeader app menu", () => {
     // is the second control whose label may only change its width.
     const theater = screen.getByRole("button", { name: /theater mode/i })
     const paneMenu = screen.getByRole("button", { name: /session actions/i })
-    // The token, not a measurement: jsdom computes no layout, and the two
-    // tokens the cluster uses (`default` and `icon`) both resolve to 32px.
     for (const el of [settings, reopen, macros, theater]) {
       expect(el.className).toContain("h-8")
     }
@@ -222,7 +220,6 @@ describe("InsetHeader agent chips", () => {
     render(<InsetHeader />)
     expect(chipValue("agent")).toBe("main")
     expect(chip("branch")).toBeNull()
-    // No "same branch" caption text renders.
     expect(screen.queryByText(/same branch/)).toBeNull()
   })
 
@@ -838,7 +835,6 @@ describe("InsetHeader show-Changes button", () => {
   })
 
   it("does not render when the saved preference shows the pane", () => {
-    // The common loaded state: config says visible, no override in play.
     mockState = {
       ...stateFor("main", "main"),
       bootstrap: { show_changes_pane: true },

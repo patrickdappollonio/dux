@@ -51,7 +51,6 @@ describe("the shared attention pulse", () => {
     expect([...parsed.entries()].sort((a, b) => a[0] - b[0])).toEqual(
       [...expected.entries()].sort((a, b) => a[0] - b[0]),
     )
-    // The dips go down to the floor and nowhere else.
     expect(Math.min(...expected.values())).toBe(ATTENTION_PULSE_FLOOR)
   })
 

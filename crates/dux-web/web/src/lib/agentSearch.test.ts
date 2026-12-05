@@ -258,8 +258,6 @@ describe("the shared agent search fixture", () => {
   }
 })
 
-// The browser reads an agent's pull requests from the shown and the hidden lists, and its
-// repository from `own_repository`.
 describe("sessionSearchMatch", () => {
   const pr = (owner_repo: string, number: number) =>
     ({ number, state: "open", title: "", url: "", overridden: false, host: "github.com", owner_repo }) as const

@@ -30,9 +30,6 @@ vi.mock("./reloadPage", () => ({ reloadPage }))
 // server, which is exactly what the check exists to prevent. This drives the
 // real store's own socket callbacks and asserts the signal the gate reads.
 
-// The store fires fetches at import and from `onOpen`; serve them all with an
-// empty-but-valid body, and the build endpoint with a stable identity so the run
-// never looks changed.
 /// Whether the run-identity endpoint answers, flipped per test. "unreachable"
 /// is the UNKNOWN answer: the probe resolves to null and the tab learns nothing.
 let buildAnswers: "ok" | "unreachable" = "ok"
@@ -43,7 +40,6 @@ let buildProbeCount = 0
 let buildProcess = "run-1"
 
 const fetchMock = vi.fn(async (url: string) => {
-  // The public status route answers as every dux does: no password here.
   if (String(url).includes("/api/v1/auth/status")) {
     return new Response(
       JSON.stringify({ password_set: false, required_here: false, signed_in: false }),
@@ -142,7 +138,6 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-/// Let every promise the callback kicked off settle.
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
 /// Drive the store to the state a RECONNECT starts from: boot has settled, the

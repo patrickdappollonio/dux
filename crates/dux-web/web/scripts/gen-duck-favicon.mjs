@@ -1,20 +1,5 @@
-// Regenerates the recolorable-duck favicon assets from public/dux-logo.png: the traced cutout
-// silhouette written into DUCK_PATH (`src/lib/favicon.ts`), and public/favicon.png.
-//
-// The cutout is traced from the logo's ink, not a plain alpha silhouette: the beak, eyes and
-// bowtie are dark ink on an opaque body, so an alpha threshold yields a featureless blob. The
-// mask is black only where a pixel is both opaque and bright, the lit body, and white
-// everywhere else, so potrace's even-odd path reads the ink as negative space.
-//
-// A manual tool: `jimp` and `potrace` are deliberately not project dependencies. Install them
-// for a regeneration and do not save them:
-//
-//   npm i --no-save jimp potrace
-//   node scripts/gen-duck-favicon.mjs
-//
-// potrace's output is nondeterministic, so a run never reproduces the committed DUCK_PATH byte
-// for byte. Validate the emitted duck visually before committing: `duckPath.test.ts` guards
-// only against gross corruption, never staleness or a match against a fresh run.
+// Manual regenerator: `npm i --no-save jimp potrace && node scripts/gen-duck-favicon.mjs`.
+// potrace is nondeterministic; inspect output visually (`duckPath.test.ts` checks shape only).
 
 import { createRequire } from "node:module"
 import { fileURLToPath } from "node:url"
@@ -31,16 +16,15 @@ const logoPath = join(webRoot, "public", "dux-logo.png")
 const faviconPngPath = join(webRoot, "public", "favicon.png")
 const faviconTsPath = join(webRoot, "src", "lib", "favicon.ts")
 
-const CANVAS = 512 // the mask/trace canvas (matches the SVG viewBox)
-const FAVICON_SIZE = 128 // the emitted default PNG size
-const ALPHA_MIN = 128 // opaque-enough to be duck body
-const LUMA_MIN = 70 // bright-enough to be lit body (dark ink falls below)
+const CANVAS = 512 // matches DUCK_VIEWBOX in src/lib/favicon.ts
+const FAVICON_SIZE = 128
+const ALPHA_MIN = 128
+const LUMA_MIN = 70 // separates lit body from dark ink (beak, eyes, bowtie)
 
 function luminance(r, g, b) {
   return 0.299 * r + 0.587 * g + 0.114 * b
 }
 
-// The tight alpha bounding box of the logo, so the duck fills the square canvas.
 function alphaBounds(img) {
   const { width, height, data } = img.bitmap
   let minX = width,
@@ -58,8 +42,7 @@ function alphaBounds(img) {
   return { x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1 }
 }
 
-// Autocrop to the duck, then centre it on a transparent square so the aspect
-// ratio survives the resize.
+// Pads the cropped duck to a square so resizing preserves its aspect ratio.
 function squareDuck(img) {
   const b = alphaBounds(img)
   const cropped = img.clone().crop({ x: b.x, y: b.y, w: b.w, h: b.h })
@@ -77,11 +60,11 @@ async function main() {
   const logo = await Jimp.read(logoPath)
   const square = squareDuck(logo)
 
-  // The full-colour default favicon: the autocropped duck at FAVICON_SIZE.
   const favicon = square.clone().resize({ w: FAVICON_SIZE, h: FAVICON_SIZE })
   await writeFile(faviconPngPath, await favicon.getBuffer("image/png"))
 
-  // The trace mask: black = lit body, white = background + dark ink.
+  // Trace lit body pixels only (black on white) so dark ink on the opaque
+  // body reads as negative space in potrace's even-odd path.
   const duck = square.clone().resize({ w: CANVAS, h: CANVAS })
   const mask = new Jimp({ width: CANVAS, height: CANVAS, color: 0xffffffff })
   duck.scan(0, 0, CANVAS, CANVAS, (x, y, idx) => {
@@ -117,8 +100,7 @@ async function main() {
     throw new Error(`traced path does not start with a moveto: ${duckPath.slice(0, 20)}`)
   }
 
-  // Write the path back into favicon.ts's DUCK_PATH constant. The traced path
-  // never contains a double-quote, so the `"[^"]*"` capture is safe.
+  // SVG path data contains no double-quotes, so `"[^"]*"` matches cleanly.
   const src = await readFile(faviconTsPath, "utf8")
   const next = src.replace(
     /const DUCK_PATH =\n {2}"[^"]*"/,

@@ -12,8 +12,6 @@ import {
 } from "@/lib/store"
 import { sessionLabel, workspaceProjectId } from "@/lib/agentWorkspace"
 
-// Edit the startup command from an agent's menu. It is project-scoped, so this
-// edits the agent's PROJECT and the copy says so.
 export function AgentStartupCommandDialog() {
   const { agentStartupCommandTarget } = useDux()
   const open = agentStartupCommandTarget !== null
@@ -28,15 +26,12 @@ function AgentStartupCommandForm({ open, onClosed }: { open: boolean; onClosed: 
   const { spine, agentStartupCommandTarget } = useDux()
   // The agent this open is about, kept while the close animates.
   const [targetId] = useState(agentStartupCommandTarget)
-  // The agent and its project as they were when the close began, kept while
-  // the close animates, so the settings a save just applied do not read as
-  // unchanged.
+  // Freeze session and project during close animation so a just-applied save
+  // does not flicker as unchanged before unmount.
   const session = useHeldWhileClosed(
     open,
     spine?.sessions.find((s) => s.id === targetId),
   )
-  // A standalone agent belongs to no project, so the lookup must not happen at
-  // all for one rather than miss.
   const project = useHeldWhileClosed(
     open,
     spine?.projects.find(
@@ -66,7 +61,6 @@ function AgentStartupCommandForm({ open, onClosed }: { open: boolean; onClosed: 
     <Modal
       kind="form"
       open={open}
-      // The agent or its project removed while the dialog is open closes it.
       vanished={open && (session === undefined || project === undefined)}
       onClose={closeAgentStartupCommand}
       onClosed={onClosed}
@@ -103,8 +97,6 @@ function AgentStartupCommandForm({ open, onClosed }: { open: boolean; onClosed: 
             value={startup}
             onChange={(e) => setStartup(e.target.value)}
             onKeyDown={(e) => {
-              // Plain Enter inserts a newline (a startup command can be multi-line);
-              // Cmd/Ctrl-Enter saves, matching the common textarea submit convention.
               if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
                 e.preventDefault()
                 void handleSave()

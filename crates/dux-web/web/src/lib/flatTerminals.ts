@@ -1,6 +1,4 @@
-// Pure helpers backing a terminal's row in the agents list, shared by the desktop sidebar,
-// the collapsed rail and the mobile hub so the surfaces never drift. Where a row sits is
-// `lib/flatList.ts`'s business; this decorates a terminal with what its row shows.
+// Decorates terminals with row display metadata; row ordering lives in `lib/flatList.ts`.
 
 import { assertNever } from "@/lib/assertNever"
 import type { StateWord } from "@/lib/flatList"
@@ -13,8 +11,7 @@ import type { ProjectView, SessionView, TerminalView } from "@/lib/types"
 import { sessionLabel, workspaceProjectId } from "@/lib/agentWorkspace"
 import { epoch } from "@/lib/sortSessions"
 
-// One terminal decorated for its row. `siblings` is the set the same owner shares,
-// so `terminalTitle` can disambiguate two terminals running the same app.
+// `siblings` holds all terminals sharing this owner for title disambiguation.
 export interface FlatTerminal {
   terminal: TerminalView
   owner: TerminalOwnerRef
@@ -23,10 +20,7 @@ export interface FlatTerminal {
   siblings: readonly TerminalView[]
 }
 
-// Decorate the spine's flat `terminals` with what the row needs and the terminal does not
-// carry: owner reference, owner label, project tag, sibling set. The input order is
-// preserved, and an owner id that resolves to nothing falls back to the id itself, because
-// a row with a truthful id beats a silently dropped row.
+// Preserves input order; unresolved session or project ids fall back to the raw id rather than dropping the row.
 export function assembleFlatTerminals(
   terminals: readonly TerminalView[],
   sessions: readonly SessionView[],
@@ -35,7 +29,7 @@ export function assembleFlatTerminals(
 ): FlatTerminal[] {
   const sessionsById = new Map(sessions.map((s) => [s.id, s]))
   const projectsById = new Map(projects.map((p) => [p.id, p]))
-  // Group siblings by owner kind and id so equal session/project ids never merge.
+  // Key by owner kind and id so colliding session and project ids do not merge.
   const byOwner = new Map<string, TerminalView[]>()
   for (const terminal of terminals) {
     const key = ownerKey(terminal.owner)
@@ -54,8 +48,6 @@ export function assembleFlatTerminals(
       case "session": {
         const session = sessionsById.get(wire.session_id)
         if (session) {
-          // A standalone agent belongs to no project, so there is nothing to
-          // qualify the label with and the owner is just the agent's name.
           const projectId = workspaceProjectId(session.workspace)
           proj = projectId ? projectName(projectId) : ""
           const label = sessionLabel(session)
@@ -74,9 +66,7 @@ export function assembleFlatTerminals(
         break
       }
       case "standalone": {
-        // No owner to name, so the second line names the directory the terminal
-        // opened in, already `~`-shortened by the server. It goes in `ownerLabel`
-        // because that is what the sidebar search matches.
+        // Stored in `ownerLabel` so sidebar search matches the server-shortened working directory.
         proj = ""
         ownerLabel = wire.cwd_label
         break
@@ -95,8 +85,6 @@ export function assembleFlatTerminals(
   return out
 }
 
-// The terminals as the agents list sees them: a row's tabs fold into the tab it
-// is named after, running, typed into or updated when any of its tabs is.
 export function foldTerminalRows(terminals: readonly TerminalView[]): TerminalView[] {
   const tabsByRow = new Map<string, TerminalView[]>()
   for (const terminal of terminals) {
@@ -127,7 +115,7 @@ export function foldTerminalRows(terminals: readonly TerminalView[]): TerminalVi
   return out
 }
 
-// Mirrors core terminal-row precedence: typing, then running, then idle.
+// Mirrors `dux_core::row_state::terminal_row_state` precedence.
 export function terminalStateWord(terminal: TerminalView): StateWord {
   if (terminal.typing) return { label: "Typing", className: "text-dux-typing" }
   if (terminal.working) return { label: "Running", className: "text-dux-working" }

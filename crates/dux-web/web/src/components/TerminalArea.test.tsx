@@ -206,10 +206,7 @@ function installBootStubs() {
   )
 }
 installBootStubs()
-// `TerminalArea` lives in its own module specifically so it can be mounted here
-// without pulling in `App.tsx` -> `GlobalOverlays` -> `ConfigEditorDialog`,
-// which eagerly imports the multi-MB Monaco bundle; Monaco cannot initialize
-// under vitest (see the note in `lib/pathExt.ts`).
+// Imported after `installBootStubs()` so the store sees the stubbed globals on load.
 const { TerminalArea } = await import("./TerminalArea")
 const { terminalAreaModel } = await import("./terminalAreaModel")
 
@@ -458,16 +455,11 @@ describe("TerminalArea dormant-tab gating (G-T4)", () => {
     })
     render(<TerminalArea />)
 
-    // The dormant card renders (its "Start session" button, provider-agnostic
-    // copy) rather than the terminal pane.
     expect(await screen.findByText("Start session")).toBeTruthy()
     expect(screen.getByText(/isn.t running/)).toBeTruthy()
 
-    // No PTY socket was opened: TerminalPane (and therefore PtySocket/WebSocket)
-    // never mounted just because the dormant tab is focused.
     expect(TrackingWebSocket.instances).toHaveLength(0)
 
-    // Only the explicit action launches it.
     fireEvent.click(screen.getByText("Start session"))
     expect(startDormantTabMock).toHaveBeenCalledWith("s1", "b2")
   })
@@ -659,7 +651,6 @@ describe("TerminalArea project terminals", () => {
     render(<TerminalArea />)
 
     expect(await screen.findByTestId("terminal-pane-stub")).toBeTruthy()
-    // A project terminal is never an agent's dormant tab.
     expect(screen.queryByText("Start session")).toBeNull()
     expect(paneProps).toHaveLength(1)
     expect(paneProps[0]).toMatchObject({
@@ -733,9 +724,6 @@ describe("TerminalArea terminal rows", () => {
   })
 })
 
-// The model is what the center pane is decided from; the render below it is a
-// layout. These cover the ids and the lanes directly, where the rendered tests
-// above cover the dormant-card rule through the real surface.
 // AN AGENT AND ITS TERMINAL DOCK. The agent's tab on top, its own terminals in
 // a dock below, laid out by the stack's split. The parts themselves are stubs;
 // what is pinned here is which parts mount, where they sit, what chrome frames

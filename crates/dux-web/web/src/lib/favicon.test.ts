@@ -14,7 +14,7 @@ import {
 } from "./favicon"
 
 // The curated set MUST equal the Rust `CURATED_FAVICON_COLORS` in
-// `crates/dux-core/src/wire.rs` (a cross-language pin keeps them in sync). NO
+// `crates/dux-core/src/config_effective.rs` (a cross-language pin keeps them in sync). NO
 // yellow: the default/unset favicon is the full-colour yellow duck.
 const CURATED_NAMES = [
   "violet",
@@ -145,7 +145,6 @@ describe("duckFaviconDataUri", () => {
       ),
     )
     expect(decoded).not.toContain("onload")
-    // falls back to a curated hex fill
     expect(decoded).toMatch(/fill="#[0-9a-f]{6}"/)
   })
 

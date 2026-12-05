@@ -24,9 +24,7 @@ interface NewEntryDialogProps {
   onSubmit: (name: string) => Promise<void>
 }
 
-// The one New File and New Folder dialog, driven by `target`, whose `kind`
-// switches the title and placeholder. Its body is keyed by the open, so its
-// local `name` state resets on every one.
+// Shared New File / New Folder dialog; keyed per open so local state resets.
 export function NewEntryDialog({
   target,
   vanished,
@@ -62,14 +60,10 @@ function NewEntryDialogBody({
   const place = target ?? last ?? { kind: "file" as const, dir: "" }
   const [name, setName] = useState("")
   const [submittingNow, setSubmitting] = useState(false)
-  // A create that finishes as the dialog closes keeps its spinner while the
-  // close animates.
   const submitting = useHeldWhileClosed(target !== null, submittingNow)
 
   const validation = validateEntryName(name)
   const canSubmit = name.trim().length > 0 && validation.ok && !submitting
-  // A refusal that follows typing: silent as a live region, and read with the
-  // field it is about.
   const refused = name.length > 0 && !validation.ok
 
   function submit(): void {

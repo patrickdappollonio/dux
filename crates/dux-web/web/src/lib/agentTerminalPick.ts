@@ -1,7 +1,4 @@
-// The New dialog's "New terminal for an agent" step: which agents it lists and
-// under which headings. Every agent is offered whatever it is doing, a detached
-// or stopped one included, because the terminal opens in its directory and
-// needs no live provider.
+// Groups agents for "New terminal for an agent"; includes detached/exited agents since a terminal needs no live provider.
 
 import { sessionLabel, workspaceProjectId } from "@/lib/agentWorkspace"
 import { partitionProjects } from "@/lib/projects"
@@ -14,11 +11,6 @@ export interface AgentTerminalGroup {
   sessions: SessionView[]
 }
 
-/**
- * The agents matching `query` by name, grouped under their projects in the
- * sidebar's project order, then the standalone agents under their own
- * heading. A group the query empties is left out.
- */
 export function agentTerminalGroups(
   spine: {
     sidebar?: SidebarModel

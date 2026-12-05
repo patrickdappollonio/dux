@@ -8,8 +8,7 @@ import type { PtySocket } from "@/lib/ptySocket"
 
 import type { TakeoverIntent } from "./channels"
 
-/// Reopen this pane's socket as a plain attach. Safe on a null socket (a pane
-/// mid-teardown), and safe to call with nothing armed.
+// Reopens the PTY socket as a plain attach after clearing any armed take-over intent.
 export function plainBounce(
   pty: PtySocket | null,
   takeoverIntent: TakeoverIntent,

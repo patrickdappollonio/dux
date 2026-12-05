@@ -23,8 +23,7 @@ export interface SafeButton {
   inert: boolean
 }
 
-// 44px tall where a finger presses it. In a stacked footer the label may wrap
-// instead of truncating, since each button has half the row.
+// Stacked buttons wrap labels since each gets half the row.
 const ROW_BUTTON = "pointer-coarse:min-h-11"
 const STACKED_BUTTON = "h-auto min-h-11 w-full py-2 text-center whitespace-normal"
 
@@ -36,7 +35,6 @@ function ActionButton({
 }: {
   action: ModalAction
   stacked: boolean
-  /** The whole modal is busy: no action takes a press, and each keeps its focus. */
   modalBusy: boolean
   cellClassName?: string
 }) {
@@ -83,8 +81,8 @@ function ActionButton({
           aria-busy={busy ? true : undefined}
           className={className}
           onClick={(event: MouseEvent) => {
-            // The second click of a double click lands on whatever replaced the
-            // button under it, and must not confirm that too.
+            // Ignore the second click of a double click so it cannot confirm a
+            // destructive action that just appeared under the pointer.
             if (action.tone === "destructive" && event.detail > 1) return
             action.onSelect?.()
           }}
@@ -126,9 +124,8 @@ function SafeFooterButton({
   )
 }
 
-/** The footer of a confirm, a form or a report. In a row the main button ends
- * it. Stacked, two buttons share one row as halves, and with three the safe
- * one has the row below to itself. */
+/** Footer for confirm, form, and report modals: row layout with the main
+ * button last, or a two-column stack that puts the safe button on its own row when three buttons appear. */
 export function ModalFooter({
   stacked,
   cover,
@@ -151,7 +148,6 @@ export function ModalFooter({
   /** In reading order; the last is the main one unless the safe button is. */
   actions: readonly ModalAction[]
   note?: ReactNode
-  /** The modal is busy. */
   busy: boolean
 }) {
   const count = leading.length + actions.length + (safe === null ? 0 : 1)
@@ -229,12 +225,8 @@ export function ModalDoors({
   phone: boolean
   cover: boolean
 }) {
-  // A phone stacks them one to a row, where half its width cannot hold a
-  // door's icon and label on one line; a computer gives every door an equal
-  // column, with a rule between neighbours. The stacked doors touch, as a
-  // menu's items do: each is a full-width row at least 44px tall, over the
-  // 40px touch floor, so a tap on one cannot land on the other, and a gap would
-  // add nothing to telling them apart.
+  // Phones stack doors full-width with no gap: each row is >= 44px tall, so
+  // touching rows stay above the 40px touch floor like menu items.
   const ruled = !phone && doors.length > 1
   const columns: CSSProperties | undefined =
     ruled && doors.length > 2
@@ -281,7 +273,6 @@ function DoorButton({ door, phone }: { door: ModalDoor; phone: boolean }) {
         onClick={door.onSelect}
         className={cn(
           "flex min-w-0 flex-1 items-center gap-2.5 rounded-md border border-transparent px-[7px] text-left text-sm text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground disabled:pointer-events-none disabled:opacity-50",
-          // On a phone a label too long for its row wraps rather than truncating.
           phone ? "min-h-11 py-1 leading-tight" : "h-9 pointer-coarse:h-10",
           FOCUS_RING,
         )}

@@ -199,8 +199,6 @@ vi.mock("@/lib/fileDropApi", async (importOriginal) => {
 })
 
 let mockState: DuxState
-// The compose drafts live in the real store, which is module state that outlives
-// one test. Cleared per test through the real setter (the ids these suites use).
 vi.mock("@/lib/store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/store")>()
   // The compose draft genuinely lives in the store now (keyed by target id, so
@@ -466,9 +464,7 @@ describe("pasting an image onto an agent", () => {
     // assertion is at the SOCKET, after xterm's own preparation, because a
     // `term.paste()` call proves nothing about what the agent receives.
     expect(sentToSocket()).toEqual(["/tmp/p1/.dux/uploads/image.png "])
-    // The image bytes never reached xterm: the only thing pasted is the path.
     expect(TermStub.pastes).toEqual(["/tmp/p1/.dux/uploads/image.png "])
-    // And the browser's own paste was cancelled, so nothing else landed.
     expect(event.defaultPrevented).toBe(true)
     // Cancelled AND stopped: the capture listener runs on the container before
     // the event ever reaches xterm's handler on the textarea inside it, so
@@ -656,7 +652,6 @@ describe("when an image paste cannot be taken", () => {
 
     expect(uploadDroppedFile).not.toHaveBeenCalled()
     expect(sentToSocket()).toEqual([])
-    // Cancelled, so the image does not fall through to xterm either.
     expect(event.defaultPrevented).toBe(true)
     const message = toastText(vi.mocked(toast.error).mock.calls[0][0])
     expect(message).toContain("Take over")
@@ -807,7 +802,6 @@ describe("pasting an image while the mobile compose bar is the typing surface", 
       await Promise.resolve()
     })
 
-    // Nothing was written anywhere, and the report says so with the full path.
     expect(sentToSocket()).toEqual([])
     expect(TermStub.pastes).toEqual([])
     const message = toastText(vi.mocked(toast.warning).mock.calls.at(-1)?.[0])
@@ -832,7 +826,6 @@ describe("pasting a very long text onto an agent", () => {
   // document when it needs to. A path costs almost nothing; a wall of text
   // costs the context whether the agent needed all of it or not.
 
-  /// `n` characters of ordinary prose-shaped text.
   function long(n: number, ch = "x") {
     return ch.repeat(n)
   }
@@ -848,13 +841,10 @@ describe("pasting a very long text onto an agent", () => {
     const uploaded = uploadDroppedFile.mock.calls[0][0] as File
     expect(uploaded.name).toMatch(/^pasted-\d{4}-\d{2}-\d{2}-\d{6}\.txt$/)
     expect(await uploaded.text()).toBe(text)
-    // The PATH went out, and the 5000 characters did not.
     expect(sentToSocket()).toEqual(["/tmp/p1/.dux/uploads/pasted-x.txt "])
     expect(TermStub.pastes).toEqual(["/tmp/p1/.dux/uploads/pasted-x.txt "])
-    // Cancelled AND stopped, so xterm never sees the text at all.
     expect(event.defaultPrevented).toBe(true)
     expect(TermStub.xtermPastes).toEqual([])
-    // And the report says what happened, in the user's terms.
     const message = toastText(vi.mocked(toast.success).mock.calls.at(-1)![0])
     expect(message).toContain("5000 characters")
     expect(message).toContain("saved it as a file")

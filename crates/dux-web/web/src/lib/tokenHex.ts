@@ -1,10 +1,5 @@
-// The sRGB hex (six digits, no `#`) a CSS color token paints as, for APIs that
-// take nothing but hex, such as Monaco's theme rules. The theme tokens are
-// oklch and `getComputedStyle` hands a custom property back as written, so the
-// value is painted onto a 1x1 canvas and the pixel read back, which leaves the
-// conversion and gamut mapping to the browser that paints the rest of the page.
-// With no stylesheet or no canvas (jsdom), or a value the canvas cannot parse,
-// the fallback is returned.
+/** Resolves a CSS color token (including oklch) to 6-digit uppercase sRGB hex
+ * without `#` via a 1x1 canvas, returning `fallback` when canvas/CSS is unavailable. */
 export function tokenHex(property: string, fallback: string): string {
   if (typeof document === "undefined") return fallback
   const value = getComputedStyle(document.documentElement)

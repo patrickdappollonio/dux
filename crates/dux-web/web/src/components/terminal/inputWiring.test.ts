@@ -39,7 +39,6 @@ function messageBox() {
   return box
 }
 
-/// Everything inside `root` a Tab press could land on.
 function tabbableInside(root: HTMLElement): HTMLElement[] {
   return Array.from(root.querySelectorAll<HTMLElement>("*")).filter(
     (element) => element.tabIndex >= 0,

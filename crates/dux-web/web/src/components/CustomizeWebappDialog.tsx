@@ -109,8 +109,6 @@ import {
 } from "@/lib/store"
 import { cn } from "@/lib/utils"
 
-// The favicon swatch grid. "Original" (favicon "") previews the bundled
-// full-colour duck; each curated colour previews the tinted duck silhouette.
 const SWATCHES: { value: string; label: string; href: string }[] = [
   { value: "", label: "Original", href: DEFAULT_FAVICON_HREF },
   ...Object.entries(FAVICON_COLORS).map(([name, hex]) => ({
@@ -120,9 +118,7 @@ const SWATCHES: { value: string; label: string; href: string }[] = [
   })),
 ]
 
-// A row's last lines: its config key while a search runs, so a key typed from
-// `config.toml` shows why the row matched, then where the setting applies.
-// Only what the search reads is lit.
+// Shows the config key during search so matches on `config.toml` keys explain themselves.
 function footerNotes(d: SettingDescriptor, words: string[], meta: ReturnType<typeof rowMeta>): NoteLine[] {
   return [
     ...(words.length > 0 ? [{ setting: d, lit: words }] : []),
@@ -185,9 +181,8 @@ function clampToControl(n: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, n))
 }
 
-// A number typed out of range is brought into range on leaving the field or on
-// Save, never per keystroke, so typing 16 into a field whose minimum is 8 can
-// pass through 1. Local text keeps an empty field without committing it as zero.
+// Clamps on blur or Save rather than per keystroke so multi-digit input (e.g.
+// typing 16 with min 8) can pass through intermediate out-of-range values.
 function NumberControl({
   field,
   min,
@@ -232,8 +227,6 @@ function NumberControl({
         onChange(parsed)
       }}
       onBlur={() => {
-        // Leaving the field empty reverts the displayed text to the last committed
-        // value, rather than stranding a blank input over a stale override.
         if (text.trim() === "") {
           setText(String(value))
           return
@@ -247,16 +240,13 @@ function NumberControl({
   )
 }
 
-// A number still out of range when Save is pressed (its field never lost focus)
-// is saved at the nearer bound, the value leaving the field would have given.
+// Clamps on Save in case a numeric input was submitted without blurring first.
 function inControlRange(d: SettingDescriptor, v: SettingValue): SettingValue {
   return d.control.kind === "number" && typeof v === "number"
     ? clampToControl(v, d.control.min, d.control.max)
     : v
 }
 
-/// What Save says of a number it brought into range: saved in place of the one
-/// typed, or kept, when the value in range is the one already saved.
 function broughtIntoRangeSentence(
   d: SettingDescriptor,
   value: SettingValue,
@@ -270,11 +260,8 @@ function broughtIntoRangeSentence(
   return `${d.label} ${verb} ${String(value)}${unit}, not ${String(typed)}${range}.`
 }
 
-/// What one Save press says of the rows it saved through the settings write,
-/// which the server keeps quiet on the web, of every number it brought into
-/// range, and of the rows the server already held, or null when it has nothing
-/// to say. The other writes answer
-/// their own outcome on the wire.
+// Builds the Save toast for `settings` writes, clamped numbers, and no-op rows;
+// other write targets emit their own server status on the wire.
 function saveConfirmation(
   saved: readonly SettingDescriptor[],
   broughtIn: readonly { d: SettingDescriptor; value: SettingValue; typed: SettingValue }[],
@@ -369,8 +356,7 @@ function SettingControl({
         </Select>
       )
     case "enum-dynamic": {
-      // Only "available_providers" exists today; the source tag is kept for
-      // forward-compatibility with a future dynamic-option field.
+      // Only "available_providers" exists as a dynamic source today.
       const options = availableProviders
       return (
         <Select
@@ -418,10 +404,7 @@ function SettingControl({
   }
 }
 
-// Browser-notification permission, not a SettingDescriptor: it writes no config
-// and asks the browser, per visitor. dux never auto-prompts, so this is the only
-// way to grant it, and it shows only while permission is still "default". It
-// sits under the desktop-notifications row and is searched as part of it.
+// Per-browser permission prompt, not a SettingDescriptor because it writes no config.
 const NOTIFICATION_PERMISSION_TEXT = {
   title: "Browser permission",
   body: "This browser hasn’t granted dux permission to show notifications yet, so the setting above can’t do anything. dux never asks on its own, so grant it here when you want it.",
@@ -486,8 +469,6 @@ function NotificationPermissionRow({
 }
 
 
-// A row's reset sits beside its control at the control's height: 32px for a
-// mouse, 40px under a finger.
 const RESET_SIZE = "size-8 max-md:size-10 pointer-coarse:size-10"
 
 function SettingRow({
@@ -517,7 +498,6 @@ function SettingRow({
   saved: SettingValue | null
   /** The saved value is no longer the one the edit was made over. */
   savedMoved: boolean
-  /** The small line: where the setting applies, and more (see `rowMeta`). */
   meta: ReturnType<typeof rowMeta>
   disabled: boolean
   /** The sentence saying why this run cannot change the row, or null. */
@@ -528,8 +508,6 @@ function SettingRow({
   rowRef: (el: HTMLDivElement | null) => void
 }) {
   const zero = zeroText(d)
-  // A field or the swatches take the row's whole width below its words on a
-  // phone; a press on a switch's or a select's words does nothing.
   const wide = d.control.kind === "text" || d.control.kind === "favicon"
   const notes: NoteLine[] = [
     { words: zero ? <MatchHighlight text={zero} ranges={matchCharRanges(zero, words)} /> : null },
@@ -612,13 +590,11 @@ interface StrengthReading {
   strength: Strength | null
   /** The dictionaries did not load, so there is no reading to show. */
   failed: boolean
-  /** Load them again. */
   retry: () => void
 }
 
-// The meter's reading of `password`. Keyed by the password it was computed for,
-// so a slow answer for an earlier keystroke is never shown against a later one.
-// Advisory only: nothing here can hold up a Save.
+// Advisory password-strength reading; keyed by password and attempt so stale
+// async results from earlier keystrokes are discarded.
 function usePasswordStrength(password: string): StrengthReading {
   const [reading, setReading] = useState<{
     password: string
@@ -683,7 +659,6 @@ function StrengthMeter({ strength, minScore }: { strength: Strength; minScore: n
   )
 }
 
-// Stacked a gap-3 apart, at the shared input's heights.
 const PASSWORD_FIELD_CLASS = "w-full md:w-64"
 
 function PasswordField({
@@ -716,9 +691,6 @@ function PasswordField({
   )
 }
 
-// The sentence under the password row's description: the minimums while the
-// password can be changed from here, otherwise why it cannot. Searched as part
-// of the row.
 function passwordNote(status: AuthStatus | null): string {
   if (status === null) {
     return "dux could not read its sign-in status, so the password cannot be changed from here right now. Close Preferences and open it again to ask once more."
@@ -730,16 +702,13 @@ function passwordNote(status: AuthStatus | null): string {
   return firstPasswordUnavailable(status.required_reason)
 }
 
-// A refused password change as the row shows it. `ownWording` says the sentence is dux's
-// own fixed refusal, whose backticks mark a command and are drawn as chips; every other
-// message is shown exactly as it came.
+// `ownWording` marks dux's own fixed refusals whose backticks render as chips;
+// external/server messages render verbatim.
 interface PasswordError {
   message: string
   ownWording: boolean
 }
 
-// The one row that is not a `SettingRow`, sent through its own write target by
-// Save. Which fields show is the server's answer, read again on every opening.
 function PasswordSettingRow({
   d,
   status,
@@ -759,7 +728,6 @@ function PasswordSettingRow({
   error: PasswordError | null
   disabled: boolean
   words: string[]
-  /** The row's small line: where it applies, and its topic where shown. */
   meta: ReturnType<typeof rowMeta>
 }) {
   const editable =
@@ -825,16 +793,14 @@ function PasswordSettingRow({
   )
 }
 
-// The keys of the rows sent, by whether their write landed (each refusal raised
-// its own error). Both empty: nothing differed, so nothing was sent.
+// Setting keys attempted by `persist`, split by outcome (failures notify inline).
 interface PersistResult {
   saved: string[]
   failed: string[]
 }
 
-// The identity, changes-pane and GitHub writes answer their own outcome with an
-// engine status and Tailscale with a reply sentence; the settings PATCH's status
-// is quiet on the web, so Save confirms those rows itself (`saveConfirmation`).
+// Identity, changes-pane, and GitHub emit engine status; Tailscale notifies
+// from its reply below, while `settings` is quiet on the web and confirmed by Save.
 async function persist(
   entries: [SettingDescriptor, SettingValue][],
   originalOf: (d: SettingDescriptor) => SettingValue,
@@ -899,12 +865,8 @@ async function persist(
 }
 
 
-// The one height of the controls that sit together in the side list (the
-// search, the topics, Open config.toml…): 32px for a mouse, 40px under a finger.
 const CONTROL_HEIGHT = "h-8 max-md:h-10 pointer-coarse:h-10"
 
-// The side list: "Changed from default", then the topics. Each is a button, in
-// the tab order, and the arrow keys, Home and End move between them.
 function TopicNav({
   view,
   changedCount,
@@ -998,48 +960,38 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
   const [saving, setSaving] = useState(false)
   const dux = useDux()
   const { bootstrap } = dux
-  // Read once: what this opening hands the form.
   const [start] = useState(() => ({
     topic: dux.customizeWebappTopic ?? null,
     draft: dux.customizeWebappDraft ?? { values: {}, saved: {} },
   }))
-  // `overrides` holds only the fields touched in this dialog session; every other
-  // row renders live bootstrap, so another client's change is not reverted on Save.
-  // Every edit and every reset lands here and nothing else: Save writes them.
+  // Only fields touched in this opening; untouched rows track live bootstrap so
+  // another client's changes are not overwritten on Save.
   const [overrides, setOverrides] = useState<Record<string, SettingValue>>(start.draft.values)
-  // The saved value each override was made over, so a row can say when the
-  // saved value has moved since.
+  // Baseline saved value at edit time, used to detect external changes before Save.
   const [editedOver, setEditedOver] = useState<Record<string, SettingValue>>(start.draft.saved)
   // Rows a write from this dialog has saved, with the bootstrap they were
   // written over. The written value is the saved one until a bootstrap arrives.
   const [written, setWritten] = useState<
     Record<string, { value: SettingValue; over: typeof bootstrap }>
   >({})
-  // What the last Save that only partly went through saved and did not.
   const [partialSave, setPartialSave] = useState<{ saved: string[]; failed: string[] } | null>(
     null,
   )
-  // The password row's fields, kept out of `overrides`: they are never a
-  // config value, and they leave this component only through `savePassword`.
+  // Password edits stay out of generic overrides; they write only via the password endpoint.
   const authPhase = useAuthPhase()
   const authStatus = authPhase.kind === "open" ? authPhase.status : null
   const [passwordDraft, setPasswordDraft] = useState<PasswordDraft>(EMPTY_PASSWORD_DRAFT)
   const [passwordError, setPasswordError] = useState<PasswordError | null>(null)
   const strengthReading = usePasswordStrength(passwordDraft.next)
-  // Opening Preferences reads the sign-in status again, so the row shows what
-  // the server says now (a password set from the CLI a moment ago included).
+  // Refreshes auth status on open in case a password changed outside this browser.
   useEffect(() => {
     void refreshAuthStatus()
   }, [])
 
-  // The search covers every topic at once. A row it hides keeps its edit, and
-  // Save still writes it: hiding a row is a view, never an abandon.
   const [query, setQuery] = useState("")
   const words = searchWords(query)
   const searching = words.length > 0
   const [view, setView] = useState<View>(start.topic ?? "look")
-  // On a phone the topics come first and a topic's rows are the cover's second
-  // step: its title row carries the way back, and the browser's Back takes it.
   const [step, setStep] = useState<"topics" | "topic">(start.topic ? "topic" : "topics")
   // The rows a confirmed "Reset all" puts back, frozen while its confirm is up.
   const [resetAll, setResetAll] = useState<{ keys: string[]; names: string[] } | null>(null)
@@ -1049,20 +1001,16 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
 
   const coarsePointer = useIsCoarsePointer()
   const searchRef = useRef<HTMLInputElement | null>(null)
-  // The title row's Back, which the modal draws on the phone's second step.
   const backRef = useRef<HTMLButtonElement | null>(null)
   const navEls = useRef(new Map<View, HTMLButtonElement>())
   const rowEls = useRef(new Map<string, HTMLDivElement>())
-  // The row that takes focus once a reset or an undo has removed the button
-  // pressed, and the button it prefers, else the row's control.
+  // Target row and preferred selector for restoring focus after reset/undo unmounts its button.
   const focusAfter = useRef<{ key: string; prefer: string } | null>(null)
   // Whether the phone's topics are on screen again after a topic was left.
   const leftTopic = useRef(false)
   // Set by a confirmed "Reset all", for the confirm's close to read.
   const resetAllDone = useRef(false)
 
-  // A password error stops or ends a Save, and it is said on the password row,
-  // so the row is brought on screen: the search cleared and its topic shown.
   const showPasswordError = (message: string, ownWording = false) => {
     setPasswordError({ message, ownWording })
     setQuery("")
@@ -1115,14 +1063,11 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
     setEditedOver(drop)
   }
 
-  // What this RUN of the server cannot put in force for the row, if anything.
-  // The row stays editable: the value is saved for the next run.
+  // Runtime lock message; locked rows remain editable so values save for the next run.
   const lockOn = (d: SettingDescriptor): string | null =>
     bootstrap ? (d.lockedBy?.(bootstrap) ?? null) : null
 
   const descriptors = allSettingDescriptors()
-  // Neither the password nor a row this server does not publish (until edited
-  // here) has a value anyone chose, so neither is changed nor reset.
   const resettable = (d: SettingDescriptor) =>
     d.writeTarget !== "password" &&
     (d.key in overrides || bootstrap === null || d.published?.(bootstrap) !== false)
@@ -1146,8 +1091,6 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
     passwordDraft.current !== "" || passwordDraft.next !== "" || passwordDraft.confirm !== ""
   const unsavedCount = unsavedSettings.length + (passwordTyped ? 1 : 0)
 
-  // After a reset or an undo its button is gone, so focus moves to the button
-  // that took its place, else the control beside it.
   useEffect(() => {
     const after = focusAfter.current
     if (after === null) return
@@ -1169,8 +1112,7 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
     return false
   }
 
-  // The password's own write. Sent last, because success signs every browser
-  // out, this one included; the gate then decides what this page shows.
+  // Runs after other writes because a password change signs every browser out.
   const savePassword = async (write: { current?: string; next: string }): Promise<boolean> => {
     const answer = await changePassword(write)
     switch (answer.kind) {
@@ -1184,12 +1126,8 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
         )
         return true
       case "stored_not_in_force":
-        // Not a success: the file holds the new password, but problems in it
-        // stop dux from using it, so the old one still applies. The drafts are
-        // cleared because they are written. Sticky (weighed): the user must act
-        // outside the toast, in config.toml, to put the password in force, and
-        // until then the password they think they set does not apply. A warning,
-        // not an error: nothing was lost and the old password still works.
+        // Drafts clear because the password was written, but reload failed so the old
+        // one still applies; sticky warning because the user must fix config.toml.
         setPasswordDraft(EMPTY_PASSWORD_DRAFT)
         setPasswordError(null)
         notifyWarning(storedNotInForceSentence(answer.message), { sticky: true })
@@ -1213,8 +1151,7 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
   const save = async () => {
     if (savingRef.current) return
     if (!requireBootstrap() || !bootstrap) return
-    // Checked before anything is written: a refused password must not leave the
-    // other rows half saved behind it.
+    // Validated before other writes so an invalid password leaves nothing half-saved.
     const editable =
       authStatus !== null && (authStatus.password_set || authStatus.can_set_first_password)
     const pw = editable
@@ -1235,9 +1172,6 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
       const touched: [SettingDescriptor, SettingValue][] = descriptors
         .filter((d) => d.key in overrides)
         .map((d) => [d, inControlRange(d, overrides[d.key])])
-      // A number brought into range, here or on leaving its field, is shown in
-      // its field at once and said once it is saved, so nobody is left
-      // believing the typed one was.
       const broughtIn = touched.flatMap(([d, value]) => {
         const typed =
           value !== overrides[d.key] ? overrides[d.key] : typedOutOfRange.current[d.key]
@@ -1248,9 +1182,8 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
       for (const { d, value, typed } of broughtIn) {
         setOverride(d, value, typeof typed === "number" ? typed : undefined)
       }
-      // Compared against what the server holds now rather than what this page
-      // last heard: the config can change under an open dialog, and a row it
-      // already holds is neither sent nor said to be saved.
+      // Re-reads current server config so values already matching the server are
+      // neither re-sent nor reported as newly saved.
       const over = (await currentBootstrap()) ?? bootstrap
       const savedValue = (d: SettingDescriptor) => originalIn(d, over)
       const already = touched
@@ -1276,10 +1209,8 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
         }))
         dropOverrides(persisted.saved)
       }
-      // One confirmation for the whole press, said for the part that was saved
-      // even when another part failed: a saved row leaves the draft, so this is
-      // the only place its number brought into range is ever said. Every other
-      // row keeps its note in the draft for the retry to say.
+      // Confirms landed rows even on partial failure: they just left the draft, so
+      // any clamped-value note for them is reported here while failed rows wait for retry.
       const confirmation = saveConfirmation(
         descriptors.filter((d) => persisted.saved.includes(d.key)),
         persisted.failed.length === 0
@@ -1302,8 +1233,6 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
         closeCustomizeWebapp()
         return
       }
-      // The action did nothing because every row already held: said, because a
-      // dialog closing in silence reads the same as a save that went nowhere.
       if (persisted.saved.length === 0 && broughtIn.length === 0 && already.length === 0) {
         notifyInfo("Nothing to save: no preference was changed.")
       }
@@ -1314,14 +1243,11 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
     }
   }
 
-  // A reset changes the draft only. A locked row is reset too: its lock says
-  // this run cannot put the value in force, not that it cannot be saved.
   const resetRow = (d: SettingDescriptor) => {
     setOverride(d, resetValue(d))
     focusAfter.current = { key: d.key, prefer: "[data-undo]" }
   }
 
-  // Puts the saved value back: the row's edit or reset is dropped.
   const undoRow = (d: SettingDescriptor) => {
     dropOverrides([d.key])
     keep([d.key])
@@ -1342,8 +1268,6 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
     if (phone) setStep("topic")
   }
 
-  // The config editor and providers editor close Preferences, which does not
-  // carry its unsaved edits over, so they are offered only when there are none.
   const openConfig = () => {
     closeCustomizeWebapp()
     openConfigEditor()
@@ -1354,7 +1278,6 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
     openProvidersDialog()
   }
 
-  // Whether the permission row shows under the desktop-notifications row.
   const permissionRowShown = (d: SettingDescriptor): boolean =>
     notificationPermissionShown(effective(d) as boolean, notificationPermission)
 
@@ -1415,7 +1338,6 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
             }}
           />
         )}
-        {/* Directly beneath the setting it is a precondition for. */}
         {d.key === "capabilities.web_notifications" && permissionRowShown(d) ? (
           <NotificationPermissionRow setPermission={setNotificationPermission} words={words} />
         ) : null}
@@ -1480,8 +1402,7 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
     />
   )
 
-  // On a phone the view's name is the cover's title, so its body opens on
-  // the rows.
+  // Omitted on phones where the modal title already names the view.
   const heading = (text: string) => (phone ? null : <h3 className={headingClass}>{text}</h3>)
 
   const viewBody =
@@ -1587,10 +1508,8 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
 
   const inTopic = phone && step === "topic"
 
-  // What takes focus when the modal opens or changes step. With a mouse the
-  // search, to type into at once; under a finger a topic, since a focused
-  // field would raise the soft keyboard over the dialog. On a phone's second
-  // step the way back, and back on the topics the topic that was left.
+  // Focuses a topic instead of the search input on coarse pointers so opening
+  // the modal does not raise the soft keyboard over the dialog.
   const initialFocus = (): HTMLElement | null => {
     if (inTopic) return backRef.current
     if (!phone && coarsePointer) return navEls.current.get(start.topic ?? "look") ?? null
@@ -1610,12 +1529,10 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
       if (reason !== "back" || unsavedCount === 0) closeCustomizeWebapp()
     },
     beforeClose: (reason: ModalCloseReason) => {
-      // Escape over a search clears the search; the next one closes.
       if (reason === "escape" && query !== "") {
         setQuery("")
         return "stay"
       }
-      // On the phone's second step the browser's Back is the title row's.
       if (reason === "back" && inTopic) {
         toTopics()
         return "stay"
@@ -1639,9 +1556,8 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
           passwordTyped,
         ),
     },
-    // Closing mid-persist would let the pending success close a freshly
-    // reopened dialog, or read as "the edit was discarded" when the request
-    // still lands on the server.
+    // Prevents closing mid-persist, which could close a freshly reopened dialog
+    // on completion or make a landed write look discarded.
     busy: saving,
     size: "w940",
     height: "h680",
@@ -1721,17 +1637,13 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
         <div className="grid min-h-0 flex-1 grid-cols-[13.75rem_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] gap-6">
           <div className="flex min-h-0 flex-col gap-3">
             {searchBox}
-            {/* The 3px of padding is the room a topic's focus ring needs inside
-                the clipping scroll box. */}
+            {/* 3px bleed keeps topic focus rings unclipped inside the overflow box. */}
             <div className="-m-[3px] min-h-0 shrink overflow-y-auto p-[3px]">{nav}</div>
             <div className="flex-1" />
             {openOtherDialogs}
           </div>
-          {/* The 3px of padding on the content is the room a control's focus ring
-              needs inside the clipping viewport; -ml and the 9px right padding
-              (12px less the 3px) give it back, so the rows stay in line with the
-              heading and the scrollbar keeps its place. Keyed by what is shown,
-              so a new view starts at its top. */}
+          {/* 3px bleed keeps focus rings unclipped while `-ml-[3px]`/`pr-[9px]`
+              preserve alignment; keyed by view to reset scroll position on switch. */}
           <ScrollArea
             key={searching ? "search" : view}
             className="-ml-[3px] h-full min-h-0 pr-[9px]"
@@ -1748,9 +1660,7 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
   )
 }
 
-// "Reset all" puts the listed settings back in the draft only; Save writes it.
-// A sibling of the form's modal, never inside it: a dialog nested in another
-// draws no overlay of its own.
+// Rendered as a sibling of the form modal; nested dialogs draw no overlay.
 function ConfirmResetAll({
   names,
   onCancel,
@@ -1793,8 +1703,6 @@ function ConfirmResetAll({
   )
 }
 
-// Topics beside their settings on a computer; on a phone, a topic's settings
-// are the second step of the same cover. Every edit and reset waits for Save.
 export function CustomizeWebappDialog() {
   const { customizeWebappOpen } = useDux()
   const life = useModalLifetime(customizeWebappOpen)

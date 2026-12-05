@@ -11,7 +11,6 @@ type TerminalPaneProps = TerminalPartProps & {
   overlay?: ReactNode
 }
 
-/// One terminal screen: today's single terminal, run as a stack of one.
 export function TerminalPane(props: TerminalPaneProps) {
   const { overlay, ...part } = props
   return <TerminalStack parts={[part]} overlay={overlay} />

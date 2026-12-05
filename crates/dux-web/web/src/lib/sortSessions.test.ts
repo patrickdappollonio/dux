@@ -142,7 +142,6 @@ describe("sortedSessionIds: name_desc", () => {
       session({ id: "3", title: "Bravo" }),
     ]
     expect(sortedSessionIds(sessions, "name_desc")).toEqual(["1", "3", "2"])
-    // Exactly the reverse of the ascending order.
     expect(sortedSessionIds(sessions, "name_desc")).toEqual(
       sortedSessionIds(sessions, "name").reverse(),
     )

@@ -48,7 +48,6 @@ class FakeWS {
     this.onclose?.({ code })
   }
 
-  // Drive the lifecycle from the test.
   open(): void {
     this.readyState = 1
     this.onopen?.()

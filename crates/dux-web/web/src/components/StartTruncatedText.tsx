@@ -8,24 +8,8 @@ import { cn } from "@/lib/utils"
 
 const NO_MATCHES: readonly CharRange[] = []
 
-/**
- * One line of text that ellipsizes at its START, so the end stays visible:
- * "…/patrickdappollonio/dux" rather than "/home/patrick/Golang/src/gith…". For
- * paths, whose meaningful part is the tail (a file's name, a project's folder).
- *
- * The box is `direction: rtl`, which moves both the clipping and the ellipsis to
- * the left edge, and `text-left`, so a text that fits sits where an ordinary one
- * would. The text itself is one `<bdi dir="ltr">` isolate: without it the rtl
- * box reorders bidi-neutral characters at the edges, so a leading "/" or the
- * "." of a dotfile path would be drawn at the far end. Inside the isolate the
- * text lays out exactly as written, and the whole of it stays in the DOM, so a
- * screen reader always hears all of it; the clipping is visual only.
- *
- * `tooltip` puts the whole text in the shared tooltip, for a surface where the
- * row gives no other way to read what was clipped. See `ClippedHint`.
- *
- * `matches` lights what a search matched in the text (see `MatchHighlight`).
- */
+/** Single-line text that ellipsizes at the start so the tail stays visible.
+ * `tooltip` reveals clipped text on hover/focus; `matches` highlights ranges. */
 export function StartTruncatedText({
   text,
   className,
@@ -58,6 +42,7 @@ function startTruncatedBox(
       data-truncate="start"
       className={cn("min-w-0 truncate text-left [direction:rtl]", className)}
     >
+      {/* Isolate LTR so RTL clipping does not reorder leading "/" or ".". */}
       <bdi dir="ltr">
         <MatchHighlight text={text} ranges={matches} />
       </bdi>
@@ -65,12 +50,8 @@ function startTruncatedBox(
   )
 }
 
-// The hint says what the ellipsis hid, so it opens only while the text is
-// actually clipped, measured at the gesture itself (a hover, or a focus) rather
-// than by an observer per row. The box is plain text and takes no tab stop: a
-// keyboard user reaches the hint by focusing the control the text sits in (a
-// list row's button), whose focus opens it and whose blur closes it, so the
-// row's keyboard model is unchanged.
+// Measure clipping on hover/focus rather than per-row observers, and follow
+// the enclosing focusable control so the text adds no tab stop.
 function ClippedHint({
   text,
   className,
@@ -115,9 +96,7 @@ function ClippedHint({
   )
 }
 
-// A pointer press focuses the row's button too, and a hint flashing up on every
-// click is noise, so only a keyboard-style focus opens it. A browser that
-// cannot answer the selector is treated as a keyboard focus.
+// Gate on `:focus-visible` so pointer clicks on the host button do not flash the tooltip.
 function focusIsVisible(el: HTMLElement): boolean {
   try {
     return el.matches(":focus-visible")

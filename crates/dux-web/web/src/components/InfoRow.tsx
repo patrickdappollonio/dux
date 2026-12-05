@@ -1,7 +1,4 @@
-// One labelled row in an info-dialog definition list. The value column is
-// allowed to wrap (paths, branch names) so long values stay readable on phones.
-// Shared by `ProjectInfoDialog` and `AgentInfoDialog` so the two info modals stay
-// visually identical.
+/** Labelled row for an info dialog's `<dl>`. */
 export function InfoRow({
   label,
   children,

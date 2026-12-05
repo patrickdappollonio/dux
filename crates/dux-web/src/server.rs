@@ -4801,7 +4801,7 @@ mod tests {
         };
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
-        let (handle, _join) = crate::engine_actor::spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         handle
     }
 
@@ -5302,7 +5302,7 @@ mod tests {
                 .unwrap();
         }
         let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
-        let (handle, _join) = crate::engine_actor::spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         handle
     }
 
@@ -8448,7 +8448,7 @@ mod tests {
             }
         }
         let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
-        let (handle, _join) = crate::engine_actor::spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         handle
     }
 

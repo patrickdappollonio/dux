@@ -31,21 +31,18 @@ export const CARD_HEIGHT: Record<ModalHeight, string> = {
   h680: "h-[min(42.5rem,calc(100dvh-2rem))]",
 }
 
-// Hung from the top, the card's height cap leaves the same 1rem under it.
 export const CARD_ANCHOR: Record<ModalAnchor, string> = {
   center: "",
   top: "top-[max(1rem,10dvh)] max-h-[calc(100dvh-max(1rem,10dvh)-1rem)] translate-y-0",
 }
 
-/** The space under a cover's pinned footer, and under its body when it has no
- * footer: the home indicator's inset, or 1rem where there is none. */
+/** Bottom inset for a cover's footer (or body when footerless), clearing the home indicator. */
 export const COVER_BOTTOM_INSET = "pb-[max(env(safe-area-inset-bottom),1rem)]"
 
 /** How a button that stays focusable while it takes no press looks. */
 export const INERT_BUTTON = "aria-disabled:pointer-events-none aria-disabled:opacity-50"
 
-/** Under a finger, text in any field of a modal is at least 16px, below which
- * iOS zooms the page to the field it focuses. The fields keep their own size
- * under a mouse. */
+/** Forces 16px input text under coarse pointers to prevent iOS Safari
+ * auto-zoom on focus. */
 export const FIELD_TEXT_SIZE =
   "pointer-coarse:[&_input]:text-base pointer-coarse:[&_textarea]:text-base pointer-coarse:[&_select]:text-base"

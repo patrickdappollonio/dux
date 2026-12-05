@@ -1,30 +1,13 @@
-// The browser file picker, the third gesture into the upload journey and the
-// only one a phone or a keyboard-only user has. It hands a `File[]` to the
-// caller, which feeds the same route, naming and toast ladder as a drop or a
-// paste. `hooks/use-file-picker.tsx` is the React wrapper owning the input.
+// Browser file-picker promise wrapper; React ownership lives in `hooks/use-file-picker.tsx`.
 
-// The in-flight open per input element, as the function that abandons it. One
-// per element rather than one per module, because two panes can each own a
-// picker; a WeakMap, so an unmounted pane's input takes its entry with it.
+// In-flight abandon callback per input element (multiple panes can own pickers;
+// WeakMap drops entries when unmounted).
 const pending = new WeakMap<HTMLInputElement, () => void>()
 
-/**
- * Open the OS file picker on `input` and resolve with what was chosen, or with
- * an empty array when the user cancels, so a cancel is not an error.
- *
- * Three requirements, each with its own test:
- *
- *  - `value` is cleared before every open: re-picking the same file leaves the
- *    value unchanged, which fires no `change`, and the pick would hang.
- *  - A stale pending open settles when the next one starts: the `cancel` event
- *    is evergreen-only, so an older browser reports a dismissal not at all.
- *  - `.click()` is synchronous, inside the user activation of the click that
- *    reached the menu item. Nothing in this function may become async, or the
- *    activation is spent and the browser refuses to open the dialog.
- */
+/** Open the OS file picker on `input` (resolving `[]` on cancel). Calls `click()`
+ * synchronously inside the caller's user activation (pinned by `filePicker.test.ts`). */
 export function pickFiles(input: HTMLInputElement): Promise<File[]> {
-  // Settle whatever the previous open left behind; this also detaches its
-  // listeners, so the two opens cannot both answer.
+  // Settle any prior open (older browsers omit `cancel`) and detach its listeners.
   pending.get(input)?.()
   return new Promise<File[]>((resolve) => {
     const finish = (files: File[]) => {

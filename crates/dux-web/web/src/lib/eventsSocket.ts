@@ -3,31 +3,24 @@ import { getPreviousConnectionId, noteConnectionIdPending } from "./connection"
 import { ReconnectingSocket } from "./reconnectingSocket"
 import type { EventsClientMessage, EventsServerMessage } from "./types"
 
-// Must stay at or below the server's own `MAX_EVENT_TOPICS_PER_FRAME`, above which
-// it silently rejects an interest frame; the reconnect resend chunks to this size.
+// Bounded by MAX_EVENT_TOPICS_PER_FRAME in crates/dux-web/src/server.rs (larger frames are rejected).
 const MAX_EVENT_TOPICS_PER_FRAME = 64
 
-// JSON events channel: it tracks subscriptions, resends them in bounded chunks after
-// every open, and stays active while hidden so attention events still reach
-// notifications. Reconnect timing and lifecycle live in `ReconnectingSocket`.
+// JSON events channel: tracks subscriptions, resends them on reconnect, and stays
+// active while hidden so attention notifications still arrive.
 export class EventsSocket extends ReconnectingSocket {
-  // The complete, authoritative interest set. Coarse topics (sessions/projects/
-  // config) plus the per-screen fine topics (session:<id>:changes) all live
-  // here, so a reconnect can re-send the lot.
+  // Full interest set (coarse and per-screen topics), re-sent on every reconnect.
   private readonly subscriptions = new Set<string>()
 
-  // Consumer callback. Default is a no-op so the store only wires what it needs.
   onEvent: (ev: EventsServerMessage) => void = () => {}
 
-  // The current interest set (sorted for deterministic test assertions). Read
-  // only. Mutate via subscribe/unsubscribe.
+  // Sorted for deterministic test assertions.
   get topics(): string[] {
     return [...this.subscriptions].sort()
   }
 
-  // Every open is a new connection with no id yet, so terminal sockets wait for its
-  // `connected` frame; `?after=` hands the lost connection's attachments to this one,
-  // and `?browser=` lets the server count this browser's tabs as one browser.
+  // Marks connection id pending until `connected` arrives; `after` hands over the
+  // prior connection's attachments and `browser` deduplicates tabs per browser.
   protected override openUrl(): string {
     noteConnectionIdPending()
     const params = [`browser=${encodeURIComponent(browserId())}`]
@@ -37,9 +30,7 @@ export class EventsSocket extends ReconnectingSocket {
     return `${this.url}${separator}${params.join("&")}`
   }
 
-  // Re-send the WHOLE interest set on every (re)open: server-side interest is
-  // per-connection and a dropped connection discards it. Chunked so a large set
-  // never exceeds the server's per-frame topic cap (which it would silently drop).
+  // Server-side subscriptions are per-connection, so every reopen resends the full set.
   protected onSocketOpen(): void {
     if (this.subscriptions.size > 0) {
       const topics = [...this.subscriptions]
@@ -69,16 +60,11 @@ export class EventsSocket extends ReconnectingSocket {
       )
       return
     }
-    // Forward resource and control frames as-is; the store dispatches on
-    // `event`. Lag catch-up arrives as an ordinary `session.changes` frame.
     if (typeof message.event === "string") {
       this.onEvent(message)
     }
   }
 
-  // Add topics to the interest set and (when open) send only the newly-added
-  // ones. The full set is re-sent on the next open, so a subscribe issued while
-  // the socket is down is not lost.
   subscribe(topics: string[]): void {
     const added: string[] = []
     for (const topic of topics) {
@@ -90,8 +76,6 @@ export class EventsSocket extends ReconnectingSocket {
     if (added.length > 0) this.sendRaw({ subscribe: added })
   }
 
-  // Remove topics from the interest set and (when open) tell the server. Removing
-  // an unknown topic is a no-op.
   unsubscribe(topics: string[]): void {
     const removed: string[] = []
     for (const topic of topics) {

@@ -1,7 +1,3 @@
-// The Providers dialog's working copy: every addition, edit, rename, reset,
-// duplicate, delete and new-default pick lands here, and only Save sends the
-// whole set on.
-
 import { pastePayload } from "@/lib/fileDrop"
 import { formatArgLine, splitArgLine, type SplitArgLineResult } from "@/lib/providerArgs"
 import type {
@@ -164,7 +160,6 @@ export function pasteModeLabel(paste: WebDragDropPaste): string {
   return PASTE_MODE_OPTIONS.find((option) => option.value === paste)?.label ?? "As is"
 }
 
-/** Live preview of how `SAMPLE_DROPPED_PATH` is typed into the prompt, using `fileDrop.pastePayload`. */
 export function droppedPathExample(paste: WebDragDropPaste): string {
   return pastePayload(SAMPLE_DROPPED_PATH, paste).trimEnd()
 }
@@ -264,11 +259,8 @@ export function updateProvider(
   return items.map((item) => (item.key === key ? { ...item, ...patch } : item))
 }
 
-/**
- * Duplicate a provider as a new custom provider under the first free valid
- * `-copy`, `-copy-2`, … name, keeping an untitled or invalidly named copy
- * untitled.
- */
+/** Duplicates a provider as a custom entry under the first free `-copy` name,
+ * or untitled when the source name is empty or invalid. */
 export function duplicateProvider(
   items: readonly DraftProvider[],
   key: number,
@@ -336,7 +328,6 @@ export function resetToShipped(
   })
 }
 
-/** Key of the provider currently acting as the default for new agents in this draft. */
 export function effectiveDefaultKey(edit: ProvidersEdit): number | null {
   if (edit.nextDefaultProviderKey !== null) {
     const chosen = edit.items.find((item) => item.key === edit.nextDefaultProviderKey)
@@ -346,7 +337,6 @@ export function effectiveDefaultKey(edit: ProvidersEdit): number | null {
   return byOrigin?.key ?? null
 }
 
-/** Current display name of the effective default provider for new agents. */
 export function effectiveDefaultName(edit: ProvidersEdit): string {
   const key = effectiveDefaultKey(edit)
   if (key !== null) {

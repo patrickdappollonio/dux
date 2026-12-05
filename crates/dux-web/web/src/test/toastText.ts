@@ -3,10 +3,8 @@ import { renderToStaticMarkup } from "react-dom/server"
 
 import { type Prose, proseText } from "@/lib/prose"
 
-// What a toast body says, whatever form it reached sonner in: a plain string
-// stays itself, and a sentence whose names are drawn as chips is read back as
-// the text a person sees (the chips' contents included, no markup). For tests
-// that spy on sonner and assert on the words of a toast. Needs no DOM.
+// Extracts plain visible text from any sonner toast body (string, `Prose` array,
+// or React element with chips) without a DOM.
 
 const ENTITIES: Record<string, string> = {
   "&amp;": "&",

@@ -1,24 +1,15 @@
-// The recency ordering of the project lists, a hand mirror of the core-owned
-// `dux_core::project_order::order_projects_by_recency`. The rule lives there and
-// this mirror is kept in step by hand: both test files carry the same cases, and
-// nothing links the two suites, so a change to the rule is made in both places.
-//
-// A project's instant is the later of when it was added and when its newest
-// agent was created; a standalone agent belongs to no project and counts for
-// none.
+// Mirrors `dux_core::project_order::order_projects_by_recency` (kept in step manually).
 
 import { workspaceProjectId } from "@/lib/agentWorkspace"
 import type { ProjectView, SessionView } from "@/lib/types"
 
-// Milliseconds since the epoch, or null when the timestamp is absent or
-// unparseable (an empty `created_at` is a project with no store row yet).
+// Empty `created_at` means the project has no store row yet.
 function instant(timestamp: string | undefined): number | null {
   if (!timestamp) return null
   const ms = Date.parse(timestamp)
   return Number.isNaN(ms) ? null : ms
 }
 
-// The newest agent creation instant per project id, standalone agents excluded.
 function newestAgentPerProject(sessions: SessionView[]): Map<string, number> {
   const newest = new Map<string, number>()
   for (const session of sessions) {
@@ -32,9 +23,7 @@ function newestAgentPerProject(sessions: SessionView[]): Map<string, number> {
   return newest
 }
 
-/** The projects ordered newest-touched first. A project with no instant at all
- * (no added date and no agents) goes last, keeping incoming order; the sort is
- * stable, so ties keep the stored order. */
+/** Orders projects newest-touched first (later of project creation or newest agent); undated projects sort last. */
 export function orderProjectsByRecency(
   projects: ProjectView[],
   sessions: SessionView[],
@@ -57,10 +46,7 @@ export function orderProjectsByRecency(
   })
 }
 
-/** A frozen order applied to a live list: the rows named by `frozenIds`, in
- * that order, skipping ids that are gone, then every other row at the end in
- * incoming order. Generic over the row so a list of projects and orphaned
- * groups freezes the same way a list of projects does. */
+/** Orders `projects` by `frozenIds` (skipping missing ids), appending unseen items in incoming order. */
 export function applyFrozenOrder<T extends { id: string }>(
   frozenIds: string[],
   projects: T[],
@@ -78,11 +64,7 @@ export function applyFrozenOrder<T extends { id: string }>(
   return ordered
 }
 
-/** How many agents each project has, keyed by project id. A standalone agent
- * belongs to no project, so it is counted against none: adding it to some
- * bucket would inflate a project's count with an agent that has nothing to do
- * with it. An orphaned group's agents still carry their gone project's id, so
- * they are counted under it. */
+/** Counts managed agents per project id (including orphaned project ids; excludes standalone agents). */
 export function projectAgentCounts(sessions: SessionView[]): Map<string, number> {
   const counts = new Map<string, number>()
   for (const session of sessions) {

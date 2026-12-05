@@ -1,20 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 
-/** Is this element's own text clipped right now? A sub-pixel layout can leave
- * scrollWidth one larger than clientWidth on text that is not actually clipped,
- * so the comparison has a 1px tolerance rather than being strict. */
+/** Reports whether `el`'s text overflows horizontally, using a 1px tolerance
+ *  for sub-pixel rounding between `scrollWidth` and `clientWidth`. */
 export function isTruncated(el: HTMLElement): boolean {
   return el.scrollWidth - el.clientWidth > 1
 }
 
-// Is this element's text actually cut off by its own `truncate`? A tooltip repeating text the
-// user can already read is noise, so this is measured (`scrollWidth` against `clientWidth`)
-// and re-measured on the ref attaching, the watched value changing, and a ResizeObserver
-// firing on the element; there is deliberately no polling. A missing `ResizeObserver` (jsdom)
-// is a supported state: the hook then reports the mount-time answer.
+/** Tracks whether the attached element's text is horizontally truncated,
+ *  re-measuring on resize and when `watch` changes. */
 export function useIsTruncated<T extends HTMLElement = HTMLElement>(
-  // Re-measure when this changes. Pass the rendered text: a longer value can
-  // overflow a box whose own size never moved, so the observer alone misses it.
+  // Pass the rendered text so overflow re-measures when content grows
+  // without changing the element's box size.
   watch?: unknown,
 ): { ref: (node: T | null) => void; truncated: boolean } {
   const [truncated, setTruncated] = useState(false)

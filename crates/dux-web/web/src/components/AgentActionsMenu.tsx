@@ -79,11 +79,8 @@ import {
 } from "@/lib/store"
 import type { SessionView } from "@/lib/types"
 
-// Every per-agent action, in one place so no surface can drift from another.
-//
-// It is never rendered on its own: `PaneMenuBody` is the menu and this is the
-// group inside it about the agent, which is why the pane's input group is the
-// wrapper's rather than this one's, and why there is no context to pass.
+// Per-agent menu items rendered inside `PaneMenuBody`, which owns the
+// surrounding input group and view toggles.
 export function AgentActionsMenu({
   session,
   changeReason,
@@ -100,32 +97,17 @@ export function AgentActionsMenu({
   const providers = bootstrap?.available_providers ?? []
   const configured = bootstrap?.provider_drop_paste
   const defaultProvider = defaultProviderForSession(spine, session)
-  // The Project submenu names the project, whose actions affect more than this
-  // agent; the tab submenu names nothing, the agent's own name being beside the
-  // menu in every placement. `null` for a standalone agent, which belongs to no
-  // project, read once so the submenu's presence and contents cannot disagree.
   const projectId = workspaceProjectId(session.workspace)
   const projectName = spine?.projects.find((p) => p.id === projectId)?.name
-  // Whether the branch-identity features exist for this agent at all: fork,
-  // pull requests, startup commands. They are about a branch dux manages, and
-  // a standalone agent has none whatever its folder contains.
   const branchGit = supportsBranchGit(session.workspace)
-  // While this device does not drive the agent's row, the mutating entries
-  // disable, each naming the one reason said at the head of the menu.
   const changesBlocked = changeReason.text !== null
   const describedBy = changeReason.describedBy
-  // Whether there is a process to ask to shut down at all. The SERVER's answer,
-  // from the same oracle the engine's teardown and the terminal UI's palette
-  // gate ask, rather than a scan of the tab rows here.
   const liveProcess = agentIsDetachable(session)
   const copyMissing = canRecreateWorkingCopy(session.workspace)
 
   return (
     <>
       <MenuReasonsHead reasons={[changeReason]} />
-      {/* The changed-file row and the shared input-menu items belong to
-        * `PaneMenu`, the one menu every surface opens, which renders this body
-        * as its agent group with the pane's input group above it. */}
       <DropdownMenuGroup>
         <DropdownMenuLabel>{tabsGroupLabel(session.workspace)}</DropdownMenuLabel>
         <AgentTabSubmenu
@@ -151,10 +133,6 @@ export function AgentActionsMenu({
           <RotateCcw />
           Force recreate agent…
         </DropdownMenuItem>
-        {/* Absent unless the working copy is actually gone: there is nothing to
-          * put back otherwise, and this is the one control that exists only in
-          * that state, because it IS the way out of it. A standalone agent never
-          * gets it: dux does not create, move or remove the user's own folder. */}
         {copyMissing ? (
           <DropdownMenuItem
             disabled={changesBlocked}
@@ -165,10 +143,6 @@ export function AgentActionsMenu({
             Recreate working copy…
           </DropdownMenuItem>
         ) : null}
-        {/* Absent, not disabled, with nothing running: a detach asks a process to
-          * go, so with none there is nothing to ask, and a disabled row would
-          * promise an action that is not waiting on the user. Neutral colour like
-          * every other destructive item here; the dialog is the danger signal. */}
         {liveProcess ? (
           <DropdownMenuItem
             disabled={changesBlocked}
@@ -216,9 +190,7 @@ export function AgentActionsMenu({
       <DropdownMenuSeparator />
       <DropdownMenuGroup>
         <DropdownMenuLabel>{locationGroupLabel(session.workspace)}</DropdownMenuLabel>
-        {/* Two editor entries, named for their surfaces. The in-app overlay
-          * cannot open on a phone, so its item is CSS-hidden there rather than
-          * left a dead no-op, and the new-tab item is the only one on phones. */}
+        {/* In-app editor overlay is desktop-only; phones use the new-tab item below. */}
         <DropdownMenuItem
           className="max-md:hidden"
           onClick={() => openEditor(agentRoot(session.id))}
@@ -226,9 +198,7 @@ export function AgentActionsMenu({
           <FileCode2 />
           Open editor here
         </DropdownMenuItem>
-        {/* A real anchor, matching the editor header's affordance: middle-click
-            and ctrl/cmd-click keep their native new-tab semantics, which a
-            window.open handler would flatten. */}
+        {/* Real anchor instead of window.open so middle-click and modifier-clicks work natively. */}
         <DropdownMenuItem
           render={
             <a
@@ -241,9 +211,6 @@ export function AgentActionsMenu({
           <ExternalLink />
           Open editor in new tab
         </DropdownMenuItem>
-        {/* The label names where the shell opens, and is workspace-derived rather
-          * than fixed: this menu also serves a standalone agent, which has a
-          * folder and no worktree. */}
         <DropdownMenuItem
           disabled={changesBlocked}
           aria-describedby={describedBy}
@@ -262,8 +229,7 @@ export function AgentActionsMenu({
       <DropdownMenuSeparator />
       <DropdownMenuGroup>
         <DropdownMenuLabel>{MENU_GROUP_LABELS.remove}</DropdownMenuLabel>
-        {/* The one deliberate red-tinted destructive menu item (dim at rest, bright
-            on hover), per the menu rules in `web/AGENTS.md`; the confirm dialog gates it. */}
+        {/* Deliberately the only red destructive menu item; dimmed at rest, bright on focus. */}
         <DropdownMenuItem
           variant="destructive"
           className="not-focus:text-destructive/70! not-focus:*:[svg]:text-destructive/70!"
@@ -298,8 +264,6 @@ function AgentTabSubmenu({
   addingTab: boolean
   changeReason: MenuReasonHandle
 }) {
-  // The words the tab strip's `+` says for the same two states. The row's own
-  // reason, said at the head of the menu, outranks them, as it does there.
   const limitReason = useMenuReason(
     changeReason.text !== null
       ? null
@@ -396,10 +360,8 @@ function AgentIdentityItems({
         <Cpu />
         Change agent provider…
       </DropdownMenuItem>
-      {/* Offered with or without gh: the dialog says when attaching needs a
-        * signed-in gh, and hiding or detaching talks to nothing, so a pull
-        * request never outlives the way to remove it. Left enabled while
-        * another device drives the agent: the list ends nobody's terminal. */}
+      {/* Deliberately ungated by `gh` availability or row ownership: hiding and
+          detaching PRs work offline and do not touch the agent's terminal. */}
       {branchGit ? (
         <DropdownMenuItem onClick={() => openPullRequests(sessionId)}>
           <GitPullRequest />
@@ -414,8 +376,7 @@ function AgentIdentityItems({
   )
 }
 
-// Startup is its own group so its heading can be dropped with it: a standalone
-// agent has no startup command, and a heading over nothing says nothing.
+// Separate group so standalone agents omit the group and heading together.
 function AgentStartupItems({
   sessionId,
   changeReason,

@@ -218,7 +218,6 @@ describe("expanding a folded folder", () => {
       expect(cell.getAttribute("role")).toBe("gridcell")
     }
     expect(within(grid).getAllByRole("rowgroup").length).toBeGreaterThan(0)
-    // The section heading is a row too, its button in a gridcell.
     const heading = screen.getByRole("button", { name: /^Unstaged/ })
     expect(heading.closest('[role="gridcell"]')?.closest('[role="row"]')).not.toBeNull()
 
@@ -368,7 +367,6 @@ describe("expanding a folded folder", () => {
     ).toContain("px-2")
   })
 
-  // Every count in the pane is grouped the same way the rows write theirs.
   it("groups the digits of the section badge like the rows do", () => {
     mockState = {
       ...mockState,
@@ -465,7 +463,6 @@ describe("expanding a folded folder", () => {
 })
 
 describe("what is checked under an expanded folder", () => {
-  // "Select all" is every row shown, the rows inside expanded folders too.
   it("Select all checks the rows inside expanded folders, and Select none clears them", async () => {
     render(<ChangedFiles />)
     fireEvent.click(toggle("node_modules/"))
@@ -585,7 +582,6 @@ describe("what is checked under an expanded folder", () => {
     ).toBeNull()
   })
 
-  // A sub-folder that grew is asked for again once its parent's answer says so.
   it("asks again for an expanded sub-folder that grew", async () => {
     render(<ChangedFiles />)
     fireEvent.click(toggle("node_modules/"))
@@ -610,8 +606,6 @@ describe("what is checked under an expanded folder", () => {
   })
 })
 
-// The whole journey a user takes: open a folder, open one inside it, check a
-// file there, stage it, and see the listing's answer fold everything back up.
 describe("a user expanding and staging inside a folder", () => {
   it("goes from a folded row to a staged file inside it", async () => {
     render(<ChangedFiles />)

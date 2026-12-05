@@ -153,13 +153,10 @@ describe("AgentInfoDialog", () => {
         source_branch: "main",
       },
     })
-    // Current branch.
     expect(screen.getByText("agent-tabs")).toBeTruthy()
     // Original branch (also the dialog title, so there is more than one match).
     expect(screen.getAllByText(/server-mode/).length).toBeGreaterThan(0)
-    // Forked from.
     expect(screen.getByText("main")).toBeTruthy()
-    // Drift note.
     expect(screen.getByText(/changed since creation/i)).toBeTruthy()
     // The project and the worktree, which a managed agent always has. Asserted
     // because nothing else in this file notices the Project row disappearing.
@@ -316,9 +313,6 @@ describe("AgentInfoDialog", () => {
   })
 
   it("closes when the target session is no longer in the spine", () => {
-    // The dialog's target points at an id absent from `spine.sessions` (the agent
-    // was removed while the dialog was open). The vanished-target effect fires
-    // `closeAgentInfo` so the modal doesn't linger pointing at a gone agent.
     mockState = {
       agentInfoTarget: "gone",
       spine: {
@@ -344,7 +338,6 @@ describe("AgentInfoDialog", () => {
     })
     // Both the Original branch and Forked from rows fall back to "Unknown".
     expect(screen.getAllByText("Unknown").length).toBe(2)
-    // No drift note when the original branch is absent.
     expect(screen.queryByText(/changed since creation/i)).toBeNull()
   })
 })

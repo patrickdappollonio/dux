@@ -6,9 +6,8 @@ import { chip, type Prose, prose, quotedChip, wireProse } from "@/lib/prose"
 import { singleQuoted } from "@/lib/shellQuote"
 import type { DeleteLeftoverFolderReply } from "@/lib/types"
 
-/// What the server says happened to the branch. Mirrors
-/// `project_reads.rs`'s `BranchOutcomeReply`; `null`/absent means no branch
-/// deletion was attempted, so nothing may be claimed about one.
+/** Server branch-deletion outcome (mirrors `project_reads.rs` `BranchOutcomeReply`);
+ * `null`/absent means no branch deletion was attempted. */
 export interface WorktreeBranchOutcome {
   name: string
   outcome: "deleted" | "already_gone" | "refused" | (string & {})
@@ -21,15 +20,13 @@ export interface DeleteWorktreeReply {
 
 export interface WorktreeDeleteReport {
   tone: FinalTone
-  /// Every name (the path, the branch, the command to run) is a chip.
+  /** Every name (the path, the branch, the command to run) is a chip. */
   message: Prose
-  /// Sticky only when the user must act OUTSIDE the toast to recover, or
-  /// something was left half-done. A refused branch is both, so it is the one
-  /// rung here that pins.
+  /** Sticky only on refused branch deletion, where recovery happens outside dux. */
   sticky: boolean
 }
 
-/// The toast for a successful worktree removal.
+/** Toast payload for a successful worktree removal. */
 export function worktreeDeleteReport(
   worktreePath: string,
   reply: DeleteWorktreeReply | null | undefined,
@@ -56,9 +53,7 @@ export function worktreeDeleteReport(
       sticky: false,
     }
   }
-  // Refused, and anything the server may add later: the branch is still there,
-  // so say so, quote git, and name the way out. Falling through to the
-  // success wording would be the lie this whole path exists to remove.
+  // Refused or unrecognized server outcome: keep warning sticky rather than claiming deletion.
   const reason = cleanReason(branch.reason)
   return {
     tone: "warning",
@@ -67,16 +62,8 @@ export function worktreeDeleteReport(
   }
 }
 
-/// The toast for a left-over folder delete, from the server's answer. The
-/// sentence is dux-core's, shared with the terminal UI, so nothing is reworded
-/// here, and the tone is the server's `warning` flag rather than `removed`:
-/// every refusal is a warning, and so is a branch that moved, refused or could
-/// not be checked, while a folder that was already gone is not removed by this
-/// request and is no warning by itself. No outcome is sticky, a warning
-/// included: each one leaves on its tone's normal window. A left-over record
-/// lives as long as its folder or a kept branch
-/// remains, so a delete that leaves either one, a branch it kept included,
-/// leaves the worktree manager's row in place showing it.
+/** Non-sticky toast for a left-over folder delete, using `dux-core`'s message
+ * verbatim and `reply.warning` (not `reply.removed`) for the tone. */
 export function leftoverDeleteReport(
   reply: DeleteLeftoverFolderReply,
 ): { tone: FinalTone; message: string | Prose } {
@@ -86,9 +73,7 @@ export function leftoverDeleteReport(
   }
 }
 
-/// git's stderr line, tidied the way `dux_core::git`'s own note does it: the
-/// "error: " prefix dropped and a full stop added when git did not end with
-/// one, so the sentence around it reads.
+// Mirrors `dux_core::git` error-line tidying: drops prefix and ensures terminal punctuation.
 function cleanReason(reason: string | null | undefined): string {
   const trimmed = (reason ?? "").trim()
   const stripped = trimmed.startsWith("error: ")

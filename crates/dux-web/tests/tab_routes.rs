@@ -13,7 +13,9 @@ use axum::Router;
 use dux_core::config::{DuxPaths, ProjectConfig, ProviderCommandConfig};
 use dux_core::storage::SessionStore;
 use dux_web::bootstrap::bootstrap_engine;
-use dux_web::engine_actor::spawn_engine_thread;
+use dux_web::engine_actor::spawn_engine_thread_with_tick;
+
+const TEST_ENGINE_TICK: std::time::Duration = std::time::Duration::from_millis(5);
 use dux_web::server::{AppState, RouterParams, build_app};
 
 fn sample_session(id: &str, worktree: &str) -> dux_core::model::AgentSession {
@@ -122,7 +124,7 @@ async fn boot_full(
             dux_core::auth::hash_password(&dux_core::auth::Password::new(password.to_string()))
                 .expect("hash the test password");
     }
-    let (handle, _join) = spawn_engine_thread(engine);
+    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
     let params = RouterParams::plain_http().with_max_websocket_connections(
         dux_core::config::DEFAULT_MAX_WEBSOCKET_EVENTS_CONNECTIONS,
         dux_core::config::DEFAULT_MAX_WEBSOCKET_AGENT_CONNECTIONS,
@@ -213,7 +215,7 @@ async fn boot_with_broken_provider_and_claude(
             ..Default::default()
         },
     );
-    let (handle, _join) = spawn_engine_thread(engine);
+    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
     let params = RouterParams::plain_http().with_max_websocket_connections(
         dux_core::config::DEFAULT_MAX_WEBSOCKET_EVENTS_CONNECTIONS,
         dux_core::config::DEFAULT_MAX_WEBSOCKET_AGENT_CONNECTIONS,

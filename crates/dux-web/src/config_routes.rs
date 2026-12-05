@@ -1291,7 +1291,7 @@ mod tests {
                 surface: dux_core::config::MacroSurface::Agent,
             },
         );
-        let (handle, _join) = crate::engine_actor::spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let app = crate::server::router(handle);
         let (status, record) = answer(
             &app,
@@ -1573,7 +1573,7 @@ mod tests {
     async fn a_reload_asked_as_an_operation_ends_on_how_it_went() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
         let engine = crate::test_support::unstarted_test_engine(tmp.path());
-        let (handle, _join) = crate::engine_actor::spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let app = crate::server::router(handle);
 
         let (status, record) = answer(
