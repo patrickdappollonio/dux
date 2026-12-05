@@ -48,6 +48,22 @@ fn collect_warning_statuses(reaction: &EventReaction, out: &mut Vec<String>) {
     }
 }
 
+/// A config directory at `root` with its worktrees folder and session store
+/// created, the shape a create job reads.
+fn paths_in(root: &std::path::Path) -> crate::config::DuxPaths {
+    let paths = crate::config::DuxPaths {
+        root: root.to_path_buf(),
+        config_path: root.join("config.toml"),
+        sessions_db_path: root.join("sessions.sqlite3"),
+        worktrees_root: root.join("worktrees"),
+        lock_path: root.join("dux.lock"),
+        socket_path: root.join("dux.sock"),
+    };
+    std::fs::create_dir_all(&paths.worktrees_root).unwrap();
+    crate::storage::SessionStore::open(&paths.sessions_db_path).unwrap();
+    paths
+}
+
 #[test]
 fn missing_provider_resolves_to_default_never_bare_command() {
     let mut config = crate::test_provider::harmless_config();
@@ -404,16 +420,7 @@ fn creating_a_standalone_agent_with_a_missing_provider_launches_fallback_and_war
     let tmp = tempfile::tempdir().unwrap();
     let folder = tmp.path().join("notes");
     std::fs::create_dir_all(&folder).unwrap();
-    let paths = crate::config::DuxPaths {
-        root: tmp.path().to_path_buf(),
-        config_path: tmp.path().join("config.toml"),
-        sessions_db_path: tmp.path().join("sessions.sqlite3"),
-        worktrees_root: tmp.path().join("worktrees"),
-        lock_path: tmp.path().join("dux.lock"),
-        socket_path: tmp.path().join("dux.sock"),
-    };
-    std::fs::create_dir_all(&paths.worktrees_root).unwrap();
-    crate::storage::SessionStore::open(&paths.sessions_db_path).unwrap();
+    let paths = paths_in(tmp.path());
 
     let mut config: Config = crate::test_provider::harmless_config();
     config.defaults.provider = "codex".to_string();
@@ -478,16 +485,7 @@ fn creating_a_managed_agent_with_a_missing_provider_launches_fallback_and_warns(
     run_git(&["config", "user.email", "t@t"]);
     run_git(&["commit", "--allow-empty", "-m", "init"]);
 
-    let paths = crate::config::DuxPaths {
-        root: tmp.path().to_path_buf(),
-        config_path: tmp.path().join("config.toml"),
-        sessions_db_path: tmp.path().join("sessions.sqlite3"),
-        worktrees_root: tmp.path().join("worktrees"),
-        lock_path: tmp.path().join("dux.lock"),
-        socket_path: tmp.path().join("dux.sock"),
-    };
-    std::fs::create_dir_all(&paths.worktrees_root).unwrap();
-    crate::storage::SessionStore::open(&paths.sessions_db_path).unwrap();
+    let paths = paths_in(tmp.path());
 
     let mut config = crate::test_provider::harmless_config();
     config.defaults.provider = "codex".to_string();
@@ -585,16 +583,7 @@ fn setup_managed_create_fixture() -> (
         external_wt.to_str().unwrap(),
     ]);
 
-    let paths = crate::config::DuxPaths {
-        root: tmp.path().to_path_buf(),
-        config_path: tmp.path().join("config.toml"),
-        sessions_db_path: tmp.path().join("sessions.sqlite3"),
-        worktrees_root: tmp.path().join("worktrees"),
-        lock_path: tmp.path().join("dux.lock"),
-        socket_path: tmp.path().join("dux.sock"),
-    };
-    std::fs::create_dir_all(&paths.worktrees_root).unwrap();
-    crate::storage::SessionStore::open(&paths.sessions_db_path).unwrap();
+    let paths = paths_in(tmp.path());
 
     let mut config = crate::test_provider::harmless_config();
     config.defaults.provider = "codex".to_string();
