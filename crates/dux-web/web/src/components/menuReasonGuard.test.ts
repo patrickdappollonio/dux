@@ -162,8 +162,6 @@ const ALLOWED: { file: string; mark: Mark; contains: string; reason: string }[] 
   { file: "components/ui/dropdown-menu.tsx", mark: "group-label", contains: "<MenuPrimitive.GroupLabel", reason: "the primitive's heading part" },
   { file: "components/ui/context-menu.tsx", mark: "group-label", contains: "ContextMenuPrimitive.GroupLabel.Props", reason: "the primitive's heading part" },
   { file: "components/ui/context-menu.tsx", mark: "group-label", contains: "<ContextMenuPrimitive.GroupLabel", reason: "the primitive's heading part" },
-  { file: "components/ui/select.tsx", mark: "group-label", contains: "SelectPrimitive.GroupLabel.Props", reason: "a select's group heading, not a menu" },
-  { file: "components/ui/select.tsx", mark: "group-label", contains: "<SelectPrimitive.GroupLabel", reason: "a select's group heading, not a menu" },
 ]
 
 function unallowed(findings: Finding[]): { rest: Finding[]; unused: string[] } {
