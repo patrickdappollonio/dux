@@ -1800,6 +1800,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_command_line_sidebar_order_refuses_a_stale_list_as_changed() {
+        let (_tmp, app) = router_no_auth();
+        let post = |expected_sort: &str| {
+            let body = serde_json::json!({
+                "expected_session_ids": [],
+                "expected_terminal_ids": [],
+                "expected_sort": expected_sort,
+                "session_ids": [],
+                "terminal_ids": [],
+                "placements": [],
+                "sort": "manual",
+            });
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/sidebar/order?operation=1")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap()
+        };
+
+        let resp = app.clone().oneshot(post("active")).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::ACCEPTED);
+        let _ = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+
+        let resp = app.oneshot(post("active")).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["error"], "changed", "{body}");
+    }
+
+    #[tokio::test]
     async fn rerun_startup_command_404_for_unknown_session() {
         let (_tmp, app) = router_no_auth();
         let resp = app

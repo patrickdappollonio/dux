@@ -153,9 +153,10 @@ move; the agent ones are always there.
 project among projects. A move switches the sort to **manual**, as dragging does; one
 that changes nothing says so and leaves the sort alone. Positions count every row the
 sidebar shows, with the agents that are not running counted in the Inactive group at
-the bottom. `top`, `bottom`, `up` and `down` take the row as far that way as the sidebar
-can show it, so a running agent sent to the bottom stops above the Inactive group; a
-position the sidebar cannot show the row at is refused, naming the positions it can.
+the bottom. `top` and `bottom` take the row as far as the sidebar can show it, so a
+running agent sent to the bottom stops above the Inactive group; `up` and `down` move it
+one place the sidebar can show, past the next row you see. A position the sidebar cannot
+show the row at is refused, naming the positions it can.
 
 > [!IMPORTANT]
 > Dragging or moving a row switches the sort to **manual**, for the whole list, agents

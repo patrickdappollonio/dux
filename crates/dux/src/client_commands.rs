@@ -819,9 +819,9 @@ pub(crate) fn agents(
         }
         AgentsSub::Tabs { command } => tabs(command, selection, err),
         AgentsSub::Prs { command } => prs(command, selection, err),
-        AgentsSub::Move { agent, to, guarded } => {
-            guarded_on_dux(selection, err, &guarded, |client, force| {
-                workspace::agents_move(client, &agent, to, force)
+        AgentsSub::Move { agent, to, change } => {
+            change_on_dux(selection, err, &change, |client, _| {
+                workspace::agents_move(client, &agent, to)
             })
         }
         AgentsSub::Sort { mode, change } => change_on_dux(selection, err, &change, |client, _| {
@@ -1024,9 +1024,9 @@ pub(crate) fn terminals(
         TerminalsSub::Move {
             terminal,
             to,
-            guarded,
-        } => guarded_on_dux(selection, err, &guarded, |client, force| {
-            workspace::terminals_move(client, &terminal, to, force)
+            change,
+        } => change_on_dux(selection, err, &change, |client, _| {
+            workspace::terminals_move(client, &terminal, to)
         }),
     }
 }

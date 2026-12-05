@@ -689,9 +689,10 @@ pub(crate) enum AgentsSub {
     /// move that changes nothing says so and leaves the sort alone. Positions
     /// count every row the sidebar shows, and the agents that are not running
     /// count in their group at the bottom even when you have folded it away.
-    /// `top`, `bottom`, `up` and `down` go as far that way as the sidebar can
-    /// show the agent, so a running agent stays above the ones that are not; a
-    /// position it cannot show the agent at is refused, naming the ones it can.
+    /// `top` and `bottom` go as far as the sidebar can show the agent, so a
+    /// running agent stays above the ones that are not; `up` and `down` move it
+    /// one place the sidebar can show, past the next row you see. A position it
+    /// cannot show the agent at is refused, naming the ones it can.
     Move {
         /// An agent's id or name; a name two agents share is refused with both ids.
         agent: String,
@@ -700,7 +701,7 @@ pub(crate) enum AgentsSub {
         #[arg(value_name = "TO", value_parser = parse_move_to)]
         to: dux_core::client::workspace::MoveTo,
         #[command(flatten)]
-        guarded: GuardedChangeFlags,
+        change: ChangeFlags,
     },
     /// Choose how the sidebar sorts the agents and terminal rows it shows.
     Sort {
@@ -1004,9 +1005,10 @@ pub(crate) enum TerminalsSub {
     /// your own manual order; a move that changes nothing says so and leaves
     /// the sort alone. Positions count every row the sidebar shows, and the
     /// agents that are not running count in their group at the bottom even
-    /// when you have folded it away. `top`, `bottom`, `up` and `down` go as far
-    /// that way as the sidebar can show the row; a position it cannot show the
-    /// row at is refused, naming the ones it can.
+    /// when you have folded it away. `top` and `bottom` go as far as the sidebar
+    /// can show the row; `up` and `down` move it one place the sidebar can show,
+    /// past the next row you see. A position it cannot show the row at is
+    /// refused, naming the ones it can.
     Move {
         /// A terminal's id or the label the terminal list shows it under; a
         /// terminal row's id works too, for a row with several tabs.
@@ -1015,7 +1017,7 @@ pub(crate) enum TerminalsSub {
         #[arg(value_name = "TO", value_parser = parse_move_to)]
         to: dux_core::client::workspace::MoveTo,
         #[command(flatten)]
-        guarded: GuardedChangeFlags,
+        change: ChangeFlags,
     },
 }
 
@@ -1556,13 +1558,7 @@ codes:
         &["terminals", "move", "t", "top"],
         &["projects", "move", "p", "top", "--yes"],
         &["agents", "move", "a", "top", "--yes"],
-        &[
-            "agents",
-            "move",
-            "a",
-            "up",
-            "--dangerously-ignore-connected",
-        ],
+        &["agents", "move", "a", "up", "--wait-timeout", "5"],
         &["agents", "sort", "manual", "--yes", "--no-wait"],
         &[
             "agents",

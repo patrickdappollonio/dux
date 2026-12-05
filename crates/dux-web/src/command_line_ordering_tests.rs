@@ -154,11 +154,10 @@ async fn each_ordering_command_moves_its_row_through_the_real_routes() {
     let (app, lock) = serve(tmp.path());
 
     let (moved, again) = command_line(&lock, |client| {
-        let planned = workspace::agents_move(client, "a2", MoveTo::Top, IfAttached::Refuse)
-            .expect("plan the agent move");
+        let planned =
+            workspace::agents_move(client, "a2", MoveTo::Top).expect("plan the agent move");
         let moved = run(client, &planned);
-        let again = workspace::agents_move(client, "a2", MoveTo::Top, IfAttached::Refuse)
-            .expect("plan it again");
+        let again = workspace::agents_move(client, "a2", MoveTo::Top).expect("plan it again");
         (moved, run(client, &again))
     })
     .await;
@@ -185,11 +184,11 @@ async fn each_ordering_command_moves_its_row_through_the_real_routes() {
 
     let terminal = first.clone();
     let (moved, again) = command_line(&lock, move |client| {
-        let planned = workspace::terminals_move(client, &terminal, MoveTo::Top, IfAttached::Refuse)
+        let planned = workspace::terminals_move(client, &terminal, MoveTo::Top)
             .expect("plan the terminal move");
         let moved = run(client, &planned);
-        let again = workspace::terminals_move(client, &terminal, MoveTo::Top, IfAttached::Refuse)
-            .expect("plan it again");
+        let again =
+            workspace::terminals_move(client, &terminal, MoveTo::Top).expect("plan it again");
         (moved, run(client, &again))
     })
     .await;

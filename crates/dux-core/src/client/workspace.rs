@@ -3219,11 +3219,12 @@ fn list_terminals(terminals: &[Terminal]) -> Vec<ListTerminal> {
         if matches!(terminal.owner, Owner::Session { .. }) {
             continue;
         }
-        let row_id = terminal
-            .row
-            .as_ref()
-            .map_or_else(|| terminal.id.clone(), |row| row.id.clone());
-        let tab_index = terminal.row.as_ref().map_or(0, |row| row.tab_index);
+        // Every project and standalone terminal gets a row when it opens.
+        let Some(row) = &terminal.row else {
+            continue;
+        };
+        let row_id = row.id.clone();
+        let tab_index = row.tab_index;
         let created = time_or_epoch(&terminal.created_at);
         let updated = time_or_epoch(&terminal.updated_at);
         if let Some(existing) = folded.iter_mut().find(|row| row.row_id == row_id) {
@@ -3793,12 +3794,7 @@ fn past_end_tabs(agent: &str, position: usize, len: usize) -> CliError {
 ///
 /// Fails when the dux cannot be reached or refuses, `query` names no single
 /// agent, or `to` is a position past the sidebar's rows.
-pub fn agents_move(
-    client: &Client,
-    query: &str,
-    to: MoveTo,
-    if_attached: IfAttached,
-) -> Result<Planned, CliError> {
+pub fn agents_move(client: &Client, query: &str, to: MoveTo) -> Result<Planned, CliError> {
     let state = sidebar_state(client)?;
     let plan = sidebar_plan(&state);
     let (from, name) = select_sidebar_row_agent(&state, &plan, query)?;
@@ -3830,7 +3826,6 @@ pub fn agents_move(
         Some(sidebar_body(&state, &update, "manual")),
     )
     .saying(success)
-    .forced(if_attached)
     .stale(StaleKind::Sidebar))
 }
 
@@ -3841,12 +3836,7 @@ pub fn agents_move(
 /// Fails when the dux cannot be reached or refuses, `query` names no single
 /// project or standalone terminal row, or `to` is a position past the sidebar's
 /// rows.
-pub fn terminals_move(
-    client: &Client,
-    query: &str,
-    to: MoveTo,
-    if_attached: IfAttached,
-) -> Result<Planned, CliError> {
+pub fn terminals_move(client: &Client, query: &str, to: MoveTo) -> Result<Planned, CliError> {
     let state = sidebar_state(client)?;
     let plan = sidebar_plan(&state);
     let named_row = state
@@ -3915,7 +3905,6 @@ pub fn terminals_move(
         Some(sidebar_body(&state, &update, "manual")),
     )
     .saying(success)
-    .forced(if_attached)
     .stale(StaleKind::Sidebar))
 }
 
@@ -6157,7 +6146,7 @@ mod ordering_tests {
             agent("a2", "beta", "a2-slot", &["a2-slot"]),
         ];
         let dux = dux_that_takes(vec![sessions(&stored)], &[], "manual");
-        let planned = agents_move(&dux.client, "beta", MoveTo::Up, IfAttached::Refuse).unwrap();
+        let planned = agents_move(&dux.client, "beta", MoveTo::Up).unwrap();
         let moved = apply(&dux, &planned).unwrap();
         assert_eq!(
             moved,
@@ -6178,7 +6167,7 @@ mod ordering_tests {
     #[test]
     fn a_move_reorders_the_agents_and_switches_the_sort_in_one_request() {
         let dux = dux_that_takes(vec![sessions(&two_agents())], &[], "name");
-        let planned = agents_move(&dux.client, "alpha", MoveTo::Down, IfAttached::Refuse).unwrap();
+        let planned = agents_move(&dux.client, "alpha", MoveTo::Down).unwrap();
         let moved = apply(&dux, &planned).unwrap();
         assert_eq!(
             moved,
@@ -6197,7 +6186,7 @@ mod ordering_tests {
     #[test]
     fn a_move_that_changes_nothing_says_so_and_sends_nothing() {
         let dux = dux_that_takes(vec![sessions(&two_agents())], &[], "name");
-        let planned = agents_move(&dux.client, "alpha", MoveTo::Up, IfAttached::Refuse).unwrap();
+        let planned = agents_move(&dux.client, "alpha", MoveTo::Up).unwrap();
         assert_eq!(
             apply(&dux, &planned).unwrap(),
             "Agent alpha is already at the top of the sidebar, so nothing moved.\n"
@@ -6219,8 +6208,7 @@ mod ordering_tests {
     #[test]
     fn bottom_takes_a_running_agent_to_the_end_of_the_running_rows() {
         let dux = running_around_an_idle_agent();
-        let planned =
-            agents_move(&dux.client, "alpha", MoveTo::Bottom, IfAttached::Refuse).unwrap();
+        let planned = agents_move(&dux.client, "alpha", MoveTo::Bottom).unwrap();
         assert_eq!(
             apply(&dux, &planned).unwrap(),
             "Moved agent alpha to position 2 of 3 in the sidebar. The sidebar is now in your own manual order.\n"
@@ -6233,14 +6221,14 @@ mod ordering_tests {
     #[test]
     fn a_row_already_as_far_as_it_can_go_says_where_it_stays() {
         let dux = running_around_an_idle_agent();
-        let planned = agents_move(&dux.client, "beta", MoveTo::Down, IfAttached::Refuse).unwrap();
+        let planned = agents_move(&dux.client, "beta", MoveTo::Down).unwrap();
         assert_eq!(
             planned.nothing_message(),
             Some(
                 "Agent beta stays at position 2 of 3 in the sidebar, the lowest place the sidebar can show it, so nothing moved.\n"
             )
         );
-        let planned = agents_move(&dux.client, "idle", MoveTo::Top, IfAttached::Refuse).unwrap();
+        let planned = agents_move(&dux.client, "idle", MoveTo::Top).unwrap();
         assert_eq!(
             planned.nothing_message(),
             Some(
@@ -6253,7 +6241,7 @@ mod ordering_tests {
     #[test]
     fn a_position_the_sidebar_cannot_show_the_row_at_is_refused_with_the_ones_it_can() {
         let dux = running_around_an_idle_agent();
-        let refused = agents_move(&dux.client, "alpha", at(3), IfAttached::Refuse).unwrap_err();
+        let refused = agents_move(&dux.client, "alpha", at(3)).unwrap_err();
         assert_eq!(refused.exit, Exit::Usage);
         assert_eq!(
             refused.message,
@@ -6265,7 +6253,7 @@ mod ordering_tests {
     #[test]
     fn a_position_past_the_last_row_is_refused_before_anything_is_sent() {
         let dux = dux_that_takes(vec![sessions(&two_agents())], &[], "manual");
-        let refused = agents_move(&dux.client, "alpha", at(9), IfAttached::Refuse).unwrap_err();
+        let refused = agents_move(&dux.client, "alpha", at(9)).unwrap_err();
         assert_eq!(refused.exit, Exit::Usage);
         assert_eq!(
             refused.message,
@@ -6287,7 +6275,7 @@ mod ordering_tests {
             )],
             "manual",
         );
-        let planned = terminals_move(&dux.client, "t1", MoveTo::Down, IfAttached::Refuse).unwrap();
+        let planned = terminals_move(&dux.client, "t1", MoveTo::Down).unwrap();
         let moved = apply(&dux, &planned).unwrap();
         assert_eq!(
             moved,
@@ -6316,8 +6304,7 @@ mod ordering_tests {
             &[terminal("t1", "session", "Terminal 1", None, None)],
             "manual",
         );
-        let refused =
-            terminals_move(&dux.client, "t1", MoveTo::Top, IfAttached::Refuse).unwrap_err();
+        let refused = terminals_move(&dux.client, "t1", MoveTo::Top).unwrap_err();
         assert_eq!(refused.exit, Exit::Usage);
         assert!(
             refused.message.contains("docks under the agent"),
@@ -6340,13 +6327,12 @@ mod ordering_tests {
             agent("a2", "beta", "a2-slot", &["a2-slot"]),
         ];
         let dux = dux_that_takes(vec![sessions(&stored)], &[], "manual");
-        let refused =
-            agents_move(&dux.client, "gone", MoveTo::Top, IfAttached::Refuse).unwrap_err();
+        let refused = agents_move(&dux.client, "gone", MoveTo::Top).unwrap_err();
         assert_eq!(refused.exit, Exit::Failed);
         assert!(posts(&dux).is_empty(), "{:?}", posts(&dux));
 
-        let planned = agents_move(&dux.client, "beta", at(2), IfAttached::Refuse)
-            .expect("the removing agent is not counted");
+        let planned =
+            agents_move(&dux.client, "beta", at(2)).expect("the removing agent is not counted");
         assert_eq!(
             planned.nothing_message(),
             Some("Agent beta is already at position 2 of 2 in the sidebar, so nothing moved.\n")
@@ -6366,7 +6352,7 @@ mod ordering_tests {
                 _ => Reply::json(202, RECORD),
             },
         );
-        let planned = agents_move(&dux.client, "alpha", MoveTo::Down, IfAttached::Refuse).unwrap();
+        let planned = agents_move(&dux.client, "alpha", MoveTo::Down).unwrap();
         let refused = apply(&dux, &planned).unwrap_err();
         assert_eq!(refused.exit, Exit::Failed);
         assert!(
@@ -6442,21 +6428,33 @@ mod ordering_tests {
 
     #[test]
     fn a_driven_send_goes_ahead_only_when_told_to() {
-        let order = |seen: &Seen| match seen.path.as_str() {
-            path if path.starts_with("/api/v1/sidebar/order")
-                && path.contains("force_connected=true") =>
-            {
+        let strip = || {
+            sessions(&[agent(
+                "a1",
+                "alpha",
+                "a1-slot",
+                &["a1-slot", "a1-t2", "a1-t3"],
+            )])
+        };
+        let driven =
+            "This agent is being driven by another device, so dux did not make the change.";
+        let refusing = dux(vec![strip()], &[], "manual", |seen| {
+            if seen.path.contains("force_connected=true") {
+                Reply::json(202, RECORD)
+            } else if seen.path.starts_with("/api/v1/sessions/a1/tabs/reorder") {
+                Reply::json(423, driven)
+            } else {
                 Reply::json(202, RECORD)
             }
-            path if path.starts_with("/api/v1/sidebar/order") => Reply::json(
-                423,
-                "This agent is being driven by another device, so dux did not make the change.",
-            ),
-            _ => Reply::json(202, RECORD),
-        };
-        let refusing = dux(vec![sessions(&two_agents())], &[], "name", order);
-        let planned =
-            agents_move(&refusing.client, "alpha", MoveTo::Down, IfAttached::Refuse).unwrap();
+        });
+        let planned = tabs_move(
+            &refusing.client,
+            "a1",
+            "a1-t2",
+            MoveTo::Up,
+            IfAttached::Refuse,
+        )
+        .unwrap();
         let refused = apply(&refusing, &planned).unwrap_err();
         assert_eq!(refused.exit, Exit::Refused);
         assert!(
@@ -6465,18 +6463,21 @@ mod ordering_tests {
             refused.message
         );
 
-        let forced = dux(vec![sessions(&two_agents())], &[], "name", |seen| {
+        let forced = dux(vec![strip()], &[], "manual", |seen| {
             if seen.path.contains("force_connected=true") {
                 Reply::json(202, RECORD)
             } else {
-                Reply::json(
-                    423,
-                    "This agent is being driven by another device, so dux did not make the change.",
-                )
+                Reply::json(423, driven)
             }
         });
-        let planned =
-            agents_move(&forced.client, "alpha", MoveTo::Down, IfAttached::GoAhead).unwrap();
+        let planned = tabs_move(
+            &forced.client,
+            "a1",
+            "a1-t2",
+            MoveTo::Up,
+            IfAttached::GoAhead,
+        )
+        .unwrap();
         assert!(apply(&forced, &planned).is_ok());
         assert!(posts(&forced)[0].path.contains("force_connected=true"));
     }
@@ -6557,7 +6558,7 @@ mod ordering_tests {
             ],
             "manual",
         );
-        let planned = terminals_move(&dux.client, "t1", MoveTo::Down, IfAttached::Refuse).unwrap();
+        let planned = terminals_move(&dux.client, "t1", MoveTo::Down).unwrap();
         let moved = apply(&dux, &planned).unwrap();
         assert_eq!(
             moved,
