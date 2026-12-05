@@ -138,7 +138,10 @@ fn deleting_an_agent_with_the_folder_dux_created_deletes_the_folder() {
     std::fs::write(folder.join("notes/a.md"), "x").unwrap();
 
     let outcome = delete(&mut engine, "otter", FolderOnDelete::Remove);
-    assert!(folder_fate_is(&outcome, FolderFate::Deleting), "{outcome:?}");
+    assert!(
+        folder_fate_is(&outcome, FolderFate::Deleting),
+        "{outcome:?}"
+    );
     let text = folder_final(&engine);
     assert!(text.contains("Deleted the folder"), "{text}");
     assert!(!folder.exists());
@@ -401,7 +404,10 @@ fn an_unasked_delete_deletes_the_folder_dux_created() {
     let folder = created_agent(&mut engine, "otter", &tmp.path().join("agents"));
     std::fs::write(folder.join("a.md"), "x").unwrap();
     let outcome = delete(&mut engine, "otter", FolderOnDelete::Unasked);
-    assert!(folder_fate_is(&outcome, FolderFate::Deleting), "{outcome:?}");
+    assert!(
+        folder_fate_is(&outcome, FolderFate::Deleting),
+        "{outcome:?}"
+    );
     let text = folder_final(&engine);
     assert!(text.contains("Deleted the folder"), "{text}");
     assert!(!folder.exists());
@@ -417,7 +423,10 @@ fn an_unasked_delete_keeps_a_folder_the_user_chose() {
     engine.session_store.upsert_session(&session).unwrap();
     engine.sessions.push(session);
     let outcome = delete(&mut engine, "notes", FolderOnDelete::Unasked);
-    assert!(folder_fate_is(&outcome, FolderFate::KeptChosen), "{outcome:?}");
+    assert!(
+        folder_fate_is(&outcome, FolderFate::KeptChosen),
+        "{outcome:?}"
+    );
     assert!(engine.pending_folder_removals.is_empty());
     assert!(folder.path().join("mine.txt").exists());
 }

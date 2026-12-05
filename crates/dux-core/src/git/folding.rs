@@ -1211,11 +1211,8 @@ fn untracked_children(worktree: &Path, dir: &str) -> Result<Vec<ChangedFile>> {
             .into_iter()
             .map(|(child, folder)| {
                 let additions = folder.additions();
-                let mut file = ChangedFile::new(
-                    "?".to_string(),
-                    format!("{prefix}{child}"),
-                    folder.kind(),
-                );
+                let mut file =
+                    ChangedFile::new("?".to_string(), format!("{prefix}{child}"), folder.kind());
                 file.additions = additions;
                 file
             }),

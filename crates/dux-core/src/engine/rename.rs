@@ -89,10 +89,7 @@ impl Engine {
     /// Where to ask whether this agent's branch has been pushed, and under
     /// which name: its worktree and branch, or `None` for an agent without one.
     pub fn rename_pushed_probe(&self, session_id: &str) -> Option<(String, String)> {
-        let managed = self
-            .session_by_id(session_id)?
-            .workspace
-            .as_managed()?;
+        let managed = self.session_by_id(session_id)?.workspace.as_managed()?;
         Some((managed.worktree_path.clone(), managed.branch_name.clone()))
     }
 

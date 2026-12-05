@@ -4999,9 +4999,7 @@ impl Engine {
 
         // Capture the previous title before mutating, in case a failed branch
         // rename has to revert it.
-        let previous_title = self
-            .session_by_id(session_id)
-            .and_then(|s| s.title.clone());
+        let previous_title = self.session_by_id(session_id).and_then(|s| s.title.clone());
 
         // Always write the title immediately; an empty name stores no custom title,
         // so the label follows the branch (or folder) again.
@@ -6764,12 +6762,10 @@ impl Engine {
 
         // Graceful PTY teardown, then clear every runtime map the tab keyed through
         // `clear_tab_runtime`; `begin_close_provider` only drops `providers`.
-        let label = self
-            .session_by_id(session_id)
-            .map_or_else(
-                || tab_id.to_string(),
-                super::model::AgentSession::display_label,
-            );
+        let label = self.session_by_id(session_id).map_or_else(
+            || tab_id.to_string(),
+            super::model::AgentSession::display_label,
+        );
         self.begin_close_provider(TabIdRef::new(tab_id), label, Some(owner));
         self.clear_tab_runtime(TabIdRef::new(tab_id));
         self.agent_tabs.remove(TabIdRef::new(tab_id));
@@ -6837,17 +6833,15 @@ impl Engine {
 
         // Resume eligibility for a retarget follows the launch rule: the selected provider
         // must be resume-eligible and no other live or launching tab may own it.
-        let resume_available = self
-            .session_by_id(session_id)
-            .is_some_and(|session| {
-                self.tab_resume_decision(
-                    session,
-                    tab_id_ref,
-                    provider,
-                    crate::model::ConversationStart::Resume,
-                )
-                .is_resume()
-            });
+        let resume_available = self.session_by_id(session_id).is_some_and(|session| {
+            self.tab_resume_decision(
+                session,
+                tab_id_ref,
+                provider,
+                crate::model::ConversationStart::Resume,
+            )
+            .is_resume()
+        });
 
         Ok(ChangeAgentProviderOutcome {
             previous,
@@ -7169,10 +7163,9 @@ mod tests {
             .projects
             .push(crate::engine::test_support::sample_project("p1", "/tmp/p1"));
         engine.sessions.push(sample_session("s1", "p1", "b1"));
-        engine.agent_tabs.insert(
-            TabId::new("tab-b"),
-            sample_tab("tab-b", "s1", "codex", 1),
-        );
+        engine
+            .agent_tabs
+            .insert(TabId::new("tab-b"), sample_tab("tab-b", "s1", "codex", 1));
         (engine, tmp)
     }
 
@@ -8363,10 +8356,9 @@ mod tests {
         let (mut engine, _tmp) = test_engine();
         // An extra tab of session s1 (its own tab id, session_id = s1) is streaming,
         // while the session-slot tab (s1) is idle.
-        engine.agent_tabs.insert(
-            TabId::new("s1-x"),
-            sample_tab("s1-x", "s1", "codex", 1),
-        );
+        engine
+            .agent_tabs
+            .insert(TabId::new("s1-x"), sample_tab("s1-x", "s1", "codex", 1));
         engine
             .pty_activity
             .insert("s1-x".to_string(), Instant::now());
@@ -8409,10 +8401,9 @@ mod tests {
     #[test]
     fn session_is_typing_rolls_up_any_tab() {
         let (mut engine, _tmp) = test_engine();
-        engine.agent_tabs.insert(
-            TabId::new("s1-x"),
-            sample_tab("s1-x", "s1", "codex", 1),
-        );
+        engine
+            .agent_tabs
+            .insert(TabId::new("s1-x"), sample_tab("s1-x", "s1", "codex", 1));
 
         // Only the extra tab is being typed into; the session-slot tab is idle.
         engine.pty_input.insert("s1-x".to_string(), Instant::now());
@@ -15385,10 +15376,9 @@ mod resource_monitor_targets_tests {
         engine
             .providers
             .insert(TabId::new("s1-slot"), spawn_cat(worktree.path()));
-        engine.agent_tabs.insert(
-            TabId::new("tab-2"),
-            sample_tab("tab-2", "s1", "codex", 1),
-        );
+        engine
+            .agent_tabs
+            .insert(TabId::new("tab-2"), sample_tab("tab-2", "s1", "codex", 1));
         engine
             .providers
             .insert(TabId::new("tab-2"), spawn_cat(worktree.path()));

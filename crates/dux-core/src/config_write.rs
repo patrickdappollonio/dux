@@ -12,7 +12,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use rustix::fs::{FlockOperation, flock};
 use rustix::io::Errno;
-use toml_edit::{Array, Decor, DocumentMut, Formatted, InlineTable, Item, Key, Table, TableLike, Value};
+use toml_edit::{
+    Array, Decor, DocumentMut, Formatted, InlineTable, Item, Key, Table, TableLike, Value,
+};
 
 /// Permission bits for `config.toml`: owner read/write only (`0600`), since the
 /// file may hold secrets such as tokens under `[env]`.

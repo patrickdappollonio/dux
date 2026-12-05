@@ -457,7 +457,9 @@ pub(crate) fn pump_until_removed(engine: &mut Engine) -> Result<(), String> {
         for removal in engine.reap_terminating_ptys().removals {
             let _ = engine.dispatch_deferred_worktree_removal(removal);
         }
-        let Ok(event) = engine.worker_rx.recv_timeout(std::time::Duration::from_millis(100))
+        let Ok(event) = engine
+            .worker_rx
+            .recv_timeout(std::time::Duration::from_millis(100))
         else {
             continue;
         };

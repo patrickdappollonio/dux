@@ -5638,7 +5638,6 @@ mod tests {
     #[test]
     fn an_unasked_delete_of_a_drifted_agent_removes_its_birth_branch_and_keeps_the_one_it_moved_to()
     {
-
         let (mut engine, tmp) = test_engine();
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
@@ -5784,7 +5783,6 @@ mod tests {
     /// though the worktree moved off it before the upgrade.
     #[test]
     fn deleting_an_agent_whose_branch_drifted_removes_the_branch_it_was_born_on() {
-
         let (mut engine, tmp) = test_engine();
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();

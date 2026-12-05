@@ -4,10 +4,10 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use crate::engine::BeginDeleteSessionOutcome;
 use crate::engine::test_support::{
     agent_worktree, git, pump_until_removed, sample_project, test_engine,
 };
-use crate::engine::BeginDeleteSessionOutcome;
 
 fn init_repo(repo: &Path) {
     std::fs::create_dir_all(repo).unwrap();
