@@ -1,20 +1,5 @@
-# dux-dark — the default dux theme.
-#
-# Hand-ported from the original Theme::default_dark() palette so users see the
-# exact same colors after the Opaline integration. Most colors used by the dux
-# UI are defined as `dux.<field>` tokens below; user-authored themes can either
-# define the same tokens explicitly, or rely on the built-in fallback that
-# derives them from Opaline's standard semantic tokens (text.*, accent.*, etc.).
-# GitHub PR colors intentionally are not listed here: missing `dux.pr_*` tokens
-# fall back to fixed GitHub open/closed/merged colors instead of the active
-# theme palette. User-authored themes may still define those tokens explicitly.
-#
-# Named ratatui colors (Cyan, Yellow, Red, Green, Magenta, White, Black,
-# DarkGray) have been expanded to their canonical 24-bit RGB. On most modern
-# true-color terminals the rendering is identical; terminals that remap the
-# 16-color ANSI palette via their profile will now see these literal RGB
-# values rather than the user-customized "Cyan", which matches what most TUI
-# theme engines do.
+# dux-dark — the default dux theme. Colors are `dux.<field>` tokens, with missing
+# ones derived from Opaline's semantic tokens; a theme may set `dux.pr_*` itself.
 
 [meta]
 name = "dux_dark"
@@ -35,14 +20,11 @@ ansi_darkgray = "#808080"
 
 [tokens]
 # ── Frame-wide surface ───────────────────────────────────────────────
-# Painted across the whole dux frame before any widget renders. Anything
-# that does not set its own background — modal interiors, gutters,
-# the strip under the PR banner — will sit on top of this color.
+# Painted across the whole frame before any widget renders; anything without a
+# background of its own (modal interiors, gutters, the PR banner strip) sits on it.
 "dux.app_bg"               = "#141414"
-# Primary body-text color used by spans that don't set an explicit
-# foreground (project names, modal "Current: …" labels, etc.). Without
-# this, those spans fall through to the user's terminal default fg and
-# become invisible on light themes.
+# Primary body-text color for spans with no explicit foreground (project names,
+# modal labels); without it they fall through to the terminal's default fg.
 "dux.text_fg"              = "ansi_white"
 
 # ── Header / chrome ──────────────────────────────────────────────────
@@ -58,21 +40,16 @@ ansi_darkgray = "#808080"
 "dux.title_normal"         = "#8c8c8c"
 
 # ── Selection ────────────────────────────────────────────────────────
-# Off-canonical RGB on purpose: the exact ANSI values (#000000 / #00ffff) are
-# remapped to the named Color::Black / Color::Cyan (see into_ratatui), which the
-# terminal's own 16-color profile then controls — and bold + named black renders
-# as "bright black" (grey), giving a low-contrast grey-on-teal selection. These
-# literal RGB values render identically on every terminal: near-black text on a
-# bright cyan highlight, matching how the other themes key selection off RGB.
+# Deliberately literal RGB: the named ANSI colors are remapped by the terminal's
+# 16-color profile, where bold black renders grey on the cyan selection.
 "dux.selection_fg"         = "#141414"
 "dux.selection_bg"         = "#00e5e5"
 
 # ── Project & session indicators ─────────────────────────────────────
 "dux.project_icon"         = "#6495ed"
 "dux.project_missing_fg"   = "#b4a050"
-# The standalone star and its directory label, on agent and terminal rows
-# alike: an identity tone, not a state color, so a soft slate blue that
-# stays quieter than the state cues.
+# The standalone star and its directory label: an identity tone, not a state
+# color, so it stays quieter than the state cues.
 "dux.standalone_location_fg" = "#7d96a0"
 "dux.session_active"       = "#d2d2d2"
 "dux.session_detached"     = "ansi_yellow"
@@ -120,9 +97,8 @@ ansi_darkgray = "#808080"
 # because it is holding unsaved work. Must contrast with dux.overlay_border.
 "dux.overlay_border_refused" = "ansi_red"
 "dux.overlay_bg"           = "#141414"
-# In-pane cards (the quiet changes message, a tab that is not running) are
-# part of the pane, not dialogs, so they sit on dux.app_bg by default. Set
-# this to give them a fill of their own:
+# In-pane cards (the quiet changes message, a tab that is not running) sit on
+# dux.app_bg; uncomment to give them a fill of their own:
 # "dux.pane_card_bg"       = "#141414"
 "dux.overlay_dim_bg"       = "#0a0a0a"
 "dux.overlay_dim_fg"       = "ansi_darkgray"
