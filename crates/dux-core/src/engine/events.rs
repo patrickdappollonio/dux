@@ -5469,7 +5469,9 @@ pub(crate) enum PrSyncApplied {
 mod tests {
     use super::*;
     use crate::config::ProviderCommandConfig;
-    use crate::engine::test_support::{sample_project, sample_session, sample_tab, test_engine};
+    use crate::engine::test_support::{
+        git, sample_project, sample_session, sample_tab, test_engine,
+    };
     use crate::model::{
         GhStatus, PrInfo, PrState, ProjectBranchStatus, ProviderKind, SessionStatus,
     };
@@ -5640,18 +5642,6 @@ mod tests {
     #[test]
     fn an_unasked_delete_of_a_drifted_agent_removes_its_birth_branch_and_keeps_the_one_it_moved_to()
     {
-        fn git(dir: &std::path::Path, args: &[&str]) {
-            let out = crate::test_git::fixture_git()
-                .args(args)
-                .current_dir(dir)
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success(),
-                "git {args:?} failed: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-        }
 
         let (mut engine, tmp) = test_engine();
         let repo = tmp.path().join("repo");
@@ -5798,18 +5788,6 @@ mod tests {
     /// though the worktree moved off it before the upgrade.
     #[test]
     fn deleting_an_agent_whose_branch_drifted_removes_the_branch_it_was_born_on() {
-        fn git(dir: &std::path::Path, args: &[&str]) {
-            let out = crate::test_git::fixture_git()
-                .args(args)
-                .current_dir(dir)
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success(),
-                "git {args:?} failed: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-        }
 
         let (mut engine, tmp) = test_engine();
         let repo = tmp.path().join("repo");
@@ -5906,18 +5884,6 @@ mod tests {
     /// repository's branches before and after.
     #[test]
     fn a_drifted_delete_with_the_older_answer_removes_exactly_its_two_branches() {
-        fn git(dir: &std::path::Path, args: &[&str]) {
-            let out = crate::test_git::fixture_git()
-                .args(args)
-                .current_dir(dir)
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success(),
-                "git {args:?} failed: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-        }
         fn branches(repo: &std::path::Path) -> std::collections::BTreeSet<String> {
             let out = crate::test_git::fixture_git()
                 .args([
@@ -6003,18 +5969,6 @@ mod tests {
     /// A repo on `main` with one commit, plus the named extra branches.
     #[cfg(test)]
     fn repo_with_branches(root: &std::path::Path, branches: &[&str]) -> std::path::PathBuf {
-        fn git(dir: &std::path::Path, args: &[&str]) {
-            let out = crate::test_git::fixture_git()
-                .args(args)
-                .current_dir(dir)
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success(),
-                "git {args:?} failed: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-        }
         let repo = root.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         git(&repo, &["init", "--initial-branch=main"]);
