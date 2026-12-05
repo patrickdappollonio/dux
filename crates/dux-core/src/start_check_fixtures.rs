@@ -1,8 +1,5 @@
-//! Config files that stop, or do not stop, each surface's start, shared by
-//! the tests that check every surface against the one list of start checks
-//! (`crate::config::check_start`). A surface's start path refusing a file
-//! the list calls clean for it, or accepting one the list says it refuses,
-//! fails those tests.
+//! Config files that stop, or do not stop, each surface's start, shared by the
+//! tests that check every surface against `crate::config::check_start`.
 
 /// One file and which surfaces will not start with it.
 #[derive(Debug)]
@@ -112,9 +109,8 @@ pub const FIXTURES: &[Fixture] = &[
     },
 ];
 
-/// One case of the start corpus (`tests/fixtures/start_corpus.txt`): a
-/// whole config file and whether each surface starts with it, as pinned to
-/// the release before the config checks were rebuilt.
+/// One case of the start corpus (`tests/fixtures/start_corpus.txt`): a whole
+/// config file and whether each surface starts with it.
 #[derive(Debug)]
 pub struct CorpusCase {
     /// The whole config file.
@@ -156,10 +152,10 @@ pub fn start_corpus() -> Vec<CorpusCase> {
         .collect()
 }
 
-/// Every structural position a name the file writes can take, `{T}`
-/// standing for it: each fixed table, each map of user-chosen names, under
-/// values that are not tables, and under misplaced password hashes. For the
-/// tests that a name that is not a setting name never reaches a printer.
+/// Every structural position a name the file writes can take, `{T}` standing
+/// for it: each fixed table, each map of user-chosen names, under values that
+/// are not tables, and under misplaced password hashes. For the tests that a
+/// name which is not a setting name never reaches a printer.
 pub const NAME_POSITIONS: &[&str] = &[
     "\"{T}\" = 1\n",
     "[\"{T}\"]\nx = 1\n",
@@ -255,11 +251,8 @@ pub const NAME_POSITIONS: &[&str] = &[
 /// Where a VALUE sits below a key the formatter does not name, `{V}` standing
 /// for it: an unknown key and a name that breaks its map's rule in every
 /// section, the value plain, in a list (nested too) and in a table; a whole
-/// entry whose name breaks its map's rule; and a setting written as a table
-/// (`set` reports what it replaced). No printer may repeat such a value.
-/// (Under `[keys]` an unknown name that follows the action-name rule is a
-/// name the formatter does print, and its value a binding, so only the
-/// table forms and a name breaking the rule are hidden there.)
+/// entry whose name breaks its map's rule; and a setting written as a table.
+/// No printer may repeat such a value.
 pub const VALUE_POSITIONS: &[&str] = &[
     "[ui]\nzz_unknown = \"{V}\"\n",
     "[ui]\nzz_unknown = [\"{V}\"]\n",
@@ -355,9 +348,7 @@ pub const VALUE_POSITIONS: &[&str] = &[
 ];
 
 /// Where a `[keys]` binding's VALUE sits, `{V}` standing for it, in every way
-/// `[keys]` can be written. A binding is a value dux prints in `get keys`, as
-/// it prints any setting's value, and nowhere else: no problem, refusal or
-/// `set` message may repeat it.
+/// `[keys]` can be written. No problem, refusal or `set` message may repeat it.
 pub const BINDING_VALUE_POSITIONS: &[&str] = &[
     "[keys]\nquit = [\"{V}\"]\n",
     "[keys]\nquit = [\"ctrl-q\", \"{V}\"]\n",
