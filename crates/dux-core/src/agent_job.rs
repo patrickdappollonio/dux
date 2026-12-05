@@ -3791,15 +3791,21 @@ fn run_agent_launch_job_with(
         request.provider_config.supports_session_resume()
     ));
 
+    // Every failure ends the same way: take back what the create made, then
+    // tell the engine the launch failed.
+    let fail = |request: AgentLaunchRequest, message: String| {
+        roll_back_failed_create(&request, rollback);
+        let _ = worker_tx.send(WorkerEvent::AgentLaunchFailed(Box::new(
+            AgentLaunchFailedData { request, message },
+        )));
+    };
+
     if let Err(message) = check_provider_available(&request.provider_config) {
         logger::error(&format!(
             "provider availability check failed for {}: {message}",
             request.session.id
         ));
-        roll_back_failed_create(&request, rollback);
-        let _ = worker_tx.send(WorkerEvent::AgentLaunchFailed(Box::new(
-            AgentLaunchFailedData { request, message },
-        )));
+        fail(request, message);
         return;
     }
 
@@ -3809,10 +3815,7 @@ fn run_agent_launch_job_with(
         Ok(ticket) => ticket,
         Err(refused) => {
             let message = refused.sentence("start this agent there").to_string();
-            roll_back_failed_create(&request, rollback);
-            let _ = worker_tx.send(WorkerEvent::AgentLaunchFailed(Box::new(
-                AgentLaunchFailedData { request, message },
-            )));
+            fail(request, message);
             return;
         }
     };
@@ -3838,15 +3841,12 @@ fn run_agent_launch_job_with(
                 "PTY spawn failed for {}: {err}",
                 request.session.id
             ));
-            roll_back_failed_create(&request, rollback);
             let message = if matches!(request.kind, AgentLaunchKind::Create { .. }) {
                 format!("Failed to start {}: {err}", request.provider_config.command)
             } else {
                 err.to_string()
             };
-            let _ = worker_tx.send(WorkerEvent::AgentLaunchFailed(Box::new(
-                AgentLaunchFailedData { request, message },
-            )));
+            fail(request, message);
             return;
         }
     };
