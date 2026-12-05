@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import "./store"
 
 import type { Spine } from "./workspaceApi"
+import { FakeWebSocket } from "@/test/fakeWebSocket"
 
 // `store` reads `location`/`localStorage`, registers a `popstate` listener, and
 // at module load constructs an `EventsSocket` and fetches bootstrap + spine. Stub
@@ -131,17 +132,6 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     headers: { get: () => null },
   } as unknown as Response
 })
-
-class FakeWebSocket {
-  onopen: (() => void) | null = null
-  onclose: (() => void) | null = null
-  onerror: (() => void) | null = null
-  onmessage: (() => void) | null = null
-  binaryType = ""
-  readyState = 1
-  close() {}
-  send() {}
-}
 
 beforeEach(() => {
   spineBody = makeSpine([])

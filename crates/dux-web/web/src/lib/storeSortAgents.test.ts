@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import "./store"
 
 import type { Bootstrap } from "./bootstrapApi"
+import { FakeWebSocket } from "@/test/fakeWebSocket"
 
 const notifyError = vi.hoisted(() => vi.fn())
 vi.mock("./notify", async (importOriginal) => {
@@ -115,17 +116,6 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
   if (u.includes("/changes")) return ok({ rev: 1, staged: [], unstaged: [] })
   throw new Error(`unexpected fetch: ${u}`)
 })
-
-class FakeWebSocket {
-  onopen: (() => void) | null = null
-  onclose: (() => void) | null = null
-  onerror: (() => void) | null = null
-  onmessage: (() => void) | null = null
-  binaryType = ""
-  readyState = 1
-  close() {}
-  send() {}
-}
 
 beforeEach(() => {
   calls = []

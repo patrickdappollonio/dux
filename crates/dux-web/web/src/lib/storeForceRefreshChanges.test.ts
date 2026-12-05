@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 // past its timeout. Every test still imports its own fresh instance after
 // `vi.resetModules`.
 import "./store"
+import { FakeWebSocket } from "@/test/fakeWebSocket"
 
 // The Changes pane's "Refresh changes" action. The important property is that it
 // FORCES a recompute server-side before it re-reads: the plain `refreshChanges()`
@@ -57,17 +58,6 @@ const fetchMock = vi.fn(async (url: string, init?: { method?: string }) => {
   }
   throw new Error(`unexpected fetch: ${u}`)
 })
-
-class FakeWebSocket {
-  onopen: (() => void) | null = null
-  onclose: (() => void) | null = null
-  onerror: (() => void) | null = null
-  onmessage: (() => void) | null = null
-  binaryType = ""
-  readyState = 1
-  close() {}
-  send() {}
-}
 
 beforeEach(() => {
   calls = []

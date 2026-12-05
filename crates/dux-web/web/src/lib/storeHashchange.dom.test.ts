@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { FakeWebSocket } from "@/test/fakeWebSocket"
 
 // Any plain hash anchor (a bookmark, a link a user pastes, markdown-preview
 // links) drives the router with no click handler and no history call; the
@@ -60,17 +61,6 @@ const fetchMock = vi.fn(async (url: string) => {
     headers: { get: () => null },
   } as unknown as Response
 })
-
-class FakeWebSocket {
-  onopen: (() => void) | null = null
-  onclose: (() => void) | null = null
-  onerror: (() => void) | null = null
-  onmessage: (() => void) | null = null
-  binaryType = ""
-  readyState = 1
-  close() {}
-  send() {}
-}
 
 describe("a plain hash anchor drives the router", () => {
   beforeEach(() => {

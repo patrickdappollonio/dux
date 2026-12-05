@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import "./store"
 
 import type { ChangedFileView } from "./types"
+import { FakeWebSocket } from "@/test/fakeWebSocket"
 
 // Exercises the store's `changes` slice end to end: the subscription wiring on
 // selectSession/selectTerminal, the REST request state machine (loading ->
@@ -79,17 +80,6 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
   }
   throw new Error(`unexpected fetch: ${u}`)
 })
-
-class FakeWebSocket {
-  onopen: (() => void) | null = null
-  onclose: (() => void) | null = null
-  onerror: (() => void) | null = null
-  onmessage: (() => void) | null = null
-  binaryType = ""
-  readyState = 1
-  close() {}
-  send() {}
-}
 
 beforeEach(() => {
   pendingChanges = []

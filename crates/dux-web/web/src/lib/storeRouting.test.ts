@@ -10,6 +10,7 @@ import "./store"
 import type { Spine } from "./workspaceApi"
 import { ownerKey } from "./terminalOwner"
 import { agentRoot } from "@/lib/editorRoot"
+import { FakeWebSocket } from "@/test/fakeWebSocket"
 
 // Routing: the URL is the source of truth for where the app is. The screen is
 // DERIVED from the hash (no target = home, a target = terminal, a `/changes`
@@ -365,17 +366,6 @@ const fetchMock = vi.fn(async (url: string) => {
     headers: { get: () => null },
   } as unknown as Response
 })
-
-class FakeWebSocket {
-  onopen: (() => void) | null = null
-  onclose: (() => void) | null = null
-  onerror: (() => void) | null = null
-  onmessage: (() => void) | null = null
-  binaryType = ""
-  readyState = 1
-  close() {}
-  send() {}
-}
 
 beforeEach(() => {
   serverRun = "run-1"

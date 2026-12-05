@@ -25,6 +25,7 @@ vi.mock("./notify", async (importOriginal) => {
 import type { Bootstrap } from "./bootstrapApi"
 import type { ProvidersSnapshot, SaveProvidersResult } from "./providersApi"
 import { updateProvider } from "@/components/providersDraft"
+import { FakeWebSocket } from "@/test/fakeWebSocket"
 
 let bootstrapProvidersVersion: string | undefined = "v1"
 let readSnapshot: ProvidersSnapshot
@@ -175,17 +176,6 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
   }
   return new Response("{}", { status: 200, headers: { "content-type": "application/json" } })
 })
-
-class FakeWebSocket {
-  onopen: (() => void) | null = null
-  onclose: (() => void) | null = null
-  onerror: (() => void) | null = null
-  onmessage: (() => void) | null = null
-  binaryType = ""
-  readyState = 1
-  close() {}
-  send() {}
-}
 
 beforeEach(() => {
   bootstrapProvidersVersion = "v1"

@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import "./store"
 
 import type { Bootstrap } from "./bootstrapApi"
+import { FakeWebSocket } from "@/test/fakeWebSocket"
 
 // Store-level coverage for the agent startup-command-log viewer actions
 // (openStartupLogs / selectStartupLog) and the rerun action. Mirrors the store
@@ -65,17 +66,6 @@ const fetchMock = vi.fn(async (url: string) => {
   if (u.includes("/rerun-startup-command")) return ok(null, 200)
   return ok({ auth: "disabled" })
 })
-
-class FakeWebSocket {
-  onopen: (() => void) | null = null
-  onclose: (() => void) | null = null
-  onerror: (() => void) | null = null
-  onmessage: (() => void) | null = null
-  binaryType = ""
-  readyState = 1
-  close() {}
-  send() {}
-}
 
 beforeEach(() => {
   vi.stubGlobal("location", { host: "localhost:0" })

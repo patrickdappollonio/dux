@@ -9,6 +9,7 @@ import "./store"
 
 import type { Spine } from "./workspaceApi"
 import { toastText } from "@/test/toastText"
+import { FakeWebSocket } from "@/test/fakeWebSocket"
 
 // The reference-first from-PR flow, driven through the store the way the dialog
 // drives it. The server's resolution is stubbed at `fetch` (it is the thing
@@ -125,17 +126,6 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     headers: { get: () => null },
   } as unknown as Response
 })
-
-class FakeWebSocket {
-  onopen: (() => void) | null = null
-  onclose: (() => void) | null = null
-  onerror: (() => void) | null = null
-  onmessage: (() => void) | null = null
-  binaryType = ""
-  readyState = 1
-  close() {}
-  send() {}
-}
 
 const toasts: { tone: string; message: string }[] = []
 vi.mock("sonner", () => {

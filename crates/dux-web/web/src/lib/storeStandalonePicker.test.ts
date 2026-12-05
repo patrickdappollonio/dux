@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 // Loaded once at collection; see storeAddProject.test.ts for why.
 import "./store"
+import { FakeWebSocket } from "@/test/fakeWebSocket"
 
 // The standalone-agent picker's two reads, against the real store: only the
 // LATEST answer of each may land. A reply to a picker since closed and
@@ -59,17 +60,6 @@ const fetchMock = vi.fn(async (url: string) => {
   }
   throw new Error(`unexpected fetch: ${u}`)
 })
-
-class FakeWebSocket {
-  onopen: (() => void) | null = null
-  onclose: (() => void) | null = null
-  onerror: (() => void) | null = null
-  onmessage: (() => void) | null = null
-  binaryType = ""
-  readyState = 1
-  close() {}
-  send() {}
-}
 
 beforeEach(() => {
   pendingBrowse = []

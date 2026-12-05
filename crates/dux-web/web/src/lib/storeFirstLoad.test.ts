@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import "./store"
 
 import type { Bootstrap, PendingFirstLoad } from "./bootstrapApi"
+import { FakeWebSocket } from "@/test/fakeWebSocket"
 
 // The first-load slice end to end through the real store: the server's automatic
 // offer arriving on the bootstrap document, the guards that stop it re-opening
@@ -120,17 +121,6 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     headers: { get: () => null },
   } as unknown as Response
 })
-
-class FakeWebSocket {
-  onopen: (() => void) | null = null
-  onclose: (() => void) | null = null
-  onerror: (() => void) | null = null
-  onmessage: (() => void) | null = null
-  binaryType = ""
-  readyState = 1
-  close() {}
-  send() {}
-}
 
 const toastError = vi.fn()
 vi.mock("sonner", () => ({

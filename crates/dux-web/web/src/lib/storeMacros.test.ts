@@ -25,6 +25,7 @@ import type { MacroView } from "./types"
 import type { Bootstrap } from "./bootstrapApi"
 import { macroPayloadBytes, type MacrosEdit } from "./macros"
 import type { SelectedTarget } from "./store"
+import { FakeWebSocket } from "@/test/fakeWebSocket"
 
 // `store` reads `location`/`localStorage`, registers a `popstate` listener, and
 // at module load constructs an `EventsSocket` and fetches bootstrap. Stub the
@@ -151,17 +152,6 @@ const fetchMock = vi.fn(async (url: string) => {
     headers: { get: () => null },
   } as unknown as Response
 })
-
-class FakeWebSocket {
-  onopen: (() => void) | null = null
-  onclose: (() => void) | null = null
-  onerror: (() => void) | null = null
-  onmessage: (() => void) | null = null
-  binaryType = ""
-  readyState = 1
-  close() {}
-  send() {}
-}
 
 beforeEach(() => {
   bootstrapMacros = []

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, renderHook } from "@testing-library/react"
+import { FakeWebSocket } from "@/test/fakeWebSocket"
 
 // `useDux` re-renders its consumer on every `setState` anywhere in the app.
 // `useDuxSelector` re-renders only when the value it selects moves, which is
@@ -30,17 +31,6 @@ const fetchMock = vi.fn(async (url: string) => {
   if (u.includes("/changes")) return new Promise<Response>(() => {})
   return okJson({})
 })
-
-class FakeWebSocket {
-  onopen: (() => void) | null = null
-  onclose: (() => void) | null = null
-  onerror: (() => void) | null = null
-  onmessage: (() => void) | null = null
-  binaryType = ""
-  readyState = 1
-  close() {}
-  send() {}
-}
 
 beforeEach(() => {
   vi.spyOn(console, "warn").mockImplementation(() => {})
