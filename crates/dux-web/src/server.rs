@@ -4158,10 +4158,9 @@ mod tests {
         use crate::engine_actor::{EngineRequest, Pass, passing_through};
         let tmp = tempfile::tempdir().unwrap();
         let handle = passing_through(seeded_engine_handle(tmp.path()), |request| match request {
-            EngineRequest::ApplyWire(
-                dux_core::wire::WireCommand::RenameSession { .. },
-                ..,
-            ) => Pass::Drop,
+            EngineRequest::ApplyWire(dux_core::wire::WireCommand::RenameSession { .. }, ..) => {
+                Pass::Drop
+            }
             _ => Pass::Forward,
         });
 
