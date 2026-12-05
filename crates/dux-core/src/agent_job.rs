@@ -2612,10 +2612,6 @@ fn rollback_managed_create(
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the create job's session, rollback, progress channel and notes, which this step of the copy reads and reports into"
-)]
 /// Report a create failed, naming no agent it was making.
 fn send_create_failed(
     worker_tx: &Sender<WorkerEvent>,
@@ -2629,6 +2625,10 @@ fn send_create_failed(
     });
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the create job's session, rollback, progress channel and notes, which this step of the copy reads and reports into"
+)]
 fn handle_copy_mismatch(
     copy: PendingCopy,
     check_error: Option<anyhow::Error>,
