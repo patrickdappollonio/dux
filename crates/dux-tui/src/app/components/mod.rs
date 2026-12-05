@@ -1,8 +1,5 @@
-//! Reusable terminal UI components shared across modal dialogs and panes.
-//!
-//! Each submodule defines a self-contained widget with its own state types,
-//! layout helpers, and rendering logic. Components do not know about
-//! [`super::App`]: callers wire focus state and theme colors in.
+//! Reusable terminal UI components shared across modal dialogs and panes: each
+//! submodule is a self-contained widget that knows nothing about [`super::App`].
 
 pub(crate) mod button;
 pub(crate) mod centered;
@@ -34,13 +31,10 @@ pub(crate) use name_chip::{labelled_name, name_chip, prose_lines, prose_spans};
 pub(crate) use pane_card::{CardBlockPlan, CardContent, PaneCardBlock, plan_pane_card};
 pub(crate) use picker_list::{PickerList, PickerListLayout, SelectionLook};
 pub(crate) use scroll_marker::render_scroll_marker;
-/// The marker geometry is re-exported for the tests that assert a marker cannot
-/// land on a content cell; the renderers reach it through
-/// [`render_scroll_marker`].
+/// Re-exported for the tests that assert a marker never lands on a content cell.
 #[cfg(test)]
 pub(crate) use scroll_marker::{MARKER_GLYPHS, scroll_marker_rect};
-/// The indicator color, re-exported for the tests that check a surface wears it;
-/// the renderers reach it through [`render_scroll_indicator`].
+/// Re-exported for the tests that check a surface wears the indicator color.
 #[cfg(test)]
 pub(crate) use scroll_view::scroll_indicator_color;
 pub(crate) use scroll_view::{ScrollViewRender, render_scroll_indicator, render_scroll_view};

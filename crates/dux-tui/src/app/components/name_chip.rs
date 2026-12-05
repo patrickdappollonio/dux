@@ -1,20 +1,5 @@
-//! The name chip: how a variable inside a dialog's prose looks.
-//!
-//! Every branch, path, file, command, and agent, project, terminal or provider
-//! name a dialog sentence carries renders as one span in the dialog body's own
-//! colors swapped (the modal surface `overlay_bg` on the body text `text_fg`),
-//! padded by one cell on each side, with no bold and no quotes: the chip is the
-//! delimiter. Swapping the body's pair means a chip reads exactly as well as
-//! the sentence around it, in every theme, with nothing to configure. A padded
-//! chip is exactly as wide as the quoted text it replaces, so a sentence keeps
-//! the width of its plain-text spelling, which quotes its names. It is the
-//! terminal counterpart of the web's inline code chip. The prose around a chip
-//! is painted in `text_fg` on the modal surface, never the host terminal's
-//! default foreground.
-//!
-//! Sentences are built as [`Prose`] (constant words and names), including the
-//! ones dux-core shares with the web, and turned into spans only here. A call
-//! site never styles a name by hand.
+//! The name chip: how a name inside a dialog's prose looks. It renders in the
+//! body's colors swapped, padded by one cell, with quotes replaced by the chip.
 
 use dux_core::prose::{Prose, ProseSegment};
 use ratatui::style::Style;
@@ -22,15 +7,9 @@ use ratatui::text::{Line, Span};
 
 use crate::theme::Theme;
 
-/// One name as a chip.
-///
-/// The padding is an ordinary space, so a name copied out of the host
-/// terminal carries nothing invisible. What keeps the chip whole when a body
-/// wraps is [`super::wrap_styled_lines`], which treats a span carrying the chip
-/// marker ([`crate::theme::NAME_CHIP_MARKER`]) as one unbreakable unit, inner
-/// spaces and pads included. A chip must therefore reach the screen through
-/// that wrapper: ratatui's own `Wrap` would break at a pad or between the words
-/// of "My Cool Project".
+/// One name as a chip. The padding is an ordinary space; a chip must reach the
+/// screen through [`super::wrap_styled_lines`], since ratatui's own `Wrap` breaks
+/// it at a pad or between its words.
 pub(crate) fn name_chip(name: &str, theme: &Theme) -> Span<'static> {
     Span::styled(format!(" {name} "), theme.name_style())
 }

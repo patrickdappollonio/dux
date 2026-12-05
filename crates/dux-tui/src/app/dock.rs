@@ -1,17 +1,6 @@
-//! An agent's terminal dock: the agent's companion terminals drawn under it in
-//! the center pane, with a strip of their own.
-//!
-//! The center pane shares itself three ways, per agent and in runtime memory
-//! only: the agent alone, the split (the agent on top, the dock below, at
-//! `[ui] terminal_dock_pct`), or the dock alone. The layout binding and the
-//! `agent | split | term` control each reach every layout, and dragging the
-//! divider to an edge shows one part alone. The dock is a pane of its own for
-//! focus: Tab stops at it between the agent and the Changes pane, and the
-//! fullscreen key, the close binding (which closes its active terminal behind
-//! the confirm) and the tab keys act on it while it has focus. Which terminal
-//! it shows is remembered per agent as well. Under the take-over card none of
-//! this is drawn: the agent shows alone, and what is remembered waits for the
-//! row to come back.
+//! An agent's terminal dock: its companion terminals drawn under it in the center
+//! pane, with a strip of their own. The pane shares three ways (agent, split,
+//! dock), remembered per agent, and the take-over card hides the dock entirely.
 
 use super::components::wrap_lines::display_width;
 use super::render::TabStripItem;
@@ -85,9 +74,8 @@ impl App {
         );
     }
 
-    /// Whether the selected agent's two strips show. Both show, or neither.
-    /// Under the take-over card the agent's strip shows as it would for an
-    /// agent with no terminals.
+    /// Whether the selected agent's two strips show; both show or neither, and
+    /// under the take-over card the agent's shows as for an agent with no terminals.
     pub(crate) fn strips_shown(&self) -> bool {
         let Some(session) = self.selected_session() else {
             return false;
@@ -99,9 +87,8 @@ impl App {
         )
     }
 
-    /// Whether the take-over card is over the selected agent's row. Only the
-    /// device driving a row sees that the agent has terminals, so the center
-    /// pane then shows the agent alone and nothing on it reaches the dock.
+    /// Whether the take-over card is over the selected agent's row, which hides
+    /// its terminals from the center pane.
     pub(crate) fn terminals_hidden_by_card(&self) -> bool {
         self.agent_row_card().is_some()
     }
@@ -124,9 +111,8 @@ impl App {
             && self.layout_parts().contains(&CenterPart::Dock)
     }
 
-    /// Show `session_id`'s center pane in `layout`, moving focus to a part the
-    /// layout draws. A stopped agent's layout lasts while it stays stopped;
-    /// starting it returns to the one remembered.
+    /// Show `session_id`'s center pane in `layout`, moving focus to a part it
+    /// draws; a stopped agent's layout lasts until it starts.
     pub(crate) fn set_dock_layout(&mut self, session_id: &str, layout: DockLayout) {
         if self.refuse_row_change_of(session_id) {
             return;
@@ -156,9 +142,8 @@ impl App {
         self.mark_frame_dirty();
     }
 
-    /// The layout key: agent, split, terminal, agent. An agent with no
-    /// terminals has nothing to share the pane with, which is said rather than
-    /// done silently.
+    /// The layout key: agent, split, terminal, agent; an agent with no terminals
+    /// has nothing to share the pane with and is told so.
     pub(crate) fn cycle_terminal_layout(&mut self) {
         if self.refuse_row_change() {
             return;
@@ -265,9 +250,8 @@ impl App {
         self.apply_dock_order(&session_id, &active, &order, &moved);
     }
 
-    /// Hand a new dock order to the engine and confirm it. Only this agent's
-    /// terminals change places, and only among the places they already hold,
-    /// so no other dock and no row of the list moves.
+    /// Hand a new dock order to the engine and confirm it; only this agent's
+    /// terminals change places, among the places they already hold.
     pub(crate) fn apply_dock_order(
         &mut self,
         session_id: &str,
@@ -319,8 +303,7 @@ impl App {
     }
 
     /// One pill per dock terminal, named as the list names a terminal row: the
-    /// program running in it, numbered among same-named siblings, or its own
-    /// name when it is idle.
+    /// program running, numbered among same-named siblings, or its own name.
     fn dock_strip_items(&self, ids: &[String]) -> Vec<TabStripItem> {
         let tone = self.theme.session_active;
         ids.iter()
@@ -357,9 +340,8 @@ impl App {
             .collect()
     }
 
-    /// The selected agent's center pane: the agent, its dock, or both, as its
-    /// layout says, with the layout control on the dock's strip, the agent's
-    /// strip when the dock is hidden, or a title row when the strips are.
+    /// The selected agent's center pane: the agent, its dock, or both, with the
+    /// layout control on whichever strip shows.
     pub(super) fn render_agent_stack(
         &mut self,
         frame: &mut Frame<'_>,
@@ -426,9 +408,8 @@ impl App {
         self.render_stack_takeover_card(frame);
     }
 
-    /// The row under the card is still open here: its hidden dock stays attached
-    /// where the remembered view draws it, and a pty of the row carries an armed
-    /// take-over no drawn part spent.
+    /// Keep the row under the card open: its hidden dock stays attached where
+    /// the remembered view draws it.
     pub(super) fn keep_covered_row_open(&mut self) {
         if self.remembered_dock_layout() != DockLayout::Agent
             || self.fullscreen_overlay == FullscreenOverlay::Terminal
@@ -468,16 +449,14 @@ impl App {
             && matches!(self.fullscreen_overlay, FullscreenOverlay::None)
     }
 
-    /// Whether a take-over card is over the center pane: over the one part a
-    /// fullscreen view or a terminal's row shows, or over any part of an
-    /// agent's stack, which all belong to one row with one driver.
+    /// Whether a take-over card is over the center pane: the one part a fullscreen
+    /// view shows, or any part of an agent's stack, one row with one driver.
     pub(crate) fn card_covers_center(&self) -> bool {
         self.covering_card().is_some()
     }
 
-    /// The take-over card over the center pane and a pty of the row it
-    /// covers. Over an agent's row that is any pty of the row, so a dormant
-    /// tab in the agent's part does not leave the row unclaimable.
+    /// The take-over card over the center pane and a pty of the row it covers;
+    /// over an agent's row any pty of the row counts, dormant tab included.
     pub(crate) fn covering_card(
         &self,
     ) -> Option<(crate::app::pty_ownership::PtyTakeoverCard, String)> {
@@ -489,8 +468,7 @@ impl App {
     }
 
     /// The card over the stack, when the row is not this surface's: over the
-    /// agent's grid, the only part drawn then, while the agent's strip above
-    /// and the hint lane stay visible as they do over a single pane.
+    /// agent's grid, with the strip and hint lane still visible above it.
     fn render_stack_takeover_card(&mut self, frame: &mut Frame<'_>) {
         self.mouse_layout.takeover_button = None;
         let grids = [self.mouse_layout.focused_term, self.mouse_layout.other_term];
@@ -548,9 +526,8 @@ impl App {
         }
     }
 
-    /// The dock's part: its strip when the strips show, then the active
-    /// terminal, with the layout control on the strip's row or, with the strips
-    /// hidden, on the terminal block's title row.
+    /// The dock's part: its strip when the strips show, then the active terminal,
+    /// with the layout control on the strip's row or the title row.
     fn render_dock_part(
         &mut self,
         frame: &mut Frame<'_>,
@@ -581,9 +558,8 @@ impl App {
         }
     }
 
-    /// Paint a row of one tab per terminal of `ids` over `strip`, keeping
-    /// `reserve` cells free at its right end, publish the tabs for the mouse,
-    /// and return the opening under the active one.
+    /// Paint one tab per terminal of `ids` over `strip`, keep `reserve` cells free
+    /// at its right end, and return the opening under the active one.
     fn paint_dock_strip(
         &mut self,
         frame: &mut Frame<'_>,
@@ -609,9 +585,8 @@ impl App {
         opening
     }
 
-    /// A project or standalone terminal row's center pane: its strip of tabs
-    /// when it shows, as an agent's dock shows its terminals, then the shown
-    /// tab. There is no agent to share the pane with, so no layout control.
+    /// A project or standalone terminal row's center pane: its strip of tabs when
+    /// it shows, then the shown tab, with no layout control.
     pub(super) fn render_terminal_row(
         &mut self,
         frame: &mut Frame<'_>,
@@ -640,9 +615,8 @@ impl App {
         self.render_agent_terminal(frame, (CenterPart::Dock, term_area), &title, focus, opening);
     }
 
-    /// Paint the `agent | split | term` control at the right end of the row
-    /// `row` starts on, the current layout in the focused title style, and
-    /// publish each word's cell for a click.
+    /// Paint the `agent | split | term` control at the right end of `row`, the
+    /// current layout focused, publishing each word's cell for a click.
     fn paint_layout_control(&mut self, frame: &mut Frame<'_>, row: Rect) {
         let width = layout_control_width();
         if row.width < width + 2 || row.height == 0 {
@@ -677,9 +651,8 @@ impl App {
             .render(Rect::new(x0, row.y, width, 1), frame.buffer_mut());
     }
 
-    /// The band that stands in for a stopped agent's strip while its terminal
-    /// fills the pane: the agent is not running, how its last run ended when it
-    /// ended badly, and Start.
+    /// The band standing in for a stopped agent's strip: not running, how its last
+    /// run ended when it ended badly, and Start.
     fn render_stopped_band(&mut self, frame: &mut Frame<'_>, area: Rect) {
         let Some(session) = self.selected_session() else {
             return;
@@ -744,9 +717,8 @@ impl App {
         self.mouse_layout.dormant_tab_button = Some(button_area);
     }
 
-    /// Start a stopped agent from its band or its short card: its first tab,
-    /// which is what selecting an agent starts on the web, whatever tab was on
-    /// screen. Once it runs, its remembered layout comes back.
+    /// Start a stopped agent from its band or its short card: its first tab; once
+    /// it runs, its remembered layout comes back.
     pub(crate) fn start_stopped_agent(&mut self) {
         let Some(session_id) = self.selected_session().map(|s| s.id.clone()) else {
             return;
@@ -765,9 +737,8 @@ impl App {
         !self.selected_agent_running() && !self.selected_dock_terminal_ids().is_empty()
     }
 
-    /// The short card a stopped agent shows while it shares the pane with its
-    /// terminals: one line, the key that starts it and Start, without the logo
-    /// and its tip.
+    /// The short card a stopped agent shows beside its terminals: one line, the
+    /// key that starts it and Start, without the logo and its tip.
     pub(super) fn render_short_agent_card(&mut self, frame: &mut Frame<'_>, area: Rect) {
         let Some(session) = self.selected_session() else {
             return;
@@ -804,9 +775,7 @@ impl App {
     }
 
     /// Whether `part` is drawn grey and faded: the part without focus in the
-    /// split, while focus is in the center pane. A minimized part is not drawn
-    /// at all, and with focus elsewhere neither part is where typing goes, so
-    /// both stay in full color.
+    /// split, while focus is in the center pane.
     pub(crate) fn part_is_greyed(&self, part: CenterPart) -> bool {
         self.focus == FocusPane::Center
             && matches!(self.fullscreen_overlay, FullscreenOverlay::None)

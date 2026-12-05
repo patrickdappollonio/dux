@@ -1,35 +1,6 @@
 //! The Confirm-family dialog: one frame and one button row for every modal the
-//! registry declares [`super::modal::ModalFamily::Confirm`].
-//!
-//! Every such dialog is the same shape: a titled ring, a body of prose, an
-//! optional block of controls (checkboxes) below it, and a Cancel / act pair
-//! of buttons. [`App::render_confirm_dialog`] draws all of it from a
-//! [`ConfirmDialog`] spec:
-//!
-//! - **Sized from its content, clamped to the screen.** The dialog is
-//!   [`CONFIRM_DIALOG_WIDTH`] wide (or the screen's width, if that is less) and
-//!   exactly as tall as its wrapped prose plus its controls and buttons, never
-//!   a fixed percentage of the screen: on an 80x24 terminal a percentage can
-//!   leave room for one row of prose and drop the rest with nothing to say so.
-//! - **A body too tall for the screen scrolls; it is never cut.** The controls
-//!   and buttons keep their rows and the prose gets what is left, scrolled the
-//!   way the welcome and "What's new" screens scroll theirs (the shared
-//!   [`render_scroll_view`], its marker in the right border column). The Help
-//!   scope's scroll keys and the mouse wheel move it, and only while there is
-//!   something to scroll, so they cannot take a key from a dialog that fits.
-//! - **One button rule.** Both buttons are [`shared_button_width`] of their
-//!   labels (plus any label the row must stay wide enough for),
-//!   [`super::components::button::BUTTON_GAP`] apart and centred as a pair, focus and
-//!   press drawn by [`button_state_for`].
-//!
-//! The frame publishes nothing itself: the caller still publishes its own
-//! [`super::OverlayMouseLayout`] variant from the returned rects, so click
-//! routing is unchanged.
-//!
-//! Only the reload-failed dialog keeps a frame of its own, because its body is
-//! the error-dialog frame it shares with a Report dialog (a scroll offset kept
-//! in the prompt, and a scroll hint in its border); its button row still comes
-//! from [`App::render_confirm_buttons`].
+//! registry declares [`super::modal::ModalFamily::Confirm`]. It is sized from its
+//! content, a body too tall scrolls, and both buttons share one width.
 
 use std::cell::Cell;
 
@@ -111,18 +82,15 @@ pub(crate) struct ConfirmDialog<'a> {
     /// The prose, unwrapped. The frame wraps it to its own width with the
     /// shared wrapper, so a name chip stays whole on one row.
     pub(crate) body: Vec<Line<'static>>,
-    /// Rows of controls (checkboxes) between the body and the buttons,
-    /// measured at [`confirm_inner_width`]. Zero for none. A block of controls
-    /// gets one blank row above it and one below, so a checkbox never sits
-    /// flush against the prose or against a button.
+    /// Rows of controls (checkboxes) between the body and the buttons: zero for
+    /// none, one blank row above and below otherwise.
     pub(crate) controls_height: u16,
     /// The safe button, on the left.
     pub(crate) cancel: ConfirmButton<'a>,
     /// The button that acts, on the right.
     pub(crate) act: ConfirmButton<'a>,
-    /// Labels the row must stay wide enough for although neither button shows
-    /// them now: a dialog that swaps a label with its state lists every label
-    /// it can show, so a toggle never moves the buttons under the pointer.
+    /// Labels the row stays wide enough for though neither button shows them, so
+    /// a dialog that swaps a label with its state never moves the buttons.
     pub(crate) reserve_labels: &'a [&'a str],
 }
 
@@ -137,9 +105,8 @@ pub(crate) struct ConfirmLayout {
     pub(crate) act: Rect,
 }
 
-/// Which Confirm dialog a body scroll belongs to: the prompt variant that is
-/// open and the title it paints. A title alone is not an identity, since two
-/// dialogs may share one.
+/// Which Confirm dialog a body scroll belongs to: the prompt variant and the title
+/// it paints, since two dialogs may share a title.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ConfirmOwner {
     prompt: std::mem::Discriminant<PromptState>,
@@ -155,14 +122,8 @@ impl ConfirmOwner {
     }
 }
 
-/// The open Confirm dialog's body scroll: the offset the user has moved it to,
-/// and the extent the last frame painted.
-///
-/// Kept in [`super::OverlayMouseLayoutState`] rather than in each prompt, so no
-/// dialog carries a scroll field of its own. It follows the dialog: input that
-/// replaces the open prompt with another kind forgets it at once (see
-/// [`App::forget_confirm_scroll_of_a_closed_dialog`]), a frame that paints a
-/// different dialog starts at the top, and a frame that paints none forgets it.
+/// The open Confirm dialog's body scroll: the offset and the extent the last frame
+/// painted, kept here rather than in each prompt.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ConfirmBodyScroll {
     /// Which dialog the offset belongs to.
@@ -230,14 +191,8 @@ fn confirm_width(screen: Rect) -> u16 {
     CONFIRM_DIALOG_WIDTH.min(screen.width.max(1))
 }
 
-/// Stack rows of the given heights down `area`, top first, each as tall as it
-/// asked for or as what is left of `area`, whichever is less.
-///
-/// The Confirm family's layout: the caller sizes the prose to give up rows
-/// first, so on a screen too short for even the controls and buttons the
-/// shortfall lands on whatever comes last, clipped inside `area`. No two rows
-/// ever overlap and none reaches past `area`, which a constraint solver asked
-/// for more than it has does not promise.
+/// Stack rows of the given heights down `area`, each as tall as it asked or what
+/// is left; no two rows overlap and none reaches past `area`.
 pub(crate) fn stack_rows<const N: usize>(area: Rect, heights: [u16; N]) -> [Rect; N] {
     let mut top = area.y;
     heights.map(|height| {
@@ -260,10 +215,8 @@ pub(crate) fn clip_to(rect: Rect, bounds: Rect) -> Rect {
 }
 
 impl App {
-    /// Paint a Confirm dialog: dim the app, open the titled frame sized to its
-    /// content, then the body (scrolling when the screen is too short for it)
-    /// and the button pair. The caller paints its controls into the returned
-    /// `controls` block and publishes the button rects.
+    /// Paint a Confirm dialog and return the block its controls go in, for the
+    /// caller to paint them and publish the button rects.
     pub(crate) fn render_confirm_dialog(
         &self,
         frame: &mut Frame<'_>,
@@ -332,9 +285,8 @@ impl App {
         }
     }
 
-    /// The Confirm family's button pair at the top of `area`: one shared width
-    /// for both (wide enough for every label in `reserve_labels` too), the one
-    /// gap apart, centred as a pair. Returns the Cancel-side and act-side rects.
+    /// The button pair at the top of `area`: one shared width, one gap apart and
+    /// centred; returns the Cancel-side and act-side rects.
     pub(crate) fn render_confirm_buttons(
         &self,
         frame: &mut Frame<'_>,
@@ -345,9 +297,8 @@ impl App {
     ) -> [Rect; 2] {
         let mut labels = vec![cancel.label, act.label];
         labels.extend_from_slice(reserve_labels);
-        // Clipped to the row and the screen: a screen narrower or shorter than
-        // the pair gets the part that fits, and publishes only that, so a click
-        // can never land on a cell nobody can see.
+        // Clipped to the row and the screen, so a click can never land on a cell
+        // nobody can see.
         let bounds = area.intersection(frame.area());
         let rects =
             button_row::<2>(area, shared_button_width(&labels)).map(|rect| clip_to(rect, bounds));
@@ -367,20 +318,14 @@ impl App {
         rects
     }
 
-    /// Apply `key` to the open Confirm dialog's body scroll, reporting whether
-    /// it scrolled (and so must not reach the dialog's own keys).
-    ///
-    /// Only while the body has rows out of view: a dialog that fits keeps every
-    /// key it had. The vocabulary is the Help scope's, the one the error
-    /// dialogs scroll by, so it stays rebindable.
+    /// Apply `key` to the open Confirm dialog's body scroll, reporting whether it
+    /// scrolled; only while the body has rows out of view, in the Help scope's keys.
     pub(crate) fn scroll_confirm_body_for(&mut self, key: &KeyEvent) -> bool {
         if !self.confirm_body_scrollable() {
             return false;
         }
-        // The dialog's own keys win: a key the user bound to one of its
-        // actions keeps that meaning, and only a key that means nothing to the
-        // dialog scrolls. The startup conflict check reports a key bound both
-        // ways (`keybindings::conflict_scope`).
+        // The dialog's own keys win: only a key that means nothing to the dialog
+        // scrolls it.
         if self.bindings.lookup(key, BindingScope::Dialog).is_some() {
             return false;
         }
@@ -417,10 +362,8 @@ impl App {
         Some(false)
     }
 
-    /// Forget the body scroll once the dialog it belongs to is no longer the
-    /// open prompt. Run at every input transition that can replace the prompt,
-    /// so a dialog closed and opened again inside one batch of input, with no
-    /// frame drawn between, still opens at the top.
+    /// Forget the body scroll once its dialog is no longer the open prompt; run at
+    /// every input transition that can replace the prompt.
     pub(crate) fn forget_confirm_scroll_of_a_closed_dialog(&self) {
         let cell = &self.overlay_layout.confirm_scroll;
         let still_open = cell

@@ -1,30 +1,6 @@
-//! Pre-wrapping styled lines so a scroll clamp can be exact.
-//!
-//! A `Paragraph` rendered with `Wrap { trim: false }` produces more rows than
-//! it was given lines and does not say how many, so a surface clamping its
-//! scroll offset with `lines.len()` stops short of its own bottom whenever
-//! anything wraps. Callers wrap here, render the result without `Wrap`, and
-//! clamp with the returned length, which is then the row count by construction.
-//!
-//! [`wrap_styled_lines`] reproduces `Wrap { trim: false }`:
-//!
-//! - Greedy word wrapping at whitespace, in display columns.
-//! - The leading whitespace of a line is kept; continuation rows are not
-//!   re-indented, because ratatui does not re-indent them either.
-//! - Whitespace at a break point is dropped, as ratatui's `WordWrapper` drops
-//!   the whitespace that fits in the row it just ended.
-//! - A word too long to fit a row is hard-broken at the row edge.
-//! - Every span keeps its own style; a wrapped row can carry several.
-//! - A name chip (a span carrying the chip marker, see
-//!   [`crate::theme::is_name_chip`]) is one unbreakable unit, spaces inside it
-//!   and its two padding cells included, so a multi-word name moves to the next
-//!   row whole rather than splitting or losing a pad. This is the one rule
-//!   ratatui's own wrapper has no way to express. A chip is known by its marker
-//!   and never by its colors, which are two ordinary theme colors a caret or a
-//!   highlight may share.
-//!
-//! Not [`crate::diff::wrap_diff_lines`], which is diff-specific: it re-emits
-//! the line-number gutter on every continuation row and indents past it.
+//! Pre-wrapping styled lines so a scroll clamp can be exact: callers wrap here,
+//! render the result without `Wrap`, and clamp with the returned length, which is
+//! the row count by construction.
 
 use ratatui::buffer::CellWidth;
 use ratatui::style::Style;
@@ -33,24 +9,14 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::theme::is_name_chip;
 
-/// Display width of `s`: the sum of its extended grapheme clusters, each
-/// measured by [`cluster_width`], which is how ratatui's buffer draws text. So
-/// the wrapper and every cut agree with the renderer about how wide a CJK glyph
-/// or an emoji sequence is.
-///
-/// Shared with the dialog bodies' own indenter, which must decide "does this
-/// line fit" by the measure the widget will render it at.
+/// Display width of `s`, summed from its grapheme clusters, so every cut agrees
+/// with the renderer about a CJK glyph or an emoji sequence.
 pub(crate) fn display_width(s: &str) -> usize {
     s.graphemes(true).map(cluster_width).sum()
 }
 
-/// Display width of one extended grapheme cluster, the unit ratatui draws in.
-///
-/// Measured whole rather than character by character: an emoji presentation
-/// selector turns a one-column `⚠` into a two-column glyph, and a ZWJ family is
-/// three emoji drawn as one, so a per-character sum is wrong in both
-/// directions. A lone control character is measured as before, because the
-/// buffer's own measure refuses one.
+/// Display width of one grapheme cluster, the unit ratatui draws in: measured
+/// whole, since a presentation selector or a ZWJ family defeats a per-character sum.
 pub(crate) fn cluster_width(cluster: &str) -> usize {
     if cluster.len() == 1 && cluster.as_bytes()[0].is_ascii_control() {
         return Span::raw(cluster).width();
@@ -58,24 +24,15 @@ pub(crate) fn cluster_width(cluster: &str) -> usize {
     usize::from(cluster.cell_width())
 }
 
-/// Display width of one character, in terminal cells.
-///
-/// Shared with the pane card's truncation so both cut by the measure the
-/// wrapper wraps by: two functions that disagree about how wide a CJK glyph is
-/// produce a line that overflows the box it was measured for.
+/// Display width of one character, shared with the pane card's truncation.
 pub(crate) fn char_display_width(c: char) -> usize {
     let mut buf = [0u8; 4];
     display_width(c.encode_utf8(&mut buf))
 }
 
-/// Wrap `lines` to `width` display columns, preserving per-span styling.
-///
-/// Each returned line is at most `width` columns wide, so rendering them
-/// without `Wrap` puts exactly one on each row and `result.len()` is the
-/// rendered height. A `width` of 0 yields nothing, matching a `Paragraph`
-/// given no room.
-///
-/// Every span carrying the name chip's marker is kept whole.
+/// Wrap `lines` to `width` display columns, preserving per-span styling; each
+/// result is at most `width` wide, so `result.len()` is the rendered height, and
+/// a width of 0 yields nothing. Every span carrying the name chip's marker is kept whole.
 pub(crate) fn wrap_styled_lines(lines: &[Line<'_>], width: usize) -> Vec<Line<'static>> {
     if width == 0 {
         return Vec::new();
@@ -87,11 +44,8 @@ pub(crate) fn wrap_styled_lines(lines: &[Line<'_>], width: usize) -> Vec<Line<'s
     out
 }
 
-/// Wrap a dialog body's `lines` to `width` as [`wrap_styled_lines`] does, except
-/// that every row a line wraps onto starts with that line's leading
-/// whitespace, so a body indented one column off the frame stays indented on
-/// every row and a name chip that wraps to a new row is not drawn against the
-/// border. A line that fits comes back verbatim.
+/// Wrap a dialog body as [`wrap_styled_lines`] does, but continue every row at
+/// the line's leading whitespace; a line that fits comes back verbatim.
 pub(crate) fn wrap_indented_lines(lines: &[Line<'_>], width: usize) -> Vec<Line<'static>> {
     let mut out: Vec<Line<'static>> = Vec::with_capacity(lines.len());
     for line in lines {
@@ -118,9 +72,8 @@ pub(crate) fn wrap_indented_lines(lines: &[Line<'_>], width: usize) -> Vec<Line<
     out
 }
 
-/// A line's leading whitespace, as one span in the style of the span it came
-/// from, and the line without it. Whitespace inside a name chip is the chip's
-/// own padding, so the indent stops at a chip.
+/// A line's leading whitespace as one span, and the line without it; whitespace
+/// inside a name chip is its padding, so the indent stops at a chip.
 fn split_indent(line: &Line<'_>) -> (Span<'static>, Line<'static>) {
     let mut indent = String::new();
     let mut indent_style = Style::default();
@@ -249,9 +202,8 @@ impl LineWrapper {
         self.space_width = 0;
     }
 
-    /// End the current row. The whitespace that caused the break is discarded,
-    /// exactly as ratatui discards it, and continuation rows therefore start at
-    /// column 0 rather than re-indented.
+    /// End the current row, discarding the whitespace that caused the break as
+    /// ratatui does, so continuation rows start at column 0.
     fn break_row(&mut self) {
         self.rows.push(std::mem::take(&mut self.row));
         self.row_width = 0;
@@ -279,9 +231,8 @@ impl LineWrapper {
             self.row.extend(word);
             return;
         }
-        // What is left is a word wider than the room it can ever get: hard-break
-        // it at the row edge, keeping the line's leading indent if that fits.
-        // ratatui does the same, because there is no break point to prefer.
+        // A word wider than any row is hard-broken at the row edge, keeping the
+        // leading indent if it fits, as ratatui does.
         if self.row_width + self.space_width <= self.width {
             self.take_space();
         } else {
@@ -289,9 +240,8 @@ impl LineWrapper {
             self.space_width = 0;
         }
         for cell in word {
-            // `row_width > 0` keeps a single glyph wider than the whole row
-            // from looping forever; it overflows one row instead, as ratatui's
-            // renderer would clip it.
+            // `row_width > 0` keeps a single glyph wider than the row from looping
+            // forever; it overflows one row instead, as ratatui's renderer clips it.
             if self.row_width + cell.width > self.width && self.row_width > 0 {
                 self.break_row();
             }
@@ -301,9 +251,8 @@ impl LineWrapper {
     }
 
     fn finish(mut self) -> Vec<Vec<Cell>> {
-        // Trailing whitespace only survives if it fits: past the row edge it is
-        // invisible, and keeping it would make the row wider than `width` and
-        // break the one-line-per-row guarantee the caller clamps with.
+        // Trailing whitespace survives only if it fits; keeping it would widen the
+        // row past `width` and break the one-line-per-row guarantee the caller clamps with.
         if self.space_width > 0 && self.row_width + self.space_width <= self.width {
             self.take_space();
         }
@@ -507,9 +456,8 @@ mod tests {
         );
     }
 
-    /// The appearance guarantee, MEASURED rather than argued: pre-wrapping and
-    /// rendering without `Wrap` must paint the same cells that `Wrap { trim:
-    /// false }` painted, for the shapes the help overlay actually contains.
+    /// Pre-wrapping and rendering without `Wrap` must paint the same cells that
+    /// `Wrap { trim: false }` paints, for the shapes the help overlay contains.
     #[test]
     fn pre_wrapping_paints_the_same_cells_as_ratatuis_own_wrap() {
         let key = Style::default()
@@ -674,15 +622,9 @@ mod tests {
         );
     }
 
-    /// The one place this wrapper deliberately differs from `Wrap { trim: false
-    /// }`, recorded so it is a decision rather than a surprise.
-    ///
-    /// ratatui breaks on any symbol once the row is full, whitespace included,
-    /// so a line whose ONLY overflow is trailing whitespace becomes two rows for
-    /// it: the text, then a row holding the leftover spaces. We emit one row and
-    /// drop whitespace that cannot fit. Nothing visible changes (trailing spaces
-    /// past the row edge paint nothing) and the row count stays honest, which is
-    /// what the clamp reads.
+    /// The one place this wrapper deliberately differs from `Wrap { trim: false }`:
+    /// a line whose only overflow is trailing whitespace becomes one row here, not
+    /// two, since spaces past the edge paint nothing and the row count must stay honest.
     #[test]
     fn trailing_whitespace_overflow_does_not_earn_a_second_row() {
         let line = Line::from("text                                  ");
