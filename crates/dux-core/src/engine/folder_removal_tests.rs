@@ -45,6 +45,33 @@ fn delete(engine: &mut Engine, id: &str, folder: FolderOnDelete) -> BeginDeleteS
     outcome
 }
 
+/// Whether `outcome` is an inline delete that had nothing to remove but the
+/// folder, and `fate` says what became of it.
+fn folder_fate_is(outcome: &BeginDeleteSessionOutcome, fate: FolderFate) -> bool {
+    let BeginDeleteSessionOutcome::Inline {
+        removal: WorktreeRemoval::NothingToRemove { folder, .. },
+    } = outcome
+    else {
+        return false;
+    };
+    *folder == fate
+}
+
+/// Delete an agent through the wire, asking `delete_folder` about its folder.
+fn delete_over_wire(
+    engine: &mut Engine,
+    session_id: &str,
+    delete_folder: Option<bool>,
+) -> anyhow::Result<crate::wire::WireCommandOutcome> {
+    engine.apply_wire(crate::wire::WireCommand::DeleteSession {
+        session_id: session_id.to_string(),
+        delete_worktree: false,
+        delete_branch: None,
+        branches: None,
+        delete_folder,
+    })
+}
+
 /// A program in its own session whose current folder is `cwd`, killed when
 /// dropped.
 struct Sleeper(std::process::Child);
@@ -111,18 +138,7 @@ fn deleting_an_agent_with_the_folder_dux_created_deletes_the_folder() {
     std::fs::write(folder.join("notes/a.md"), "x").unwrap();
 
     let outcome = delete(&mut engine, "otter", FolderOnDelete::Remove);
-    assert!(
-        matches!(
-            outcome,
-            BeginDeleteSessionOutcome::Inline {
-                removal: WorktreeRemoval::NothingToRemove {
-                    folder: FolderFate::Deleting,
-                    ..
-                }
-            }
-        ),
-        "{outcome:?}"
-    );
+    assert!(folder_fate_is(&outcome, FolderFate::Deleting), "{outcome:?}");
     let text = folder_final(&engine);
     assert!(text.contains("Deleted the folder"), "{text}");
     assert!(!folder.exists());
@@ -134,15 +150,7 @@ fn keeping_the_folder_dux_created_leaves_it_with_everything_in_it() {
     let folder = created_agent(&mut engine, "otter", &tmp.path().join("agents"));
     std::fs::write(folder.join("a.md"), "x").unwrap();
     let outcome = delete(&mut engine, "otter", FolderOnDelete::Keep);
-    assert!(matches!(
-        outcome,
-        BeginDeleteSessionOutcome::Inline {
-            removal: WorktreeRemoval::NothingToRemove {
-                folder: FolderFate::KeptCreated,
-                ..
-            }
-        }
-    ));
+    assert!(folder_fate_is(&outcome, FolderFate::KeptCreated));
     assert!(folder.join("a.md").exists());
 }
 
@@ -372,13 +380,7 @@ fn the_wire_flag_is_judged_by_the_record() {
     engine.session_store.upsert_session(&session).unwrap();
     engine.sessions.push(session);
 
-    let refused = engine.apply_wire(crate::wire::WireCommand::DeleteSession {
-        session_id: "notes".to_string(),
-        delete_worktree: false,
-        delete_branch: None,
-        branches: None,
-        delete_folder: Some(true),
-    });
+    let refused = delete_over_wire(&mut engine, "notes", Some(true));
     let refused_text = format!("{refused:?}");
     assert!(
         refused_text.contains("dux only deletes folders it created"),
@@ -386,15 +388,7 @@ fn the_wire_flag_is_judged_by_the_record() {
     );
     assert!(chosen.path().exists());
 
-    let _ = engine
-        .apply_wire(crate::wire::WireCommand::DeleteSession {
-            session_id: "otter".to_string(),
-            delete_worktree: false,
-            delete_branch: None,
-            branches: None,
-            delete_folder: Some(true),
-        })
-        .unwrap();
+    let _ = delete_over_wire(&mut engine, "otter", Some(true)).unwrap();
     let _ = folder_final(&engine);
     assert!(!folder.exists());
 }
@@ -407,18 +401,7 @@ fn an_unasked_delete_deletes_the_folder_dux_created() {
     let folder = created_agent(&mut engine, "otter", &tmp.path().join("agents"));
     std::fs::write(folder.join("a.md"), "x").unwrap();
     let outcome = delete(&mut engine, "otter", FolderOnDelete::Unasked);
-    assert!(
-        matches!(
-            outcome,
-            BeginDeleteSessionOutcome::Inline {
-                removal: WorktreeRemoval::NothingToRemove {
-                    folder: FolderFate::Deleting,
-                    ..
-                }
-            }
-        ),
-        "{outcome:?}"
-    );
+    assert!(folder_fate_is(&outcome, FolderFate::Deleting), "{outcome:?}");
     let text = folder_final(&engine);
     assert!(text.contains("Deleted the folder"), "{text}");
     assert!(!folder.exists());
@@ -434,18 +417,7 @@ fn an_unasked_delete_keeps_a_folder_the_user_chose() {
     engine.session_store.upsert_session(&session).unwrap();
     engine.sessions.push(session);
     let outcome = delete(&mut engine, "notes", FolderOnDelete::Unasked);
-    assert!(
-        matches!(
-            outcome,
-            BeginDeleteSessionOutcome::Inline {
-                removal: WorktreeRemoval::NothingToRemove {
-                    folder: FolderFate::KeptChosen,
-                    ..
-                }
-            }
-        ),
-        "{outcome:?}"
-    );
+    assert!(folder_fate_is(&outcome, FolderFate::KeptChosen), "{outcome:?}");
     assert!(engine.pending_folder_removals.is_empty());
     assert!(folder.path().join("mine.txt").exists());
 }
@@ -456,15 +428,7 @@ fn an_unasked_delete_keeps_a_folder_the_user_chose() {
 fn the_wire_with_no_folder_answer_follows_who_made_the_folder() {
     let (mut engine, tmp) = test_engine();
     let folder = created_agent(&mut engine, "otter", &tmp.path().join("agents"));
-    let _ = engine
-        .apply_wire(crate::wire::WireCommand::DeleteSession {
-            session_id: "otter".to_string(),
-            delete_worktree: false,
-            delete_branch: None,
-            branches: None,
-            delete_folder: None,
-        })
-        .unwrap();
+    let _ = delete_over_wire(&mut engine, "otter", None).unwrap();
     let _ = folder_final(&engine);
     assert!(!folder.exists());
 }
