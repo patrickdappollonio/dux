@@ -1,32 +1,12 @@
-// Which shell this device gets, the phone's or the computer's, answered in one
-// place. `useIsMobile`, `isMobileViewport` and the `md:`/`max-md:` classes (by
-// way of the `data-layout` attribute this module keeps on <html>) all read it,
-// so the components and the stylesheet never disagree about the layout.
-//
-// The automatic answer: a window narrower than the breakpoint is a phone, and
-// so is a touch device whose screen is short, sideways included, because a
-// landscape phone is wide enough to pass for a computer and too short to use
-// one's layout. A person's explicit choice on this device wins over both. That
-// choice is per-device view state: kept in this browser's storage, never in
-// config and never on the server. The computer layout chosen on a window
-// narrower than the breakpoint keeps the sidebar at its rail, floats it when
-// expanded, and starts the Changes pane closed without writing its stored
-// preference.
+// Resolves phone vs. computer shell layout from viewport, screen, pointer, and a
+// per-device localStorage override; drives `useIsMobile` and `<html data-layout>`.
 
 /** Narrower than this is the phone layout, whatever the pointer. */
 export const MOBILE_BREAKPOINT = 768
 
 /**
- * A touch screen whose short side is below this many CSS px is a phone's.
- *
- * Phones measure 320 to 430 on their short side (the iPhone Pro Max is 430),
- * and the smallest tablets 600 (7-inch Android) to 744 (iPad mini), so 500
- * sits clear of both. It is the SCREEN's short side rather than the
- * viewport's height because the viewport loses height to the browser's
- * chrome and to the soft keyboard: a tablet typing with the keyboard up has a
- * viewport around 400 tall, and must not flip to the phone layout mid-message.
- * The screen's short side also does not change with rotation, which iOS
- * Safari's portrait-only `screen` dimensions require.
+ * Max CSS px on `screen`'s short side for a coarse-pointer phone (phones <=430, tablets >=600).
+ * Uses `screen` rather than viewport height so soft keyboards and rotation do not flip tablets.
  */
 export const SHORT_SCREEN_MAX = 500
 
@@ -68,9 +48,7 @@ function screenShortSide(): number {
   return Math.min(s.width || 0, s.height || 0)
 }
 
-// Storage can be missing or throw (Safari private mode). Then the choice lives
-// in memory for the life of the page; otherwise storage alone is read, so a
-// choice another tab cleared is cleared here too.
+// Reading `localStorage` throws SecurityError when site data is blocked.
 function storage(): Storage | null {
   try {
     return typeof localStorage === "undefined" ? null : localStorage
@@ -119,19 +97,14 @@ function computeAnswer(): Answer {
   }
 }
 
-// A touch screen whose short side is a phone's. The window's width is asked
-// only when the screen does not say, because a tablet's window can be as narrow
-// as a phone's (an iPad in Split View) while it can still drag a file in.
+// Falls back to window width only when screen size is unavailable; split-view tablets have narrow windows.
 function isPhoneHardware(device: Omit<ShellLayoutInputs, "choice">): boolean {
   if (!device.coarse) return false
   if (device.screenShortSide > 0) return device.screenShortSide < SHORT_SCREEN_MAX
   return device.width < MOBILE_BREAKPOINT
 }
 
-// While anything subscribes, one set of window listeners keeps `cached` up to
-// date and every read is answered from it; the soft keyboard fires `resize`
-// over and over, and dozens of components ask. With nobody subscribed there is
-// nothing to keep a cache fresh, so a read computes.
+// Listeners and cache are active only while subscribed so bursty resizes share one listener set.
 const listeners = new Set<() => void>()
 let cached: Answer | null = null
 let detach: (() => void) | null = null
@@ -202,31 +175,19 @@ export function currentLayoutChoice(): ShellLayout | null {
   return answer().choice
 }
 
-/**
- * Whether this device is a touch screen whose short side is a phone's, whatever
- * layout a person chose and however narrow its window: the question for what
- * the hardware can do (drag a file in) rather than for how the page is laid out.
- */
+/** Whether this device is phone hardware (coarse pointer + short screen), ignoring layout overrides. */
 export function isPhoneDevice(): boolean {
   if (typeof window === "undefined") return false
   return answer().phoneDevice
 }
 
-/**
- * Whether the computer layout is shown in a window narrower than the
- * breakpoint, which only a person's choice brings about: too narrow for the
- * expanded sidebar beside the page.
- */
+/** Whether the computer layout is forced inside a viewport narrower than `MOBILE_BREAKPOINT`. */
 export function isNarrowComputerLayout(): boolean {
   if (typeof window === "undefined") return false
   return answer().narrowComputer
 }
 
-/**
- * Subscribe to everything that can move the answer: the choice, the window's
- * size (rotation included), the primary pointer, and a choice another tab of
- * this browser stored. The listener runs only when an answer changed. Returns the unsubscribe.
- */
+/** Subscribe to layout, choice, or hardware changes; invokes `listener` only when values change. */
 export function subscribeShellLayout(listener: () => void): () => void {
   if (listeners.size === 0) {
     cached = computeAnswer()
@@ -242,9 +203,8 @@ export function subscribeShellLayout(listener: () => void): () => void {
 }
 
 /**
- * Keep `data-layout` on <html> equal to the current answer; the stylesheet's
- * `md:` and `max-md:` variants key on it (see index.css). Called once before
- * the first render, so no frame is styled for the wrong layout.
+ * Sync `<html data-layout>` for Tailwind's `md:`/`max-md:` variants (`layoutVariants.ts`).
+ * Call before the first render so the initial paint uses the resolved layout.
  */
 export function installShellLayoutAttribute(doc: Document): () => void {
   const apply = () => {
