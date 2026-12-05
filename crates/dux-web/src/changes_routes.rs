@@ -18,7 +18,7 @@ use dux_core::viewmodel::ChangedFileView;
 
 use crate::changes::GitError;
 use crate::git_routes::resolve_worktree;
-use crate::rest_common::{id_within_bound, unknown_session};
+use crate::rest_common::{blocking_failed, id_within_bound, unknown_session};
 use crate::server::AppState;
 
 /// `Retry-After` seconds returned with a 409 so a client backs off before
@@ -205,11 +205,7 @@ async fn get_children(
             )
                 .into_response()
         }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("git task failed: {e}"),
-        )
-            .into_response(),
+        Err(e) => blocking_failed("git", &e),
     }
 }
 

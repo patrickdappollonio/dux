@@ -24,7 +24,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use serde::{Deserialize, Serialize};
 
-use crate::rest_common::id_within_bound;
+use crate::rest_common::{blocking_failed, id_within_bound};
 use crate::server::AppState;
 use dux_core::engine::RowChange;
 
@@ -385,11 +385,7 @@ async fn upload_dropped_file(
             axum::Json(body).into_response()
         }
         Ok(Err(e)) => unsaved_drop_response(&e),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("file drop task failed: {e}"),
-        )
-            .into_response(),
+        Err(e) => blocking_failed("file drop", &e),
     }
 }
 

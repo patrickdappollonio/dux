@@ -28,7 +28,9 @@ use dux_core::engine::RowChange;
 use dux_core::wire::WireCommand;
 use serde::Deserialize;
 
-use crate::rest_common::{RouteRejection, id_within_bound, scope_from_headers, unknown_session};
+use crate::rest_common::{
+    RouteRejection, blocking_failed, id_within_bound, scope_from_headers, unknown_session,
+};
 use crate::server::AppState;
 
 #[derive(Deserialize)]
@@ -297,11 +299,7 @@ pub(crate) async fn hold_paths(
     .await
     {
         Ok(holds) => holds,
-        Err(e) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("hold task failed: {e}"),
-        )
-            .into_response()
+        Err(e) => Err(blocking_failed("hold", &e)
             .into()),
     }
 }
@@ -460,11 +458,7 @@ async fn lane_turn(worktree: &Path) -> Result<dux_core::changes_lane::Turn, Rout
     tokio::task::spawn_blocking(move || ticket.wait())
         .await
         .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("git task failed: {e}"),
-            )
-                .into_response()
+            blocking_failed("git", &e)
                 .into()
         })
 }
@@ -523,11 +517,7 @@ where
                 .into_response()
                 .into())
         }
-        Err(e) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("git task failed: {e}"),
-        )
-            .into_response()
+        Err(e) => Err(blocking_failed("git", &e)
             .into()),
     }
 }
@@ -632,11 +622,7 @@ async fn classify_discard(worktree: &Path, path: String) -> Result<bool, RouteRe
         )
             .into_response()
             .into()),
-        Err(e) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("git task failed: {e}"),
-        )
-            .into_response()
+        Err(e) => Err(blocking_failed("git", &e)
             .into()),
     }
 }
@@ -751,11 +737,7 @@ async fn off_runtime<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, RouteRejection> {
     tokio::task::spawn_blocking(work).await.map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("git task failed: {e}"),
-        )
-            .into_response()
+        blocking_failed("git", &e)
             .into()
     })
 }
@@ -787,11 +769,7 @@ async fn claim_for_a_whole_delete(
         )
             .into_response()
             .into()),
-        Err(e) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("claim task failed: {e}"),
-        )
-            .into_response()
+        Err(e) => Err(blocking_failed("claim", &e)
             .into()),
     }
 }
@@ -899,11 +877,7 @@ async fn partition_batch(
                 .into_response()
                 .into())
         }
-        Err(e) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("git task failed: {e}"),
-        )
-            .into_response()
+        Err(e) => Err(blocking_failed("git", &e)
             .into()),
     }
 }
@@ -1104,11 +1078,7 @@ async fn commit(
         {
             Ok(p) => p,
             Err(e) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("git task failed: {e}"),
-                )
-                    .into_response();
+                return blocking_failed("git", &e);
             }
         };
     match preflight {
