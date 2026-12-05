@@ -101,6 +101,9 @@ pub(crate) struct WireError {
     pub(crate) message: String,
     pub(crate) attached: Option<Vec<dux_core::attachments::Blocker>>,
     pub(crate) internal: bool,
+    /// The change was refused because a list it carried is no longer current
+    /// ([`dux_core::wire::StaleOrder`]).
+    pub(crate) stale_order: bool,
 }
 
 impl From<String> for WireError {
@@ -109,6 +112,7 @@ impl From<String> for WireError {
             message,
             attached: None,
             internal: false,
+            stale_order: false,
         }
     }
 }
@@ -1184,6 +1188,19 @@ impl EngineHandle {
         origin: StatusScope,
         kind: OperationKind,
     ) -> Result<(WireCommandOutcome, OperationView), String> {
+        self.apply_wire_operation_err(command, origin, kind)
+            .await
+            .map_err(|e| e.message)
+    }
+
+    /// [`apply_wire_operation`](Self::apply_wire_operation), keeping what kind
+    /// of refusal it was.
+    pub(crate) async fn apply_wire_operation_err(
+        &self,
+        command: WireCommand,
+        origin: StatusScope,
+        kind: OperationKind,
+    ) -> Result<(WireCommandOutcome, OperationView), WireError> {
         let (tx, rx) = oneshot::channel();
         self.req_tx
             .send(EngineRequest::ApplyWire(
@@ -1200,16 +1217,15 @@ impl EngineHandle {
                 RowAsker::current(),
             ))
             .await
-            .map_err(|_| "engine thread gone".to_string())?;
+            .map_err(|_| WireError::from("engine thread gone".to_string()))?;
         let outcome = rx
             .await
-            .map_err(|_| "engine reply dropped".to_string())?
-            .map_err(|e| e.message)?;
+            .map_err(|_| WireError::from("engine reply dropped".to_string()))??;
         let record = outcome
             .operation
             .clone()
             .map(|record| *record)
-            .ok_or_else(|| MISSING_OPERATION_RECORD.to_string())?;
+            .ok_or_else(|| WireError::from(MISSING_OPERATION_RECORD.to_string()))?;
         Ok((outcome, record))
     }
 
@@ -4398,6 +4414,7 @@ fn handle_apply_wire_request(
             internal: e
                 .downcast_ref::<dux_core::wire::PersistenceError>()
                 .is_some(),
+            stale_order: e.downcast_ref::<dux_core::wire::StaleOrder>().is_some(),
             message: e.to_string(),
         }
     });

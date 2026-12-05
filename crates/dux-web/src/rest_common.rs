@@ -243,15 +243,15 @@ pub(crate) fn refusal(error: String, otherwise: StatusCode) -> Response {
 /// The answer to a move refused because its list changed: `409
 /// {"error":"changed"}`, which the command line reads as a stale order and
 /// tells the person to run again.
-pub(crate) fn changed_or_refusal(error: String) -> Response {
-    if dux_core::wire::is_stale_order(&error) {
+pub(crate) fn changed_or_refusal(error: crate::engine_actor::WireError) -> Response {
+    if error.stale_order {
         return (
             StatusCode::CONFLICT,
-            axum::Json(serde_json::json!({ "error": "changed", "message": error })),
+            axum::Json(serde_json::json!({ "error": "changed", "message": error.message })),
         )
             .into_response();
     }
-    refusal(error, StatusCode::BAD_REQUEST)
+    refusal(error.message, StatusCode::BAD_REQUEST)
 }
 
 /// Map a delete command's accepted, soft-refused, and hard-error outcomes.
@@ -699,6 +699,15 @@ impl IdempotencyCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A move is answered as changed by the refusal's type, never by its words.
+    #[test]
+    fn only_a_stale_order_refusal_answers_changed() {
+        let worded_alike = changed_or_refusal(crate::engine_actor::WireError::from(
+            dux_core::wire::StaleOrder.to_string(),
+        ));
+        assert_eq!(worded_alike.status(), StatusCode::BAD_REQUEST);
+    }
 
     #[test]
     fn config_counts_and_sizes_convert_without_losing_their_top_values() {

@@ -598,14 +598,14 @@ async fn reorder_projects(
     if operation.asked() {
         return match state
             .engine
-            .apply_wire_operation(command, scope, OperationKind::ProjectMove)
+            .apply_wire_operation_err(command, scope, OperationKind::ProjectMove)
             .await
         {
             Ok((_, record)) => operation_accepted(&record),
             Err(e) => changed_or_refusal(e),
         };
     }
-    match state.engine.apply_wire_scoped(command, scope).await {
+    match state.engine.apply_wire_scoped_err(command, scope).await {
         Ok(_) => StatusCode::OK.into_response(),
         Err(e) => changed_or_refusal(e),
     }

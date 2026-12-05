@@ -1008,12 +1008,6 @@ impl std::fmt::Display for StaleOrder {
 
 impl std::error::Error for StaleOrder {}
 
-/// Whether an engine error's text is a [`StaleOrder`] refusal, which a route
-/// answers `409 {"error":"changed"}` rather than `400`.
-pub fn is_stale_order(message: &str) -> bool {
-    message == StaleOrder.to_string()
-}
-
 /// One project or standalone terminal row placed right after an agent in the
 /// sidebar's hand-placed order, or first when `after_agent` is absent.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
