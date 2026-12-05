@@ -14,7 +14,9 @@ use dux_core::model::{
 };
 use dux_core::storage::SessionStore;
 use dux_web::bootstrap::bootstrap_engine;
-use dux_web::engine_actor::spawn_engine_thread;
+use dux_web::engine_actor::spawn_engine_thread_with_tick;
+
+const TEST_ENGINE_TICK: std::time::Duration = std::time::Duration::from_millis(5);
 use dux_web::server::router;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -144,7 +146,7 @@ fn harness_with(
 
     let mut engine = bootstrap_engine(&paths).expect("bootstrap engine");
     tweak_engine(&mut engine);
-    let (handle, _join) = spawn_engine_thread(engine);
+    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
     let app = router(handle);
     TestHarness {
         app,
@@ -192,6 +194,34 @@ async fn get_json(app: &axum::Router, uri: &str) -> (StatusCode, Value) {
     let value = serde_json::from_slice(&bytes)
         .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()));
     (status, value)
+}
+
+/// `/api/v1/workspace` serves the cached spine refreshed every N engine ticks,
+/// so wait for the published session row to reflect the requested provider.
+async fn wait_for_workspace_session_provider(
+    app: &axum::Router,
+    session_id: &str,
+    expected_provider: &str,
+) -> Value {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let (_, workspace) = get_json(app, "/api/v1/workspace").await;
+        let row = workspace["sessions"]
+            .as_array()
+            .expect("sessions")
+            .iter()
+            .find(|s| s["id"] == session_id)
+            .expect("session row")
+            .clone();
+        if row["provider"] == expected_provider {
+            return row;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "workspace never published {session_id} moved to {expected_provider}; last row: {row}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 async fn put_json(app: &axum::Router, uri: &str, payload: &Value) -> (StatusCode, Value) {
@@ -949,10 +979,7 @@ default_provider = "mytool"
         json!([{ "id": "tab-1", "session_id": "s1", "agent_name": "alpha", "running": false }])
     );
 
-    let (_, workspace) = get_json(&h.app, "/api/v1/workspace").await;
-    let sessions = workspace["sessions"].as_array().expect("sessions");
-    let beta_row = sessions.iter().find(|s| s["id"] == "s2").expect("beta");
-    assert_eq!(beta_row["provider"], "codex");
+    let beta_row = wait_for_workspace_session_provider(&h.app, "s2", "codex").await;
     assert_eq!(beta_row["tabs"][0]["has_live_process"], true);
     assert_eq!(beta_row["tabs"][0]["provider"], "mytool");
 
@@ -2477,10 +2504,11 @@ async fn put_providers_config_write_failure_returns_500_full_sentence_and_rolls_
 fn assert_busy_refusal(status: StatusCode, body: &Value, what: &str) {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{what}: {body}");
     let msg = body.as_str().unwrap_or_default();
-    assert!(
-        msg.starts_with("dux is busy with another change")
-            && msg.ends_with("try again in a moment."),
-        "{what}: the refusal must be the busy sentence: {msg}"
+    assert_eq!(
+        msg,
+        "dux is in the middle of another change to an agent, a tab or a project, so the provider \
+         settings were not saved. Nothing was lost: save again in a moment.",
+        "{what}: the refusal must be the busy sentence"
     );
 }
 

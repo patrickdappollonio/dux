@@ -1,16 +1,4 @@
-// The definition of the web UI's app menu, rendered by the desktop cog flyout
-// and the mobile hub's bottom sheet alike. The rules it lives under:
-//
-// - This file is the source of truth for the menu. `dux_core::palette` is the
-//   TUI palette's, and nothing holds the two together, so a new palette command
-//   warrants an entry here only by an explicit decision (see `AGENTS.md`).
-// - The menu has no keyboard shortcut: it is reached by Tab and driven with
-//   Enter, Space and the arrow keys.
-// - The module is pure data, so the menu is assertable without mounting React,
-//   and neither renderer hand-authors items.
-// - Global actions and dialogs belong here; preferences do not. A preference is
-//   a row in `settingsDescriptors.ts`, and a per-entity action lives in that
-//   entity's own `⋯` menu.
+// Pure-data model for the web app menu, rendered by both the desktop cog flyout and mobile sheet.
 
 import {
   Activity,
@@ -64,7 +52,7 @@ export type AppMenuEntry = AppMenuItem | AppMenuSubmenu | AppMenuSeparator
 
 export interface AppMenuItem {
   kind: "item"
-  /** Stable, test-facing id. NOT a Rust palette id: this menu is client-owned. */
+  /** Stable, test-facing id (client-owned, not a Rust palette id). */
   id: string
   /** Human title. Trailing "…" iff it opens a dialog or asks to confirm. */
   title: string
@@ -82,54 +70,33 @@ export interface AppMenuSubmenu {
 
 export interface AppMenuSeparator {
   kind: "separator"
-  /** Ids are unique across the tree, separators included, so both renderers can
-   *  key off `id` without inventing an index-based key. */
+  /** Unique across the tree, separators included, for stable React keys. */
   id: string
 }
 
 export interface AppMenuContext {
-  /** Whether `gh` is usable, which gates the from-PR agent variant here as it
-   *  does in the launcher's New dialog and the per-project `⋯` menus. */
+  /** Whether `gh` is usable; gates the from-PR agent entry. */
   ghAvailable: boolean
-  /** Whether the integration is switched on, a different question from whether
-   *  `gh` works. It gates "Re-check GitHub", which exists for when `gh` does
-   *  not work and so must never be gated on `ghAvailable`. */
+  /** Whether GitHub integration is enabled (independent of `ghAvailable`);
+   *  gates "Re-check GitHub" even when `gh` is unavailable. */
   githubIntegrationEnabled: boolean
-  /** Whether this browser holds a session it can end: a password is set and
-   *  this page signed in with it. False on a server with no password, or a
-   *  connection the password does not apply to, where there is nothing to sign
-   *  out of and an entry that did nothing would be a lie. Required, so a new
-   *  anchor cannot silently leave Sign out off by saying nothing. */
+  /** True only when a password is active on this connection and this browser
+   *  is signed in; false when there is no session to end. */
   canSignOut: boolean
-  /** The layout on screen and the person's choice on this device (null while
-   *  automatic), which decide the layout entries. */
+  /** Active layout and per-device override (null when automatic). */
   layout: { shown: ShellLayout; choice: ShellLayout | null }
 }
 
-/** The config editor's entry, which the Settings dialog names as the way to
- * everything it does not hold, so the two always say the same words. */
+/** Shared with the Settings dialog so both refer to the config editor with the same label. */
 export const EDIT_CONFIG_TITLE = "Edit config file…"
 
-/**
- * The app menu, top level first. Resist gating entries on the context without a
- * real reason: an entry that appears and disappears is harder to learn than one
- * that is always there and explains itself when used.
- */
 export function appMenuModel(ctx: AppMenuContext): AppMenuEntry[] {
-  // The creation submenus splice in the shared lists from `creationMenus.ts`
-  // verbatim, the same ones the launcher's New dialog reads. An annotation rather
-  // than a cast, so a future divergence between the two unions fails here
-  // instead of rendering wrong.
+  // Type-checked pass-through rather than a cast so union drift fails at compile time.
   const asEntries = (
     items: ReturnType<typeof addProjectMenuItems>,
   ): AppMenuEntry[] => items
   return [
-    // The creation submenus open the menu, outranking Preferences, because
-    // creating something is the most common reason to reach for the cog. No
-    // trailing "…" on a submenu title: it opens a list, and the "…" lives on
-    // the variants inside. Titled "New" with a Plus rather than "New agent"
-    // with a Bot, because the list carries the standalone terminal too, and
-    // this is that terminal's one home in the cog menu.
+    // Titled "New" because the submenu also holds the standalone terminal.
     {
       kind: "submenu",
       id: "new-agent",
@@ -144,9 +111,6 @@ export function appMenuModel(ctx: AppMenuContext): AppMenuEntry[] {
       icon: FolderGit2,
       entries: asEntries(addProjectMenuItems()),
     },
-    // Every project and orphaned group, each with its whole menu. Beside the
-    // way to add one because it is the way to manage one: without it, a
-    // project with no agents is reachable only through the New agent picker.
     {
       kind: "item",
       id: "projects",
@@ -162,8 +126,6 @@ export function appMenuModel(ctx: AppMenuContext): AppMenuEntry[] {
       icon: SlidersHorizontal,
       run: () => openCustomizeWebapp(),
     },
-    // An action rather than a Preferences row: the layout is this device's
-    // view state, kept in this browser, and Preferences are config.
     ...layoutEntries(ctx.layout),
     { kind: "separator", id: "sep-preferences" },
     {
@@ -171,10 +133,7 @@ export function appMenuModel(ctx: AppMenuContext): AppMenuEntry[] {
       id: "sort-agents",
       title: "Sort agents by",
       icon: ArrowUpDown,
-      // Plain action items rather than radio items: `sortAgents` is a one-shot
-      // reorder into the user's manual drag order, so there is no persisted sort
-      // key a checkmark could read, and it would be false the moment a row is
-      // dragged. Adding one means adding a real persisted sort mode first.
+      // One-shot reorders into manual drag order, so these are plain actions with no checked state.
       entries: [
         {
           kind: "item",
@@ -237,8 +196,7 @@ export function appMenuModel(ctx: AppMenuContext): AppMenuEntry[] {
         {
           kind: "item",
           id: "reload-config",
-          // No ellipsis: it runs immediately. The engine's routed status reports
-          // success, so only a failure needs a toast of dux's own.
+          // Success is reported via the engine's routed status; only failures toast here.
           title: "Reload config",
           icon: RefreshCw,
           run: () => {
@@ -251,9 +209,6 @@ export function appMenuModel(ctx: AppMenuContext): AppMenuEntry[] {
               )
           },
         },
-        // No ellipsis: it runs immediately. Gated on the integration being on
-        // and never on `gh` working, because the state it exists to escape is
-        // exactly the one where `gh` does not work.
         ...(ctx.githubIntegrationEnabled
           ? ([
               {
@@ -277,22 +232,15 @@ export function appMenuModel(ctx: AppMenuContext): AppMenuEntry[] {
           : []),
       ],
     },
-    // Separates Configuration from the Task Manager.
     { kind: "separator", id: "sep-agents" },
     {
       kind: "item",
       id: "task-manager",
-      // Neutral rather than destructive-tinted: the trailing "…" and the
-      // dialog's own confirmations are the danger signal. `Activity` rather than
-      // `OctagonX`, because the surface is one you mostly read.
       title: "Task Manager…",
       icon: Activity,
       run: () => openTaskManager(),
     },
     { kind: "separator", id: "sep-about" },
-    // Actions rather than preferences: their `ui.disable_*` counterparts are
-    // Preferences rows, and those flags suppress only the automatic screens, so
-    // these entries keep working however they are set.
     {
       kind: "item",
       id: "welcome-screen",
@@ -307,10 +255,6 @@ export function appMenuModel(ctx: AppMenuContext): AppMenuEntry[] {
       icon: PartyPopper,
       run: () => openReleaseNotes(),
     },
-    // Last, behind its own separator, so it is never the item a hurried click
-    // lands on. No ellipsis and no confirm: it loses nothing (the URL and every
-    // unsaved draft stay in this page and come back with the next sign-in), and
-    // the login page that replaces the app says what happened.
     ...(ctx.canSignOut
       ? ([
           { kind: "separator", id: "sep-sign-out" },
@@ -322,8 +266,6 @@ export function appMenuModel(ctx: AppMenuContext): AppMenuEntry[] {
             run: () => {
               void signOut().then((answer) => {
                 if (answer.kind === "ok" && answer.reopened) {
-                  // The screen came straight back, so it cannot say what
-                  // happened; this does.
                   notifyInfo(
                     "Signed out. This connection doesn't need a password, so dux opened again.",
                   )
@@ -342,12 +284,7 @@ export function appMenuModel(ctx: AppMenuContext): AppMenuEntry[] {
   ]
 }
 
-/**
- * The entry that switches to the layout not on screen, and, while a choice is
- * in force, the one that hands the decision back. No trailing "…": each acts
- * at once. The whole screen changing confirms a switch; handing the decision
- * back can leave the layout as it was, so that one says what it chose.
- */
+// Only returning to automatic toasts, because it can leave the active layout unchanged.
 function layoutEntries(layout: AppMenuContext["layout"]): AppMenuEntry[] {
   const other: ShellLayout = layout.shown === "phone" ? "computer" : "phone"
   const entries: AppMenuEntry[] = [
@@ -384,7 +321,7 @@ function layoutEntries(layout: AppMenuContext["layout"]): AppMenuEntry[] {
   return entries
 }
 
-/** Depth-first lookup of a submenu by id, for tests and the mobile drill-down. */
+/** Depth-first lookup of a submenu by id. */
 export function findSubmenu(
   entries: AppMenuEntry[],
   id: string,

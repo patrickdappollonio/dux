@@ -73,7 +73,6 @@ function queueTraversal(run: () => void): void {
   else run()
 }
 
-// Run every held traversal, oldest first.
 function releaseTraversals(): void {
   deferTraversal = false
   const held = traversals
@@ -210,8 +209,8 @@ vi.mock("./notify", async (importOriginal) => {
 })
 
 // A session descriptor for `makeSpine`. `tabs` lists the EXTRA tabs; the
-// session-slot tab (`tabId === sessionId`) is always present and is added here
-// so a caller never has to remember it.
+// generated slot tab (`${id}-slot`) is always present and is added here so a
+// caller never has to remember it.
 interface SessionSpec {
   id: string
   project_id: string
@@ -270,8 +269,6 @@ function makeSpine(
         s.live || s.liveTabs?.includes(tab.id) ? { ...tab, has_live_process: true } : tab,
       ),
     })) as unknown as Spine["sessions"],
-    // Every terminal, of every owner, in one flat owner-tagged collection: the
-    // sessions' terminals in session order, then the projects' in project order.
     terminals: [
       ...sessions.flatMap((s) =>
         (s.terminals ?? []).map((id) => ({
@@ -325,7 +322,6 @@ vi.mock("./reloadPage", () => ({
 }))
 
 const fetchMock = vi.fn(async (url: string) => {
-  // The public status route answers as every dux does: no password here.
   if (String(url).includes("/api/v1/auth/status")) {
     return new Response(
       JSON.stringify({ password_set: false, required_here: false, signed_in: false }),
@@ -2380,7 +2376,7 @@ describe("a standalone terminal is addressable in its own right", () => {
   })
 })
 
-// (c) the editor rides the URL. The route grammar grows an editor suffix
+// The editor rides the URL. The route grammar grows an editor suffix
 // (`#/agent/<sid>/editor[/<mode>/<encoded-path>]`), mutually exclusive with
 // the `/changes` suffix; opening the editor PUSHES one entry, in-editor file
 // switches REPLACE it, one Back closes the editor and keeps every draft, and

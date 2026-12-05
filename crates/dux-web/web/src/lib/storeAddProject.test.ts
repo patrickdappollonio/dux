@@ -48,11 +48,8 @@ function jsonResponse(body: unknown) {
 
 // In-flight browse GETs, in call order; tests resolve them explicitly.
 let pendingBrowse: Deferred[] = []
-// Paths inspected via GET /api/v1/projects/inspect.
 let inspectedPaths: string[] = []
-// Bodies POSTed to /api/v1/projects.
 let createBodies: unknown[] = []
-// What the next POST /api/v1/projects answers, when it is not the 200 default.
 let createRefusal: { status: number; text: string } | null = null
 
 function refusalResponse(status: number, text: string) {

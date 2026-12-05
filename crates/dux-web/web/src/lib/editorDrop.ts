@@ -1,12 +1,5 @@
-// Reporting a file drop onto the editor's file tree. Pure: no React, no
-// network, no DOM.
-//
-// Separate from `fileDrop.ts`'s `dropToastFor`, whose vocabulary is delivery
-// into a PTY: a tree drop saves a file where the user pointed and pastes
-// nothing, so those distinctions could only be stubbed with a lie. Shared
-// instead: `dropRefusalReason`, `endSentence` and the cap on how many files get
-// named. The first applicable rung wins, so a bad outcome is never reported as
-// a good one.
+// Pure file-tree drop orchestration and toast wording; separate from `fileDrop.ts`
+// because tree drops save directly into a folder and never paste into a PTY.
 
 import {
   MAX_NAMED_FILES,
@@ -19,33 +12,23 @@ import { FileDropApiError } from "./fileDropApi"
 import { isRowDriven } from "./rowDriven"
 import { chip, endProse, joinProse, type Prose, prose, proseText } from "./prose"
 
-/// What became of one file dropped on the tree. Two endings, not three: there
-/// is nothing to deliver, so "saved but not delivered" cannot happen.
 export type EditorDropOutcome =
-  /// Saved. `savedName` differs from `requestedName` when the name was taken
-  /// and the server suffixed it rather than overwriting.
+  // `savedName` differs from `requestedName` when the server suffixed a collision.
   | { kind: "saved"; requestedName: string; savedName: string }
-  /// Never saved. The reason is the server's own words wherever it had any.
   | { kind: "refused"; requestedName: string; reason: string }
 
-/// How the destination folder is named in a sentence. The root travels as the
-/// empty string, which is correct on the wire and unreadable in prose.
 export function editorDropDirLabel(dir: string): string {
   return dir === "" ? "the worktree root" : dir
 }
 
-/// The destination as a sentence part: a folder is a name, the root is words.
 function dirProse(dir: string): Prose {
   return dir === "" ? [editorDropDirLabel(dir)] : [chip(dir)]
 }
 
-/// A rung's report: the sentence, and its plain spelling beside it.
 function toast(tone: DropToast["tone"], sentence: Prose): DropToast {
   return { tone, sticky: false, prose: sentence, message: proseText(sentence) }
 }
 
-/// `name (reason)` for up to [`MAX_NAMED_FILES`] files, then a count: a drop of
-/// many files failing the same way produces a toast nobody reads.
 function reasonList(
   refused: { requestedName: string; reason: string }[],
 ): Prose {
@@ -59,10 +42,6 @@ function reasonList(
   return rest > 0 ? prose`${named} and ${rest} more` : named
 }
 
-/// What every renamed file is now called, appended to any rung that saved one.
-/// The server suffixes a colliding name instead of overwriting, so without this
-/// the user goes looking for a file that is not on disk under the name they
-/// dropped.
 function renameNote(
   saved: { requestedName: string; savedName: string }[],
 ): Prose {
@@ -79,12 +58,8 @@ function renameNote(
   return prose` ${pairs}${tail}.`
 }
 
-/// The one toast for a whole tree drop, chosen from the per-file outcomes. The
-/// folder belongs to the drop rather than to a file: every file goes to the one
-/// directory the user dropped on. Every rung is `sticky: false` deliberately,
-/// since nothing reported here is the only copy of anything (the bar
-/// `NotifyOptions.sticky` sets): a saved file is in the folder the user pointed
-/// at and the tree refreshes to show it, a refused one never left their disk.
+// Builds the single drop toast; all outcomes stay `sticky: false` because saved
+// files are visible in the refreshed tree and refused files never left disk.
 export function editorDropToast(
   outcomes: EditorDropOutcome[],
   dir: string,
@@ -93,7 +68,6 @@ export function editorDropToast(
   const refused = outcomes.filter((o) => o.kind === "refused")
   const where = dirProse(dir)
 
-  // 1. Nothing landed.
   if (saved.length === 0) {
     if (refused.length === 1) {
       return toast(
@@ -111,8 +85,6 @@ export function editorDropToast(
     )
   }
 
-  // 2. Something landed and something did not. A warning, never a success:
-  // the count is the only honest headline.
   if (refused.length > 0) {
     return toast(
       "warning",
@@ -120,7 +92,6 @@ export function editorDropToast(
     )
   }
 
-  // 3. Everything landed.
   if (saved.length === 1) {
     const one = saved[0]
     return toast(
@@ -136,15 +107,10 @@ export function editorDropToast(
   )
 }
 
-/// What a browser handed over when the user let go, sorted into files and
-/// folders. `dataTransfer.files` is not a list of files: a dropped folder is
-/// browser-dependent, either riding in `files` as an entry whose read fails or
-/// not arriving at all, so this is written to be correct for either shape
-/// rather than to a measurement (a real folder drop cannot be synthesised).
+// Browser folder drops either appear in `files` as unreadable entries or are
+// omitted altogether; separating them handles both shapes.
 export interface DroppedItems {
-  /// The things that really are files.
   files: File[]
-  /// Names of the entries the browser reported as directories.
   folders: string[]
 }
 
@@ -155,11 +121,8 @@ export interface DroppedItemLike {
   webkitGetAsEntry?: () => { isDirectory: boolean; name: string } | null
 }
 
-/// Sort what the browser delivered into files and folders. `webkitGetAsEntry`
-/// is the only thing that tells them apart, and anything it does not call a
-/// directory stays a file, so a browser without the entry API still takes
-/// legitimate files. Folders are removed from `files` by name, not by index:
-/// the two lists only line up when every item is a file.
+// Removes directories from `files` by name (not index, since non-file items
+// shift `items`); browsers without `webkitGetAsEntry` keep all entries as files.
 export function classifyDroppedItems(
   files: readonly File[],
   items: readonly DroppedItemLike[] | undefined,
@@ -187,13 +150,8 @@ export interface DragEventLike {
   preventDefault: () => void
 }
 
-/// Swallow a file drop that missed every real drop target inside the editor.
-/// The browser's default action for a dropped file is to navigate to it, which
-/// throws the tab away and takes every unsaved in-memory buffer with it. This
-/// only ever swallows: it never uploads and never reports, the real targets are
-/// the tree's own rows, which `stopPropagation` before this ancestor handler is
-/// reached, and the cursor says `none` over the dead zone. Returns whether it
-/// acted.
+// Ancestor fallback preventing the browser from navigating away on a missed
+// file drop (real tree targets call `stopPropagation`); returns true if handled.
 export function swallowMissedFileDrop(e: DragEventLike): boolean {
   if (!dragCarriesFiles(e.dataTransfer?.types)) return false
   e.preventDefault()
@@ -204,26 +162,15 @@ export function swallowMissedFileDrop(e: DragEventLike): boolean {
 /// Everything [`performTreeDrop`] needs from the outside, injected so the
 /// composition is testable without a server, a store or a rendered tree.
 export interface TreeDropDeps {
-  /// Save one file into `dir`, answering with the name it actually got.
   upload: (file: File, dir: string) => Promise<{ saved_name: string }>
-  /// Force the tree to re-read these directories past its lazy cache.
   revalidateDirs: (dirs: string[]) => void
-  /// Re-index the worktree for the "Search files…" box.
   refreshSearchIndex: () => Promise<void>
   reportBusy: (message: Prose) => void
   reportFinal: (toast: DropToast) => void
 }
 
-/// Save every dropped file into `dir`, then refresh what the new files changed.
-///
-/// A folder becomes a named refusal in the same outcome list, so a mixed drop
-/// is still one toast, and a drop carrying nothing identifiable gets its own
-/// message rather than silence. Uploads are sequential: the route holds one
-/// concurrency permit per in-flight upload and refuses once the wait expires,
-/// and drop order is the order the toast reads. A refusal is per file and never
-/// abandons the rest, except the one that says another device drives the row:
-/// every file left would get it too, so they are not sent. The tree's cached listing of `dir` and the flat search
-/// index are refreshed only when something was saved.
+// Uploads sequentially (respecting server concurrency permits and drop order),
+// stopping early on 423 row-driven refusals; refreshes tree/search if any file saved.
 export async function performTreeDrop(
   dir: string,
   dropped: DroppedItems,
@@ -232,11 +179,7 @@ export async function performTreeDrop(
   const { files, folders } = dropped
   const where = dirProse(dir)
 
-  // Nothing identifiable arrived (see `DroppedItems`), the case where silence
-  // is worst: the user let go and the interface carried on regardless.
   if (files.length === 0 && folders.length === 0) {
-    // Not sticky (see `toast`): nothing was taken and nothing saved, so nothing
-    // to recover.
     deps.reportFinal(
       toast("error", [
         "Nothing came through in that drop. If you dropped a folder, drop the " +
@@ -246,18 +189,14 @@ export async function performTreeDrop(
     return
   }
 
-  // A folder is refused by name before any upload starts and joins the same
-  // outcome list, so one drop still produces one toast. There is no recursive
-  // walk: inventing one would copy a whole tree from a one-thing gesture.
   const outcomes: EditorDropOutcome[] = folders.map((name) => ({
     kind: "refused" as const,
     requestedName: name,
     reason: "dux cannot take a folder, drop its files",
   }))
 
-  // Per file, not once per drop: it is the progress report for a slow or
-  // many-file drop, and it keeps the spinner alive, since `notifyBusy` arms a
-  // leak guard that only a later touch of the same id rearms.
+  // Reported per file to show progress and re-arm `notifyBusy`'s leak guard on
+  // slow or multi-file drops.
   const total = files.length
   for (const [i, file] of files.entries()) {
     deps.reportBusy(
@@ -273,8 +212,6 @@ export async function performTreeDrop(
         savedName: saved.saved_name,
       })
     } catch (e) {
-      // Anything that is not a `FileDropApiError` must still become a reported
-      // outcome: an uncaught rejection is a drop that looks like it did nothing.
       outcomes.push({
         kind: "refused",
         requestedName: file.name,

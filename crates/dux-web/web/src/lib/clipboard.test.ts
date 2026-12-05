@@ -2,9 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { copyToClipboard, watchComposition } from "./clipboard"
 
-// The test runner is the node environment (no DOM), so stub navigator/document
-// per case. These mirror the two code paths: the async Clipboard API and the
-// legacy hidden-textarea + execCommand fallback.
+// The test runner is the node environment (no DOM), so stub navigator/document per case.
 
 afterEach(() => vi.unstubAllGlobals())
 

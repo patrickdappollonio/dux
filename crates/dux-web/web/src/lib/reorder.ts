@@ -1,6 +1,5 @@
-// Pure reorder helpers shared by the desktop sidebar and the mobile home screen. The DnD
-// layer computes `activeId`/`overId`; these produce the id orders sent to the server,
-// which validates them as strict permutations of the relevant set.
+// Pure reorder helpers for the desktop sidebar and mobile home screen.
+// The server validates submitted id lists as strict permutations.
 
 // arrayMove semantics: `activeId` relocated to the slot `overId` holds. A missing id, or
 // both ids being the same, returns the original order unchanged.
@@ -37,8 +36,6 @@ export function reorderById<T extends { id: string }>(
   })
 }
 
-// Whether two id orders are identical, which is what clears an optimistic overlay once a
-// ViewModel arrives already matching it.
 export function ordersMatch(a: string[], b: string[]): boolean {
   if (a.length !== b.length) return false
   for (let i = 0; i < a.length; i++) {
@@ -47,11 +44,8 @@ export function ordersMatch(a: string[], b: string[]): boolean {
   return true
 }
 
-// Whether the server's order already shows an optimistic overlay: the ids both lists
-// share stand in the same relative order in each. An id only one side has (one created
-// or closed since the overlay was set) cannot be reordered, so it is left out. This is
-// exactly when `reorderById` with `pending` would leave `server` unchanged, which is what
-// clears the overlay even though the two lists no longer hold the same set.
+// Whether `server` and `pending` put their shared ids in the same relative
+// order, letting an optimistic overlay clear despite added or closed items.
 export function overlayShown(server: string[], pending: string[]): boolean {
   const inServer = new Set(server)
   const inPending = new Set(pending)

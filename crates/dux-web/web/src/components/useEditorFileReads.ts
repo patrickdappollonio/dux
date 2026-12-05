@@ -45,8 +45,7 @@ interface UseEditorFileReadsOptions {
   tabsRef: RefObject<readonly EditorTab[]>
   buffersRef: RefObject<Map<string, TabBuffer>>
   sliceRef: RefObject<ChangesSliceView | null>
-  // False once the editor component that owns these buffers has unmounted: an
-  // answer arriving after that belongs to nobody (see `answerApplies`).
+  // False after unmount; gates async responses via answerApplies.
   aliveRef: RefObject<boolean>
   // The encoding chosen per open path, which outlives a buffer across a rename.
   encodingChoicesRef: RefObject<Map<string, string>>
@@ -59,8 +58,6 @@ interface UseEditorFileReadsOptions {
   ) => void
 }
 
-// File loads and in-place reloads share one token per tab. A later request
-// always invalidates an earlier response, whichever kind of read issued it.
 export function useEditorFileReads({
   root,
   tabs,
@@ -89,9 +86,6 @@ export function useEditorFileReads({
   function loadFileBuffer(tabId: string, path: string): void {
     const token = nextToken(tabId)
     const signalAtRequest = changeSignalFor(sliceRef.current, path)
-    // A retry of the same file keeps asking for the encoding the person chose,
-    // and so does a file that was renamed or moved with a choice on it; any
-    // other file starts from the automatic rules.
     const previous = buffersRef.current.get(tabId)
     const requested =
       (previous !== undefined && !isBufferStale(previous, path)
@@ -183,18 +177,8 @@ export function useEditorFileReads({
     requestTokenRef.current = pruneByIds(requestTokenRef.current, liveIds)
   }, [tabs])
 
-  // `asked` is an explicit request (the banner's Reload, a confirm, a reopen),
-  // which replaces the text even when it is dirty. `options.encoding` reopens
-  // the file in that encoding; without it the buffer's own requested encoding,
-  // if any, is asked for again. `options.afterSave` is a save's own re-read of
-  // a file whose answer no longer described the buffer.
-  //
-  // Every reload is an operation on the file's lane (lib/editorLane.ts): none
-  // starts while another (a save, a conversion, another reopen or reload) is
-  // out. A reload nobody asked for just does not start; one somebody asked for
-  // says the file is busy. Its answer passes the one gate (`answerApplies`):
-  // this editor still mounted, the tab still holding the reading it was asked
-  // from.
+  // Explicit reloads (`asked`) overwrite dirty buffers and notify when the file
+  // lane is busy; background reloads bail silently or raise a disk banner if dirty.
   function reloadFileInPlace(
     tabId: string,
     path: string,
@@ -223,12 +207,8 @@ export function useEditorFileReads({
     const ticket = { path, generation: from.generation ?? 0 }
     const signalAtRequest = changeSignalFor(sliceRef.current, path)
     const requested = reopenAs ?? from.encodingRequested ?? null
-    // A read somebody asked for (a reopen, Reload from disk) replaces the text
-    // even when it is dirty, so until it lands the editor takes no typing
-    // (see `TabBuffer.readingLock`): anything typed meanwhile would be thrown
-    // away with no confirm. The lane keeps a second operation from starting.
-    // Every ending gives the typing back: an answer replaces the buffer with
-    // a fresh one, and a failure, a refusal or a dropped answer clears it.
+    // Locks typing during explicit reloads/reopens so in-flight edits are not
+    // overwritten when the response lands; cleared on error or fresh buffer.
     const setLock = (lock: ReadingLock | null) =>
       setBuffers((prev) => {
         const current = prev.get(tabId)
@@ -247,8 +227,6 @@ export function useEditorFileReads({
     if (lock !== null) setLock(lock)
     const applies = () =>
       answerApplies(ticket, aliveRef.current, buffersRef.current.get(tabId))
-    // Bounded: a read that never comes back gives the lane back and is
-    // reported, and its answer, if it ever comes, is never applied.
     withLaneDeadline(fileApi.read(root, path, requested), op)
       .then((file) => {
         if (!applies()) return
@@ -279,18 +257,14 @@ export function useEditorFileReads({
           )
           return next
         })
-        // A fresh reading is its own baseline: nothing in the tab is unsaved.
         editorSetTabDirty(root, tabId, false)
-        // Confirmed, because the only sign on screen may be the status bar's
-        // label: a file that is all ASCII reads the same in most encodings.
+        // Confirm reopen: ASCII content looks identical across most encodings.
         if (reopenAs !== null) notifySuccess(reopenedNotice(path, reopenAs, file))
       })
       .catch((error) => {
         if (!applies()) return
         setLock(null)
         if (reopenAs !== null) {
-          // The buffer is untouched: the file stays open as it was, in the
-          // encoding it had, and the toast says why the reopen did not happen.
           const reason =
             error instanceof Error ? error.message : "the read failed"
           notifyError(
@@ -311,9 +285,6 @@ export function useEditorFileReads({
   return { loadFileBuffer, reloadFileInPlace }
 }
 
-// What a reopen says it did, truthfully: a file read-only for where it lives
-// stays so in any encoding, and one its new encoding cannot write back is
-// read-only in it; only otherwise does a save now write in that encoding.
 export function reopenedNotice(
   path: string,
   reopenAs: string,

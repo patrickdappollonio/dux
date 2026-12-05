@@ -32,7 +32,6 @@ import {
 export function CreateAgentDialog() {
   const live = useDux()
   const open = live.createAgentTarget !== null
-  // What the dialog showed when the close began, kept while the close animates.
   const createAgentTarget = useHeldWhileClosed(open, live.createAgentTarget)
   const createAgentDraft = useHeldWhileClosed(open, live.createAgentDraft)
   const createAgentRandomize = useHeldWhileClosed(open, live.createAgentRandomize)
@@ -63,16 +62,14 @@ export function CreateAgentDialog() {
       kind="form"
       open={open && dialog.open}
       onClose={closeCreateAgent}
-      // While the server's question about an existing branch is up over the
-      // form, every way out of the form, Back included, answers that question
-      // instead, and the form stays with what was typed.
+      // ConfirmUseExistingBranchDialog takes no history entry, so Back reaches
+      // this form and dismisses that dialog instead of closing the form.
       beforeClose={() => {
         if (live.existingBranchTarget === null) return "close"
         closeExistingBranch()
         return "stay"
       }}
-      // Reopened by the server's answer rather than by a click, in which case it
-      // takes no history entry for the browser's Back.
+      // Skip a history entry when reopened by a server review-copy warning instead of a click.
       historyEntry={createAgentReviewCopy === null}
       title={renderProse(dialog.title)}
       description={dialog.description}
@@ -130,8 +127,6 @@ function chooseExistingProject(reference: string): void {
 
 const BRANCH_RULES = "Any name git accepts for a branch. This becomes the branch name."
 
-// The branch name, alone in the dialog unless a pull request's box is above it:
-// alone it is bare, named for a screen reader; beside that box both are labelled.
 function BranchNameField({
   dialog,
   value,

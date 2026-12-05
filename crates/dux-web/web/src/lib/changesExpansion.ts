@@ -1,12 +1,5 @@
-// Which folders are expanded in the Changes pane, per agent, for as long as
-// the page lives: not persisted, and not in the URL. Held outside React so it
-// survives the pane unmounting (switching agents, a phone moving between
-// screens) and outside the app store so an expansion re-renders the pane and
-// nothing else.
-//
-// This module also owns the requests for folders' contents, one in flight per
-// folder at most: a newer request (a quiet refresh after the listing moved)
-// aborts the older one, and collapsing a folder aborts what it was waiting for.
+// Page-lifetime store for expanded Changes-pane folders per agent, kept outside React and the app store
+// so expansions survive unmounts without re-rendering unrelated UI; owns one in-flight fetch per folder.
 
 import { useSyncExternalStore } from "react"
 
@@ -31,7 +24,6 @@ const listeners = new Set<() => void>()
 
 const requestKey = (sessionId: string, key: string) => `${sessionId}|${key}`
 
-// The expanded folders of one agent.
 export function expansionsFor(sessionId: string): Expansions {
   return bySession.get(sessionId) ?? NO_EXPANSIONS
 }
@@ -48,14 +40,11 @@ function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener)
 }
 
-// A server render (the docs site pre-renders the Changes pane) has no page
-// lifetime to remember expansions over, so it sees nothing expanded. The
-// browser hydrates with the same answer, since the store starts empty.
+// Docs-site SSR has no page lifetime, so always return empty expansions to match initial hydration.
 function serverSnapshot(): Expansions {
   return NO_EXPANSIONS
 }
 
-// The expanded folders of one agent, re-rendering its reader when they move.
 export function useExpansions(sessionId: string): Expansions {
   return useSyncExternalStore(
     subscribe,
@@ -70,7 +59,6 @@ function abortRequest(sessionId: string, key: string): void {
   inflight.delete(id)
 }
 
-// Abort every request for `section:path` and anything under it.
 function abortSubtree(sessionId: string, section: ChangesSection, path: string): void {
   const own = requestKey(sessionId, folderKey(section, path))
   for (const [id, controller] of inflight) {
@@ -81,7 +69,6 @@ function abortSubtree(sessionId: string, section: ChangesSection, path: string):
   }
 }
 
-// Ask for one folder's contents, superseding any request for it in flight.
 function request(sessionId: string, section: ChangesSection, path: string): void {
   const key = folderKey(section, path)
   abortRequest(sessionId, key)
@@ -92,8 +79,6 @@ function request(sessionId: string, section: ChangesSection, path: string): void
     (answer) => {
       if (inflight.get(id) !== controller) return
       inflight.delete(id)
-      // The folders expanded inside it are checked against these children:
-      // one that is gone is forgotten, one that moved is asked for again.
       const current = expansionsFor(sessionId)
       const { next, refetch } = settleFolderAndReconcile(
         current,
@@ -116,7 +101,6 @@ function request(sessionId: string, section: ChangesSection, path: string): void
   )
 }
 
-// Expand a folded folder row, or collapse it when it is expanded.
 export function toggleFolder(
   sessionId: string,
   section: ChangesSection,
@@ -132,7 +116,6 @@ export function toggleFolder(
   request(sessionId, section, row.path)
 }
 
-// Ask again for a folder whose contents could not be listed.
 export function retryFolderChildren(
   sessionId: string,
   section: ChangesSection,
@@ -142,9 +125,7 @@ export function retryFolderChildren(
   request(sessionId, section, path)
 }
 
-// Bring one agent's expanded folders in line with a new listing: forget the
-// folders it no longer shows, and ask again, quietly, for those whose rows
-// moved.
+/** Reconciles expanded folders against a new listing, aborting dropped fetches and quietly refetching moved folders. */
 export function reconcileFolders(
   sessionId: string,
   staged: readonly ChangedFileView[],
@@ -160,7 +141,6 @@ export function reconcileFolders(
   for (const { section, path } of refetch) request(sessionId, section, path)
 }
 
-// Forget everything, for tests.
 export function resetExpansionsForTests(): void {
   for (const controller of inflight.values()) controller.abort()
   inflight.clear()

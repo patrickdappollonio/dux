@@ -60,7 +60,9 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use dux_core::config::DuxPaths;
 use dux_web::bootstrap::bootstrap_engine;
-use dux_web::engine_actor::spawn_engine_thread;
+use dux_web::engine_actor::spawn_engine_thread_with_tick;
+
+const TEST_ENGINE_TICK: std::time::Duration = std::time::Duration::from_millis(5);
 use dux_web::server::router;
 use tower::ServiceExt;
 
@@ -171,7 +173,7 @@ async fn serves_embedded_index_at_root() {
     let (_tmp, paths) = temp_paths();
     let mut engine = bootstrap_engine(&paths).unwrap();
     dux_core::test_provider::defuse_config(&mut engine.config);
-    let (handle, _join) = spawn_engine_thread(engine);
+    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
     let app = router(handle);
     let resp = app
         .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
@@ -189,7 +191,7 @@ async fn unknown_path_falls_back_to_index() {
     let (_tmp, paths) = temp_paths();
     let mut engine = bootstrap_engine(&paths).unwrap();
     dux_core::test_provider::defuse_config(&mut engine.config);
-    let (handle, _join) = spawn_engine_thread(engine);
+    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
     let app = router(handle);
     let resp = app
         .oneshot(
@@ -208,7 +210,7 @@ fn test_router() -> (dux_core::test_scratch::ScratchDir, axum::Router) {
     let (tmp, paths) = temp_paths();
     let mut engine = bootstrap_engine(&paths).expect("bootstrap the test engine");
     dux_core::test_provider::defuse_config(&mut engine.config);
-    let (handle, _join) = spawn_engine_thread(engine);
+    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
     (tmp, router(handle))
 }
 
@@ -966,7 +968,7 @@ async fn live_server_serves_the_built_page_and_accepts_a_websocket() {
     let (_tmp, paths) = temp_paths();
     let mut engine = bootstrap_engine(&paths).unwrap();
     dux_core::test_provider::defuse_config(&mut engine.config);
-    let (handle, _join) = spawn_engine_thread(engine);
+    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
     let app = router(handle);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

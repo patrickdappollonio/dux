@@ -6,13 +6,9 @@ import { InlineCode } from "@/components/ui/inline-code"
 import { Textarea } from "@/components/ui/textarea"
 import { closeCopyText, useCopyText } from "@/lib/agentCopy"
 
-// The last way to a copy the browser would not take: the text itself, selected,
-// for the user to copy with their own keys or a long press. Read-only, so the
-// text cannot be edited by accident, and a phone raises no keyboard over it,
-// which is why it takes focus on open under a finger too.
+// Fallback dialog when clipboard write is refused; readOnly keeps phones from raising a keyboard on focus.
 export function CopiedTextDialog() {
   const live = useCopyText()
-  // The text the dialog showed, kept while the close animates.
   const view = useHeldWhileClosed(live !== null, live)
   const text = useRef<HTMLTextAreaElement | null>(null)
 

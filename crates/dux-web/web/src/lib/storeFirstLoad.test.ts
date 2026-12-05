@@ -262,9 +262,9 @@ describe("the automatic first-load offer", () => {
     expect(dismissCalls).toBe(1)
   })
 
-  // Fix 10's client half: dismissing in ANOTHER browser tab makes the server emit
-  // `config.changed` with a now-null pending screen. This tab must CLOSE its
-  // automatic dialog on that, or it stays up forever after the screen was settled.
+  // Dismissing in another browser tab makes the server emit `config.changed`
+  // with a now-null pending screen. This tab must CLOSE its automatic dialog
+  // on that, or it stays up forever after the screen was settled.
   it("closes an open automatic screen when a refetch shows the server cleared it", async () => {
     bootstrapBody = makeBootstrap({ pending_first_load: welcomePending })
     const mod = await loadStore()
@@ -294,13 +294,12 @@ describe("the automatic first-load offer", () => {
     expect(mod.getSnapshot().firstLoad?.automatic).toBe(false)
   })
 
-  // Fix 9: the offer is made only from `applyBootstrap`, and it bails when a
-  // dialog is already up. Without a retry on close, a real pending screen that
+  // The offer is made only from `applyBootstrap`, and it bails when a dialog
+  // is already up. Without a retry on close, a real pending screen that
   // arrived while the user had an on-demand dialog open is dropped for good.
   it("re-offers a pending screen that arrived while an on-demand dialog was open", async () => {
     const mod = await loadStore()
 
-    // The user opens the welcome screen from the app menu themselves.
     mod.openWelcomeScreen()
     expect(mod.getSnapshot().firstLoad?.automatic).toBe(false)
 
@@ -426,7 +425,6 @@ describe("opening a first-load screen on demand", () => {
 
     await vi.waitFor(() => expect(notesCalls).toBe(1))
     await new Promise((r) => setTimeout(r, 10))
-    // The reply must not resurrect a dialog the user already closed.
     expect(mod.getSnapshot().firstLoad).toBeNull()
   })
 })

@@ -1,46 +1,5 @@
-// The page's sign-in state, and the one place every unauthorized answer lands.
-//
-// The app boots only once this says `open`: a signed-in browser, or a server
-// where no password applies to this connection. Signed out, blocked, broken,
-// unreachable and stuck each show a page of their own over the app, and while
-// the page is in any of them nothing protected is sent (`authPaused`), sockets
-// hold their retries and their sends, and no toast is raised.
-//
-// Every fetch helper reports through `apiFetch.ts` and every socket through its
-// close code (4401 signed out or revoked, 4403 blocked), so a session that ends
-// mid-use is noticed by whichever request or socket meets it first. A socket
-// refused at the upgrade cannot tell the page why (the browser reports every
-// failed upgrade as 1006), so a dropped app socket asks the status route
-// (`probeAfterDrop`).
-//
-// Two counters keep late answers in their place:
-// - The EPOCH moves each time the page leaves `open`. A request remembers the
-//   epoch it was sent in, so an ended session's refusal is not reported
-//   against the session that replaced it (`apiFetch.ts`).
-// - The GENERATION moves on every phase change that is not a probe's own
-//   answer: a sign-in, a sign-out, a refusal, a socket close. A status probe
-//   remembers the generation it was asked in, and its answer is dropped if the
-//   page moved since, or if an answer to a probe asked LATER has already
-//   landed (probes are numbered, so an old answer never undoes a newer one).
-//
-// THE CIRCUIT BREAKER. A protected route that refuses the session while the
-// status route says the session is fine would otherwise loop: sign out, read
-// the status, reopen, refuse again. Each such disagreement reopens only after
-// an exponential delay, and the third without a quiet minute between them
-// stops on a page that says so. Other requests succeeding meanwhile prove
-// nothing (the reopen's own refetches succeed every time), so only quiet
-// forgets the count.
-//
-// WHICH DUX. Every status answer names the dux that gave it (`duxInstance.ts`).
-// One that names a different dux from the one this page opened on puts up its
-// own cover instead of the login page: signing in there would be signing in to
-// somebody else's dux. That cover is the one phase nothing leaves but the
-// reload its button asks for. An answer from something that is not dux at all
-// covers the page too, and its Reconnect asks again.
-//
-// What signing out does NOT do: reload the page or touch `location.hash`. The
-// store, the editor's drafts and the URL all live in page memory and survive a
-// sign-out, so signing back in returns to exactly where the user was.
+// Client-side auth state machine coordinating HTTP refusals (`apiFetch.ts`), socket auth closes,
+// instance-mismatch detection, and the refusal/status disagreement circuit breaker; sign-out preserves page state.
 
 import { useSyncExternalStore } from "react"
 
@@ -63,8 +22,7 @@ import { noteBootInstance, noteReportedInstance, openedInstance } from "./duxIns
 export { normalizeAuthStatus }
 export type { AuthStatus }
 
-/// The WebSocket close codes the server uses for auth: the session is gone
-/// (signed out, revoked, expired), or the client address is blocked.
+// Server WebSocket close codes for ended sessions (4401) and blocked addresses (4403).
 export const AUTH_REQUIRED_CLOSE = 4401
 export const AUTH_BLOCKED_CLOSE = 4403
 
@@ -94,17 +52,14 @@ export type AuthPhase =
   | { kind: "broken"; detail: string }
   /** The first look got no answer at all. */
   | { kind: "unreachable"; timedOut: boolean }
-  /** The circuit breaker tripped: the server keeps refusing a session its
-   * own status route calls valid. */
+  /** Circuit breaker tripped: protected routes keep refusing a session status calls valid. */
   | { kind: "stuck" }
-  /** A different dux answers at this address than the one the page opened
-   * on. Left only by reloading. */
+  /** A different dux instance answered at this address; cleared only by reloading. */
   | { kind: "other_dux" }
   /** Something that is not dux answers at this address. */
   | { kind: "not_dux" }
 
-/// What a status answer means for the page. Broken auth wins over everything:
-/// a password the server cannot check is not a password the page can ask for.
+/** Maps an AuthStatus to its phase; broken auth takes precedence over sign-in checks. */
 export function phaseForStatus(status: AuthStatus): AuthPhase {
   if (status.auth_broken !== null) return { kind: "broken", detail: status.auth_broken }
   if (status.required_here && !status.signed_in) {
@@ -117,9 +72,8 @@ let phase: AuthPhase = { kind: "checking" }
 let epoch = 0
 let generation = 0
 let probeSeq = 0
-// How many times the page has moved INTO `open`. An act's own status read
-// (sign-out, password change) is asked before it, and must not undo a session
-// that began while it was out.
+// Transitions into `open`, used to ignore stale post-logout/password-change
+// status reads if a newer session started while they were in flight.
 let opens = 0
 let appliedProbeSeq = 0
 const listeners = new Set<() => void>()
@@ -142,14 +96,13 @@ export function getAuthPhase(): AuthPhase {
   return phase
 }
 
-/// The session generation an answer is checked against; see the module doc.
+/** Increments whenever the page leaves `open`, so stale refusals from an ended session are ignored. */
 export function authEpoch(): number {
   return epoch
 }
 
-/// Whether protected work must wait: the page is on one of the gate's own
-/// pages. Not while the first answer is still coming, because nothing
-/// protected is sent then anyway and a page that never asks must still work.
+/** True while on a gate screen and protected requests should pause; false during
+ *  `checking` so pages that never call `initAuthGate` still work. */
 export function authPaused(): boolean {
   return phase.kind !== "open" && phase.kind !== "checking"
 }
@@ -159,8 +112,7 @@ export function subscribeAuth(listener: () => void): () => void {
   return () => listeners.delete(listener)
 }
 
-/// Called on every move INTO `open`: the first boot and every sign-in after a
-/// sign-out. The store boots or refetches; held sockets resume.
+/** Runs on every transition into `open` (initial boot and each subsequent sign-in). */
 export function onAuthOpen(listener: () => void): () => void {
   openListeners.add(listener)
   return () => openListeners.delete(listener)
@@ -170,35 +122,25 @@ export function useAuthPhase(): AuthPhase {
   return useSyncExternalStore(subscribeAuth, getAuthPhase, getAuthPhase)
 }
 
-/// Whether this page holds a session it can end, which is what the app menu's
-/// Sign out asks. Not merely "a password is set": a connection the password
-/// does not apply to signed in with nothing.
+/** True when this page is open with an active password session it can sign out of. */
 export function hasSessionToEnd(p: AuthPhase): boolean {
   return p.kind === "open" && p.status !== null && p.status.password_set && p.status.signed_in
 }
 
-/// The latest status the page holds, whatever phase it is in.
 export function currentAuthStatus(): AuthStatus | null {
   return phase.kind === "open" || phase.kind === "signed_out" ? phase.status : null
 }
 
-// ---- The circuit breaker ----------------------------------------------------
-
-/// Disagreements, each within the quiet period of the last, before the page
-/// stops on the stuck page.
+/** Disagreements within the quiet window before transitioning to `stuck`. */
 export const MAX_AUTH_DISAGREEMENTS = 3
-/// The first reopen delay; each disagreement doubles it.
+/** Initial reopen delay (ms); doubled on each consecutive disagreement. */
 export const AUTH_DISAGREEMENT_BASE_MS = 1000
-/// How long without a disagreement before the count is forgotten.
+/** Quiet interval (ms) after which the disagreement count resets. */
 export const AUTH_DISAGREEMENT_QUIET_MS = 60_000
 
 let disagreements = 0
 let lastDisagreementAt = 0
 
-// ---- Applying answers -------------------------------------------------------
-
-// Who is applying: the first look, a direct read of its own (a sign-in, a
-// password change), a probe, or a probe that follows a refusal.
 type Origin = "init" | "direct" | "probe" | "after_refusal"
 
 function applyAnswer(answer: StatusAnswer, reason: SignOutReason, origin: Origin): void {
@@ -237,17 +179,13 @@ function applyAnswer(answer: StatusAnswer, reason: SignOutReason, origin: Origin
       setPhase({ kind: "not_dux" }, fromProbe)
       return
     case "unknown":
-      // The server answered without the document (an older dux): no password
-      // to ask for. A page already somewhere stays there.
+      // Older server without a status document: boot open from `checking`, leave other phases alone.
       if (phase.kind === "checking") setPhase({ kind: "open", status: null }, fromProbe)
       return
     case "unreachable":
-      // A page already somewhere stays there, and the offline overlay speaks.
       if (phase.kind !== "checking") return
-      // On the first look, a request that failed at once (the server is down,
-      // the network is off) boots the app, whose offline overlay already says
-      // that and keeps retrying; one that hung until the deadline gets its own
-      // page with a Retry, because nothing else would ever say anything.
+      // Immediate failure on boot opens the app so the offline overlay handles retries;
+      // a deadline timeout shows the unreachable screen with Retry.
       setPhase(
         answer.timedOut
           ? { kind: "unreachable", timedOut: true }
@@ -258,9 +196,6 @@ function applyAnswer(answer: StatusAnswer, reason: SignOutReason, origin: Origin
   }
 }
 
-// A protected route refused the session and the status route says it is
-// fine. Reopen, but only after a delay that doubles each time, and stop on the
-// stuck page once it has happened often enough.
 function reopenAfterDisagreement(next: AuthPhase): void {
   const now = Date.now()
   if (now - lastDisagreementAt > AUTH_DISAGREEMENT_QUIET_MS) disagreements = 0
@@ -279,7 +214,6 @@ function reopenAfterDisagreement(next: AuthPhase): void {
   )
 }
 
-/// The first look, run once by the store at load.
 export async function initAuthGate(): Promise<void> {
   const at = generation
   const answer = await fetchAuthStatus()
@@ -287,8 +221,7 @@ export async function initAuthGate(): Promise<void> {
   applyAnswer(answer, "required", "init")
 }
 
-/// Look again from a gate page that has a Retry: the unreachable page, the
-/// stuck page, the blocked and broken pages.
+/** Re-probes auth from a gate screen's Retry action, resetting the disagreement breaker. */
 export async function retryAuthGate(): Promise<void> {
   disagreements = 0
   lastDisagreementAt = 0
@@ -302,10 +235,8 @@ export async function retryAuthGate(): Promise<void> {
 
 let probe: { generation: number; promise: Promise<void> } | null = null
 
-/// Ask again and settle on the answer. Callers asking in the same generation
-/// share one request; `fresh` always asks anew (a Try again must not wait on a
-/// request that may be hanging). An answer that lands after the page moved is
-/// dropped, whoever asked for it.
+/** Re-reads auth status and applies the result unless the page moved or a newer probe won.
+ *  Shares an in-flight probe within the same generation unless `opts.fresh` is set. */
 export function probeAuth(
   reason: SignOutReason = "expired",
   opts: { fresh?: boolean; origin?: Origin } = {},
@@ -327,47 +258,35 @@ export function probeAuth(
   return promise
 }
 
-// Set while an explicit sign-out or password change is out: everything it
-// causes (the server closing this page's sockets, the drop probes that follow)
-// reads as the act it is, not as a session that ended by itself, and the act's
-// own outcome is what the page settles on.
+// Set while an explicit sign-out or password change is in flight so resulting
+// socket closes and probes keep that reason rather than labeling the session expired.
 let signingOut = false
-// While a password change is out, the reason its sign-out will show: a first
-// password was set, or an existing one changed.
 let changingPassword: "password_set" | "password_changed" | null = null
 
 function actInFlight(): boolean {
   return signingOut || changingPassword !== null
 }
 
-/// The app socket dropped: if the page thinks it is signed in, check, because
-/// a refused upgrade looks exactly like a network failure from here.
+/** Checks status after an app socket drop, since browsers report refused upgrades as 1006. */
 export function probeAfterDrop(): Promise<void> {
   if (phase.kind !== "open" || actInFlight()) return Promise.resolve()
   return probeAuth("expired")
 }
 
-/// The status of an open page, read again: Preferences opening, the banners
-/// showing, a config change announced by the server.
+/** Re-reads auth status while the page is open. */
 export function refreshAuthStatus(): Promise<void> {
   if (phase.kind !== "open") return Promise.resolve()
   return probeAuth("expired", { fresh: true })
 }
 
-/// A protected request was answered 401: the session is gone.
 export function reportUnauthorized(): void {
   if (phase.kind !== "open" && phase.kind !== "checking") return
-  // The refusal may come from a different dux that took this address, whose
-  // login page must never paint here. Once the page knows which dux it opened
-  // on, the public status route is asked first, and only an answer that is not
-  // a different dux (an unknown one included) brings the login page. An act of
-  // this page's own (a sign-out, a password change) is answered by its own dux.
+  // When the boot instance is known, verify via status before showing login so a
+  // different dux at this address triggers `other_dux` instead of its login screen.
   if (openedInstance() !== null && !actInFlight()) {
     // One check per session: a newer session's refusal gets its own.
     const pending = unauthorizedCheck
     if (pending !== null && pending.epoch === epoch && pending.opens === opens) return
-    // The refusal belongs to the session it arrived in: a page that moved on
-    // meanwhile, or opened a newer session, has its answer already.
     const atEpoch = epoch
     const atOpens = opens
     const check = fetchAuthStatus()
@@ -388,8 +307,7 @@ export function reportUnauthorized(): void {
   signOutForRefusal()
 }
 
-// The status read a refusal waits on before the login page may show; one per
-// session, however many refusals arrive in it.
+// In-flight instance check for `reportUnauthorized`, deduplicated per `(epoch, opens)` session.
 let unauthorizedCheck: { epoch: number; opens: number; check: Promise<void> } | null = null
 
 function signOutForRefusal(): void {
@@ -399,22 +317,18 @@ function signOutForRefusal(): void {
       ? changingPassword
       : "expired"
   setPhase({ kind: "signed_out", status: currentAuthStatus(), reason })
-  // Refresh what the login page shows (the transport warning, the first
-  // password rule). During a sign-out the answer is only a refresh; otherwise
-  // a "signed in" answer is a disagreement for the breaker.
+  // Refresh login-page metadata; outside an explicit sign-out/password change,
+  // a "signed in" answer feeds the disagreement circuit breaker.
   void probeAuth(reason, { origin: actInFlight() ? "probe" : "after_refusal" })
 }
 
-/// A protected request was answered 401 without dux's error code, which no dux
-/// route sends. Something in front of dux (an auth proxy) or something else
-/// entirely may have said it, so the public status route decides.
+/** Probes status after a bare 401 (no dux error code), which may come from an auth proxy or non-dux server. */
 export function reportUnrecognizedRefusal(): void {
   if (phase.kind !== "open" && phase.kind !== "checking") return
   void probeAuth("expired", { fresh: true })
 }
 
-/// Whether a status answer shows that the address is no longer this page's
-/// dux: something that is not dux, or a different dux. Either puts its cover up.
+// Transitions to `not_dux` or `other_dux` and returns true when the status shows this address changed servers.
 function coveredBy(answer: StatusAnswer): boolean {
   if (answer.kind === "not_dux") {
     setPhase({ kind: "not_dux" })
@@ -431,27 +345,23 @@ function covered(): boolean {
   return phase.kind === "other_dux" || phase.kind === "not_dux"
 }
 
-/// Asked before the app socket reconnects, so it never connects to a different
-/// dux, or to something that is not dux, even for a moment. A page that does not
-/// know which dux it opened on reconnects as it always has.
+/** Verifies before socket reconnect that this address still serves the same dux instance;
+ *  allows reconnect immediately when no boot instance was recorded. */
 export function sameDuxBeforeReconnect(): boolean | Promise<boolean> {
   if (openedInstance() === null) return true
   if (covered()) return false
   return fetchAuthStatus().then((answer) => !coveredBy(answer))
 }
 
-/// The build read named a different dux from the one this page opened on.
 export function reportOtherDux(): void {
   setPhase({ kind: "other_dux" })
 }
 
-/// Whether the page may reload itself onto what answers at this address now:
-/// only when that is dux, and not a different dux from the one the page opened
-/// on. Asks the status route; an answer that shows otherwise puts up its cover.
+/** Checks via status that this address still serves the same dux before reloading;
+ *  puts up `not_dux` or `other_dux` if not. */
 export async function confirmedSameDux(): Promise<boolean> {
   const at = generation
   const answer = await fetchAuthStatus()
-  // A late answer: the page moved, or is already covered, since this asked.
   if (covered() || generation !== at) return false
   if (coveredBy(answer)) return false
   return answer.kind === "status"
@@ -465,7 +375,6 @@ export function reportBroken(detail: string): void {
   setPhase({ kind: "broken", detail })
 }
 
-/// A socket closed with an auth code.
 export function reportSocketAuthClose(code: number): void {
   if (code === AUTH_BLOCKED_CLOSE) {
     if (phase.kind !== "blocked") setPhase({ kind: "blocked" })
@@ -477,12 +386,10 @@ export function reportSocketAuthClose(code: number): void {
 export const COOKIE_NOT_KEPT =
   "The password was right, but this browser did not keep the sign-in. It may be blocking cookies for this address, or dux may be marking the cookie HTTPS-only while you reach it over plain HTTP. Allow cookies for this page, or check cookie_secure in the [server.auth] section of config.toml."
 
-/// Sign in with the password. Success opens the page even when the follow-up
-/// status read fails, because the login itself said yes.
-/// A sign-in's answer, or `gate` when the page was covered instead because a
-/// different dux, or something that is not dux, answers at the address.
+/** Login result, or `gate` if the address changed servers and put up a cover. */
 export type SignInAnswer = LoginAnswer | { kind: "gate" }
 
+/** Signs in; opens even if the follow-up status read fails because login succeeded. */
 export async function signIn(password: string): Promise<SignInAnswer> {
   // The password goes only to the dux this page opened on.
   if (coveredBy(await fetchAuthStatus())) return { kind: "gate" }
@@ -502,8 +409,7 @@ export async function signIn(password: string): Promise<SignInAnswer> {
         after.status.required_here &&
         !after.status.signed_in
       ) {
-        // The password was right and the session still did not stick: the
-        // browser refused the cookie. Opening would only bounce straight back.
+        // Login succeeded but the session did not stick (browser rejected the cookie).
         setPhase({ kind: "signed_out", status: after.status, reason: "required" })
         return { kind: "refused", message: COOKIE_NOT_KEPT }
       }
@@ -521,19 +427,15 @@ export async function signIn(password: string): Promise<SignInAnswer> {
   }
 }
 
-/// What a sign-out came to: the contract's answers, `reopened` when this
-/// connection needs no password (so dux opened again, and the caller says so),
-/// and `gate` when the server answered with something the gate now shows (a
-/// blocked address, a broken config).
+/** Sign-out result: `reopened` when no password applies here so the app reopened;
+ *  `gate` when a blocked/broken/server-mismatch screen took over. */
 export type SignOutAnswer =
   | { kind: "ok"; reopened?: true }
   | { kind: "gate" }
   | Exclude<LogoutAnswer, { kind: "ok" } | { kind: "gate" }>
 
-/// End this browser's session. The reason is settled before the request goes
-/// out, so the socket closes and drop probes the sign-out itself causes cannot
-/// relabel it "your session ended". Only a server that answered moves the page
-/// to the login screen: a sign-out that never arrived has not happened.
+/** Ends this browser's session; only moves to signed-out after the server answers,
+ *  keeping the `"signed_out"` reason across socket closes triggered by the logout. */
 export async function signOut(): Promise<SignOutAnswer> {
   signingOut = true
   try {
@@ -569,11 +471,8 @@ export async function signOut(): Promise<SignOutAnswer> {
   }
 }
 
-/// Change (or set the first) password. Success signs every browser out, this
-/// one included, and the server's socket closes may well land before its
-/// answer; the change's outcome is what the page settles on, so the login page
-/// says the password changed. A connection the password does not apply to
-/// stays open.
+/** Changes or sets the password, preserving the change reason across socket closes;
+ *  connections where the password does not apply stay open. */
 export async function changePassword(write: {
   current?: string
   next: string
@@ -587,8 +486,7 @@ export async function changePassword(write: {
     if (answer.kind !== "ok") return answer
     const at = opens
     const after = await fetchAuthStatus()
-    // Signed in again meanwhile (with the new password): that session is
-    // newer than this read.
+    // Signed in again meanwhile: that session is newer than this read.
     if (opens !== at) return answer
     if (coveredBy(after)) return answer
     if (after.kind === "status" && after.status.required_here && !after.status.signed_in) {

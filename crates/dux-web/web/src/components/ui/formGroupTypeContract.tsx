@@ -1,6 +1,5 @@
-// What a caller of `FormGroup` cannot write, checked by `tsc -b` in the build:
-// each line under a directive is a compile error, and a directive with no error
-// under it is one. Nothing imports this file, so none of it reaches the bundle.
+// Compile-time type contract for FormGroup and FormSection, verified by
+// `tsc -b` (unimported so excluded from the bundle).
 import { FormGroup, FormSection } from "./form-group"
 import { AgentNameInput } from "@/components/AgentNameFields"
 import { Input } from "./input"

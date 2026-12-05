@@ -1,19 +1,5 @@
-// Shared Monaco self-host bootstrap, imported by every component that mounts a
-// Monaco surface. Importing this module runs the setup exactly once (ES modules
-// are singletons), so `Editor` and `DiffEditor` both render against the bundled
-// `monaco` instance with workers wired, and no CDN is used: dux serves the SPA
-// offline.
-//
-// `monaco-editor/editor` is the bare editor API. The two `register.all`
-// imports opt into every editor feature (find, suggest, hover, folding...) and
-// every Monarch language definition, and deliberately NOT into
-// `languages/features`, the typescript/json/css/html language services the
-// default `monaco-editor` entry registers. So only the editor worker ships
-// (`ts.worker` alone is several MB) and highlighting runs on the main thread
-// from the Monarch grammars. What that gives up is IntelliSense and
-// diagnostics. Each definition loads its grammar on first use, and consumers
-// are lazy-loaded, so Monaco stays out of the main bundle until the editor
-// opens.
+// Self-hosted Monaco bootstrap (no CDN); deliberately omits `languages/features` language services
+// so only the base editor worker ships and highlighting uses Monarch grammars (pinned by monacoSetup.test.ts).
 import { loader } from "@monaco-editor/react"
 import * as monaco from "monaco-editor/editor"
 import "monaco-editor/features/register.all"
@@ -30,20 +16,13 @@ import {
 import { holdNewModelsInLf } from "@/lib/monacoModelEol"
 import { tokenHex } from "@/lib/tokenHex"
 
-// Self-host: point the wrapper at the bundled `monaco` instance and supply the
-// one worker via a Vite `?worker` import (a hashed chunk rust-embed bakes into
-// the binary). No language service is registered, so no language-service worker
-// exists to route to.
 self.MonacoEnvironment = {
   getWorker: () => new editorWorker(),
 }
 loader.config({ monaco })
-// Every model is LF from the moment it is made, on every browser platform
-// (see `holdNewModelsInLf`).
 holdNewModelsInLf(monaco)
 
-// Monaco ships no TOML grammar, so `config.toml` would fall back to plaintext.
-// A minimal Monarch tokenizer instead: highlighting only, no language service.
+// Monaco ships no TOML grammar; register a minimal Monarch tokenizer for config.toml.
 if (!monaco.languages.getLanguages().some((l) => l.id === "toml")) {
   monaco.languages.register({ id: "toml", extensions: [".toml"], aliases: ["TOML"] })
   const toml: monaco.languages.IMonarchLanguage = {
@@ -73,9 +52,7 @@ if (!monaco.languages.getLanguages().some((l) => l.id === "toml")) {
   monaco.languages.setMonarchTokensProvider("toml", toml)
 }
 
-// JSON's stock highlighting ships only with the JSON language service, whose
-// ~400KB worker buys schema validation dux does not use, so JSON gets the same
-// treatment as TOML: a Monarch tokenizer, no language service, no worker.
+// Stock JSON highlighting only ships with Monaco's JSON language service; use a Monarch tokenizer instead.
 if (!monaco.languages.getLanguages().some((l) => l.id === "json")) {
   monaco.languages.register({ id: "json", extensions: [".json"], aliases: ["JSON"] })
   const json: monaco.languages.IMonarchLanguage = {
@@ -92,11 +69,7 @@ if (!monaco.languages.getLanguages().some((l) => l.id === "json")) {
   monaco.languages.setMonarchTokensProvider("json", json)
 }
 
-// Monaco ships no diff grammar either, and the head of git's own patch is the
-// one place the web renders raw diff text (see DiffHeadViewer). Without this it
-// would be plaintext, losing the added/removed colours, which are the whole
-// reason anyone reads a diff. The rules live in `diffGrammar` as data so the
-// tokens they emit can be tested without standing Monaco up.
+// Monaco ships no diff grammar; rules live in `diffGrammar` so they are unit-testable without Monaco.
 function monarchRules(rules: readonly DiffRule[]): [RegExp, unknown][] {
   return rules.map((rule) => [
     rule.pattern,
@@ -116,16 +89,8 @@ if (!monaco.languages.getLanguages().some((l) => l.id === "diff")) {
   monaco.languages.setMonarchTokensProvider("diff", diff)
 }
 
-// The theme the patch viewer renders under. vs-dark has no diff scopes, so its
-// defaults land on `string` (salmon) and `comment` (green): additions read as
-// removals and removals as additions, which is worse than no colour at all.
-// The two content colours are the `--dux-added` and `--dux-deleted` tokens the
-// changed-files pane counts additions and deletions in, resolved to hex because
-// Monaco's rules take nothing else. The theme is defined just before the editor
-// mounts, when the stylesheet is certain to have applied, and each mount reads
-// the tokens again. The fallbacks are those tokens' Tailwind green-500 and
-// red-500. Only the props pair below is exported: an editor handed the name
-// without the definer would render under Monaco's fallback theme.
+// Patch-viewer theme: vs-dark has no diff scopes, so CSS tokens are resolved to hex in `beforeMount`.
+// Exported only as a props pair so callers cannot pass the theme name without defining it first.
 const DIFF_THEME = "dux-diff"
 function defineDiffTheme(): void {
   monaco.editor.defineTheme(DIFF_THEME, {
@@ -145,14 +110,8 @@ export const DIFF_THEME_PROPS = {
   beforeMount: defineDiffTheme,
 } as const
 
-// The theme the editor's diff mode renders under: vs-dark with the inserted
-// and removed shading taken from the same `--dux-added` and `--dux-deleted`
-// tokens, so a change is the same green and red here as in the changed-files
-// pane. Monaco requires these colours to be translucent so the code's own
-// highlighting shows through; 0x33 is the alpha Monaco's own defaults use. The
-// gutter and the overview ruler derive their colours from these four keys.
-// Defined before mount and exported only as a props pair, for the same reasons
-// as the patch viewer's theme above.
+// Diff-editor theme: uses translucent (0x33 alpha, matching Monaco defaults) added/deleted
+// token shading so syntax highlighting shows through; exported as a props pair like `DIFF_THEME_PROPS`.
 const DIFF_EDITOR_THEME = "dux-diff-editor"
 const DIFF_EDITOR_ALPHA = "33"
 function defineDiffEditorTheme(): void {
@@ -177,14 +136,7 @@ export const DIFF_EDITOR_THEME_PROPS = {
 
 export { monaco }
 
-// The Monaco language id for a file path, from the grammars registered above.
-// `Editor` infers the language from its `path` prop, but the diff viewer
-// resolves it explicitly to avoid creating path-keyed models that collide with
-// the editor's. `undefined` when nothing claims the extension, which is
-// plaintext.
+// Resolves the Monaco language id explicitly (e.g. for DiffViewer to avoid path-keyed model collisions with Editor).
 export function monacoLanguageForPath(path: string): string | undefined {
-  // The walk lives in `lib/editorLanguage`, which takes the registry as an
-  // argument so it can be unit-tested; the language picker resolves the same
-  // question through it, which is what keeps the two from drifting apart.
   return inferredLanguageId(path, monaco.languages.getLanguages())
 }

@@ -21,7 +21,6 @@ import {
 } from "@/lib/store"
 import { matchOwner, type TerminalOwnerRef } from "@/lib/terminalOwner"
 
-// What every surface renders for an address it cannot resolve.
 export function RouteNotFoundScreen({ missing }: { missing: RouteNotFound }) {
   switch (missing.kind) {
     case "agent":
@@ -33,8 +32,6 @@ export function RouteNotFoundScreen({ missing }: { missing: RouteNotFound }) {
   }
 }
 
-// A link to a terminal that has closed. Terminals end all the time, so the
-// screen offers the obvious next step: a new terminal where that one was.
 export function TerminalNotFound({
   terminalId,
   owner,
@@ -44,8 +41,7 @@ export function TerminalNotFound({
 }) {
   const { spine } = useDux()
   const newTerminal = ownerExists(owner, spine) ? newTerminalFor(owner) : null
-  // A terminal of an agent's joins the agent's row, so it waits while another
-  // device drives that row, as every New terminal tab on the agent's pane does.
+  // Session-owned terminals join the agent's row, so creation waits while another device drives it.
   const agent =
     owner.kind === "session"
       ? spine?.sessions.find((s) => s.id === owner.sessionId)
@@ -69,10 +65,7 @@ export function TerminalNotFound({
       }
       actions={
         <>
-          {/* Filled: opening a terminal is this screen's primary act, and the
-            * way up beside it stays outline, as on the agent's screen. A new
-            * terminal is a position of its own, so this one stays one Back
-            * behind it, where the user found it. */}
+          {/* Filled: opening a replacement terminal is this screen's primary action. */}
           {newTerminal !== null ? (
             <Button
               className="max-md:min-h-10 pointer-coarse:min-h-10"
@@ -91,8 +84,7 @@ export function TerminalNotFound({
           >
             Back to agents
           </Button>
-          {/* Said in words, since a disabled button answers no hover and a
-            * finger has none. */}
+          {/* Rendered inline because disabled buttons and touch screens have no hover hint. */}
           {newTerminal !== null && block !== null ? (
             <p id={reasonId} className="w-full text-center text-sm text-muted-foreground">
               {addToAgentBlockHint(block, device)}
@@ -104,7 +96,6 @@ export function TerminalNotFound({
   )
 }
 
-// Whether the owner the address named is still there to open a terminal for.
 function ownerExists(
   owner: TerminalOwnerRef,
   spine: { sessions: { id: string }[]; projects: { id: string }[] } | null,
@@ -116,7 +107,6 @@ function ownerExists(
   })
 }
 
-// The action that opens a terminal for the owner the address named.
 function newTerminalFor(owner: TerminalOwnerRef): () => void {
   return matchOwner<() => void>(owner, {
     session: ({ sessionId }) => () => createTerminal(sessionId),

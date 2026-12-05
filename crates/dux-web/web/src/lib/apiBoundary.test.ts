@@ -23,10 +23,8 @@ const SRC = join(fileURLToPath(new URL(".", import.meta.url)), "..")
 /// routes, which must work while signed out and read a 401 as a wrong password.
 const FETCH_CALLERS = ["lib/apiFetch.ts", "lib/authApi.ts"]
 
-/// The only production module that reads the page's host to build a URL.
 const HOST_READERS = ["lib/apiBase.ts"]
 
-/// The only production module that constructs a WebSocket.
 const SOCKET_CONSTRUCTORS = ["lib/reconnectingSocket.ts"]
 
 function sourceFiles(dir: string): string[] {

@@ -23,8 +23,7 @@ export function useAttachedOverride(open: boolean, target: string | null) {
     generation.current = opening.generation
   }, [opening.generation])
 
-  // Focus goes back to Cancel once the dialog names somebody, so the keystroke
-  // that confirmed cannot also go ahead over them.
+  // Move focus back to Cancel when blockers appear so a repeat keystroke cannot override.
   useEffect(() => {
     if (blockers !== null) cancelRef.current?.focus()
   }, [blockers])

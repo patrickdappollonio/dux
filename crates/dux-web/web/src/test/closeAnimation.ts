@@ -1,9 +1,7 @@
 import { onTestFinished } from "vitest"
 
-// jsdom has no Web Animations, so a Base UI popup unmounts the moment it
-// closes. This makes every element report one animation that runs until the
-// test ends, so a closing modal stays on screen as it does in a browser for
-// the length of its close animation. Called inside a test; undone when it ends.
+// Stubs `Element.prototype.getAnimations` with a pending animation until test end
+// so Base UI popups stay mounted after close in jsdom (which lacks Web Animations).
 export function holdCloseAnimations(): void {
   const had = Object.prototype.hasOwnProperty.call(Element.prototype, "getAnimations")
   const before = Element.prototype.getAnimations

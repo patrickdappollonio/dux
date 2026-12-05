@@ -14,18 +14,8 @@ export interface FileStamp {
   size: number | null
 }
 
-// What the last disk check found for a buffer:
-//
-//   fresh    nothing known to have changed.
-//   changed  disk bytes differ and the buffer has unsaved edits, so it cannot
-//            reload silently; the banner is up.
-//   paused   the same difference on a clean buffer, held back only because a
-//            live selection would be collapsed by an in-place reload, so the
-//            banner must not claim there are unsaved edits.
-//   deleted  the file is gone: nothing to reload, only close or keep the text.
-//
-// A clean buffer reaches `changed` through `reloadFileInPlace`'s resolve-time
-// re-check, when the user typed during the round trip.
+// `paused` holds back an in-place reload on a clean buffer while text is selected;
+// `changed` means disk differs from unsaved edits (including edits during a reload).
 export type DiskState = "fresh" | "changed" | "paused" | "deleted"
 
 // The part of the store's changed-files slice the freshness helpers read.
@@ -50,22 +40,16 @@ export interface ChangedRowView {
   repositories_inside?: string[]
 }
 
-// One tab's Monaco buffer and diff cache, keyed by tab id. A preview-replace
-// reuses a tab id under a new `path`: check `isBufferStale` before any read.
-// What an asked-for read holding a buffer's typing is doing: reopening the
-// file in another encoding (by that encoding's label), or reloading it.
 export type ReadingLock = { kind: "reopen"; label: string } | { kind: "reload" }
 
+// Keyed by tab id; preview-replace reuses the tab id under a new `path`, so check `isBufferStale` first.
 export interface TabBuffer {
   path: string
   // The path whose content is actually held in `loaded`/`draft`, or null
   // while a fetch for `path` is in flight / has never completed.
   loadedPath: string | null
-  // Means exactly one thing: a `fileApi.read` for this `path` is in flight, so
-  // only `fileLoadSeedBuffer` sets it and it clears when the read settles either
-  // way. A diff-only seed claiming it would make `shouldSkipFileLoad` suppress
-  // the file read forever; a seed omitting it makes that guard fire a second,
-  // redundant read, since `loadedPath` is null both before and during a fetch.
+  // True only while `fileApi.read` is in flight (set by `fileLoadSeedBuffer`);
+  // diff-only seeds keep this false so switching to code mode still fetches.
   loading: boolean
   loaded: string
   draft: string
@@ -79,24 +63,18 @@ export interface TabBuffer {
   diffLoadedSignal: string
   fileError: string | null
   diffError: string | null
-  // The path a load last settled with an error for, mirroring `loadedPath`. A
-  // settled error means "do not auto-retry": `shouldSkipFileLoad` reads it so
-  // the load effect cannot refire the read every render; the pane offers Retry.
+  // Path whose last load settled with an error; `shouldSkipFileLoad` reads this
+  // to stop render-loop retries until the user clicks Retry.
   errorPath: string | null
-  // The changed-files signal (`changeSignalFor`) captured when this buffer's
-  // read was issued, not when it resolved: a resolve-time signal can reflect a
-  // change the returned bytes do not contain, marking a stale buffer fresh.
+  // Captured when the read is issued (not when it resolves) so a concurrent edit
+  // during the round trip cannot mark stale bytes as fresh.
   fileLoadedSignal: string
   // The freshness token for `loaded`, sent back with a save so the server can
   // refuse to clobber another writer's edit.
   stamp: FileStamp
-  // What the last metadata check found on disk. See `DiskState`.
   diskState: DiskState
-  // The disk fact the banner reports (`diskFactKey`) and the one the user has
-  // answered with "keep mine". Remembering the fact rather than a boolean is
-  // what lets a later, different change raise the banner again; neither is ever
-  // used as the save token, since acknowledging a change is not consent to
-  // overwrite it and the guard on the wire must stay armed.
+  // `diskFactKey` values for the current banner and last "keep mine" dismissal
+  // (a later change re-raises it); never used as the save token.
   diskFact: string | null
   acknowledgedDisk: string | null
   // The encoding `loaded` was decoded from (a WHATWG name) and whether the file
@@ -106,10 +84,8 @@ export interface TabBuffer {
   // The encoding was the server's last resort for bytes that are not UTF-8,
   // not something the file said; the editor says so above the text.
   encodingFallback: boolean
-  // The encoding the person asked for by name (a reopen, or a save that
-  // converted the file), sent with every later read of this buffer so a
-  // reload in place does not quietly go back to the automatic rules. Null
-  // while nobody has asked.
+  // Explicit encoding chosen via reopen or conversion; sent on later reads so
+  // in-place reloads keep it instead of falling back to auto-detection.
   encodingRequested: string | null
   // Why this text cannot be saved in `encoding` without changing bytes nobody
   // edited; the buffer is read-only while it is set. See `WorktreeFile`.
@@ -124,19 +100,14 @@ export interface TabBuffer {
   // Read-only for where the file is (a symlink, a .git path): no save of any
   // kind, converting included. Apart from `unwritable`.
   pathReadOnly: boolean
-  // Counts every time `loaded` was replaced from disk (a load, a reload in
-  // place, a reopen), so a save that resolves later can tell whether the
-  // buffer it answers is still the one it was sent from.
+  // Monotonic id assigned whenever `loaded` is replaced from disk, matched by
+  // `answerApplies` so stale async responses are dropped.
   generation: number
-  // A read the person asked for that replaces the text when it lands (a
-  // reopen in another encoding, or Reload from disk), while it is out; null
-  // otherwise. The editor takes no typing meanwhile: anything typed would be
-  // replaced along with the rest, unsaved, with nothing to say so.
+  // Non-null while a user-requested reopen or reload is in flight; disables
+  // typing so edits are not silently overwritten when the read lands.
   readingLock: ReadingLock | null
-  // The mark the next save writes. The same as `bom` (the file's) except
-  // when a save's answer relabelled the file as marked after the draft had
-  // already dropped the character that became the mark: the draft then asks
-  // for no mark, and is unsaved until it is written that way.
+  // BOM flag the next save will write; matches `bom` unless a save relabelled
+  // the file as marked after the draft already removed the leading U+FEFF.
   draftBom: boolean
 }
 
@@ -154,9 +125,8 @@ export type BufferEncodingFacts = Pick<
   | "draftBom"
 >
 
-// The encoding fields of a fresh read. An older server sends none and only ever
-// served UTF-8, so absence means plain UTF-8 that writes back unchanged; with
-// no split of its read-only either, a read-only file there is the path kind.
+// Defaults absent fields to plain UTF-8 for older servers; without `path_read_only`,
+// `read_only` with no `unwritable` reason is treated as path read-only.
 export function encodingFromFile(
   file: WorktreeFile,
   requested: string | null,
@@ -177,28 +147,16 @@ export function encodingFromFile(
   }
 }
 
-// Every line break in `text` (CRLF, a lone CR, LF) as `eol`.
 export function normalizeEol(text: string, eol: "LF" | "CRLF"): string {
   return text.replace(/\r\n|\r|\n/g, eol === "CRLF" ? "\r\n" : "\n")
 }
 
-// The text a read puts in the editor: the file's content with every line break
-// as LF, whatever the file's own style, which the buffer keeps apart (`eol`).
-//
-// One style for the editor's text means Monaco's model is made in LF and never
-// has its style changed afterwards. Changing a live model's style is something
-// its undo history cannot follow (an undo or redo across it replays text
-// offsets in the wrong style), so a reload that changes the file's style is a
-// pure text replacement in the editor and a new `eol` in the buffer, and the
-// file's style is applied when a save writes (`textForSave`). An older server
-// names no style, and its text is left exactly as it came.
+// Normalizes to LF in Monaco so a live model never changes EOL (which breaks
+// Monaco's undo offsets); `textForSave` restores `eol` on write.
 export function editorTextOf(file: WorktreeFile): string {
   return file.eol ? normalizeEol(file.content, "LF") : file.content
 }
 
-// The bytes-to-be of a save: the editor's text with its breaks in the file's
-// style, the one the status bar names. Nothing to convert when no read named a
-// style.
 export function textForSave(
   buffer: { eol?: "LF" | "CRLF" | null } | undefined,
   text: string,
@@ -207,28 +165,21 @@ export function textForSave(
   return eol === null ? text : normalizeEol(text, eol)
 }
 
-// One counter for every buffer, so a generation names one reading of one file
-// for the life of the page. Per-buffer counters all start at 1, and a preview
-// tab that swaps files under one tab id would then match a save of the first
-// file against the first reading of the second.
+// Page-global counter so preview-replaced tabs sharing a tab id cannot
+// collide on generation 1 across different files.
 let lastGeneration = 0
 export function freshGeneration(): number {
   lastGeneration += 1
   return lastGeneration
 }
 
-// The identity an asynchronous answer (a save's, a read's) is about: the file
-// and the reading of it the request was sent from.
 export interface AnswerTicket {
   path: string
   generation: number
 }
 
-// The ONE gate every asynchronous answer passes before it touches anything: the
-// buffer, the tab's unsaved mark, a banner, a dialog. It applies only while the
-// editor that sent it is still mounted (`alive`; a closed and reopened editor
-// is a new one, and the old one's answers must not reach the new one's tabs)
-// and the tab still holds the same reading of the same file.
+// Gates async read/save responses: requires the originating editor to still be
+// mounted (`alive`) and the tab to hold the same `path` and `generation`.
 export function answerApplies(
   ticket: AnswerTicket,
   alive: boolean,
@@ -242,9 +193,6 @@ export function answerApplies(
   )
 }
 
-// What a save of this buffer writes, unless the person picked a conversion:
-// the encoding it was read in, and the mark its DRAFT asks for (which can
-// differ from the file's, see `draftBom`).
 export function bufferSaveEncoding(
   buffer: Pick<TabBuffer, "encoding" | "bom"> & { draftBom?: boolean } | undefined,
 ): { encoding: string; bom: boolean } {
@@ -254,17 +202,12 @@ export function bufferSaveEncoding(
   }
 }
 
-// What the file the buffer was read from is in: the encoding and the mark on
-// disk, which a save states as what its text was read in.
 export function bufferReadEncoding(
   buffer: Pick<TabBuffer, "encoding" | "bom">,
 ): { encoding: string; bom: boolean } {
   return { encoding: buffer.encoding ?? "UTF-8", bom: buffer.bom ?? false }
 }
 
-// Whether the tab holds anything a save has not written: the text, or the mark.
-// The mark is content: a draft whose next save would write a different mark
-// than the file has is as unsaved as one with different text.
 export function isBufferDirty(
   buffer: Pick<TabBuffer, "draft" | "loaded" | "bom"> & { draftBom?: boolean },
 ): boolean {
@@ -325,9 +268,8 @@ export function fileLoadSeedBuffer(path: string): TabBuffer {
   return { ...emptyBuffer(path), loading: true }
 }
 
-// Whether a cached buffer belongs to a path the tab no longer shows. `openFile`
-// (lib/editorTabs.ts) reuses a preview tab's id while swapping its path, so a
-// stale buffer must be treated as unloaded and re-fetched, never rendered.
+// True when a preview-replaced tab (`openFile` in `editorTabs.ts`) reused a
+// tab id for a different path, so the cached buffer belongs to the old file.
 export function isBufferStale(
   buffer: { path: string } | undefined,
   currentPath: string,
@@ -335,10 +277,8 @@ export function isBufferStale(
   return buffer === undefined || buffer.path !== currentPath
 }
 
-// Whether the file-load effect should skip firing another `fileApi.read` for
-// `currentPath`. A path that settled with an error counts as skipped: without
-// that, the effect refires the read on every render while the tab stays active,
-// and the only way to try again is the error pane's manual Retry.
+// Skips auto-fetching while loaded, in flight, or settled with an error for
+// `currentPath` (preventing render-loop retries; manual Retry clears `errorPath`).
 export function shouldSkipFileLoad(
   buffer:
     | { path: string; loadedPath: string | null; loading: boolean; errorPath: string | null }
@@ -350,9 +290,7 @@ export function shouldSkipFileLoad(
   return b.loadedPath === currentPath || b.loading || b.errorPath === currentPath
 }
 
-// Drop every entry whose key is no longer a live tab id; the tab-id-keyed
-// caches do not shrink on their own when a tab closes. Returns the same map
-// instance when nothing needed pruning, so a caller can skip a no-op setState.
+// Drops closed tab ids; returns the same Map instance when unchanged to skip setState.
 export function pruneByIds<V>(
   map: Map<string, V>,
   liveIds: ReadonlySet<string>,
@@ -372,8 +310,6 @@ export function pruneByIds<V>(
   return next
 }
 
-// Same idea as `pruneByIds` but for a plain `Set<string>` (EditorBody's
-// `previewOpenTabIds`, which has no per-entry value to carry).
 export function pruneSetByIds(
   set: Set<string>,
   liveIds: ReadonlySet<string>,
@@ -393,16 +329,11 @@ export function pruneSetByIds(
   return next
 }
 
-// --- Disk freshness ---------------------------------------------------------
-//
-// There is no file watcher, so the changed-files broadcast is the event source.
-// A moved signal says only that something happened, so it buys a metadata check
-// and never a reload on its own, and the two legitimate movers (the user's own
-// save, and the slice's refetch churn) must cost the user nothing.
+// Disk freshness: with no file watcher, changed-files broadcasts trigger a
+// metadata check (never a direct reload) so saves and slice refetches are no-ops.
 
-// The per-file change signal: status plus line counts. Best-effort, since an
-// edit keeping identical +/- counts does not move it, so it is one trigger for
-// a check and never proof that anything changed.
+// Best-effort change signal (status + +/- counts); edits with identical line
+// deltas do not move it, so it triggers metadata checks rather than proving state.
 export function changeSignalFor(
   slice: ChangesSliceView | null,
   path: string | null,
@@ -422,11 +353,8 @@ export function changeSignalFor(
     : ""
 }
 
-// Whether the open file's change signal has moved since this buffer was read.
-// The signal's empty string means "git lists nothing for this path" only on a
-// loaded slice; off a loading, errored, idle or foreign one it means "not known
-// yet", and reading that as absence fires a check on every changes-pane
-// refetch, which for a clean buffer moves text under the user's cursor.
+// Only compares on a `loaded` slice: an empty signal on loading/errored/idle
+// slices means "unknown", not "unmodified", and would cause spurious reloads.
 export function fileSignalMoved(
   buffer: TabBuffer | undefined,
   currentPath: string,
@@ -439,10 +367,8 @@ export function fileSignalMoved(
   return changeSignalFor(slice, currentPath) !== b.fileLoadedSignal
 }
 
-// Whether two freshness tokens describe different bytes. Both halves count:
-// mtime alone aliases two writes inside one coarse clock tick, size alone
-// misses length-preserving edits, and an unknown against a known is a
-// difference, erring toward a wasted re-read rather than a missed one.
+// Compares both mtime (coarse clock ticks alias writes) and size (length-preserving
+// edits); null vs non-null counts as different to err toward re-reading.
 export function stampsDiffer(a: FileStamp, b: FileStamp): boolean {
   return a.modified !== b.modified || a.size !== b.size
 }
@@ -456,11 +382,8 @@ export interface EntryStampSource {
   target_size?: number | null
 }
 
-// Which of the info route's two stamps a buffer's read is comparable with. The
-// read follows a symlink while the info route stats the link, so comparing
-// across a link finds a difference every time and the file reads as stale
-// forever. Presence is the test: only a link whose target stat'd carries the
-// target fields, so plain files and dangling links use the entry's own stamp.
+// Prefers `target_*` because reads follow symlinks while info stats the link
+// itself; plain files and dangling links omit target fields and use the entry stamp.
 export function stampFromInfo(info: EntryStampSource): FileStamp {
   const modified = info.target_modified ?? null
   const size = info.target_size ?? null
@@ -468,14 +391,8 @@ export function stampFromInfo(info: EntryStampSource): FileStamp {
   return { modified: info.modified, size: info.size }
 }
 
-// Fold freshly-read disk content into an existing buffer without disturbing
-// `loadedPath`: re-seeding through the loading path unmounts `CodeEditor`, and
-// @monaco-editor/react disposes the model, taking undo history, scroll and
-// cursor with it. The text arrives as one full-range edit, so it is undoable
-// and moves the cursor, which is why the caller pauses while a selection lives.
-//
-// `requested` is the encoding the read asked for by name, which the buffer goes
-// on asking for; a reload nobody chose an encoding for keeps the buffer's own.
+// Updates the buffer in place, preserving `loadedPath` so `CodeEditor` stays
+// mounted and Monaco keeps its model, undo stack, and scroll state.
 export function reloadedInPlace(
   prev: TabBuffer,
   path: string,
@@ -500,22 +417,15 @@ export function reloadedInPlace(
     fileLoadedSignal: signal,
     stamp: { modified: file.modified ?? null, size: file.size ?? null },
     diskState: "fresh",
-    // The buffer now IS the disk content, so there is no outstanding fact and
-    // nothing left to have acknowledged.
     diskFact: null,
     acknowledgedDisk: null,
-    // The cached diff describes the content just replaced, so dropping the path
-    // makes the diff effect refetch if the tab is (or becomes) a diff tab.
+    // Invalidates cached diff so diff view refetches against the new content.
     diffLoadedPath: null,
   }
 }
 
-// Re-baseline a buffer on its own successful save: the save moves the
-// changed-files signal exactly like an agent's edit, so adopting the server's
-// post-write stamp keeps the next broadcast from checking the editor's own work.
-//
-// `saved` is the encoding the save wrote; a conversion moves the buffer to it
-// (see `encodingAfterSave`).
+// Adopts the post-write stamp and signal so the next changed-files broadcast
+// does not mistake this save for an external edit.
 export function baselineSavedBuffer(
   prev: TabBuffer,
   body: string,
@@ -524,13 +434,8 @@ export function baselineSavedBuffer(
   saved: SaveEncoding = bufferSaveEncoding(prev),
   verdict?: SaveVerdict,
 ): TabBuffer {
-  // The server's own judgement of what it wrote, when it gave one (every
-  // save that states an encoding does); otherwise what the editor sent: one
-  // line ending style, nothing new to say about the encoding.
   const unwritable = verdict ? (verdict.unwritable ?? null) : null
-  // The mark is a flag the save chose, never text (the server refuses a text
-  // starting with U+FEFF in UTF-8 and UTF-16), so the editor's text is exactly
-  // what it was, with nothing to push into Monaco.
+  // BOM is tracked as a flag rather than in text, so Monaco's draft stays untouched.
   const loaded = body
   const draft = prev.draft
   const bom = saved.bom
@@ -549,9 +454,7 @@ export function baselineSavedBuffer(
     bom,
     draftBom,
     draft,
-    // A conversion is never assumed to have made the file writable: a text
-    // that still starts with a second mark is two marks in the new encoding
-    // too. Read-only for where the file is never changes.
+    // Writability comes from the server's verdict; `pathReadOnly` never clears on conversion.
     mixedEol: verdict?.mixed_line_endings ?? false,
     eol: verdict?.eol ?? prev.eol,
     unwritable,
@@ -563,22 +466,18 @@ export function baselineSavedBuffer(
     diskState: "fresh",
     diskFact: null,
     acknowledgedDisk: null,
-    // The saved content is a new working copy, so any cached diff is stale.
     diffLoadedPath: null,
   }
 }
 
-// One pending batch of directories `FileTree` must force-refetch, and the
-// nonce it keys its revalidation effect on.
+// Pending directories for `FileTree` to force-refetch, keyed by `nonce`.
 export interface TreeRevalidateBatch {
   dirs: string[]
   nonce: number
 }
 
-// Fold a new batch of dirs into the pending revalidation batch, deduping, and
-// stamp the latest nonce. Callers must apply it through a functional `setState`:
-// React batches two same-tick `revalidateDirs` calls, so a plain assignment
-// keeps only the last batch and `FileTree` never re-fetches the earlier dirs.
+// Callers must pass this to functional `setState`: React batches same-tick
+// updates, so a plain assignment would drop earlier directories.
 export function unionRevalidateBatch(
   prev: TreeRevalidateBatch | null,
   dirs: string[],

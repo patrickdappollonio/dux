@@ -1,7 +1,5 @@
-// A compact "time ago" formatter for the agent list's per-row timestamp: "now", "5m",
-// "3h", "4d", "2w". The scale is deliberately coarse, since the row needs a
-// glanceable recency cue rather than a duration, and an unparseable or future
-// timestamp collapses to "now" rather than emitting a negative or NaN value.
+// Coarse relative timestamp for agent rows ("now", "5m", "3h", "4d", "2w").
+// Returns "" for unparseable timestamps and "now" for future or sub-45s ones.
 export function relativeTime(iso: string, now: number = Date.now()): string {
   const then = Date.parse(iso)
   if (Number.isNaN(then)) return ""

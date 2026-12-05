@@ -98,11 +98,8 @@ describe("terminalFontFamily", () => {
     })
 
     it("strips an unbalanced quote so it cannot leave the declaration open-ended", () => {
-      // A lone unescaped quote is stripped rather than preserved unbalanced;
-      // the character itself is in the allowlist, but this pins that an
-      // unbalanced one does not, on its own, corrupt the surrounding CSS
-      // (there is nothing after it in the allowlisted output that could
-      // reopen a new rule).
+      // Double quotes are in the allowlist so a lone quote passes through;
+      // this pins that nothing in the allowlisted output after it can reopen a CSS rule.
       const value = terminalFontFamily('Fira Code"')
       expect(value).toBe(`Fira Code", ${DUX_TERMINAL_FONT_STACK}`)
     })
@@ -121,7 +118,6 @@ describe("terminalFontFamily", () => {
     it("caps a 10k-character value to 200 characters", () => {
       const huge = "a".repeat(10_000)
       const value = terminalFontFamily(huge)
-      // 200 sanitized characters plus ", " plus the bundled stack.
       expect(value).toBe(`${"a".repeat(200)}, ${DUX_TERMINAL_FONT_STACK}`)
     })
 

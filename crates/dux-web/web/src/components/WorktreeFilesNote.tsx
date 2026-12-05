@@ -2,8 +2,6 @@ import type { worktreeFilesNote } from "@/lib/deleteAgent"
 import { renderProse } from "@/lib/prose"
 import { cn } from "@/lib/utils"
 
-// One worktree's uncommitted-files line in a delete dialog: muted while git is
-// still being asked, in the loss warning's colour once it has answered.
 export function WorktreeFilesNote({
   note,
 }: {

@@ -500,7 +500,7 @@ pub fn folder_repo_status(path: &Path) -> FolderRepoStatus {
 /// offering to recreate a working copy because its mount is unreachable would
 /// have dux check the branch out somewhere else while the real one is still
 /// sitting there.
-pub(crate) fn managed_worktree_status(path: &Path) -> FolderRepoStatus {
+pub fn managed_worktree_status(path: &Path) -> FolderRepoStatus {
     match directory_presence(path) {
         DirectoryPresence::Present => FolderRepoStatus::WorkingRepo,
         DirectoryPresence::Missing => FolderRepoStatus::Missing,

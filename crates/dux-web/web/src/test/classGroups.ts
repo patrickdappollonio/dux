@@ -1,17 +1,9 @@
-// Shared by the guards that read class text out of source files. One entry per
-// group of strings that end up on one element: a `className="..."` string, a
-// `className={...}` expression, or a `cn(` / `clsx(` / `cva(` / `twMerge(` call
-// with everything inside it, nested objects and arrays included; any other
-// string literal is a group of its own. It reads text, not the program: classes
-// set from separate variables or statements, built at runtime, or written in a
-// stylesheet are not seen.
+// Extracts per-element class string groups (`className`, `cn`/`clsx`/`cva`/`twMerge`)
+// by lexical scan; misses runtime-computed classes and external stylesheets.
 const CLASS_CALL = /(?:\bcn|\bclsx|\bcva|\btwMerge|\bclassNames)\s*$/
 
-// The class text of every group in a source, each group joined into one string.
 export function classGroupsOf(source: string): string[] {
   const groups: string[][] = []
-  // The open brackets: the index of the group each one owns and whether it is a
-  // class helper call.
   const stack: { group: number; classCall: boolean }[] = []
   const open = (classCall: boolean) => {
     groups.push([])

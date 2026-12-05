@@ -4,60 +4,39 @@ import { Toaster as Sonner, type ToasterProps } from "sonner"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { CircleCheckIcon, InfoIcon, TriangleAlertIcon, OctagonXIcon, Loader2Icon } from "lucide-react"
 
-// Which drags dismiss a toast. Named explicitly because sonner infers its defaults
-// by splitting the position string, and "center" is not a direction, so a sideways
-// swipe would do nothing. Only the direction that pushes a toast off its own edge
-// is listed. A busy toast has neither exit: sonner draws it no close button and
-// ignores a swipe on it, so `lib/notify.ts` retires it.
+// Named explicitly because sonner splits "bottom-center" and ignores sideways
+// swipes by default; vertical swipe only pushes the toast off its anchor edge.
 export const TOAST_SWIPE_DIRECTIONS: ToasterProps["swipeDirections"] = [
   "bottom",
   "left",
   "right",
 ]
 
-/// The same rule read off the top edge, for the phone's placement below: the
-/// vertical direction follows the anchor, so a top toast is pushed up and off.
 export const TOAST_SWIPE_DIRECTIONS_TOP: ToasterProps["swipeDirections"] = [
   "top",
   "left",
   "right",
 ]
 
-/// Where the toasts sit, per shell: the phone anchors at the TOP always, because
-/// the bottom of a pane screen is its typing surface, and the computer keeps the
-/// bottom. Both offsets carry the same expression on either shell, because sonner
-/// switches to its mobile variables at its own 600px query, which says nothing
-/// about the shell (a phone can be shown the computer layout), and the safe-area
-/// inset is added here, since the toaster is fixed and sits outside the shell
-/// that pads for the notch. On the phone the stack starts below the top chrome
-/// on screen when there is any (see `useClearTopChrome`).
+// Toaster is fixed outside the shell's safe-area padding; both offset and
+// mobileOffset use these because sonner switches to mobileOffset at 600px.
 const TOAST_TOP_VAR = "--dux-toast-top"
 const TOAST_CHROME_GAP = 8
 const TOAST_CHROME_POLL_MS = 250
 const TOP_INSET = `var(${TOAST_TOP_VAR}, calc(env(safe-area-inset-top) + 1rem))`
 const BOTTOM_INSET = "calc(env(safe-area-inset-bottom) + 2.5rem)"
 
-/// The phone's top chrome a toast must not cover: its header row, the strips
-/// under it, and the flap of actions hanging under those. Each marks itself
-/// with this attribute.
+// Selector for phone top-chrome elements that top-anchored toasts clear.
 const TOP_CHROME = "[data-toast-clear]"
 const COVER = '[data-slot="dialog-content"][data-presentation="cover"]:not([data-closed])'
-/// How far below the chrome counted so far a marked row may start and still
-/// hang from it: a card's 1rem padding between two rows.
+// Max gap (px) between stacked top-chrome rows still treated as contiguous.
 const TOAST_CHROME_JOIN = 16
 
-/// The least room under the chrome a phone toast is read in: its 16px padding
-/// and 1px border on each side, its 40px action button (which fits two lines
-/// of text beside it), and the 1rem it keeps above the bottom inset. With
-/// less (a landscape phone with the keyboard up) the stack goes back to the
-/// top and covers the chrome for the moment it is up, since a toast cut off
-/// at the bottom of the screen cannot be read or pressed at all.
+/** Min clearance (px) below phone top chrome before anchoring at the top:
+ * 34px padding/border + 40px action button + 16px bottom margin. */
 export const TOAST_MIN_ROOM_PX = 34 + 40 + 16
 
-/// Where the phone's stack starts, in pixels from the top of the visible
-/// screen, given where the chrome hanging from the top ends: a gap below it,
-/// or null (the top, clear of the notch) when there is no chrome or the room
-/// left under it is shorter than `TOAST_MIN_ROOM_PX`.
+/** Top offset (px) below phone chrome, or null to anchor at the viewport top. */
 export function phoneToastTop(
   chromeBottom: number,
   viewportHeight: number,
@@ -68,16 +47,8 @@ export function phoneToastTop(
   return viewportHeight - top - bottomInset >= TOAST_MIN_ROOM_PX ? top : null
 }
 
-/// Keeps the phone's toasts below the top chrome on screen: the screens' headers
-/// differ in height, the flap folds away, and theater takes the header away,
-/// when the toasts go back to the top. Measured when a toast arrives, on a
-/// resize, and a few times a second while one is up, since the chrome changes
-/// under a toast with no event the toaster hears.
-///
-/// Only rows hanging from the top count: one starting at the notch, or within
-/// `TOAST_CHROME_JOIN` of one already counted. A share of the screen's height
-/// would drop real chrome on a short screen (a landscape phone, the keyboard
-/// up) and count a marked row lower down on a tall one.
+// Polls while a toast is visible because chrome height changes emit no event
+// here; measures only chrome contiguous from the top safe-area edge.
 function useClearTopChrome(section: React.RefObject<HTMLElement | null>, active: boolean): void {
   useEffect(() => {
     const el = section.current
@@ -95,8 +66,7 @@ function useClearTopChrome(section: React.RefObject<HTMLElement | null>, active:
         return
       }
       poll ??= setInterval(measure, TOAST_CHROME_POLL_MS)
-      // A modal covering the screen hides the page's chrome: only its own
-      // rows are on screen then.
+      // A cover modal hides the page chrome beneath it, so measure only its own.
       const cover = [...document.querySelectorAll<HTMLElement>(COVER)].at(-1)
       const boxes = [...(cover ?? document).querySelectorAll<HTMLElement>(TOP_CHROME)]
         .filter((chrome) => !chrome.closest("[inert]"))
@@ -151,9 +121,6 @@ export function toastPlacement(isMobile: boolean): {
   }
 }
 
-// Per-tone color, worn by the icon and by the countdown bar so a toast's two
-// marks always agree. The icon adds it to a shape that already differs per tone,
-// so color is never the only carrier.
 const TONE_COLOR = {
   success: "text-dux-success",
   info: "text-dux-info",
@@ -170,28 +137,8 @@ const TONE_ICON = {
   loading: "size-4 animate-spin text-muted-foreground",
 } as const
 
-/// The foot of every toast `lib/notify.ts` raises: a bar draining over `ms`, the
-/// toast's exact sonner duration, and nothing at all when the toast will not
-/// dismiss itself (`ms` null). The bar stopping is the only sign of a pause:
-/// nothing else about a held toast is drawn differently. It sits in the toast's own bottom padding,
-/// absolutely placed, so it takes no room in it and covers nothing outside it,
-/// and it is hidden from the toaster's live region.
-///
-/// The bar keeps no clock of its own. It is a CSS animation that `index.css`
-/// pauses on exactly the conditions sonner pauses on (see `Toaster` below), and
-/// a raise that replaces a toast hands a fresh element key, so the bar starts
-/// over with sonner's timer.
-///
-/// sonner (re)arms its timer in an effect of the very commit that mounts the
-/// toast or releases the stack, while a CSS animation that starts or resumes
-/// waits for the frame that paints it (measured 130 to 300ms late on a busy
-/// page). So whenever the bar goes from waiting to running, at mount or on a
-/// release, its start is anchored to that moment instead, keeping what it had
-/// already drained.
-///
-/// The foot also keeps sonner's idea of the toast's height true (see
-/// `useToastHeightWatch`), reporting a stale one through `onStaleHeight` with
-/// what its bar has left to drain.
+/** CSS-driven countdown bar synced to sonner's pause state (`index.css`),
+ * plus a height watcher that invokes `onStaleHeight` when content reflows. */
 export function ToastCountdown({
   tone,
   ms,
@@ -218,8 +165,8 @@ export function ToastCountdown({
     const fill = fillRef.current
     if (!fill || typeof fill.getAnimations !== "function") return
     const anchor = () => {
-      // Reading the animations flushes style, so a release has already turned
-      // a held bar into one pending to run.
+      // CSS animations wait for paint while sonner starts its timer on commit;
+      // getAnimations() flushes style so pending runs anchor to commit time.
       for (const animation of fill.getAnimations()) {
         if (animation.playState !== "running" || !animation.pending) continue
         const drained = Number(animation.currentTime ?? 0)
@@ -227,8 +174,6 @@ export function ToastCountdown({
       }
     }
     anchor()
-    // The hold conditions live on the toast (sonner's `data-expanded`) and on
-    // the toaster's section (the mirrored press and hidden flags).
     const observer = new MutationObserver(anchor)
     const toast = fill.closest("[data-sonner-toast]")
     const section = fill.closest("section")
@@ -238,8 +183,7 @@ export function ToastCountdown({
     }
     return () => observer.disconnect()
   }, [])
-  // A toast with no timer draws no bar, but still needs a node inside the toast
-  // for the height watch to find it by.
+  // Keeps a mounted anchor node inside the toast for the height watch.
   if (ms === null) return <span ref={anchorRef} aria-hidden hidden />
   return (
     <span ref={anchorRef} aria-hidden className="dux-toast-drain">
@@ -257,26 +201,8 @@ export function ToastCountdown({
   )
 }
 
-/// Watch the toast the `anchor` sits in for its laid-out height drifting from the
-/// one sonner measured, and call `stale` when it has.
-///
-/// sonner measures a toast's height when it mounts and when a raise replaces its
-/// text, publishes it as `--initial-height`, sizes the toast to it while the
-/// stack is expanded, and stacks the toasts behind it by it. Text that changes
-/// height later leaves that number behind: a name chip decides whether it wraps
-/// in a render of its own after sonner measured, and again when a font arrives
-/// or the toast changes width. A hovered toast then shrank to the old number and
-/// clipped its text. So the toast's content is watched for a change of size, and
-/// the toast is measured again the way sonner measures it (its height released
-/// to `auto`, read, and put back), whenever its content resizes and whenever it
-/// comes to the front or the stack expands.
-///
-/// Only a toast drawn at its own size is compared: a collapsed toast behind the
-/// front one is drawn scaled down, and so is one still growing back as the stack
-/// expands, and a rectangle read through that scale would never match (nor would
-/// the one sonner then read itself, so it would record the shrunken height). The
-/// end of its transition is therefore a moment to look as well. One that is
-/// leaving is left alone.
+// Detects height drift after sonner's initial measure (e.g. font load or wrap);
+// skips CSS-scaled toasts (rect width != offsetWidth) and rechecks on transitionend.
 function useToastHeightWatch(anchor: React.RefObject<HTMLElement | null>, stale: () => void) {
   const staleRef = useRef(stale)
   useLayoutEffect(() => {
@@ -306,8 +232,7 @@ function useToastHeightWatch(anchor: React.RefObject<HTMLElement | null>, stale:
   }, [anchor])
 }
 
-// The toast's height with its content laid out freely, read exactly as sonner
-// reads it so the two numbers compare.
+// Temporarily frees height to match how sonner measures --initial-height.
 function naturalHeight(toast: HTMLElement): number {
   const height = toast.style.height
   toast.style.height = "auto"
@@ -316,24 +241,14 @@ function naturalHeight(toast: HTMLElement): number {
   return natural
 }
 
-/// How many toasts stack before the rest queue behind them. Above sonner's default
-/// of 3, which a multi-step operation's keyed statuses fill on their own.
+/** Above sonner's default of 3 so multi-step keyed statuses stay visible. */
 export const VISIBLE_TOASTS_DESKTOP = 5
 
-/// Phones keep sonner's 3. Vertical space is scarce there and the toasts sit
-/// over the terminal, which is the thing the user is reading.
+/** Matches sonner's default of 3 because phone toasts overlay the terminal. */
 export const VISIBLE_TOASTS_MOBILE = 3
 
-/// How tall a toast's text may grow before it scrolls inside the toast. A phone
-/// lets the WHOLE toast reach 75% of the visible screen (`dvh`, so the soft
-/// keyboard and the browser's own bars are taken off), and never past 1rem
-/// above the bottom inset from where the stack starts (`TOP_INSET`, repeated
-/// here because the class is read from source): the text gets that less the
-/// toast's own 16px padding and 1px border on each side, since the icon and any
-/// button sit beside the text rather than above it. A toast with a button is
-/// therefore at least the button's 40px tall inside, which the cap leaves room
-/// for because the stack starts under the chrome only while `TOAST_MIN_ROOM_PX`
-/// fits there. A computer keeps the short cap, where a wheel scrolls the rest.
+// Subtracts 34px (16px padding + 1px border per side); TOP_INSET is inlined
+// literally so Tailwind's static class scanner emits the arbitrary value.
 function toastTextCap(isMobile: boolean): string {
   return isMobile
     ? "max-h-[min(calc(75dvh-34px),calc(100dvh-var(--dux-toast-top,calc(env(safe-area-inset-top)+1rem))-env(safe-area-inset-bottom)-1rem-34px))]"
@@ -342,62 +257,10 @@ function toastTextCap(isMobile: boolean): string {
 
 const Toaster = ({ ...props }: ToasterProps) => {
   const isMobile = useIsMobile()
-  // Read live, so a rotation across the shell breakpoint moves the stack with the
-  // shell. Crossing it re-keys sonner's per-position list, so open toasts remount
-  // and their dismissal timers restart, which is the accepted cost.
+  // Crossing the breakpoint remounts sonner's per-position list and restarts timers.
   const placement = toastPlacement(isMobile)
-  // sonner pauses every toast's timer while the stack is expanded (published as
-  // `data-expanded` on each toast), while a pointer is down on the stack, and
-  // while the page is hidden. The last two are React state it does not publish,
-  // so they are mirrored here off the same events it reads, and the countdown
-  // bar pauses on exactly what sonner pauses on.
-  //
-  // A toast's text is selectable, so more rules live here, on the stack as a
-  // whole rather than per toast:
-  //
-  // - Only a finger swipes. A mouse or pen drag is a selection. Decided per
-  //   press from its own pointer type rather than from a media query, so a
-  //   touchscreen laptop's finger still swipes while its mouse selects; the
-  //   close button stays the mouse's exit. sonner's swipe handler is reached
-  //   through React's listener at the app root, so nothing between the toast
-  //   and that root can withhold a move from sonner without withholding it
-  //   from every listener above the root too (a sidebar row dragged across a
-  //   toast would stall). So the moves travel on, and what sonner makes of them
-  //   is undone: the swipe offset it writes on the toast is zeroed once the
-  //   move has passed the root, again before sonner reads it on the release so
-  //   a selecting drag never dismisses, and the stack's `data-dux-selecting`
-  //   keeps the text selectable through sonner's swiped state (`index.css`).
-  // - A release that leaves a selection inside the stack is held back from
-  //   sonner, whose timers stay paused as if the press were still down, and the
-  //   held release is handed over once the selection leaves the stack (its
-  //   toast removed included, which need not raise a selectionchange) or the
-  //   next press lands anywhere. Anywhere, because a press on the page's
-  //   unselectable chrome leaves the selection where it was, and the toast must
-  //   not stay up for good on a highlight nobody is copying any more. A press
-  //   on the stack itself simply supersedes it, since sonner sees that press
-  //   and its release. Without the hold, a selection whose drag ended off the
-  //   toast would dismiss with the countdown while it is being copied. Only a
-  //   press sonner saw is held: a release over a toast for a press that began
-  //   elsewhere passes untouched.
-  // - A press that ends with no release sonner can hear (cancelled, turned into
-  //   a native drag of the selected text, or released off the stack after its
-  //   toast was removed and took the pointer capture with it) is ended here,
-  //   since sonner listens for the release alone and would otherwise hold every
-  //   timer for good. One that leaves the selection in the stack is held like
-  //   any other.
-  // - A release sent here is a real `pointerup` with the original press's
-  //   pointer, because sonner's handler is reached only through React's
-  //   listener at the app root, so it passes every listener above the root on
-  //   the way. It is therefore sent in a task of its own and only while no
-  //   pointer is down anywhere on the page, so it can never land inside
-  //   somebody else's press (a divider drag that tracks presses on the window).
-  // - sonner ignores the pointer leaving the stack while a press is down, and
-  //   nothing after the release tells it again, so a drag that ended off the
-  //   stack would leave it expanded and every timer paused until the pointer
-  //   next passed over it. Once a mouse or pen release has reached sonner with
-  //   the pointer elsewhere, the stack is told the pointer left. It waits a
-  //   task so sonner's handler reads the released state rather than the
-  //   pressed one. A finger is left to sonner, whose tap expands the stack.
+  // Mirrors sonner's unexposed press/hidden pause state onto the section, blocks
+  // non-touch swipes so text stays selectable, and replays missed pointerups.
   const sectionRef = useRef<HTMLElement>(null)
   useClearTopChrome(sectionRef, isMobile)
   useEffect(() => {
@@ -413,8 +276,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
       toast?.style.setProperty("--swipe-amount-x", "0px")
       toast?.style.setProperty("--swipe-amount-y", "0px")
     }
-    // sonner's own list handler: any press counts, except one landing on a toast
-    // raised as not dismissible.
+    // Mirrors sonner's list handler, which ignores non-dismissible toasts.
     const press = (e: PointerEvent) => {
       const target = e.target instanceof HTMLElement ? e.target : null
       down = {
@@ -435,17 +297,13 @@ const Toaster = ({ ...props }: ToasterProps) => {
       return section.contains(selection.anchorNode) || section.contains(selection.focusNode)
     }
 
-    // Every press on the page still down, so a release sent here waits for
-    // them all to end.
+    // Active page pointers; replayed pointerups wait until all are released.
     const pointersDown = new Set<number>()
     const replayed = new WeakSet<Event>()
     let queued: Press[] = []
     let sendTimer: ReturnType<typeof setTimeout> | undefined
-    // A mouse or pen release goes to the toast it started on, so that toast's
-    // handler sees the press end too (its swipe offset is zero, so it dismisses
-    // nothing). A finger's goes to the lists alone, whose handler holds the
-    // timers, because the offset a finger left behind would otherwise be judged
-    // as a swipe. So does any release whose toast has gone.
+    // Touch/detached releases target the lists only (a toast-level pointerup would
+    // trigger sonner's swipe check on leftover touch offset); mouse/pen targets the toast.
     const deliver = ({ toast, pointerType, pointerId }: Press) => {
       const init = { bubbles: true, cancelable: true, pointerType, pointerId }
       const targets = pointerType !== "touch" && toast?.isConnected ? [toast] : [...lists()]
@@ -473,8 +331,6 @@ const Toaster = ({ ...props }: ToasterProps) => {
       held = release
       down = null
     }
-    // The press ends without sonner hearing a release: held if the selection is
-    // in the stack, otherwise a release is sent.
     const endUnheard = (release: Press) => {
       if (release.pointerType !== "touch") zeroSwipe(release.toast)
       if (selectionInside()) hold(release)
@@ -509,8 +365,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
       if (pressed.pointerType !== "touch") zeroSwipe(pressed.toast)
       if (selectionInside()) {
         e.stopPropagation()
-        // `data-dux-selecting` stays until the hand-over: sonner's toast still
-        // counts itself swiped, and the selection must stay copyable.
+        // Keep data-dux-selecting until hand-over so sonner's swiped state does not block copying.
         hold({ ...pressed, toast: e.target instanceof HTMLElement ? e.target : pressed.toast })
         return
       }
@@ -537,8 +392,6 @@ const Toaster = ({ ...props }: ToasterProps) => {
     const pageReleased = (e: PointerEvent) => {
       if (replayed.has(e)) return
       pointersDown.delete(e.pointerId)
-      // The stack's own listener ends a press released on it; this one ends a
-      // press whose release landed elsewhere, or that was cancelled.
       const pressed = down
       if (pressed && pressed.pointerId === e.pointerId) {
         const onStack = e.target instanceof Node && section.contains(e.target)
@@ -591,8 +444,6 @@ const Toaster = ({ ...props }: ToasterProps) => {
       visibleToasts={isMobile ? VISIBLE_TOASTS_MOBILE : VISIBLE_TOASTS_DESKTOP}
       className="toaster group"
       {...placement}
-      // Every toast auto-dismisses on a severity-graded timer (`lib/notify.ts`), so
-      // the close button is a mouse shortcut rather than the only exit.
       closeButton
       icons={{
         success: (
@@ -621,28 +472,12 @@ const Toaster = ({ ...props }: ToasterProps) => {
       }
       toastOptions={{
         classNames: {
-          // `allow-select` lifts the page's blanket `user-select: none`, so a
-          // toast's text, name chips included, can be selected and copied
-          // before it dismisses itself.
+          // allow-select overrides the page's blanket user-select: none.
           toast: "cn-toast allow-select",
-          // Producers do not know how long their text runs (a list of skipped
-          // paths once ran to 2,500 characters), so the text caps its own
-          // height and scrolls inside the toast rather than covering the
-          // screen. `overscroll-contain` keeps a wheel at the end of the text
-          // from scrolling the page underneath. `touch-none` is load-bearing:
-          // a scroll container hands every finger pan back to the browser
-          // (even with nothing to scroll, sonner's own `touch-action: none` on
-          // the toast notwithstanding), which cancels the pointer stream and
-          // left a touch swipe on the text unable to dismiss the toast. The
-          // cost is that a finger cannot scroll an overflowing text, so the
-          // phone's cap is tall enough that a long toast rarely needs to.
-          // `overflow-x-hidden` keeps the text from scrolling sideways: once
-          // one axis scrolls the other computes to auto, and a wrapped chip's
-          // end padding pokes a few pixels past the column.
+          // touch-none stops the scroll container from cancelling sonner's swipe
+          // pointer stream; overflow-x-hidden prevents auto horizontal scroll.
           title: `${toastTextCap(isMobile)} overflow-x-hidden overflow-y-auto overscroll-contain touch-none`,
-          // The description slot carries only `ToastCountdown`, whose parts are
-          // absolutely placed against the toast: `contents` keeps the slot from
-          // adding a box, and the content column's gap with it, under the text.
+          // display: contents prevents the ToastCountdown slot from adding a flex gap.
           description: "contents",
         },
       }}

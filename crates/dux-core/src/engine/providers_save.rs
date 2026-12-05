@@ -22,10 +22,11 @@ use super::Engine;
 
 const MAX_NAMED_IN_SUMMARY: usize = 3;
 
-/// The refusal of a save that removes or renames a provider while dux is busy
-/// with an agent, a tab or a project.
-pub(crate) const PROVIDER_SAVE_BUSY: &str = "dux is busy with another change to an agent, a tab or a \
-     project right now, so the provider settings were not saved; try again in a moment.";
+/// The refusal of a save that removes or renames a provider while dux is in the
+/// middle of a change to an agent, a tab or a project.
+pub(crate) const PROVIDER_SAVE_BUSY: &str = "dux is in the middle of another change to an agent, a \
+     tab or a project, so the provider settings were not saved. Nothing was lost: save again in a \
+     moment.";
 
 fn build_provider_config(
     name: &str,

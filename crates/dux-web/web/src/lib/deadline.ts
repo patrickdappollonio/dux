@@ -1,6 +1,5 @@
-// A bound on one request. The request gets a signal it should honour, and the
-// wait ends at the deadline whether it honours it or not, so a server that
-// accepts the connection and never answers cannot wedge whoever is waiting.
+// Aborts `run` and rejects with `DeadlineError` after `ms`, even if `run`
+// ignores the signal (e.g. a server that accepts and hangs).
 
 export class DeadlineError extends Error {
   constructor() {

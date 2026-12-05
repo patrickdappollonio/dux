@@ -68,7 +68,6 @@ describe("ptyOwnership ledger", () => {
     const before = mod.getSnapshot().ptyOwnership
     mod.noteAgentPtyOwnership("s1", "elsewhere")
     expect(mod.getSnapshot().ptyOwnership).toBe(before)
-    // Taking over flips the verdict in place.
     mod.noteAgentPtyOwnership("s1", "mine")
     expect(mod.getSnapshot().ptyOwnership).toEqual({ s1: "mine" })
     // Unmounting retires the verdict entirely.
@@ -151,14 +150,12 @@ describe("sessionActiveElsewhere", () => {
     ])
     // No local verdict, no own socket ids: owned means owned by someone else.
     expect(mod.sessionActiveElsewhere(stateWith({}), s)).toBe(true)
-    // An extra tab's owner gates too.
     expect(
       mod.sessionActiveElsewhere(
         stateWith({}),
         session([{ id: "s1" }, { id: "tab-2", input_owner: "9" }]),
       ),
     ).toBe(true)
-    // An unowned session gates nothing.
     expect(
       mod.sessionActiveElsewhere(stateWith({}), session([{ id: "s1" }])),
     ).toBe(false)

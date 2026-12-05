@@ -4,8 +4,6 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 
 import type { DuxState } from "@/lib/store"
 
-// Override `useDux` (seeded spine + target) and spy the two store actions the
-// dialog fires, while every other store export stays intact.
 let mockState: DuxState
 vi.mock("@/lib/store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/store")>()
@@ -79,7 +77,6 @@ describe("ConfirmForceReconnectDialog", () => {
     expect(
       screen.getByText(/start a fresh session instead of continuing/),
     ).toBeTruthy()
-    // Nothing fires until the user confirms.
     expect(reconnectSession).not.toHaveBeenCalled()
   })
 

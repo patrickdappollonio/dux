@@ -104,7 +104,6 @@ describe("settingsDescriptors", () => {
         "defaults.provider",
       ]),
     )
-    // No duplicate keys across groups.
     expect(keys.length).toBe(new Set(keys).size)
   })
 
@@ -320,11 +319,6 @@ describe("settingsDescriptors", () => {
     expect(d?.writeTarget).toBe("changesPane")
   })
 
-  // GitHub integration must NOT ride the generic settings PATCH. Flipping it
-  // arms/disarms background PR syncing and clears cached statuses, and that
-  // logic lives behind the dedicated endpoint; duplicating it into set_settings
-  // would fork it. Precedent: `changesPane` is already a bespoke target for the
-  // same reason.
   it("routes the Tailscale mode to its own endpoint and warns about the tab it may cut", () => {
     // Saving the value is only half of the row: the other half moves a live
     // listener, which the generic settings PATCH cannot do.
@@ -375,6 +369,11 @@ describe("settingsDescriptors", () => {
     }
   })
 
+  // GitHub integration must NOT ride the generic settings PATCH. Flipping it
+  // arms/disarms background PR syncing and clears cached statuses, and that
+  // logic lives behind the dedicated endpoint; duplicating it into set_settings
+  // would fork it. Precedent: `changesPane` is already a bespoke target for the
+  // same reason.
   it("routes github_integration to the dedicated toggle endpoint", () => {
     const d = allSettingDescriptors().find((d) => d.key === "ui.github_integration")
     expect(d?.writeTarget).toBe("github")

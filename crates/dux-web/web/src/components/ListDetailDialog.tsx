@@ -142,9 +142,8 @@ export interface ListDetailDetailContext {
 }
 
 export interface ListDetailHandle<K extends string | number, F extends string = string> {
-  /** Selects `key`, remembers it as the list-return focus target, and focuses
-   * the detail pane's primary field. Optionally switches filter or clears
-   * search so a newly duplicated entry stays visible. */
+  /** Selects `key`, updates list-return focus, and focuses the detail primary
+   * field; optionally switches filter or clears search to keep it visible. */
   selectAndFocus: (key: K, options?: { filter?: F; clearSearch?: boolean }) => void
   /** Chooses the neighbouring visible row after `removedKey` is deleted,
    * updates selection and list-return focus, and returns to the list on phone. */
@@ -168,9 +167,8 @@ export interface ListDetailDialogProps<
   onClose: (reason: ModalCloseReason) => void
   onClosed?: () => void
   finalFocus?: RefObject<HTMLElement | null> | (() => HTMLElement | boolean)
-  /** Changes when the draft is reseeded in place (e.g. after a reload),
-   * resetting list selection, search, filter and phone step without remounting
-   * the modal. */
+  /** Reseeds selection, search, filter, and phone step in place when changed
+   * (e.g. after a reload) without remounting the modal. */
   session?: string
   controllerRef?: Ref<ListDetailHandle<K, F>>
   title: string
@@ -205,9 +203,8 @@ export interface ListDetailDialogProps<
   emptyFilteredText: (state: { needle: string; filter: F | null }) => string
   emptyState?: ListDetailEmptyState
   newLabel?: string
-  /** Creates a new entry. Returning its key (or `{ key, filter }`) clears the
-   * search, optionally switches filter, selects the entry and focuses its
-   * detail form. */
+  /** Creates an entry; returning a key (or `{ key, filter }`) clears search,
+   * switches filter if given, selects the entry, and focuses its detail form. */
   onAdd?: (ctx: { filter: F | null }) => K | { key: K; filter?: F } | null | void
   /** Opt-in drag-to-reorder. When omitted, no drag context or listeners mount. */
   onReorder?: (activeKey: K, overKey: K) => void
@@ -261,9 +258,8 @@ function sameStaleNotice(
   return a.reloadLabel === b.reloadLabel && sameReactNode(a.message, b.message)
 }
 
-// A list-beside-detail editor dialog: list and detail side by side on a
-// computer; on a phone the list, and the detail form as a second step of the
-// same cover. Nothing is written until Save sends the whole list.
+/** Two-pane list/detail editor on desktop and two-step cover on phone;
+ * edits stay in the draft until Save commits the whole list. */
 export function ListDetailDialog<
   T,
   K extends string | number = number,
@@ -310,9 +306,8 @@ export function ListDetailDialog<
   const phone = useIsMobile()
   const coarse = useIsCoarsePointer()
   const problemId = useId()
-  // Closing clears the notice in the store; held, it stays while the modal
-  // fades. Callers build `staleNotice` inline, so compare visible content
-  // rather than object identity to avoid render-time setState loops.
+  // Hold the last notice while closing so it survives the fade; compare by
+  // content since callers construct `staleNotice` inline on each render.
   const [heldStale, setHeldStale] = useState(staleNotice)
   if (open && !sameStaleNotice(heldStale, staleNotice)) setHeldStale(staleNotice)
   const shownStale = open ? staleNotice : heldStale
@@ -339,8 +334,6 @@ export function ListDetailDialog<
   const [selectedKey, setSelectedKey] = useSessionState<K | null>(viewSession, () => start.selected)
   const [query, setQuery] = useSessionState(viewSession, () => "")
   const [filter, setFilter] = useSessionState<F | null>(viewSession, () => defaultFilter)
-  // On a phone, "edit" is the second step of the cover: its title row carries
-  // the way back to the list, and the browser's Back takes it too.
   const [step, setStep] = useSessionState<"list" | "edit">(viewSession, () => start.step)
   // Bumped to put focus in the primary field of the selected detail form.
   const [focusDetail, setFocusDetail] = useState(0)
@@ -363,8 +356,8 @@ export function ListDetailDialog<
     editorPrimary: boolean
   } | null>(null)
 
-  // State rather than a ref: the dialog's portal draws the room a commit after
-  // this component, so the measuring effect must run again when it arrives.
+  // State rather than a ref so the height-measuring effect re-runs once the
+  // dialog portal mounts this container.
   const [listRoom, setListRoom] = useState<HTMLDivElement | null>(null)
 
   // Switching entries or reloading starts the desktop detail pane at the top;
@@ -431,7 +424,6 @@ export function ListDetailDialog<
     setStep("edit")
   }
 
-  // A click, a tap, or Enter on a row: on a phone it opens the detail form.
   function activate(key: K) {
     pressed.current = key
     setSelectedKey(key)
@@ -451,8 +443,6 @@ export function ListDetailDialog<
     setFocusDetail((n) => n + 1)
   }
 
-  // Selects the entry a validation problem names, bringing it into the list
-  // when the search or the filter hides it.
   function showProblem(key: K) {
     if (!visible.some((item) => itemKey(item) === key)) {
       setQuery("")
@@ -472,8 +462,6 @@ export function ListDetailDialog<
     return focusMemory.current?.session === viewSession && focusMemory.current.editorPrimary
   }
 
-  // The row focus should land on when the list is on screen, else the empty
-  // state's New button.
   function listFocusRow(): HTMLElement | null {
     const key = currentListFocus()
     const row = key === null ? undefined : rowEls.current.get(key)
@@ -659,9 +647,6 @@ export function ListDetailDialog<
     />
   )
 
-  // Search and New share a row, with the filter under them: the head of the
-  // computer's list column, and on a phone the row over the list that does
-  // not scroll with it.
   const listHead = (
     <>
       <div className="flex items-center gap-2">
@@ -732,7 +717,6 @@ export function ListDetailDialog<
     />
   ) : null
 
-  // The way to the entry at fault, unless it is the one already on screen.
   const problemOnScreen =
     problem !== null && problem.key === selectedKey && (!phone || editing)
   const showProblemBlock =
@@ -766,9 +750,7 @@ export function ListDetailDialog<
       {showProblemBlock ? (
         <div className="flex items-center gap-3">
           <div className="min-w-0 flex-1">
-            {/* Follows typing: silent as a live region. When the entry at fault
-                is on screen its field is marked invalid and described by this
-                line; otherwise the link button is the way to it. */}
+            {/* Silent live region because validation updates on every keystroke. */}
             <ErrorLine announce="silent" size="xs" id={problemId}>
               {renderProse(problem.message)}
             </ErrorLine>
@@ -791,7 +773,6 @@ export function ListDetailDialog<
   const saveHint = loading
     ? loading.saveDisabledReason
     : (saveDisabledReason ?? (changes === 0 ? unchangedSaveReason : null))
-  // With nothing to keep or lose, the way out says Close.
   const quiet = items.length === 0 && changes === 0
 
   const common = {
@@ -800,8 +781,6 @@ export function ListDetailDialog<
     busy: saving,
     onClosed,
     onClose,
-    // On the phone's editor the browser's Back is the title row's: it returns
-    // to the list, and only from there does it close.
     beforeClose: (reason: ModalCloseReason) => {
       if (reason !== "back" || !editing) return "close"
       setStep("list")
@@ -897,8 +876,6 @@ export function ListDetailDialog<
         <div className="grid min-h-0 flex-1 grid-cols-[18rem_minmax(0,1fr)] gap-4">
           <div className="flex min-h-0 flex-col gap-2">
             {listHead}
-            {/* The scrollbar keeps clear of the rows: a stable gutter, pulled
-                into the column gap so the rows still line up with the search. */}
             <div ref={setListRoom} className="flex min-h-0 flex-1 flex-col">
               <ScrollList scroll="own" height={{ px: listHeight }} scrollbar="gutter" reveal="flush">
                 {list}
@@ -966,9 +943,6 @@ interface EntryListProps<T, K extends string | number> {
   onReorder?: (activeKey: K, overKey: K) => void
 }
 
-// A listbox: the arrow keys, Home and End move the selection, which on a
-// computer is the entry in the detail pane; on a phone Enter or a tap opens the
-// selected one. Drag-to-reorder is wired only when `onReorder` is given.
 function EntryList<T, K extends string | number>(props: EntryListProps<T, K>) {
   const { items, itemKey, selectedKey, disabled, rowEls, onHighlight, emptyText, onReorder } = props
   if (items.length === 0) {
@@ -984,7 +958,6 @@ function EntryList<T, K extends string | number>(props: EntryListProps<T, K>) {
     rowEls.current.get(key)?.focus()
   }
 
-  // The one row in the tab order: the selected one when it is listed.
   const tabStop = items.some((item) => itemKey(item) === selectedKey)
     ? selectedKey
     : itemKey(items[0])
@@ -1052,8 +1025,6 @@ function SortableEntryList<T, K extends string | number>({
   tabStop: K | null
   movement: { count: number; at: number; onMove: (index: number) => void }
 }) {
-  // A mouse drags on a short pull so a click stays a click, and a touch on a
-  // hold so the gesture coexists with the list's scroll (lib/dragActivation.ts).
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: MOUSE_DRAG_ACTIVATION }),
     useSensor(TouchSensor, { activationConstraint: TOUCH_DRAG_ACTIVATION }),

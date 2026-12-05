@@ -64,16 +64,8 @@ import {
 } from "./theaterFlightParts"
 import { theaterPillBox } from "./theaterPillBox"
 
-// The only chrome theater mode leaves on screen. It carries controls that act
-// and nothing that reports, so no tab status rides here.
-//
-// One cluster, one look, both form factors: the phone's handoff overlays the
-// pill on the docked flap and translates, so any difference tears the flight.
-// Rendered inside the terminal surface's own positioned box, never beside it,
-// so an input row appearing cannot move the pill onto a tap target. Over a live
-// pane that box is the stack's overlay layer, which admits the band's hairline
-// above the pane and clips every other edge (`TerminalStack`). Under reduced
-// motion, and on a page that opens in theater, no flight runs (`useTheaterFlight`).
+// Floating action cluster for theater mode; rendered inside the pane's overlay
+// box (`TerminalStack`) so input rows cannot shift it over tap targets.
 export function TheaterPill({
   target,
   session,
@@ -100,8 +92,6 @@ export function TheaterPill({
   // The PTY behind the pane this pill is painted over, keyed the way the shells
   // key the pane, so the input group read is that pane's and not the last registered.
   const paneId = target.kind === "agent" ? target.tabId : target.terminalId
-  // What the `⋯` is about, resolved as the docked flap resolves it: the agent
-  // when there is one, otherwise the terminal on screen.
   const paneSubject: PaneMenuSubject | null = session
     ? { kind: "agent", session }
     : target.kind === "terminal"
@@ -139,23 +129,11 @@ export function TheaterPill({
           variant="ghost"
           size="icon"
           data-testid="theater-pill-grip"
-          // A native button, deliberately: no ARIA role describes a handle that
-          // moves an object in two axes, and focusability plus keyboard delivery
-          // come free. The consequence, accepted: a screen reader says "button"
-          // and Enter or Space does nothing, since a press on the grip is inert,
-          // so the label names the gesture and the keys that stand in for it.
+          // Native button for keyboard focus and arrow-key nudging (no ARIA role
+          // exists for a 2D move handle); click/Enter/Space are intentionally inert.
           aria-label="Drag handle: drag, or use the arrow keys, to move the pill"
-          // `touch-none` stops the browser scrolling or long-pressing the page
-          // out from under the drag, and keeps the terminal's own long-press
-          // selection from starting under the finger.
-          //
-          // `dux-pill-grip` is the slot the flight widens: the docked flap has
-          // no grip, so this width is what the cluster gains and gives back.
-          // Its 18px is a per-axis relaxation of the 40px floor, keeping the
-          // full height; the pill has to be the flap's width plus exactly this
-          // slot for the phone's handoff to be a pure translation, its
-          // horizontal neighbours are the padding edge and the theater toggle,
-          // and a stray tap on it does nothing at all.
+          // `touch-none` stops page scroll/long-press during drag. 18px width (h-10 kept)
+          // is flanked by the pill edge and theater toggle; taps on the grip are inert.
           className={cn(
             "dux-pill-grip h-10 w-[18px] shrink-0 cursor-grab touch-none rounded-full px-0 text-muted-foreground select-none active:cursor-grabbing",
             // Inert paint: it indicates a grab, it does not offer a press. The
@@ -170,33 +148,25 @@ export function TheaterPill({
           onPointerUp={drag.onPointerUp}
           onPointerCancel={drag.onPointerCancel}
           onLostPointerCapture={drag.onLostPointerCapture}
-          // A keyboard cannot hold and pull, so the arrow keys move the pill a
-          // step at a time; without them it cannot be cleared at all.
           onKeyDown={drag.onKeyDown}
         >
           <GripVertical />
         </Button>
       </SimpleTooltip>
 
-      {/* The flap's own cluster, in the air: same component, order and offsets,
-        * because the phone's detach overlays the two exactly and then
-        * translates. The way out is the theater toggle at its head, so it is one
-        * control changing state rather than two buttons trading places. */}
+      {/* Shares `PaneActionCluster` with the docked flap so the phone's detach
+        * handoff overlays them identically before translating. */}
       <PaneActionCluster
         target={target}
         sessionId={sessionId}
         theaterRef={exitRef}
-        // The same `⋯` the flap carries, and the only way to the pane's own
-        // actions while the mode is on. The app-menu fallback is for a pane that
-        // is neither an agent nor a terminal, which the types say cannot happen.
         ellipsis={
           paneSubject ? (
             <PaneMenu
               subject={paneSubject}
               pane={target}
               side="top"
-              // Theater unmounts the chrome the cog lives in on both form
-              // factors, so without the drill the app's actions are unreachable.
+              // Theater unmounts the cog chrome, so app actions drill out of this menu.
               settingsDrill
             />
           ) : (
@@ -208,10 +178,8 @@ export function TheaterPill({
   )
 }
 
-// The docked flap's concave fillets, worn by the pill: the same arcs, not an
-// approximation, or the flight's two ends read as different objects. They are
-// `display: none` outside the flight stages and faded out inside them unless
-// the flight is animating them (`theaterFlightParts.ts`).
+// Concave flap fillets worn during flight; hidden via CSS outside flight stages
+// and animated by `theaterFlightParts.ts` inside them.
 function FlapFillets() {
   const left = filletShape("left")
   const right = filletShape("right")
@@ -233,9 +201,7 @@ function FlapFillets() {
           height={box}
           viewBox={`0 0 ${box} ${box}`}
         >
-          {/* The band's own colour, published by the flap and put on the pill's
-            * root by the flight: a single-tab agent's flap hangs off the plain
-            * background rather than the strip's tone. */}
+          {/* Inherits the band colour published by the flap (plain background or strip tone). */}
           <path d={shape.fill} fill={`var(${FLAP_FILL_VAR}, var(--dux-flap-bg))`} />
           <path
             d={shape.stroke}
@@ -249,27 +215,13 @@ function FlapFillets() {
   )
 }
 
-/**
- * The imperative half of the flight choreography. It lives in the pill because
- * it must run in a commit where the pill's own coordinates are already on the
- * element; a parent's layout effect would read the box before React flushed it.
- *
- * Every stage runs once per entry into it: the effect re-fires when the
- * placement lands, and a detach that ran twice would measure its own transform.
- *
- * Returns whether the grip slot is collapsed right now, which React has to own
- * because the transition needs the class to change after the box has been
- * measured at the collapsed width.
- */
+// Runs imperative flight transitions in the pill's own layout effect after its
+// coordinates flush; returns whether the grip slot is currently collapsed.
 function useFlightChoreography(
   boxRef: React.RefObject<HTMLDivElement | null>,
   flight: FlightPhase | null,
-  /// Where the pill's own state says it sits, or `null` before anything has
-  /// been measured. Every stage needs it: to fly from, or to know what to clear.
   position: PillPosition | null,
-  /// Where the pill's resting corner is told it moved on screen.
   restMovedRef: React.RefObject<((shift: ScreenShift) => void) | null>,
-  /// Where a drag takes a running carry over.
   carryRef: React.RefObject<CarryControl | null>,
 ): boolean {
   // Keyed on the stage it was written for, so a new stage's default takes over
@@ -281,13 +233,9 @@ function useFlightChoreography(
   // Which stage has already had its routine run. Never reset: it only ever
   // holds the stage that ran, so any other stage fails the guard on its own.
   const ranRef = useRef<FlightPhase | null>(null)
-  // The glyph, grip and fillet animations this pill is running.
   const partsRef = useRef<FlightParts>(new Map())
-  // The coordinates on the element when the last commit was painted. A painted
-  // transform is relative to THOSE, and a commit that hands a flight over can
-  // move them: the pill's own state is re-clamped while a return is pinned on
-  // where it left, and the departure that turns it around is placed from the
-  // state again.
+  // Last committed inline left/top; mid-air turns rebase the painted transform
+  // against these when a re-clamp moves the pill's coordinates between stages.
   const paintedAtRef = useRef<{ left: number; top: number } | null>(null)
   // When the running travel started, for a re-clamp that has to know how far
   // along it is where the browser's own clock for it cannot be read.
@@ -296,11 +244,8 @@ function useFlightChoreography(
   // none is running. A late carry outlives the stage that wrote it.
   const carryLandsRef = useRef<number | null>(null)
   const carryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  // Hand the transition list back to the stylesheet once the carry it lists
-  // has landed, so the resting pill's own settle eases the next re-clamp. On
-  // the transition's own end where the browser exposes it: it started on the
-  // frame after it was written, so a timer on the clock it was written by ends
-  // it a frame early, and cutting it lands the last of the move in one frame.
+  // Clears the inline transition once the carry animation finishes (preferring
+  // Web Animations over a timer, which fires a frame early and snaps the end).
   const releaseWhenLanded = useCallback((box: HTMLElement) => {
     const kept = box.style.transition
     const lands = carryLandsRef.current
@@ -320,9 +265,8 @@ function useFlightChoreography(
       return
     }
     const follow = (anim: Animation) => {
-      // A style change can replace a transition that has not started yet with
-      // one from the same value, so a cancel is followed to its successor
-      // rather than taken as the end.
+      // Style updates can replace an unstarted transition; follow a cancel to its
+      // replacement before releasing.
       anim.finished.then(release, () => {
         const next = carryAnimation(box)
         if (next && next !== anim) follow(next)
@@ -343,27 +287,18 @@ function useFlightChoreography(
     if (ranRef.current === flight) return
 
     if (flight === "detaching" || flight === "returning") {
-      // Both flights need a real dock, one to leave and one to land on; without
-      // a measured pill the cluster simply appears.
       if (!position) return
       const from = peekFlapRect()
       if (!from) return
-      // The stage whose routine ran last is the one this travel follows.
       const previous = ranRef.current
       ranRef.current = flight
-      // Where this travel starts: off the band, or from a flight it turned
-      // around, which leaves from the frame on screen and the shape it had.
       const start: FlightStart = flightTurnedInAir(previous, flight)
         ? "air"
         : flight === "detaching" && previous === "attaching"
           ? "snap"
           : "dock"
-      // Both travels rest on the pill's own state, so a turn carries the
-      // painted transform over by however far that state moved from the
-      // coordinates it was painted on.
       travelStartRef.current = performance.now()
-      // A travel writes its transitions afresh, and a turn folds whatever
-      // carry is painted into its starting transform.
+      // A new travel replaces inline transitions; any active carry folds into its start.
       carryLandsRef.current = null
       const was = paintedAtRef.current
       const carry =
@@ -394,19 +329,14 @@ function useFlightChoreography(
       return
     }
 
-    // A resting stage: leaving the flight's inline writes behind would pin the
-    // pill's shape at whatever the last frame happened to be.
     ranRef.current = flight
     const lands = carryLandsRef.current
     const carrying =
       lands !== null &&
       lands > performance.now() &&
       box.style.transition.includes("translate ")
-    // A carry still running keeps the transition list exactly as it is
-    // written: dropping it from the list would cancel it, landing the rest of
-    // the move in one frame, and Chrome restarts its curve on any other
-    // rewrite of the list. The travel's own entries left listed have finished
-    // by now and only ease values that paint the same.
+    // Preserve the exact transition string while a carry is running: dropping or
+    // rewriting it in Chrome cancels or restarts the carry's easing curve.
     clearFlightStyles(box, position, carrying ? box.style.transition : null)
     settleParts(partsRef.current)
     if (carrying) releaseWhenLanded(box)
@@ -420,17 +350,12 @@ function useFlightChoreography(
     [],
   )
 
-  // A departure flies to a corner it does not pin, and its travel is a
-  // transform in the surface the corner is measured in, so anything that moves
-  // that corner on screen (a re-clamp, the surface itself moving, or both)
-  // would move the painted pill with it. Told before the move is committed,
-  // and in the same frame, so the carry and the move are painted together.
+  // Wires re-clamp carry and drag handoff callbacks; invoked synchronously
+  // before coordinate commits so carry and move paint in the same frame.
   useLayoutEffect(() => {
     restMovedRef.current = (shift) => {
       const box = boxRef.current
       if (!box) return
-      // A carry still running past the departure's stage is a move in the air
-      // too, and a second move folds into it the same way.
       const lands = carryLandsRef.current
       const carrying =
         ranRef.current === "floating" &&
@@ -485,8 +410,6 @@ function useFlightChoreography(
     }
   }, [boxRef, restMovedRef, carryRef, releaseWhenLanded])
 
-  // After every commit, the routine above included: what the next frame paints
-  // the transform from.
   useLayoutEffect(() => {
     const box = boxRef.current
     const left = Number.parseFloat(box?.style.left ?? "")
@@ -495,26 +418,20 @@ function useFlightChoreography(
       Number.isFinite(left) && Number.isFinite(top) ? { left, top } : null
   })
 
-  // The flap has no grip and reserves no space for one, so the shape stages
-  // start collapsed; the travels open or close the slot from their own effects.
-  // A turned flight starts where the slot already is, and its CSS transition
-  // reverses from that width when the travel flips the class.
+  // Detach and attach start gripless to match the flap; travels flip the slot
+  // via `override` after measuring the collapsed width.
   if (override && flight !== null && override.phase === flight) {
     return override.gripless
   }
   return flight === "detaching" || flight === "attaching"
 }
 
-/// Where a travel leaves from. `dock`: the flap on the band, in the flap's
-/// shape. `snap`: the band too, but mid-way through squaring up, so the shape is
-/// whatever the snap had reached. `air`: a flight turned around, so both the
-/// place and the shape are whatever is on screen this frame.
+// Travel origin: `dock` (settled flap), `snap` (mid-attach at the band),
+// or `air` (reversed mid-flight from current painted position and shape).
 type FlightStart = "dock" | "snap" | "air"
 
-/// The values a turned-around travel starts from, read off the frame on screen.
-/// Read before anything is written: the running transitions are cancelled the
-/// moment the inline `transition` changes, and a cancelled transition reports
-/// its END value, which is the jump this exists to avoid.
+// Mid-transition styles read before mutating `style.transition`: changing it
+// cancels running transitions and makes `getComputedStyle` report end values.
 interface PaintedFlight {
   transform: string
   /// What a re-clamp's carry still adds on top of the transform, as computed.
@@ -557,8 +474,6 @@ function paintedTransform(
   return `translate(${x}px, ${y}px) ${own}`.trim()
 }
 
-/// A computed `translate`, which only ever holds a re-clamp's carry, as the
-/// offset it paints. `none` and an empty value are no offset at all.
 function translateOf(value: string | undefined): { x: number; y: number } {
   if (!value || value === "none") return { x: 0, y: 0 }
   const [x = 0, y = 0] = value
@@ -568,25 +483,8 @@ function translateOf(value: string | undefined): { x: number; y: number } {
   return { x, y }
 }
 
-/// The resting corner moved on screen in the middle of a departure, by a
-/// re-clamp, by the surface itself moving, or both. The travel is a transform
-/// off that corner, so the painted pill would move with it, by the whole move
-/// in one frame when the move is abrupt. The move is put back as a separate
-/// `translate`, which leaves the travel's own transition untouched, and that
-/// offset is run down on the travel's own curve from the point the travel has
-/// reached, so the two land together and the pill's path bends toward the new
-/// corner rather than wobbling between two motions on different clocks. Too
-/// late in the travel for that (see `carryCanJoin`), the offset gets an ease of
-/// its own instead, which lands after the travel has, and a later move joins
-/// that ease's clock the same way while enough of it is left.
-///
-/// Measured on screen, not in the surface: chrome collapsing above the pane
-/// moves the surface up exactly as far as it moves a bottom corner down it, and
-/// that corner never moved, while a corner placed away from the bottom moves
-/// with the surface, and that move is carried like any other.
-///
-/// Returns when the carry lands, on `performance.now()`'s clock, or `null`
-/// when there was nothing to carry.
+// Compensates a mid-flight corner `shift` via CSS `translate` (leaving the
+// travel's `transform` intact); returns landing time (`performance.now()`) or null.
 function carryReclamp(
   box: HTMLElement,
   shift: ScreenShift,
@@ -596,11 +494,8 @@ function carryReclamp(
   const now = performance.now()
   const painted = translateOf(getComputedStyle(box).translate)
   const offset = { x: painted.x - shift.x, y: painted.y - shift.y }
-  // The curve the carry runs down on: the travel's, or failing that a late
-  // carry's own ease already running, or failing both a fresh ease. Joining a
-  // curve `elapsed` along means starting from `offset / left`, where `left` is
-  // what is left of its distance, of which only `offset` is ever painted, so a
-  // carry already running on that curve is folded in and keeps its path.
+  // Joining a transition at `elapsed` via negative delay requires scaling the
+  // start offset by `1 / remainingProgress` so the painted jump equals `offset`.
   const travelAt = travelElapsed(box) ?? now - startedAt
   const ownAt = ownCarryElapsed(box)
   const [duration, elapsed] = carryCanJoin(FLIGHT_TRAVEL_MS - travelAt)
@@ -609,10 +504,8 @@ function carryReclamp(
       ? [FLIGHT_CARRY_MS, ownAt]
       : [FLIGHT_CARRY_MS, 0]
   const scale = 1 / (1 - flightEaseProgress(elapsed / duration))
-  // The travel's own transitions stay listed exactly as they are, so the ones
-  // still running carry on. A carry is always the last entry, which is what
-  // makes the previous one safe to cut off by position: the easing functions
-  // in the list have commas of their own.
+  // Keep the travel's transition entries verbatim so they don't restart; slice
+  // before `translate ` (always last) because cubic-bezier() contains commas.
   const written = box.style.transition
   const cut = written.indexOf("translate ")
   const travel = (cut < 0 ? written : written.slice(0, cut))
@@ -632,9 +525,7 @@ function carryReclamp(
   return now + duration - elapsed
 }
 
-/// How far a late carry's own ease is, or `null` when none is running or it
-/// cannot be read (no Web Animations). A carry joined to the travel runs on
-/// the travel's duration, so the duration tells the two apart.
+// Duration (`FLIGHT_CARRY_MS` vs travel) distinguishes a standalone late carry.
 function ownCarryElapsed(box: HTMLElement): number | null {
   const anim = carryAnimation(box)
   const timing = anim?.effect?.getTiming()
@@ -644,8 +535,6 @@ function ownCarryElapsed(box: HTMLElement): number | null {
   return Number(anim.currentTime) - Number(timing.delay ?? 0)
 }
 
-/// The carry's running transition, or `null` where that cannot be read (no Web
-/// Animations) or nothing is running.
 function carryAnimation(box: HTMLElement): Animation | null {
   if (typeof box.getAnimations !== "function") return null
   for (const anim of box.getAnimations()) {
@@ -660,9 +549,6 @@ function carryAnimation(box: HTMLElement): Animation | null {
   return null
 }
 
-/// How far the running travel transition is, on the clock the browser paints
-/// it on, or `null` where that cannot be read (no Web Animations, or the
-/// travel has already finished).
 function travelElapsed(box: HTMLElement): number | null {
   if (typeof box.getAnimations !== "function") return null
   for (const anim of box.getAnimations()) {
@@ -677,11 +563,8 @@ function travelElapsed(box: HTMLElement): number | null {
   return null
 }
 
-/// Everything the flight writes inline, in one place, so a stage that ends can
-/// hand the element back exactly as it found it, apart from the transition
-/// list of a carry that has not landed yet (`keptTransition`). `left` and `top`
-/// are React's while the pill rests (its next diff sees values that never
-/// changed), so they are cleared only when the pill has no position of its own.
+// Clears flight inline styles; leaves `left`/`top` intact when `position` is
+// set because React skips re-applying unchanged inline props on the next diff.
 function clearFlightStyles(
   box: HTMLElement,
   position: PillPosition | null,
@@ -698,28 +581,22 @@ function clearFlightStyles(
   style.willChange = ""
   style.right = ""
   style.bottom = ""
-  // THE FILL IS NOT A FLIGHT STYLE ANY MORE. The settled pill wears the band's
-  // colour too, so the resting stage re-states it rather than dropping it: the
-  // flap is unmounted for the whole floating stage, and a cleared property
-  // would repaint a plain-band pill in the strip's tone one commit after it
-  // landed.
+  // Keep the band fill on the settled pill: the flap unmounts while floating,
+  // and clearing this property would fall back to the strip's tone.
   style.setProperty(FLAP_FILL_VAR, peekFlapFill())
   if (position) return
   style.left = ""
   style.top = ""
 }
 
-/// The pill's box radius as a pixel value. The morph's endpoint must never be
-/// `999px`: transitioning to a clamped value spends the whole animation above
-/// the clamp, so the corners sit finished and then appear to snap.
+// Exact half-height radius rather than `999px`: CSS transitions toward a
+// clamped radius spend most of the duration above the clamp and look snapped.
 function capsuleRadiusPx(box: HTMLElement): string {
   return `${box.offsetHeight / 2}px`
 }
 
-/// Park the box on real coordinates, on both axes. An unmeasured pill holds the
-/// fallback corner class's `right` and `bottom`, and an absolutely positioned
-/// box given all four stops being content-sized and stretches, so the flight
-/// overrides the pair it does not own.
+// Sets `left`/`top` and clears `right`/`bottom` to `auto` so the fallback
+// corner classes do not stretch the absolutely positioned box across both axes.
 function pinTopLeft(
   box: HTMLElement,
   here: { left: number; top: number },
@@ -730,8 +607,6 @@ function pinTopLeft(
   box.style.bottom = "auto"
 }
 
-/// Where the pill's offset parent sits in the viewport, which is the origin the
-/// pill's own coordinates are written in.
 function parentPoint(box: HTMLElement): { left: number; top: number } {
   const parent = box.parentElement?.getBoundingClientRect()
   return { left: parent?.left ?? 0, top: parent?.top ?? 0 }
@@ -744,8 +619,6 @@ function surfaceOffset(box: HTMLElement, rect: DOMRect): {
   return flightOffset(rect, parentPoint(box))
 }
 
-/// PULL-OFF. The pill starts as the flap, in the flap's place, and becomes a
-/// floating capsule at its dock over one travel.
 function runDetach(
   box: HTMLElement,
   from: DOMRect,
@@ -759,13 +632,9 @@ function runDetach(
   box.style.transition = "none"
   box.style.willChange = "transform"
   box.style.transformOrigin = "top left"
-  // Folded into the transform below wherever the flight starts from the frame
-  // on screen.
+  // Active carry folds into the starting `transform` below.
   box.style.translate = ""
   if (start === "air") {
-    // Turned around on the way home: React has placed the box on the pill's
-    // own state again, so the frame on screen is the painted transform carried
-    // over from the coordinates the return was pinned on.
     box.style.transform = paintedTransform(painted, carry)
   } else {
     // A box still carrying a transform measures where that puts it, not where
@@ -776,9 +645,6 @@ function runDetach(
   }
   box.style.setProperty(FLAP_FILL_VAR, peekFlapFill())
   if (start === "dock") {
-    // The shape it is leaving: the flap's square top and hanging corners, no
-    // shadow, no top edge. The body colour is not morphed, since both ends wear
-    // the band's fill; only which band's fill it is has to be said.
     box.style.borderRadius = `0 0 ${FLIGHT_TAB_RADIUS_PX}px ${FLIGHT_TAB_RADIUS_PX}px`
     box.style.borderTopColor = "transparent"
     if (shadow) box.style.boxShadow = shadow
@@ -793,24 +659,17 @@ function runDetach(
     `transform ${FLIGHT_TRAVEL_MS}ms ${FLIGHT_EASE}`,
     `border-radius ${FLIGHT_SHAPE_MS}ms ${FLIGHT_EASE}`,
     `border-top-color ${FLIGHT_SHAPE_MS}ms ease`,
-    // The shadow rides the whole travel, arriving with the floating pill.
     `box-shadow ${FLIGHT_TRAVEL_MS}ms ease`,
   ].join(", ")
   box.style.transform = ""
   box.style.borderTopColor = ""
   box.style.boxShadow = ""
   box.style.borderRadius = capsuleRadiusPx(box)
-  // The slot opens on the travel's own clock, stretching the capsule leftward
-  // as it goes. React owns this one, and flushes it before the next paint.
   setGripless(false)
 }
 
-/// The way home: travel first as a finished capsule, with the shape morph left
-/// to the arrival snap, so nothing flies wearing a tab shape.
-///
-/// Where it leaves from is the pill's own state, never a box read here: React
-/// stops writing the inline coordinates in the commit that hands the stage over,
-/// so a measurement now reads the static-layout corner instead.
+// Travels home as a capsule (shape morph waits for `runAttach`); uses `position`
+// state because React stops writing inline coordinates on the handoff commit.
 function runReturn(
   box: HTMLElement,
   dock: DOMRect,
@@ -836,12 +695,8 @@ function runReturn(
   // right-anchored one would slide its left edge out from under the translation.
   pinTopLeft(box, here)
   box.style.transformOrigin = "top left"
-  // Turned around on the way out: from the frame on screen, which is a
-  // transform off the coordinates last painted, carried over to this pin, in
-  // whatever shape the pull-off had reached.
-  // The chrome is coming back during this travel and moves the dock with it,
-  // but it moves the pill's own surface by the same amount, and the travel is
-  // a transform in that surface's coordinates, so it still lands on the dock.
+  // Returning chrome shifts the dock and the pill's surface equally, so this
+  // surface-relative transform still lands on the dock.
   const air = start === "air"
   if (air) {
     box.style.transform = paintedTransform(painted, carry)
@@ -872,18 +727,14 @@ function runReturn(
   setGripless(true)
 }
 
-/// ARRIVAL. Park on the pixel grid first, then square into the tab shape.
 function runAttach(box: HTMLElement, dock: DOMRect): void {
   const here = surfaceOffset(box, dock)
   box.style.transition = "none"
-  // The colour it arrives into, taken from the dock: the flap's body is the
-  // strip's tone or the plain background depending on what it hangs from.
   box.style.setProperty(FLAP_FILL_VAR, peekFlapFill())
   pinTopLeft(box, here)
   box.style.transform = ""
-  // A live fractional transform composites the glyphs off the device pixel grid,
-  // so the final swap would nudge every icon; dropping the compositor layer
-  // re-snaps the raster first.
+  // Drop the compositor layer before the reflow so icons re-snap to the device
+  // pixel grid and do not nudge when the in-flow flap swaps in.
   box.style.willChange = "auto"
   void box.offsetWidth
 
@@ -896,14 +747,8 @@ function runAttach(box: HTMLElement, dock: DOMRect): void {
   box.style.borderTopColor = "transparent"
 }
 
-// The fallback `⋯` for a pane that is neither an agent nor a terminal, which the
-// types say cannot happen and the surface should survive anyway. Ordinarily the
-// merged pane menu carries this same body as its Settings drill.
-//
-// Theater unmounts every other anchor (the sidebar, the header stack, the phone's
-// top bar), so this is the one menu on screen: it renders `AppMenuBody` so it
-// cannot diverge from the cog's, plus the pane's input group and the theater
-// exit. Named "Settings" after the control it stands in for.
+// Fallback `⋯` menu if a pane is neither agent nor terminal; exposes app
+// actions, input controls, and theater exit since theater unmounts other menus.
 function TheaterAppMenu({ paneId }: { paneId: string }) {
   return (
     <DropdownMenu>
@@ -916,18 +761,13 @@ function TheaterAppMenu({ paneId }: { paneId: string }) {
         <PaneInputGroup ptyIds={[paneId]} />
         <AppMenuBody />
         <DropdownMenuSeparator />
-        {/* The guaranteed way out, whatever the pane published. */}
         <InputMenuItems theaterExit />
       </DropdownMenuContent>
     </DropdownMenu>
   )
 }
 
-// The one-time hint that the pill can be dragged: nothing about a floating pill
-// says so. Info and not sticky, since nothing is lost if it goes unread and a
-// pinned toast over a mode about screen space would be its own joke. The latch
-// is `localStorage` rather than a page-session flag, because entering theater is
-// rare enough that a page-lifetime latch would re-teach on every reload.
+// One-time non-sticky toast (persisted in localStorage) teaching the drag grip.
 function usePillHint(): void {
   useEffect(() => {
     if (!readPillHintPending()) return
@@ -937,17 +777,8 @@ function usePillHint(): void {
   }, [])
 }
 
-/// How much narrower the pill is right now than it will settle at: the grip
-/// slot's full width less what the grip takes up at this moment, read off the
-/// layout as the distance from the grip to the control after it. The class
-/// cannot answer this, because it comes off at the START of the slot's widening
-/// and every frame of that widening is a box that is still too narrow.
-///
-/// `settled` is false while the slot is part open: the box and the grip's
-/// offset are snapped to the device pixel grid separately, so that frame's sum
-/// can be up to a device pixel off the width the pill settles at. A slot within
-/// a device pixel of either end is settled, because at a fractional ratio the
-/// collapsed grip's border and margin round apart and never meet exactly.
+// Remaining width the grip slot has yet to open (measured from layout, since
+// the gripless class comes off before the transition runs); 1px DPR tolerance.
 function gripSlotShortfall(box: HTMLElement): { px: number; settled: boolean } {
   const grip = box.querySelector<HTMLElement>('[data-testid="theater-pill-grip"]')
   const next = grip?.nextElementSibling
@@ -964,7 +795,6 @@ function gripSlotShortfall(box: HTMLElement): { px: number; settled: boolean } {
   }
 }
 
-/// One device pixel, in CSS pixels.
 function devicePixel(): number {
   const ratio = typeof window === "undefined" ? 1 : window.devicePixelRatio
   return ratio > 0 ? 1 / ratio : 1
@@ -979,9 +809,8 @@ interface ScreenShift {
 /// A running carry, as a drag takes it over. A carry left running under a
 /// drag would move the pill away from the finger for the rest of its ease.
 interface CarryControl {
-  /// End the carry at once and hand the transition list back to the
-  /// stylesheet, returning the offset it had painted for the caller to hold,
-  /// or `null` when no carry is running.
+  // Stops a running carry, releases inline transitions, and returns the offset
+  // it had painted (or null if none was running).
   settle: () => ScreenShift | null
   /// Ease a held offset down again from where it is painted, for a press that
   /// turned out to be a tap and moves nothing.
@@ -989,20 +818,16 @@ interface CarryControl {
 }
 
 interface PillDrag {
-  /// Where the pill sits, or `null` before anything has been measured.
   position: PillPosition | null
-  /// Called whenever the surface changing moves the resting corner on screen,
-  /// whether by a re-clamp, by the surface itself moving, or both, before the
-  /// new coordinates are committed. The flight sets it.
+  // Set by the flight; called before coordinate commits when the resting corner
+  // shifts on screen from a re-clamp or surface move.
   restMovedRef: React.RefObject<((shift: ScreenShift) => void) | null>
   /// How a press takes over a carry still running. The flight sets it.
   carryRef: React.RefObject<CarryControl | null>
   /// Whether a drag is live, which suppresses the settle animation.
   dragging: boolean
-  /// True for the single commit whose move must not ease, suppressing the
-  /// settle: a drop, where the pill is already where the pointer left it, and a
-  /// re-clamp that only follows the surface moving under a corner that stayed
-  /// put on screen, which an ease would slide off that spot and back.
+  // Suppresses settle easing for one commit (on drop, or when a re-clamp keeps
+  // the pill stationary on screen while the surface moves underneath).
   snapOnce: boolean
   onPointerDown: (ev: React.PointerEvent<HTMLElement>) => void
   onPointerMove: (ev: React.PointerEvent<HTMLElement>) => void
@@ -1028,26 +853,15 @@ interface DragGesture {
   frame: number | null
 }
 
-/**
- * Moving the pill. The position is live state because a restore from this
- * device's memory, a drag, an arrow key and a surface re-clamp all set it, and
- * all of them end in the same clamp, so every button stays reachable.
- *
- * While a drag is live the pill is moved by a transform rather than React state:
- * a re-render per pointer move is a re-render per frame over a painting
- * terminal. State and storage are written once, on release. Pointer capture is
- * what makes the gesture survive the pointer leaving the grip and keeps the
- * terminal underneath from seeing the move; the handlers stop propagation too.
- */
+// Manages pill placement, dragging, arrow nudging, and resize clamping; live
+// drags mutate `transform` directly to avoid per-frame re-renders over xterm.
 function usePillDrag(boxRef: React.RefObject<HTMLDivElement | null>): PillDrag {
   const [position, setPosition] = useState<PillPosition | null>(null)
   const [dragging, setDragging] = useState(false)
   const [snapOnce, setSnapOnce] = useState(false)
   const posRef = useRef<PillPosition | null>(null)
-  // Where the user asked for it, which is not where it fits today: every clamp
-  // is against the surface and pill of the moment, and clamping an already
-  // clamped value makes a temporary shove permanent. So the intent is what is
-  // stored and what every re-clamp is re-derived from; `null` means unplaced.
+  // Unclamped user-chosen position (null = unplaced); re-clamps always derive
+  // from this so temporary surface shrinks do not permanently shove the pill.
   const intentRef = useRef<PillPosition | null>(null)
   // The device's memory is read once, at the first measurement; after that the
   // intent above is the live answer and storage is write-only.
@@ -1057,13 +871,11 @@ function usePillDrag(boxRef: React.RefObject<HTMLDivElement | null>): PillDrag {
     pill: { width: 0, height: 0 },
   })
   const gestureRef = useRef<DragGesture | null>(null)
-  // Where the resting corner sat on screen at the last measurement. Kept on
-  // screen, not in the surface, because the surface itself moves: a corner
-  // re-clamped by exactly as much as its surface moved never moved at all.
+  // Last resting corner in viewport coordinates so a re-clamp that offsets a
+  // surface shift by the same amount registers zero on-screen movement.
   const restOnScreenRef = useRef<ScreenShift | null>(null)
   const restMovedRef = useRef<((shift: ScreenShift) => void) | null>(null)
   const carryRef = useRef<CarryControl | null>(null)
-  // The pill's width as the last frame with a settled grip slot measured it.
   const settledWidthRef = useRef<number | null>(null)
 
   const place = useCallback((next: PillPosition, persist: boolean) => {
@@ -1075,14 +887,8 @@ function usePillDrag(boxRef: React.RefObject<HTMLDivElement | null>): PillDrag {
     if (persist) writePillPosition(next)
   }, [])
 
-  // Read both boxes and settle on a position. The pill's surface is its own
-  // offset parent by construction, and is exactly the area it may roam.
-  //
-  // `sync` commits the new coordinates before returning. A resize
-  // notification is delivered after layout and straight before paint, and an
-  // ordinary update lands a task later, so the pill would paint one frame on
-  // the old coordinates against the new surface. While the chrome moves under
-  // a flight that is a frame of its motion off the pill's path, every frame.
+  // Measures pill and surface to re-clamp; `sync` uses `flushSync` inside
+  // ResizeObserver so coordinates commit before the imminent browser paint.
   const measure = useCallback((sync = false) => {
     const box = boxRef.current
     const surfaceEl = box?.parentElement
@@ -1092,13 +898,8 @@ function usePillDrag(boxRef: React.RefObject<HTMLDivElement | null>): PillDrag {
     const shortfall = gripSlotShortfall(box)
     const settling = p.width + shortfall.px
     const known = settledWidthRef.current
-    // Measured at the width it will settle at, not the one it is passing
-    // through: a corner derived from the detach's collapsed box puts the right
-    // edge outside the surface the moment the slot opens. A frame with the slot
-    // part open is only trusted to say the controls changed: within a device
-    // pixel of the width a settled frame gave, it is that width plus rounding,
-    // and a surface changing mid-flight would otherwise rest the pill a
-    // fraction of a pixel off its corner.
+    // Clamp against the settled width (including unopened grip slot), snapping
+    // mid-transition sub-pixel noise back to the last settled width within 1 DPR px.
     let width = settling
     if (shortfall.settled) {
       settledWidthRef.current = settling
@@ -1114,8 +915,6 @@ function usePillDrag(boxRef: React.RefObject<HTMLDivElement | null>): PillDrag {
       restoredRef.current = true
       intentRef.current = readPillPosition()
     }
-    // Always from the INTENT, never from the last clamp: this is the whole
-    // reason the two are kept apart.
     const next = resolvePillPosition(
       intentRef.current,
       sizes.surface,
@@ -1133,12 +932,7 @@ function usePillDrag(boxRef: React.RefObject<HTMLDivElement | null>): PillDrag {
       Math.abs(onScreen.x - was.x) < 0.5 &&
       Math.abs(onScreen.y - was.y) < 0.5
     const current = posRef.current
-    // Every surface change re-clamps, mid-flight included: a pill hanging
-    // outside the surface is off screen. The flight stages change only whether
-    // the move is animated (see `positionSnaps`).
     if (current && current.x === next.x && current.y === next.y) return
-    // Nothing here writes to storage. The user did not move the pill, a window
-    // did, and the position they chose has to survive the window changing back.
     posRef.current = next
     const commit = () => {
       if (stayedOnScreen) setSnapOnce(true)
@@ -1158,16 +952,13 @@ function usePillDrag(boxRef: React.RefObject<HTMLDivElement | null>): PillDrag {
       const box = boxRef.current
       if (box) box.style.transform = ""
       setDragging(false)
-      // A gesture that never lifted was a tap, and a tap on the grip does
-      // nothing at all: the buttons beside it keep their own meanings. A
-      // carry it held goes on from where it is painted.
+      // An unlifted press was an inert tap; resume any carry it paused.
       if (!g.lifted && (g.held.x !== 0 || g.held.y !== 0)) {
         carryRef.current?.resume(g.held)
       }
       if (!commit || !g.lifted) return
-      // The drop is not a settle: one commit swaps the transform for real
-      // coordinates and re-enables the animation, which would then ease the pill
-      // from the corner it was dragged out of. Suppressed for this commit only.
+      // Suppress settle easing for the drop commit so swapping the drag transform
+      // for real coordinates does not animate back from the old corner.
       setSnapOnce(true)
       place(g.last, true)
     },
@@ -1179,16 +970,9 @@ function usePillDrag(boxRef: React.RefObject<HTMLDivElement | null>): PillDrag {
     if (typeof ResizeObserver === "undefined") return
     const box = boxRef.current
     const surfaceEl = box?.parentElement
-    // Both boxes: the surface moves the edges, and the pill changes how much of
-    // it has to fit inside them.
     const ro = new ResizeObserver((entries) => {
-      // A surface that changes shape mid-drag ends the drag: the transform is
-      // measured from the press's base and the re-clamp below moves the
-      // coordinates that base is written in, so together they move the pill
-      // twice. It commits what it had rather than rebasing.
-      //
-      // The pill's own box deliberately does not end it: the tab strip folds
-      // away on the lift, so every drag starts with the pill changing size.
+      // End a live drag only on surface resize (re-clamping under an active transform
+      // would double-move the pill); the pill's own width changes during flight.
       if (surfaceEl && entries.some((e) => e.target === surfaceEl)) {
         endGesture(true)
       }
@@ -1237,9 +1021,7 @@ function usePillDrag(boxRef: React.RefObject<HTMLDivElement | null>): PillDrag {
       measure()
       const origin = posRef.current
       if (!origin) return
-      // A carry still running would keep moving the pill under the finger, so
-      // the press ends it and holds the pill where it is painted, and the drag
-      // moves from there.
+      // Stop any running carry and hold its painted offset so the drag starts there.
       const held = carryRef.current?.settle() ?? { x: 0, y: 0 }
       const base = { x: origin.x + held.x, y: origin.y + held.y }
       const box = boxRef.current
@@ -1252,8 +1034,6 @@ function usePillDrag(boxRef: React.RefObject<HTMLDivElement | null>): PillDrag {
         // Some browsers refuse capture for a pointer that has already been
         // released. The gesture still works while the pointer is over the grip.
       }
-      // Nothing is armed on a clock: the grip lifts on the first move past its
-      // slop, for a finger as for a mouse, so the press only records where it landed.
       const gesture: DragGesture = {
         pointerId: ev.pointerId,
         pointerType: ev.pointerType,
@@ -1303,9 +1083,6 @@ function usePillDrag(boxRef: React.RefObject<HTMLDivElement | null>): PillDrag {
       const g = gestureRef.current
       if (!g) return
       ev.stopPropagation()
-      // The same classifier every move uses, so tap versus drag is decided in
-      // one place. A press that already lifted is a drag whatever the release
-      // looks like; a tap on the grip does nothing at all.
       const verdict = g.lifted
         ? "lift"
         : classifyPillGesture({
@@ -1327,10 +1104,8 @@ function usePillDrag(boxRef: React.RefObject<HTMLDivElement | null>): PillDrag {
     [endGesture],
   )
 
-  // A capture that goes away ends the gesture: neither the browser handing the
-  // pointer elsewhere nor the element being removed produces a pointerup. It
-  // commits rather than cancelling, because the user watched the pill get there.
-  // An ordinary release lands here after `onPointerUp` has retired the gesture.
+  // Browser-revoked capture sends no `pointerup`; commit where the user dragged
+  // it (normal releases retire `gestureRef` in `onPointerUp` first).
   const onLostPointerCapture = useCallback(
     (ev: React.PointerEvent<HTMLElement>) => {
       const g = gestureRef.current
@@ -1357,13 +1132,10 @@ function usePillDrag(boxRef: React.RefObject<HTMLDivElement | null>): PillDrag {
       const current = posRef.current
       if (!current) return
       const { surface, pill } = sizesRef.current
-      // Every other key still belongs to the page: the grip is a button, and
-      // Space and Enter on it are a tap, which does nothing by design.
       if (!nudgePillPosition(current, ev.key, surface, pill)) return
       ev.preventDefault()
-      // A move the user made ends a carry still running, as a drag does, and
-      // steps from where the pill is painted. The coordinates are pinned there
-      // first, unanimated, so the settle eases on from the painted spot.
+      // Stop any running carry, pin inline coords at the painted spot without
+      // transition, then step so settle eases from where the pill was visible.
       const held = carryRef.current?.settle() ?? { x: 0, y: 0 }
       const from = { x: current.x + held.x, y: current.y + held.y }
       const next = nudgePillPosition(from, ev.key, surface, pill)
@@ -1375,9 +1147,8 @@ function usePillDrag(boxRef: React.RefObject<HTMLDivElement | null>): PillDrag {
         box.style.top = `${from.y}px`
         void box.offsetWidth
         box.style.transition = ""
-        // Written here rather than left to React: a step clamped back onto the
-        // coordinates React last rendered is no change to React, which would
-        // leave the pinned spot on the element for good.
+        // Write directly instead of relying on React: a step clamped back onto the
+        // previous state produces no React DOM diff and would leave the pinned spot.
         box.style.left = `${next.x}px`
         box.style.top = `${next.y}px`
       }

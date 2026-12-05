@@ -1,9 +1,4 @@
-// The PROTECTED auth routes: ending this browser's session, changing the
-// password, and dismissing the no-password warning for good. They go through
-// the one fetch door (`apiFetch`) like every other protected request, so a
-// session that ended reaches the gate however it is met, and each is bounded by
-// the browser's request deadline. Refusals come back as sentences
-// (`authErrors.ts`), never as the body the server sent.
+// Protected auth routes (logout, password change, warning dismissal) via apiFetch with request deadlines.
 
 import { apiFetch, isAuthInterruption } from "./apiFetch"
 import { count, isOwnWording, readErrorBody, refusalSentence, str } from "./authErrors"
@@ -33,8 +28,7 @@ function post(path: string, body?: unknown): Promise<Response> {
 
 export type LogoutAnswer =
   | { kind: "ok" }
-  /** The gate has taken over: the address is blocked, the config is broken,
-   * or the page was already on a gate page. */
+  /** Auth gate took over (blocked, broken config, or already on a gate page). */
   | { kind: "gate" }
   | { kind: "unreachable"; timedOut: boolean }
   | { kind: "refused"; message: string }
@@ -44,9 +38,7 @@ export async function postLogout(): Promise<LogoutAnswer> {
   try {
     resp = await post("/api/v1/auth/logout")
   } catch (e) {
-    // No session to end is the outcome a sign-out wanted. Anything else the
-    // door met (a block, a broken config, a page already on a gate page) is
-    // the gate's to show.
+    // Already signed out satisfies logout; other auth interruptions belong to the gate.
     if (isAuthInterruption(e)) return e.refusal === "signed_out" ? { kind: "ok" } : { kind: "gate" }
     return { kind: "unreachable", timedOut: isDeadline(e) }
   }
@@ -57,8 +49,7 @@ export async function postLogout(): Promise<LogoutAnswer> {
 
 export type PasswordAnswer =
   | { kind: "ok" }
-  /** Stored in config.toml, but problems in that file stop dux from using it;
-   * the old password (or none) still applies. Not a success. */
+  /** Saved to config.toml, but config errors keep the previous password (or none) active. */
   | { kind: "stored_not_in_force"; message: string | null }
   | { kind: "signed_out" }
   | { kind: "unreachable"; timedOut: boolean }
@@ -67,8 +58,7 @@ export type PasswordAnswer =
       kind: "refused"
       message: string
       score: number | null
-      /** Present when the sentence is dux's own fixed wording, so its backticks may be drawn
-       * as chips (`isOwnWording`). */
+      /** True when message is dux's own wording whose backticks may render as chips. */
       ownWording?: true
     }
 
@@ -88,8 +78,7 @@ export async function postPassword(change: {
   if (resp.ok) return { kind: "ok" }
   const err = await readErrorBody(resp)
   if (err.json.error === "password_not_in_force") {
-    // The server's own sentence, which names the problems; the page leads
-    // with what it means (`storedNotInForceSentence`).
+    // Server's problem summary; formatted with its lead-in by storedNotInForceSentence.
     return { kind: "stored_not_in_force", message: str(err.json.message) }
   }
   return {

@@ -28,13 +28,10 @@ afterEach(() => {
 
 describe("the pure visible-span accumulator", () => {
   it("counts nothing while hidden and resumes on return", () => {
-    // Visible from t=0.
     let span = freshSpan(0, true)
     expect(elapsedVisibleMs(span, 100)).toBe(100)
-    // Hidden at t=100: the span banks 100 and stops.
     span = afterVisibilitySample(span, 100, false)
     expect(elapsedVisibleMs(span, 10_000)).toBe(100)
-    // Visible again at t=10_000: the hidden stretch contributed nothing.
     span = afterVisibilitySample(span, 10_000, true)
     expect(elapsedVisibleMs(span, 10_050)).toBe(150)
   })

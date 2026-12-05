@@ -387,7 +387,6 @@ function plainPathTemplates(source: string): string[] {
     .map((m) => lineAround(source, m.index ?? 0))
 }
 
-// The lib modules the dialogs import, found from their import lines.
 function dialogLibModules(): { name: string; source: string }[] {
   const dialogs = [...filesUnder(join(srcDir, "components"))]
     .map((path) => ({ name: relative(srcDir, path), source: readFileSync(path, "utf-8") }))

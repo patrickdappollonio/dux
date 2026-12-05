@@ -9,7 +9,9 @@ use std::time::Duration;
 use dux_core::config::{DuxPaths, ProjectConfig, ProviderCommandConfig};
 use dux_core::storage::SessionStore;
 use dux_web::bootstrap::bootstrap_engine;
-use dux_web::engine_actor::spawn_engine_thread;
+use dux_web::engine_actor::spawn_engine_thread_with_tick;
+
+const TEST_ENGINE_TICK: Duration = Duration::from_millis(5);
 use dux_web::server::router;
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
@@ -120,7 +122,7 @@ async fn boot_with_extra_sessions(
     // created terminal echoes input back the same way the provider override does.
     engine.config.terminal.command = "cat".to_string();
     engine.config.terminal.args = vec![];
-    let (handle, _join) = spawn_engine_thread(engine);
+    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
     let app = router(handle);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -208,7 +210,7 @@ async fn boot_with_repo() -> (SocketAddr, dux_core::test_scratch::ScratchDir) {
     );
     engine.config.terminal.command = "cat".to_string();
     engine.config.terminal.args = vec![];
-    let (handle, _join) = spawn_engine_thread(engine);
+    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
     let app = router(handle);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -500,7 +502,7 @@ async fn boot_for_create_agent_window(
     // The test repo has no remote, so a pre-create pull would fail; disable it.
     engine.config.defaults.pull_before_creating_agent_by_default = false;
     prepare(&mut engine, tmp.path());
-    let (handle, _join) = spawn_engine_thread(engine);
+    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
     let app = match create_await {
         Some(window) => dux_web::server::build_app(
             handle,
@@ -783,7 +785,7 @@ async fn boot_with_gated_startup_command() -> (
     // rather than depending on whatever login shell the host defaults to.
     engine.config.startup_command_terminal.command = "sh".to_string();
     engine.config.startup_command_terminal.args = vec!["-c".to_string()];
-    let (handle, _join) = spawn_engine_thread(engine);
+    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
     let app = router(handle);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -2247,7 +2249,7 @@ async fn boot_two_sessions() -> (SocketAddr, dux_core::test_scratch::ScratchDir)
     );
     engine.config.terminal.command = "cat".to_string();
     engine.config.terminal.args = vec![];
-    let (handle, _join) = spawn_engine_thread(engine);
+    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
     let app = router(handle);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await

@@ -18,9 +18,8 @@ import qwen from "@/assets/provider-marks/qwen.svg?raw"
 import vibe from "@/assets/provider-marks/vibe.svg?raw"
 import type { ProviderMark } from "@/lib/providerMark"
 
-/// The copied SVG files, as Vite's `?raw` import hands them over. The build has
-/// no SVG-as-component plugin, and the mark must inherit `currentColor`, so the
-/// files are rendered inline rather than through an `<img>` URL.
+/** Raw SVG strings loaded via Vite `?raw`: marks inherit `currentColor`, so
+ * they are rendered inline rather than as `<img>` URLs. */
 export const PROVIDER_MARK_SOURCES = {
   agy,
   amp,
@@ -46,8 +45,7 @@ function bodyOf(raw: string): string {
   return raw.replace(/^<svg[^>]*>/, "").replace(/<\/svg>\s*$/, "")
 }
 
-/// What goes inside the rendered `<svg>`: the copied file's own transformed
-/// group, byte for byte, never a retyped copy of its path data.
+/** Inner `<g>` markup stripped from each raw SVG file for inline `<svg>` rendering. */
 export const PROVIDER_MARK_BODIES = {
   agy: bodyOf(agy),
   amp: bodyOf(amp),

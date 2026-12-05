@@ -1,8 +1,7 @@
 import { useState } from "react"
 
-/** For the component that holds a modal's state and reads the store for it:
- * `mounted` from an open until its close has finished animating, with a new
- * `epoch` to key it by on every open, and `onClosed` to hand to the `Modal`. */
+/** Tracks modal mount lifetime until close animation finishes (`onClosed`),
+ * incrementing `epoch` on each open to remount stateful content cleanly. */
 export function useModalLifetime(open: boolean): {
   mounted: boolean
   epoch: number
@@ -26,10 +25,8 @@ export function useModalLifetime(open: boolean): {
   }
 }
 
-/** `value` while `open`, and the value it had when the modal closed while it
- * animates out, so a closing modal shows what it showed when the close began.
- * `value` must keep its identity between renders while it is unchanged (a
- * store field, not an object built during render). */
+/** Returns `value` while `open`, freezing the last open value while closing.
+ * Callers must pass a referentially stable `value` (compared with `Object.is`). */
 export function useHeldWhileClosed<T>(open: boolean, value: T): T {
   const [held, setHeld] = useState(value)
   if (open && !Object.is(held, value)) setHeld(value)

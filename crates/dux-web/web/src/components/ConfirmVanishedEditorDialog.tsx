@@ -5,18 +5,6 @@ import {
   useDux,
 } from "@/lib/store"
 
-// What an editor says when the thing it was rooted at goes away while a buffer
-// is dirty.
-//
-// A sibling of `ConfirmCloseEditorTabDialog` rather than a variant of the reload
-// confirm, which is about disk truth: the root that could have saved this text is
-// what vanished, so there is no Save to offer and no reload to run. The choice is
-// between leaving and staying to copy the words out, so keeping it open is the
-// safe default and the destructive half discards.
-//
-// Both surfaces raise it, through the store's one `endOpenEditorIfRootGone`
-// handler, and on either only this confirm may discard the text; a clean buffer
-// closes with a warning toast instead.
 export function ConfirmVanishedEditorDialog() {
   const { editorTargetGone } = useDux()
   const isTerminal = editorTargetGone?.kind === "terminal"
@@ -25,11 +13,8 @@ export function ConfirmVanishedEditorDialog() {
     <Modal
       kind="confirm"
       open={editorTargetGone !== null}
-      // Every way out but the destructive button is the safe half here, unlike
-      // the per-tab close confirm: the text stays on screen and nothing is lost.
       onClose={keepVanishedEditor}
-      // Raised by the target vanishing, never by a click, so it takes no history
-      // entry for the browser's Back.
+      // Opened when the root vanishes rather than by user navigation, so skip pushing a history entry.
       historyEntry={false}
       title={
         isTerminal

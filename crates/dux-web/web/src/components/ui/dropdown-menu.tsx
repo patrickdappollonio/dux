@@ -14,22 +14,8 @@ import {
 } from "@/components/ui/popupSheet"
 import { ChevronRightIcon, ChevronLeftIcon, CheckIcon } from "lucide-react"
 
-// On phones every dropdown renders as a full-width bottom sheet instead of an
-// anchored popup. The sheet geometry, backdrop and popup classes live in
-// ui/popupSheet.ts, shared with ui/popover.tsx so every popup primitive presents
-// identically. The split is JS-driven so the desktop tree stays byte-identical,
-// and only the presentation swaps: the base-ui Root, Trigger, Popup and Item
-// machinery is the same in both.
-
-// An open menu closes on the browser's Back, the way Escape closes it
-// (`useBackDismiss`). Its submenus are part of it and close with it.
-//
-// On a computer the menu is non-modal: a modal menu puts an invisible backdrop
-// over the page, so the click that closes it never reaches what it was aimed at
-// (the terminal) and focus snaps back to the trigger, where Enter reopens the
-// menu instead of reaching the agent. The phone sheet keeps the modal default,
-// since its own backdrop is what a tap outside lands on. A caller's explicit
-// `modal` wins.
+// Non-modal on desktop so clicks aimed past the menu still reach the page
+// (mobile keeps base-ui's modal default for the sheet backdrop); caller's modal wins.
 function DropdownMenu({ ...props }: MenuPrimitive.Root.Props) {
   const back = useBackDismiss(props)
   const isMobile = useIsMobile()
@@ -67,10 +53,6 @@ function DropdownMenuContent({
   const isMobile = useIsMobile()
   const [attachPopup, closeFocus] = usePopupFinalFocus(finalFocus)
   if (isMobile) {
-    // The same Portal, Positioner and Popup parts as the desktop branch, so
-    // every menu-content convention rides through unchanged and only geometry
-    // and animation differ. The anchored align and side props are accepted and
-    // ignored: `SHEET_POSITIONER_STYLE` overrides the computed placement.
     return (
       <MenuPrimitive.Portal>
         <MenuPrimitive.Backdrop
@@ -107,10 +89,7 @@ function DropdownMenuContent({
       >
         <MenuPrimitive.Popup
           data-slot="dropdown-menu-content"
-          // Deliberately not the template's `w-(--anchor-width)`, which pins a
-          // menu to its trigger and collapses an icon-button trigger's menu to
-          // the min-width floor. Menus size to their widest item instead, with a
-          // wider floor and a screen-edge cap.
+          // Sizes to the widest item (w-max) rather than the trigger width, which would collapse icon triggers.
           className={cn("z-50 max-h-(--available-height) w-max min-w-40 max-w-(--available-width) origin-(--transform-origin) overflow-x-hidden overflow-y-auto overscroll-contain rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10 duration-100 outline-none data-[side=bottom]:slide-in-from-top-2 data-[side=inline-end]:slide-in-from-left-2 data-[side=inline-start]:slide-in-from-right-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:overflow-hidden data-closed:fade-out-0 data-closed:zoom-out-95", className )}
           ref={attachPopup}
           finalFocus={closeFocus}
@@ -159,11 +138,6 @@ function DropdownMenuItem({
       data-slot="dropdown-menu-item"
       data-inset={inset}
       data-variant={variant}
-      // Divergence from the generated template: every menu row is 44px tall
-      // below md, where these menus carry the mobile hub's primary actions, and
-      // 40px for a finger at md and up (a touch tablet). Only a fine pointer at
-      // md and up gets the compact row. The checkbox, radio and submenu-trigger
-      // rows below, and the context menu's rows, carry the same three classes.
       className={cn(
         "group/dropdown-menu-item relative flex min-h-11 cursor-default items-center gap-1.5 rounded-md px-1.5 py-1 text-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground not-data-[variant=destructive]:focus:**:text-accent-foreground data-inset:pl-7 data-[variant=destructive]:text-destructive data-[variant=destructive]:focus:bg-destructive/10 data-[variant=destructive]:focus:text-destructive dark:data-[variant=destructive]:focus:bg-destructive/20 data-disabled:pointer-events-none data-disabled:opacity-50 md:pointer-coarse:min-h-10 md:not-pointer-coarse:min-h-0 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-[variant=destructive]:*:[svg]:text-destructive",
         className
@@ -173,9 +147,7 @@ function DropdownMenuItem({
   )
 }
 
-// Lets the mobile sub-sheet's Back row close its own submenu and only it:
-// `actionsRef.close()` closes the nearest SubmenuRoot with the imperative-action
-// reason, returning focus to its trigger in the parent sheet.
+// Imperative close handle so the mobile sub-sheet's Back row closes only its own submenu.
 const SubmenuCloseContext = React.createContext<(() => void) | null>(null)
 
 function DropdownMenuSub({
@@ -183,9 +155,8 @@ function DropdownMenuSub({
   ...props
 }: MenuPrimitive.SubmenuRoot.Props) {
   const localActionsRef = React.useRef<MenuPrimitive.Root.Actions | null>(null)
-  // A caller-supplied actionsRef wins; ours is a fallback. Passing one is inert,
-  // registering the handle only: the "must unmount manually" note in base-ui's
-  // docs describes the unmount() action, not the ref.
+  // Caller's actionsRef wins; passing one only registers the handle and does
+  // not require manual unmounting unless unmount() is called.
   const actionsRef = actionsRefProp ?? localActionsRef
   // No manual useCallback: the React Compiler memoizes this (and flags a
   // hand-written dependency list over ref.current access as unpreservable).
@@ -215,9 +186,6 @@ function DropdownMenuSubTrigger({
     <MenuPrimitive.SubmenuTrigger
       data-slot="dropdown-menu-sub-trigger"
       data-inset={inset}
-      // These must stay identical to `DropdownMenuItem`'s height classes: a
-      // submenu trigger is a row in the same open menu, and without the shared
-      // touch floor it renders visibly shorter than every sibling item.
       className={cn(
         "flex min-h-11 cursor-default items-center gap-1.5 rounded-md px-1.5 py-1 text-sm outline-hidden select-none md:pointer-coarse:min-h-10 md:not-pointer-coarse:min-h-0 focus:bg-accent focus:text-accent-foreground not-data-[variant=destructive]:focus:**:text-accent-foreground data-inset:pl-7 data-popup-open:bg-accent data-popup-open:text-accent-foreground data-open:bg-accent data-open:text-accent-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
         className
@@ -242,12 +210,7 @@ function DropdownMenuSubContent({
   const isMobile = useIsMobile()
   const closeSub = React.useContext(SubmenuCloseContext)
   if (isMobile) {
-    // A submenu drills down, matching AppMenuSheet: the same full-width sheet
-    // stacked over the parent with a Back row on top, because nested anchored
-    // popovers cannot work on a phone. The Back row is a real menu item, and
-    // `closeOnClick={false}` keeps the tree-wide close-on-select off it. The
-    // desktop submenu className is deliberately not merged: its anchored-popup
-    // geometry would undo the sheet.
+    // Mobile drills down as a stacked sheet; Back uses closeOnClick={false} so it closes only this submenu.
     return (
       <DropdownMenuContent
         data-slot="dropdown-menu-sub-content"

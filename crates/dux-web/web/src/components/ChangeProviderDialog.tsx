@@ -10,16 +10,10 @@ import {
 } from "@/lib/store"
 import { sessionLabel, workspacePlace } from "@/lib/agentWorkspace"
 
-// Swap which CLI an agent session uses, mirroring the TUI's
-// `change-agent-provider`. The swap is persisted for the NEXT launch and never
-// kills or relaunches a running agent, so the copy says so. Provider names come
-// from the bootstrap document's `available_providers` (the server's configured list), and
-// the server re-validates the choice.
 export function ChangeProviderDialog() {
   const { changeProviderTarget } = useDux()
   const open = changeProviderTarget !== null
   const life = useModalLifetime(open)
-  // Keyed by the open, so the choice starts from the agent's provider each time.
   return life.mounted ? (
     <ChangeProviderForm key={life.epoch} open={open} onClosed={life.onClosed} />
   ) : null
@@ -29,22 +23,17 @@ function ChangeProviderForm({ open, onClosed }: { open: boolean; onClosed: () =>
   const { changeProviderTarget, spine } = useDux()
   // The agent this open is about, kept while the close animates.
   const [targetId] = useState(changeProviderTarget)
-  // The agent as it was when the close began, kept while the close animates,
-  // so a change that lands as it closes does not disable its button.
+  // Held across close so a change landing mid-animation does not disable submit.
   const session = useHeldWhileClosed(
     open,
     spine?.sessions.find((s) => s.id === targetId),
   )
-  // A standalone agent works in the user's folder, not a worktree.
   const place = session ? workspacePlace(session.workspace) : "worktree"
   const [provider, setProvider] = useState<string>(() => session?.provider ?? "")
   const unchanged = session === undefined || provider === session.provider
 
   async function handleSave() {
     if (session === undefined) return
-    // No change → just close. Otherwise close only once the change is accepted, so
-    // a rejected/invalid provider keeps the dialog open (error toasted) instead of
-    // dismissing over a change that never applied.
     if (provider === session.provider) {
       closeChangeProvider()
       return
@@ -56,8 +45,6 @@ function ChangeProviderForm({ open, onClosed }: { open: boolean; onClosed: () =>
     <Modal
       kind="form"
       open={open}
-      // An agent removed while the dialog is open closes it; a rejected save,
-      // by contrast, deliberately keeps it open.
       vanished={open && session === undefined}
       onClose={closeChangeProvider}
       row={targetId === null ? null : { sessionId: targetId }}

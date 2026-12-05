@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react"
 
-// Re-render once a second while `active`, so an age printed from a document the
-// server has no reason to send again keeps moving.
+/** Triggers a 1 Hz re-render while `active` so relative timestamps advance. */
 export function useSecondTicks(active: boolean): void {
   const [, setTicks] = useState(0)
   useEffect(() => {

@@ -40,7 +40,6 @@ const LIST_BODY = {
 }
 
 const fetchMock = vi.fn(async (url: string) => {
-  // The public status route answers as every dux does: no password here.
   if (String(url).includes("/api/v1/auth/status")) {
     return new Response(
       JSON.stringify({ password_set: false, required_here: false, signed_in: false }),
@@ -114,7 +113,6 @@ describe("startup-command log viewer store actions", () => {
   it("openStartupLogs loads the listing newest-first with the newest preselected", async () => {
     const mod = await loadStore()
     mod.openStartupLogs("s1")
-    // Loading is set synchronously while the request is in flight.
     expect(mod.getSnapshot().startupLogsTarget).toBe("s1")
     expect(mod.getSnapshot().startupLogsLoading).toBe(true)
 
@@ -200,7 +198,6 @@ describe("startup-command log viewer store actions", () => {
       "/api/v1/projects/p1/startup-logs/content?name=a.log",
       expect.objectContaining({ method: "GET" }),
     )
-    // The agent-scoped endpoint must not have been touched for a project view.
     expect(fetchMock).not.toHaveBeenCalledWith(
       "/api/v1/sessions/p1/startup-logs/content?name=a.log",
       expect.anything(),
@@ -218,8 +215,8 @@ describe("startup-command log viewer store actions", () => {
 
   it("ignores a late listing reply once the viewer has closed", async () => {
     const mod = await loadStore()
-    mod.openStartupLogs("s1") // fires the in-flight list fetch
-    mod.closeStartupLogs() // target → null before the reply resolves
+    mod.openStartupLogs("s1")
+    mod.closeStartupLogs()
     // Let the in-flight reply resolve; the stale-reply guard must drop it.
     await new Promise((r) => setTimeout(r, 0))
     const s = mod.getSnapshot()

@@ -14,16 +14,10 @@ import { rateLimitLead } from "@/lib/authErrors"
 import { retryAuthGate, signIn, type SignOutReason } from "@/lib/authGate"
 import { reloadLeavingNoModalEntry } from "@/lib/store"
 import { DEFAULT_FAVICON_HREF } from "@/lib/favicon"
-// The same duck, carried in the bundle as a data URI, for the one page that
-// cannot fetch it.
+// Data URI so gate covers render the logo without fetching from the server.
 import inlineLogo from "../../public/favicon.png?inline"
 
-// The pages the sign-in gate shows instead of the app: the login form, the
-// blocked page and the broken-config page. In dux's own look (theme tokens and
-// the shared primitives), centered on the app background, one column wide.
-//
-// None of them touches `location.hash`: the URL keeps naming where the user
-// was, and the app lands there once it opens.
+// Gate pages leave location.hash intact so the app resumes the URL after sign-in.
 
 function Shell({
   title,
@@ -31,7 +25,6 @@ function Shell({
   children,
 }: {
   title: string
-  /// Where dux's logo comes from: the served file, or the bundle's own copy.
   logo?: string
   children: ReactNode
 }) {
@@ -54,14 +47,10 @@ const REASON: Record<SignOutReason, string> = {
   signed_out: "You signed out. Sign in again to pick up where you left off.",
   password_changed:
     "The password changed, which signs every browser out. Sign in with the new one.",
-  // The one confirmation of a first password that now applies here: notices
-  // are held while the gate is up, so the page itself says it.
+  // Toasts are held while the gate is up, so the page carries this confirmation.
   password_set: "Password set. Sign in with it to continue.",
 }
 
-// Shown only when the server says this connection is NOT encrypted: not on
-// loopback, not on the tailnet, not over HTTPS. An unknown answer shows
-// nothing rather than a warning that may be false.
 function PlainHttpWarning() {
   return (
     <Notice
@@ -82,8 +71,7 @@ function PlainHttpWarning() {
 
 type Failure = Exclude<LoginAnswer, { kind: "ok" }> | { kind: "empty" }
 
-// The sentence the alert region announces. A rate limit's countdown is NOT in
-// it: the alert is read once, and the seconds tick in a quiet element beside it.
+// Alert text read once; rate-limit seconds tick in a separate quiet element.
 function failureText(failure: Failure): string {
   switch (failure.kind) {
     case "empty":
@@ -123,7 +111,6 @@ export function LoginPage({
   const [password, setPassword] = useState("")
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<Failure | null>(null)
-  // When a rate limit lifts, as `Date.now()`, and the seconds left until then.
   const [retryAt, setRetryAt] = useState<number | null>(null)
   const [secondsLeft, setSecondsLeft] = useState<number | null>(null)
   const fieldRef = useRef<HTMLInputElement>(null)
@@ -141,9 +128,7 @@ export function LoginPage({
 
   const waiting = retryAt !== null && (secondsLeft ?? 1) > 0
 
-  // Back to the field after a failure, once it is enabled again: a disabled
-  // input refuses focus, so focusing it in the same tick as the answer did
-  // nothing.
+  // Focus after re-render: a disabled input ignores focus() during submit.
   useEffect(() => {
     if (!busy && failure !== null) fieldRef.current?.focus()
   }, [busy, failure])
@@ -183,8 +168,6 @@ export function LoginPage({
     <Shell title="Sign in to dux">
       <p className="text-center text-sm text-muted-foreground">{REASON[reason]}</p>
       {status?.required_reason ? (
-        // Why this device signs in at all: it reached dux over loopback, but
-        // dux could not rule out a relay from elsewhere.
         <p
           data-testid="login-required-reason"
           className="text-center text-sm text-muted-foreground"
@@ -199,10 +182,8 @@ export function LoginPage({
         onSubmit={(e) => void submit(e)}
         noValidate
       >
-        {/* dux has one owner and no user names, but password managers file a
-            password under a user name; this gives them one. Off-screen rather
-            than `hidden`, which some managers skip, and out of the tab order
-            and the accessibility tree, because nobody types in it. */}
+        {/* Fixed username for password managers; sr-only rather than hidden
+            because some managers skip hidden inputs. */}
         <input
           type="text"
           name="username"
@@ -254,8 +235,6 @@ export function LoginPage({
   )
 }
 
-// Every gate page's way out. It always asks afresh, so a request still hanging
-// from before cannot hold it, and it comes back enabled however that ends.
 function GateRetry({ label }: { label: string }) {
   const [busy, setBusy] = useState(false)
   return (
@@ -273,10 +252,7 @@ function GateRetry({ label }: { label: string }) {
 
 export function BlockedPage() {
   return (
-    // A blocked address is refused every request, the logo's URL included, so
-    // the logo is the bundle's own copy and the blocked state asks the server
-    // for nothing. The words are the ones the server's own blocked page uses
-    // for a fresh load (`blocked_page.html`), which the tests hold this to.
+    // Copy matches src/auth/blocked_page.html (verified in LoginPage.test.tsx).
     <Shell title="This address is blocked" logo={inlineLogo}>
       <p className="text-sm text-muted-foreground">
         dux refuses every request from the address you are connecting from. The
@@ -291,9 +267,7 @@ export function BlockedPage() {
   )
 }
 
-// The detail is shown only when the server sent one, which it does only to
-// this machine and the tailnet; everyone else gets the same sentence without
-// it, so the page never depends on it.
+// Server omits detail outside loopback and tailnet.
 export function BrokenPage({ detail }: { detail: string }) {
   return (
     <Shell title="Sign-in is misconfigured">
@@ -345,11 +319,8 @@ export function StuckPage() {
   )
 }
 
-// A different dux answers where this tab's dux was. Nothing from here reaches it
-// until the reload this button asks for, which opens it as any fresh page would.
 export function OtherDuxPage() {
   return (
-    // The bundle's own logo, so the cover asks the other dux for nothing.
     <Shell title="A different dux is answering at this address now." logo={inlineLogo}>
       <p className="text-sm text-muted-foreground">
         The one this tab was using may have moved to another port.
@@ -361,8 +332,6 @@ export function OtherDuxPage() {
   )
 }
 
-// Something that is not dux answers at this address. Reconnect asks again, the
-// way the app's own Reconnect does once it has stopped trying.
 export function NotDuxPage() {
   return (
     <Shell title="Something that isn't dux is answering at this address." logo={inlineLogo}>

@@ -472,14 +472,12 @@ describe("MobileShell standalone terminals", () => {
     mockState = standaloneState()
     render(<MobileShell />)
     const flap = screen.getByTestId("mobile-action-flap")
-    // The pane's controls, all of them, inside the flap.
     for (const name of ["Theater mode", "Run a macro", "Terminal actions"]) {
       expect(flap.contains(screen.getByLabelText(name))).toBe(true)
     }
     // NO COUNT AND NO PR CHIP: a terminal has neither a changed-file summary
     // nor a pull request, so the cluster is one control shorter here.
     expect(screen.queryByTestId("pane-changes-count")).toBeNull()
-    // The header keeps what a phone header is for.
     expect(screen.getByLabelText("Back")).toBeTruthy()
   })
 
@@ -1902,7 +1900,6 @@ describe("MobileShell agent header lanes", () => {
     expect(assistant?.querySelector("svg.lucide-cpu")).toBeTruthy()
   })
 
-  // The second lane is the smaller fact, at the 11px muted size.
   it("renders lane two at 11px in the muted tone", () => {
     mockState = laneState()
     render(<MobileShell />)

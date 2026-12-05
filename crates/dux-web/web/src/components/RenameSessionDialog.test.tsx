@@ -111,7 +111,6 @@ function saveButton(): HTMLButtonElement {
   return screen.getByRole("button", { name: "Save" }) as HTMLButtonElement
 }
 
-// The line the branch box reads as its description.
 function note(): HTMLElement {
   const box = screen.getByRole("checkbox", { name: "Also rename the git branch" })
   return document.getElementById(box.getAttribute("aria-describedby")!)!

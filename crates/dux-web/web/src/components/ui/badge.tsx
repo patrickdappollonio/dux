@@ -19,19 +19,11 @@ const badgeVariants = cva(
         ghost:
           "hover:bg-muted hover:text-muted-foreground dark:hover:bg-muted/50",
         link: "text-primary underline-offset-4 hover:underline",
-        // A label that says something about a row without competing with its
-        // title: a count, "Attached", a provider name.
         muted: "bg-muted text-muted-foreground",
-        // A muted fill with a hairline edge, for a tag that stands alone in a
-        // row (the folder an Up row leads to). A name inside a sentence is
-        // never a badge: it is the `InlineCode` chip.
         framed: "border-border bg-muted text-foreground",
-        // "This process" in the Task Manager: cyan, and deliberately static,
-        // because the blink paired with that colour elsewhere means "needs you".
+        // Static cyan (no pulse, which elsewhere signals "needs attention").
         self: "border-cyan-100/30 bg-cyan-100/10 text-cyan-100",
       },
-      // Every pill is one of two heights. `sm` is the dense one for counts and
-      // tags inside rows; `md` is the ordinary one.
       size: {
         md: "h-5 px-2 text-xs font-medium",
         sm: "h-4 px-1.5 text-[11px] leading-none font-normal",

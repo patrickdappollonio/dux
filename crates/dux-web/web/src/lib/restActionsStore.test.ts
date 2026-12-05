@@ -56,7 +56,6 @@ let actionFails = false
 // The HTTP status an action returns when `actionFails` is set. Defaults to 400;
 // the create-conflict test bumps it to 409 to exercise the double-toast guard.
 let actionStatus = 400
-// Records the [url, init] of every action fetch the store fired.
 const actionCalls: Array<{ url: string; method?: string; body: unknown }> = []
 // Extra fields merged into the bootstrap document (per-test overrides).
 let bootstrapExtra: Record<string, unknown> = {}
@@ -115,7 +114,6 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       headers: { get: () => null },
     } as unknown as Response
   }
-  // An action endpoint.
   actionCalls.push({
     url: u,
     method: init?.method,
@@ -234,7 +232,6 @@ describe("store write actions route to REST", () => {
   it("updateProjectSettings PATCHes the project (and no-ops on an empty patch)", async () => {
     const mod = await loadStore()
     mod.updateProjectSettings("p1", {})
-    // Empty patch must not hit the wire.
     expect(actionCalls.length).toBe(0)
     mod.updateProjectSettings("p1", { provider: "codex" })
     await vi.waitFor(() => expect(actionCalls.length).toBe(1))
@@ -305,7 +302,6 @@ describe("store write actions route to REST", () => {
     await vi.waitFor(() => expect(actionCalls.length).toBe(1))
     expect(actionCalls[0].url).toBe("/api/v1/sessions/s1/pull-requests")
     expect(actionCalls[0].method).toBe("POST")
-    // The draft is trimmed; the raw reference text rides as `pr`.
     expect(actionCalls[0].body).toEqual({ pr: "#123" })
     // Deferred action: the dialog closes on submit, the outcome rides the
     // status toast stream.
@@ -328,7 +324,6 @@ describe("store write actions route to REST", () => {
     mod.setAttachPullRequestDraft("   ")
     mod.submitAttachPullRequest()
     expect(actionCalls.length).toBe(0)
-    // The dialog stays open (nothing was submitted).
     expect(mod.getSnapshot().attachPullRequestTarget).toBe("s1")
   })
 
@@ -527,7 +522,6 @@ describe("store write actions surface REST errors as a toast", () => {
     // Read connection from the SAME (post-resetModules) module graph the store
     // imported, so we observe the id the store's handlers actually mutate.
     const conn = await import("./connection")
-    // Simulate the server's `connected` first frame on `/ws/events`, then a drop.
     mod.eventsSocket.onEvent({ event: "connected", id: "conn-9" })
     expect(conn.getConnectionId()).toBe("conn-9")
     mod.eventsSocket.onConn("closed")

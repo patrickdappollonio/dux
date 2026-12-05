@@ -6,11 +6,7 @@ import {
 } from "@/hooks/use-agent-active-elsewhere"
 import type { SessionView } from "@/lib/types"
 
-/**
- * Why nothing in an agent's menu may change the agent right now, as a reason
- * with no text when it may. Made by whoever opens the menu, so a terminal's
- * group under the agent's actions can name the same line the agent's menu says.
- */
+/** Returns a menu reason handle explaining why the agent cannot be modified, or empty if allowed. */
 export function useAgentChangeReason(session: SessionView | null): MenuReasonHandle {
   const block = useAgentChangeBlock(session)
   const device = useRowDriverLabel(session === null ? null : { sessionId: session.id })

@@ -265,7 +265,11 @@ impl App {
             return;
         }
         // Switch to manual so the display honors the new order.
+        let sort_changed = self.engine.config.ui.agent_sort != "manual";
         self.engine.set_agent_sort("manual");
+        if sort_changed {
+            self.notify_companion(&dux_core::engine::EventReaction::SettingsChanged);
+        }
         let agents = |order: &[LeftRow]| -> Vec<String> {
             order
                 .iter()

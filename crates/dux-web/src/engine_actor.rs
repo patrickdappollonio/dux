@@ -363,6 +363,17 @@ pub(crate) enum EngineRequest {
         String,
         oneshot::Sender<Option<dux_core::engine::SessionGitAccess>>,
     ),
+    /// Managed working-copy paths and current verdicts for the given session ids.
+    ManagedWorkingCopies(
+        Vec<String>,
+        oneshot::Sender<Vec<(String, std::path::PathBuf, dux_core::git::FolderRepoStatus)>>,
+    ),
+    /// Record an existence-check verdict for a managed working copy.
+    RecordManagedWorktreeStatus(
+        String,
+        dux_core::git::FolderRepoStatus,
+        oneshot::Sender<bool>,
+    ),
     /// The sentence a route owes before it touches an agent's directory, or
     /// `None` when the directory is there. The one question every door onto that
     /// directory asks, so none of them answers with a bare ENOENT.
@@ -658,6 +669,7 @@ pub(crate) struct ActorLoopEnds {
     /// `[server] tailscale` to the running listener; empty means nothing is
     /// serving and the reload only saved the value.
     tailscale_mode_control: Arc<std::sync::OnceLock<crate::serve_legs::TailscaleModeControl>>,
+    tick: Duration,
 }
 
 /// Extract the reloaded `Config` from a reload follow-up reaction, consuming it.
@@ -1061,6 +1073,7 @@ pub(crate) fn build_actor_channels(engine: &Engine) -> (EngineHandle, ActorLoopE
             pty_input_owners,
             live_limits,
             tailscale_mode_control: Arc::clone(&tailscale_mode_control),
+            tick: TICK,
         },
     )
 }
@@ -2139,6 +2152,41 @@ impl EngineHandle {
         rx.await.unwrap_or(None)
     }
 
+    pub(crate) async fn managed_working_copies(
+        &self,
+        session_ids: Vec<String>,
+    ) -> Vec<(String, std::path::PathBuf, dux_core::git::FolderRepoStatus)> {
+        let (tx, rx) = oneshot::channel();
+        if self
+            .req_tx
+            .send(EngineRequest::ManagedWorkingCopies(session_ids, tx))
+            .await
+            .is_err()
+        {
+            return Vec::new();
+        }
+        rx.await.unwrap_or_default()
+    }
+
+    pub(crate) async fn record_managed_worktree_status(
+        &self,
+        session_id: String,
+        status: dux_core::git::FolderRepoStatus,
+    ) -> bool {
+        let (tx, rx) = oneshot::channel();
+        if self
+            .req_tx
+            .send(EngineRequest::RecordManagedWorktreeStatus(
+                session_id, status, tx,
+            ))
+            .await
+            .is_err()
+        {
+            return false;
+        }
+        rx.await.unwrap_or(false)
+    }
+
     /// See [`EngineRequest::SessionMissingDirectoryReason`].
     pub async fn session_missing_directory_reason(&self, session_id: String) -> Option<String> {
         let (tx, rx) = oneshot::channel();
@@ -2837,21 +2885,46 @@ pub(crate) fn auto_reopen_agents_on_startup(engine: &mut Engine) -> usize {
 /// drops the returned engine. The control closure always returns `Continue`, so
 /// the loop's only exit is the inline `Shutdown` request, exactly as before.
 pub fn spawn_engine_thread(engine: Engine) -> (EngineHandle, JoinHandle<()>) {
-    spawn_engine_thread_with_console(
+    spawn_engine_thread_with_console_and_tick(
         engine,
         crate::console::Console::noop(),
         Arc::new(crate::QuitForce::default()),
+        TICK,
+    )
+}
+
+/// Spawn the engine thread with a custom loop tick duration, for tests that do
+/// not want to wait out the default 50 ms tick between requests.
+pub fn spawn_engine_thread_with_tick(
+    engine: Engine,
+    tick: Duration,
+) -> (EngineHandle, JoinHandle<()>) {
+    spawn_engine_thread_with_console_and_tick(
+        engine,
+        crate::console::Console::noop(),
+        Arc::new(crate::QuitForce::default()),
+        tick,
     )
 }
 
 /// [`spawn_engine_thread`] for `dux server`, whose shutdown progress prints on
 /// its console as timestamped lines, the same lines the flip's viewer shows.
 pub(crate) fn spawn_engine_thread_with_console(
-    mut engine: Engine,
+    engine: Engine,
     console: crate::console::Console,
     quit: Arc<crate::QuitForce>,
 ) -> (EngineHandle, JoinHandle<()>) {
-    let (handle, ends) = build_actor_channels(&engine);
+    spawn_engine_thread_with_console_and_tick(engine, console, quit, TICK)
+}
+
+fn spawn_engine_thread_with_console_and_tick(
+    mut engine: Engine,
+    console: crate::console::Console,
+    quit: Arc<crate::QuitForce>,
+    tick: Duration,
+) -> (EngineHandle, JoinHandle<()>) {
+    let (handle, mut ends) = build_actor_channels(&engine);
+    ends.tick = tick;
     spawn_global_workers(&mut engine);
     // Startup auto-reopen: dispatched before the loop starts so the loop's very
     // first worker-event drain picks up the launches' results.
@@ -2930,7 +3003,9 @@ fn request_mutates_spine(req: &EngineRequest) -> bool {
         // `needs_attention`. Both are also observed by the per-tick
         // `poll_attention_transitions` / streaming polls, so answering `true`
         // here mostly makes the same-tick case prompt rather than next-tick.
-        | EngineRequest::WritePty(..) | EngineRequest::NoteViewed(..)
+        | EngineRequest::WritePty(..)
+        | EngineRequest::NoteViewed(..)
+        | EngineRequest::RecordManagedWorktreeStatus(..)
 
         // Tears down every PTY and marks the agent sessions Detached, so it is a
         // mutator by any reading. Handled inline in the loop, which then breaks
@@ -2967,6 +3042,7 @@ fn request_mutates_spine(req: &EngineRequest) -> bool {
         | EngineRequest::StandaloneFolder(..)
         | EngineRequest::NewFolderLookup(..)
         | EngineRequest::SessionGitAccess(..)
+        | EngineRequest::ManagedWorkingCopies(..)
         | EngineRequest::SessionMissingDirectoryReason(..)
         | EngineRequest::PtyKeyForPaneId(..)
         | EngineRequest::FileDropDestination(..)
@@ -3256,6 +3332,7 @@ impl EngineService {
             pty_input_owners,
             live_limits,
             tailscale_mode_control,
+            tick: _,
         } = ends;
         let spine_check = SpineCheck::new(engine, &pty_input_owners, &workspace_tx);
         let mut service = Self {
@@ -4153,6 +4230,19 @@ impl EngineService {
     fn tick_statuses(&mut self) {
         self.status.tick(Instant::now());
     }
+
+    pub(crate) fn drain_held_unwatched(&mut self) -> Vec<KeyedWireStatus> {
+        self.status.drain_held_unwatched()
+    }
+
+    pub(crate) fn restore_held_unwatched(&mut self, held: Vec<KeyedWireStatus>) {
+        self.status.restore_held_unwatched(held);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tick_statuses_at(&mut self, now: Instant) {
+        self.status.tick(now);
+    }
 }
 
 /// The shared engine request/drain loop. Runs on the CALLER's thread (a spawned
@@ -4176,6 +4266,7 @@ pub(crate) fn run_engine_loop(
     surface: ServeSurface,
     mut control: impl FnMut() -> LoopControl,
 ) -> Engine {
+    let tick = ends.tick;
     let mut svc = EngineService::new(&engine, ends, shutdown_echo);
     svc.surface = surface;
     loop {
@@ -4219,7 +4310,7 @@ pub(crate) fn run_engine_loop(
         engine.sync_has_active_processes();
 
         svc.tick_statuses();
-        thread::sleep(TICK);
+        thread::sleep(tick);
     }
     engine
 }
@@ -4445,6 +4536,14 @@ impl StatusEmitter {
             let _ = self.snapshot_tx.send(self.controller.snapshot());
         }
         taken
+    }
+
+    fn drain_held_unwatched(&mut self) -> Vec<KeyedWireStatus> {
+        self.controller.drain_held_unwatched()
+    }
+
+    fn restore_held_unwatched(&mut self, held: Vec<KeyedWireStatus>) {
+        self.controller.restore_held_unwatched(Instant::now(), held);
     }
 
     fn clear(&mut self, key: String) -> bool {
@@ -5064,6 +5163,8 @@ fn request_row_change(req: &EngineRequest) -> Option<(RowChange, &RowAsker)> {
         | EngineRequest::StandaloneFolder(..)
         | EngineRequest::NewFolderLookup(..)
         | EngineRequest::SessionGitAccess(..)
+        | EngineRequest::ManagedWorkingCopies(..)
+        | EngineRequest::RecordManagedWorktreeStatus(..)
         | EngineRequest::SessionMissingDirectoryReason(..)
         | EngineRequest::NoteChangedFilesOutcome(..)
         | EngineRequest::RecordOfferedBranches(..)
@@ -5551,6 +5652,15 @@ fn handle_request(
         }
         EngineRequest::SessionGitAccess(session_id, reply) => {
             answer(reply, session_git_access(engine, &session_id));
+        }
+        EngineRequest::ManagedWorkingCopies(session_ids, reply) => {
+            answer(reply, engine.managed_working_copies(&session_ids));
+        }
+        EngineRequest::RecordManagedWorktreeStatus(session_id, status, reply) => {
+            answer(
+                reply,
+                engine.record_managed_worktree_status(&session_id, status),
+            );
         }
         EngineRequest::ProjectPath(project_id, reply) => {
             answer(reply, project_path(engine, &project_id));
@@ -8139,7 +8249,7 @@ mod tests {
     async fn the_per_tab_routes_still_recognise_a_promoted_slot() {
         let (_tmp, paths) = temp_paths();
         let engine = engine_with_a_promoted_codex_slot(&paths);
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
 
         assert_eq!(
             handle.slot_tab_id("s1".to_string()).await.as_deref(),
@@ -8169,7 +8279,7 @@ mod tests {
                 .unwrap();
         }
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
 
         // Subscribe to spine changes BEFORE the mutation so we observe the loop's
         // fingerprint detection fire `SpineChange::Sessions`.
@@ -8235,7 +8345,7 @@ mod tests {
                 .unwrap();
         }
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
 
         // Subscribe to the LIVE broadcast before issuing the command: the
         // broadcast is now the ONLY delivery path for a final, so a regression
@@ -8300,7 +8410,7 @@ mod tests {
         engine
             .create_companion_terminal("s1", 24, 80)
             .expect("create companion terminal");
-        let (handle, join) = spawn_engine_thread(engine);
+        let (handle, join) = crate::test_support::spawn_test_engine(engine);
 
         // Shutdown should ack quickly: cat exits on SIGTERM well inside the grace
         // window, so the configured shutdown_timeout_seconds is never reached.
@@ -10005,7 +10115,7 @@ mod tests {
         // The agent is flagged for attention before anyone opens it.
         let slot = engine.sessions[0].slot_tab_id().to_string();
         engine.needs_attention.insert(TabId::new(slot.clone()));
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
 
         // It starts flagged in the spine projection.
         let spine = handle.spine().await.expect("spine");
@@ -10190,7 +10300,7 @@ mod tests {
         write_start_dir_config(&paths, dir_a.path());
 
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
 
         // Baseline: the live config resolves to dir A.
         assert_eq!(
@@ -10242,7 +10352,7 @@ mod tests {
     async fn a_config_reload_hands_allowed_hosts_to_the_running_guard() {
         let (_tmp, paths) = temp_paths();
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let guard_set = handle.live_limits().allowed_hosts();
 
         std::fs::write(
@@ -10273,7 +10383,7 @@ mod tests {
     async fn a_settings_change_is_refused_while_an_unadoptable_disk_edit_waits() {
         let (_tmp, paths) = temp_paths();
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         save_raw(&handle, "[ui]\nleft_width_pct = 25\n".to_string())
             .await
             .expect("raw save");
@@ -10298,7 +10408,7 @@ mod tests {
     async fn recovering_the_config_keeps_the_files_server_auth() {
         let (_tmp, paths) = temp_paths();
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let hash = dux_core::auth::hash_password(&dux_core::auth::Password::new(
             "set on disk after dux started".to_string(),
         ))
@@ -10331,7 +10441,7 @@ mod tests {
         )
         .expect("seed config");
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let guard_set = handle.live_limits().allowed_hosts();
         handle
             .apply_wire(WireCommand::ReloadConfig {})
@@ -10374,7 +10484,7 @@ mod tests {
         )
         .expect("seed config");
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let guard_set = handle.live_limits().allowed_hosts();
         handle
             .apply_wire(WireCommand::ReloadConfig {})
@@ -10447,7 +10557,7 @@ mod tests {
     async fn the_web_editor_refuses_an_allowed_hosts_edit_and_names_reload_not_restart() {
         let (_tmp, paths) = temp_paths();
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let refusal = save_raw(
             &handle,
             "[server]\nallowed_hosts = [\"box.example.com\"]\n".to_string(),
@@ -10477,7 +10587,7 @@ mod tests {
         write_start_dir_config(&paths, dir_a.path());
 
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
 
         // Save dir B (persist-only; memory still on dir A).
         let new_body = format!(
@@ -10975,6 +11085,20 @@ mod tests {
                 EngineRequest::MarkVersionSeen("1.2.3".into(), dead_reply()),
                 false,
             ),
+            (
+                "ManagedWorkingCopies",
+                EngineRequest::ManagedWorkingCopies(Vec::new(), dead_reply()),
+                false,
+            ),
+            (
+                "RecordManagedWorktreeStatus",
+                EngineRequest::RecordManagedWorktreeStatus(
+                    "s1".into(),
+                    dux_core::git::FolderRepoStatus::Missing,
+                    dead_reply(),
+                ),
+                true,
+            ),
             ("Shutdown", EngineRequest::Shutdown(dead_reply()), true),
         ]
     }
@@ -11079,7 +11203,7 @@ mod tests {
         // through with a copied-from-its-neighbour `false` that nothing reads.
         assert_eq!(
             request_kind_answers().len(),
-            57,
+            59,
             "every EngineRequest kind needs a row in request_kind_answers; \
              update the count deliberately when adding one"
         );
@@ -11179,7 +11303,7 @@ mod tests {
         let (_tmp, paths) = temp_paths();
         let _ = std::fs::remove_file(&paths.config_path);
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         std::fs::write(&paths.config_path, "[ui]\nleft_width_pct = 31\n").unwrap();
         let mut env = std::collections::BTreeMap::new();
         env.insert("API".to_string(), "k".to_string());
@@ -11199,7 +11323,7 @@ mod tests {
     async fn a_command_adopting_the_disk_file_also_adopts_its_server_auth() {
         let (_tmp, paths) = temp_paths();
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let opened = handle.read_raw_config().await.expect("read");
         let live = handle.live_limits().auth();
         assert_eq!(
@@ -11248,7 +11372,7 @@ mod tests {
     async fn a_file_the_serving_surface_refuses_is_never_adopted_by_a_command() {
         let (_tmp, paths) = temp_paths();
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let randomized = || async {
             handle
                 .bootstrap()
@@ -11335,7 +11459,7 @@ mod tests {
         let (_tmp, paths) = temp_paths();
         std::fs::write(&paths.config_path, "[ui]\nleft_width_pct = 20\n").unwrap();
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let opened = handle.read_raw_config().await.expect("read");
         dux_core::config_keys::set_password(
             &paths.config_path,
@@ -11366,7 +11490,7 @@ mod tests {
         let (_tmp, paths) = temp_paths();
         std::fs::write(&paths.config_path, "[ui]\nleft_width_pct = 20\n").unwrap();
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let opened = handle.read_raw_config().await.expect("read");
         dux_core::config_keys::append_blocked_address(
             &paths.config_path,
@@ -11412,7 +11536,7 @@ mod tests {
         )
         .unwrap();
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let before = std::fs::read_to_string(&paths.config_path).unwrap();
         let saved = save_raw(&handle, "[server]\nbind = \"0.0.0.0:3890\"\n").await;
         match saved {
@@ -11453,7 +11577,7 @@ mod tests {
         let (_tmp, paths) = temp_paths();
         std::fs::write(&paths.config_path, "[ui]\nleft_width_pct = 20\n").unwrap();
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let saved = handle
             .write_raw_config("[ui]\nleft_width_pct = 25\n".to_string(), None)
             .await;
@@ -11471,7 +11595,7 @@ mod tests {
     async fn a_raw_save_over_a_file_that_appeared_meanwhile_is_a_conflict() {
         let (_tmp, paths) = temp_paths();
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let _ = std::fs::remove_file(&paths.config_path);
         let opened = handle.read_raw_config().await.expect("read");
         std::fs::write(&paths.config_path, "[ui]\nleft_width_pct = 31\n").unwrap();
@@ -11483,6 +11607,26 @@ mod tests {
             std::fs::read_to_string(&paths.config_path)
                 .unwrap()
                 .contains("= 31")
+        );
+    }
+
+    #[tokio::test]
+    async fn spawn_engine_thread_with_tick_shortens_request_round_trips() {
+        let (_tmp, paths) = temp_paths();
+        let engine = bootstrap_engine(&paths).expect("bootstrap");
+        let (handle, _join) = spawn_engine_thread_with_tick(engine, Duration::from_millis(2));
+        // Warm up the thread so thread-start latency is excluded from the loop check.
+        let _ = handle.session_worktree("s1".to_string()).await;
+
+        let started = Instant::now();
+        for _ in 0..20 {
+            let _ = handle.session_worktree("s1".to_string()).await;
+        }
+        assert!(
+            started.elapsed() < Duration::from_millis(400),
+            "20 sequential round trips with a 2 ms tick should finish well below the 50 ms default \
+             (took {:?})",
+            started.elapsed()
         );
     }
 }

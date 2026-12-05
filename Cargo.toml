@@ -123,3 +123,11 @@ opt-level = 1
 lto = false
 codegen-units = 256
 incremental = true
+
+# Compile Argon2 hashing optimized in dev and test builds so tests keep the
+# production OWASP cost parameters without paying debug-code hashing overhead.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

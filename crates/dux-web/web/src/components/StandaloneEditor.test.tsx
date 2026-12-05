@@ -18,7 +18,7 @@ import { agentRoot, rootKey } from "@/lib/editorRoot"
 vi.setConfig({ testTimeout: 20_000, hookTimeout: 20_000 })
 
 // The standalone editor surface: a whole browser tab that is nothing but the
-// editor (plan (b)). What is pinned here: the shell composes EditorBody (the
+// editor. What is pinned here: the shell composes EditorBody (the
 // code editor mounts), names the agent in the body's header, offers an in-app
 // exit only on a phone (the generic Back, which pushes a named screen; on a
 // computer the browser's own Back/close-tab controls are the way out), renders
@@ -210,7 +210,6 @@ describe("the standalone editor shell", () => {
       "@/components/StandaloneEditor"
     )
     render(<StandaloneEditorShell />)
-    // The body mounted: the (stubbed) code editor is on screen.
     await screen.findByTestId("code-editor")
     // The agent is named once, as a chip after "Editor for", in the one
     // header the body draws: there is no second identity bar above it.
@@ -285,7 +284,6 @@ describe("the standalone editor shell", () => {
     expect(detail.getAttribute("data-slot")).toBe("inline-code")
     expect(chip.nextElementSibling!.textContent).toBe("in")
     expect(chip.nextElementSibling!.nextElementSibling).toBe(detail)
-    // The terminal's glyph, not the agent's.
     const header = chip.closest("div.border-b") as HTMLElement
     expect(header.querySelector("svg.lucide-square-terminal")).toBeTruthy()
   })
@@ -343,9 +341,7 @@ describe("the standalone editor shell", () => {
     )
     render(<StandaloneEditorShell />)
     await screen.findByTestId("code-editor")
-    // The File/Diff segmented control renders inline.
     expect(screen.getByRole("group", { name: "View mode" })).toBeTruthy()
-    // The mobile fold's ⋯ trigger exists but is desktop-hidden by class.
     const fold = screen.getByRole("button", { name: /more editor actions/i })
     expect(fold.className).toContain("md:hidden")
   })

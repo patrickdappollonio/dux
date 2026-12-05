@@ -65,8 +65,6 @@ afterEach(() => {
   document.body.innerHTML = ""
 })
 
-/// Write `data` into a real terminal and read back the background colour of the
-/// first cell, as `[r, g, b]`, or null if xterm did not record an RGB colour.
 async function backgroundOfFirstCell(
   data: string,
 ): Promise<[number, number, number] | null> {

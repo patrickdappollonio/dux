@@ -1,19 +1,5 @@
-// Copies text to the clipboard, reporting whether it succeeded; callers raise their
-// own toast. `navigator.clipboard` exists only in a secure context, and dux is
-// routinely served over plain HTTP, so there are two fallbacks.
-//
-// The first runs `execCommand("copy")` and writes the text from the copy event
-// it fires, which moves neither focus nor the user's selection. Focus matters
-// here: a terminal whose program asked for focus reports is sent a focus-out and
-// a focus-in every time focus leaves it, and an IME composition is cancelled.
-//
-// The last resort, for a browser that runs no copy event for a gesture with
-// nothing selected (Safari), focuses a hidden textarea for the length of the
-// copy, and removing it leaves focus on the page body. `keepFocus` hands focus
-// back to whatever held it just before; the modern API never moves focus, so a
-// copy it completes leaves focus wherever the user has put it since. The
-// textarea is never tried mid-composition, because taking focus would cancel
-// the user's half-typed text; that copy counts as refused.
+// Copies text via Clipboard API, a copy-event fallback (avoids focus shifts and
+// terminal focus reports over HTTP), or a hidden textarea; returns false if refused.
 export async function copyToClipboard(
   text: string,
   { keepFocus = false }: { keepFocus?: boolean } = {},
@@ -53,9 +39,8 @@ interface Focusable {
   focus(options?: FocusOptions): void
 }
 
-/// The copy-event technique: true or false when the browser ran it and said
-/// whether the copy landed, null when this browser cannot do it and the textarea
-/// is worth trying.
+// Returns true/false if the copy event handled it, or null when the caller
+// should fall back to the hidden-textarea path.
 function copyEventCopy(text: string): boolean | null {
   if (
     typeof document === "undefined" ||
@@ -88,10 +73,8 @@ function copyEventCopy(text: string): boolean | null {
   }
   if (written) return ok
   if (fired) return null
-  // No event ran. Without a user activation that is the browser refusing the
-  // copy, and the textarea would be refused too, after taking focus for nothing.
-  // With one (or no way to tell), this browser simply runs no copy event when
-  // nothing is selected.
+  // Without user activation the browser refused the copy; otherwise it simply
+  // fires no copy event without a selection (e.g. Safari), so try the textarea.
   const activation =
     typeof navigator === "undefined"
       ? undefined
@@ -123,14 +106,11 @@ function legacyCopy(text: string): boolean {
   try {
     const ta = document.createElement("textarea")
     ta.value = text
-    // Keep it off-screen and non-disruptive while it's briefly in the DOM.
     ta.style.position = "fixed"
     ta.style.top = "0"
     ta.style.left = "0"
     ta.style.opacity = "0"
     document.body.appendChild(ta)
-    // `finally` guarantees the textarea is removed even if execCommand throws,
-    // so a failed copy can't leak a hidden node into the DOM.
     try {
       ta.focus()
       ta.select()

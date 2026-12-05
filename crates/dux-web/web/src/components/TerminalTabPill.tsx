@@ -8,8 +8,6 @@ import { useMenuReason } from "@/hooks/use-menu-reason"
 import { usePillSort } from "@/hooks/use-pill-sort"
 import type { TerminalView } from "@/lib/types"
 
-// One terminal's pill in an agent's dock or a terminal row's strip. Its ⋯ holds
-// Close terminal…, off while this device may not change the row.
 export function TerminalTabPill({
   terminal,
   label,
@@ -30,7 +28,6 @@ export function TerminalTabPill({
   /** False for a terminal the workspace does not list yet: its close confirm
    * has nothing to show until it does. */
   withMenu?: boolean
-  /** Whether a middle click asks to close the terminal, as a browser tab's does. */
   closeOnMiddleClick?: boolean
 }) {
   const sort = usePillSort(terminal.id)
@@ -59,7 +56,6 @@ export function TerminalTabPill({
             }
           : undefined
       }
-      // Typing stands the cue down, and a terminal never needs you.
       icon={
         <WorkingGlyph
           icon={SquareTerminal}
@@ -74,8 +70,6 @@ export function TerminalTabPill({
               label: "Terminal actions",
               content: (
                 <DropdownMenuContent align="start" onClick={(e) => e.stopPropagation()}>
-                  {/* Neutral, like every destructive item; the confirm is the
-                      danger signal. */}
                   <MenuReasonsHead reasons={[reason]} />
                   <DropdownMenuItem
                     disabled={blocked}

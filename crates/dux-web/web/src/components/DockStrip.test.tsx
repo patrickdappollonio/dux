@@ -195,8 +195,6 @@ describe("DockStrip on a row this device does not drive", () => {
     },
   )
 
-  // The block arrives and leaves while the user sits on the +: it is the same
-  // control throughout, so the keyboard focus stays where it was.
   it("keeps the same +, and the focus, as the row's block appears and clears", () => {
     render(strip([terminal("t1", 1)]))
     const plus = screen.getByLabelText("New terminal tab")

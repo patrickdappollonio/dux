@@ -1,21 +1,13 @@
 import { ResizableHandle } from "@/components/ui/resizable"
 
-// The divider between an agent and its terminal dock: the shared 1px handle,
-// which is itself the line like the Changes pane's and the sidebar's, with a
-// grip pill over its middle. With the strips hidden it is all the dock shows of
-// itself while folded away.
-//
-// The grab band is not painted. It is the handle's `::after`, grown to the
-// shared minimums (10px, 20px on a coarse pointer), so the hit area is no
-// smaller than when the handle was 8px tall; an 8px handle left the page
-// background showing between the two terminals as a band of its own.
+// Uses an unpainted ::after grab band instead of a taller handle so page
+// background does not show as a gap between the two terminals.
 export function DockDivider({ disabled }: { disabled: boolean }) {
   return (
     <ResizableHandle
       disabled={disabled}
-      // Starts one pixel in: the sidebar's edge line stands in the center
-      // pane's first column (it is pinned 1px past the sidebar), so a line
-      // from the very edge would paint over it.
+      // Inset 1px so the horizontal line does not paint over the sidebar border
+      // pinned in the center pane's first column.
       className="group/divider ml-px aria-[orientation=horizontal]:w-[calc(100%-1px)] aria-[orientation=horizontal]:after:h-2.5 pointer-coarse:aria-[orientation=horizontal]:after:h-5"
     >
       <span

@@ -59,7 +59,6 @@ describe("the flap's show/hide on this device", () => {
     const unsubscribe = flap.subscribeFlapHidden(listener)
     expect(flap.readFlapHidden()).toBe(false)
 
-    // The other tab's write lands in storage and fires `storage` here.
     localStorage.setItem(flap.FLAP_HIDDEN_KEY, "1")
     window.dispatchEvent(
       new StorageEvent("storage", {

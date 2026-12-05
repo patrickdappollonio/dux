@@ -8,16 +8,12 @@ export interface ReloadFileTarget {
 
 interface ConfirmReloadFileDialogProps {
   target: ReloadFileTarget | null
-  // Whether there is still something to confirm: still dirty AND still stale.
-  // Recomputed live, so the dialog self-closes if another surface resolves it.
+  // True while the buffer is still both dirty and stale; false self-closes the dialog.
   present: boolean
   onClose: () => void
   onConfirm: () => void
 }
 
-// Destructive confirm before replacing an edited buffer with what is on disk: the
-// destructive act is discarding the user's text, so this follows the destructive
-// template rather than a plain yes/no. A clean buffer reloads in place, unprompted.
 export function ConfirmReloadFileDialog({
   target,
   present,

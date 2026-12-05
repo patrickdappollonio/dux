@@ -50,7 +50,7 @@ function playResize(target: Element = surfaceElement()) {
   resizeCallbacks.forEach((cb) => cb([entry], {}))
 }
 
-/// The pill's own box changed, which is what folding the tab strip out does.
+/// The pill's own box changed (e.g. the grip slot opening or closing).
 function playPillResize() {
   playResize(screen.getByTestId("theater-pill"))
 }
@@ -142,8 +142,8 @@ function session(tabs: AgentTabView[]): SessionView {
 // nothing out. One rect stub answers for both: the pill's own box by its test
 // id, everything else (its parent, which IS the surface) the pane.
 const PILL_BOX = { left: 0, top: 0, width: 200, height: 48 }
-// The pill's own box is a variable because folding the tab strip out really does
-// widen it, and jsdom lays nothing out: a test plays that growth here.
+// Mutable because the pill's width changes (e.g. grip slot opening), and jsdom
+// lays nothing out: a test plays that growth here.
 let pillBox = PILL_BOX
 let surfaceBox = { left: 0, top: 0, width: 800, height: 600 }
 // The docked flap the flight measures. It is not in the pill's tree (the flap is
@@ -814,7 +814,7 @@ describe("moving the theater pill", () => {
   // WHAT THE USER ASKED FOR IS KEPT SEPARATELY FROM WHERE THE PILL FITS TODAY.
   //
   // Every clamp is against a surface and a pill of the moment, and both change:
-  // folding the tab strip out widens the pill and shoves it left. Clamping the
+  // a wider pill (e.g. a changed-file count or open grip slot) shoves it left. Clamping the
   // already-clamped value makes that shove permanent, because the position it
   // would return to has been overwritten by the position it was pushed to. So
   // the intent is what is stored and re-clamped, and the clamp is re-derived.
@@ -921,9 +921,9 @@ describe("moving the theater pill", () => {
   // transform, and the drop replaces that transform with real coordinates. Both
   // halves land in one commit, and that commit is also the one that re-enables
   // the settle animation, so an animated drop eases from the corner the pill was
-  // dragged OUT of, all the way back to the finger. Measured in a browser at the
-  // reviewed commit: 50ms after the release the pill was still 185px from where
-  // it was dropped.
+  // dragged OUT of, all the way back to the finger. In a real browser without
+  // the suppression, 50ms after release the pill was still 185px from where it
+  // was dropped.
   it("lands where it was dropped instead of sliding in from the old corner", async () => {
     render(<TheaterPill target={terminalTarget} session={undefined} />)
     down(grip(), { pointerType: "mouse", clientX: 600, clientY: 550 })

@@ -14,12 +14,9 @@ import { closeCommit, commitLanded, getSnapshot, setCommitDraft, useDux } from "
 export function CommitDialog() {
   const { commitTarget: openTarget, commitDraft, spine } = useDux()
   const isOpen = openTarget !== null
-  // The agent this open is about, kept while the close animates.
   const commitTarget = useHeldWhileClosed(isOpen, openTarget)
   const [committing, setCommitting] = useState(false)
   const reasonId = useId()
-  // A page that does not drive the agent keeps the message it was writing,
-  // read-only, and gets it back to commit once it takes over.
   const block = useAgentChangeBlockById(commitTarget ?? "")
   const device = useRowDriverLabel(commitTarget === null ? null : { sessionId: commitTarget })
   const reason =
@@ -30,16 +27,11 @@ export function CommitDialog() {
 
   async function handleCommit() {
     if (!isOpen || !commitTarget || !commitDraft.trim() || committing || blocked) return
-    // What this commit was sent from: its agent and the exact text in the box.
     const sentFrom = { target: commitTarget, draft: commitDraft }
     setCommitting(true)
     try {
       await git.commit(sentFrom.target, sentFrom.draft.trim())
-      // The answer closes the dialog only while it is still open on the agent
-      // the commit was sent from, with the message that was sent: a dialog
-      // opened for another agent, or a message typed since, is never wiped.
-      // The toast then says the commit landed instead, and a dialog cancelled
-      // while the commit ran has no message being written to speak of.
+      // Read state before commitLanded clears it so we only toast when the user moved on.
       const now = getSnapshot()
       const stillOpen = now.commitTarget === sentFrom.target && now.commitDraft === sentFrom.draft
       commitLanded(sentFrom.target, sentFrom.draft)
@@ -61,7 +53,6 @@ export function CommitDialog() {
     <Modal
       kind="form"
       open={isOpen}
-      // An agent deleted while its Commit is open closes it.
       vanished={vanished}
       onClose={() => closeCommit()}
       title="Commit changes"

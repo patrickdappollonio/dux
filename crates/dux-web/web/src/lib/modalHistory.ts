@@ -1,27 +1,15 @@
-// The dialogs, sheets and menus that are open right now, in the order they
-// opened, so the browser's Back can close the top one.
-//
-// This module only keeps the list. It writes no history: the store is the one
-// history writer, and it listens here and gives each open modal one entry of
-// its own (see "Modal entries" in store.ts). Kept apart from the store so the
-// shared UI primitives can register without importing the whole app state.
+// Tracks open modals in open order so browser Back closes the top one.
+// Writes no history itself (the store observes changes); kept separate so UI primitives avoid importing store.ts.
 
 export interface OpenModal {
   id: number
-  // Closes the modal the way its own Cancel or Escape does: the action it was
-  // offering is abandoned, nothing is saved, confirmed or submitted. True when
-  // the modal answered some other way and stays open, keeping its entry.
+  // Cancels without saving; return true to stay open and keep the history entry.
   close: () => boolean | void
-  // Asked instead when Back arrives while the modal has no entry of its own:
-  // true when it took the Back as a step back inside it (a cover's editor
-  // returning to its list) and stays open, so the page goes back onto the entry
-  // Back left. A modal that has no step to go back to is not closed by a Back
-  // it has no entry for.
+  // Called on Back when the modal has no history entry of its own; return true if it
+  // handled Back as an internal step (keeping the modal open and re-entering the page).
   step: () => boolean
-  // Set once the modal has lost its entry for good: Back closed it, or the page
-  // moved under it. A spent modal that is still open is never given a new one.
-  // One still open after Back is busy, and keeps being asked to close until it
-  // does (`useBackDismiss`), so the Back it was given is not lost.
+  // True once the modal's history entry is consumed (closed by Back or navigated past);
+  // a spent modal still open gets no replacement entry.
   spent: boolean
 }
 
@@ -29,8 +17,6 @@ let modals: OpenModal[] = []
 let nextId = 1
 let listener: (() => void) | null = null
 
-// Register an open modal. Returns the call that unregisters it, to be made
-// whenever it closes, however it closes.
 export function registerModal(
   close: () => boolean | void,
   step: () => boolean = () => false,
@@ -50,9 +36,7 @@ export function openModals(): readonly OpenModal[] {
   return modals
 }
 
-// Close these modals, newest first. One that closes, or that merely refuses,
-// is spent and never gets an entry again; the ids returned are of those that
-// stayed open on purpose.
+// Closes matching modals newest first, marking others spent; returns ids that returned true to stay open.
 export function closeModals(ids: readonly number[]): number[] {
   const closing = modals.filter((m) => ids.includes(m.id)).reverse()
   const held: number[] = []
@@ -63,15 +47,14 @@ export function closeModals(ids: readonly number[]): number[] {
   return held
 }
 
-// Mark these modals spent without closing them: the page moved while they were
-// open, so their entries went with it.
+// Marks modals spent without closing them when the page navigates underneath.
 export function spendModals(ids: readonly number[]): void {
   for (const modal of modals) {
     if (ids.includes(modal.id)) modal.spent = true
   }
 }
 
-// The store's one subscription: told after every open and close.
+// Registers the single store listener (overwrites any previous listener).
 export function onModalsChange(run: () => void): void {
   listener = run
 }

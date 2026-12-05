@@ -3,10 +3,7 @@ import { useDux } from "@/lib/store"
 import type { ConnState } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
-// The one connection indicator, an at-a-glance health signal beside the logo; the
-// actionable connection-lost case belongs to OfflineOverlay. "closed" is amber
-// rather than red, because the socket auto-retries before declaring failure, and
-// red is reserved for "gave up, needs your action".
+// "closed" uses amber (retrying), reserving red for "failed" (gave up).
 const CONN: Record<ConnState, { dot: string; label: string }> = {
   open: { dot: "bg-dux-success", label: "Connected" },
   connecting: { dot: "bg-dux-connecting", label: "Connecting" },
@@ -14,8 +11,6 @@ const CONN: Record<ConnState, { dot: string; label: string }> = {
   failed: { dot: "bg-dux-error", label: "Connection failed" },
 }
 
-// A passive status dot: the state comes from the store, the label rides an
-// aria-label plus a tooltip, and callers position it through `className`.
 export function ConnDot({ className }: { className?: string }) {
   const { conn } = useDux()
   // Fall back to the neutral "connecting" presentation for any unexpected state

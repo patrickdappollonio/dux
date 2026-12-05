@@ -14,9 +14,8 @@ export interface CloneProjectPr {
   offer: PullRequestCloneOffer
   // What the folder holds as the dialog last saw it: a clone, or an add.
   folder: "free" | "checkout"
-  // Whether the agent will need a review copy when it is named after the pull
-  // request's branch, for the folder as it stands: the offer's answer, or the
-  // folder check's once it has looked at a checkout.
+  // Review-copy outlook for the PR's head branch in the current folder (from
+  // the initial offer or the latest folder check).
   reviewCopy: ReviewCopyOutlook
   // The answer for a name typed in the form of a review copy of the branch,
   // which is the server's to give: only that name's.
@@ -26,25 +25,20 @@ export interface CloneProjectPr {
 
 const NOT_NEEDED: ReviewCopyOutlook = { state: "not_needed" }
 
-// The review-copy question for the name as it stands: the branch's own answer
-// for the branch's own name, the typed name's answer for the name it was asked
-// about, and none for any other name (the server checks that one itself).
+// Uses the offer or typed-name outlook; any other name is checked by the server on submit.
 export function reviewCopyShown(pr: CloneProjectPr, name: string): ReviewCopyOutlook {
   const trimmed = name.trim()
   if (trimmed === pr.offer.head_branch) return pr.reviewCopy
   return pr.typed?.name === trimmed ? pr.typed.outlook : NOT_NEEDED
 }
 
-// Whether the name is spelled like a review copy of the branch (`-review`, or
-// `-review-` and a number), the one kind of typed name that can need the
-// question. The server decides; this only says whether to ask it.
+// Only decides whether to ask the server; the server determines if a review copy is needed.
 export function looksLikeReviewCopy(pr: CloneProjectPr, name: string): boolean {
   const trimmed = name.trim()
   if (!trimmed.startsWith(pr.offer.head_branch)) return false
   return /^-review(-\d+)?$/.test(trimmed.slice(pr.offer.head_branch.length))
 }
 
-// Whether the button must stay disabled for want of an answer or a free name.
 export function reviewCopyBlocksSubmit(pr: CloneProjectPr, name: string): boolean {
   const shown = reviewCopyShown(pr, name)
   return (
@@ -53,8 +47,6 @@ export function reviewCopyBlocksSubmit(pr: CloneProjectPr, name: string): boolea
   )
 }
 
-// The agreement a submit carries: exactly what the dialog showed and the user
-// ticked, or nothing.
 export function reviewCopyAgreement(
   pr: CloneProjectPr,
   name: string,
@@ -68,11 +60,8 @@ export function reviewCopyAgreement(
   }
 }
 
-// A folder check that answers differently from what the dialog shows changes
-// the offer (clone or add) or the review-copy question. The caller switches and
-// waits for another press, so the user agrees to what will actually happen.
-// Null when the answer is what is already on screen. `name` is the name the
-// check was asked about: a typed name's answer is that name's, not the branch's.
+// Returns updated state when a folder check changes the offer or review-copy
+// outlook (resetting agreement so the user confirms again), or null if unchanged.
 export function foldFolderAnswer(
   pr: CloneProjectPr,
   answer: { state: "free" | "checkout"; review_copy?: ReviewCopyOutlook },

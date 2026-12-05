@@ -1,16 +1,11 @@
-/**
- * Replays the DOM mouse events a touch gesture would have produced, letting xterm
- * do the cell math, protocol gating and encoding: xterm publishes the mouse
- * tracking protocol but no read of the active encoding, so encoding here cannot
- * be correct. Reports under the X10 encoding arrive on `onBinary`, not `onData`.
- */
+// Replays DOM mouse events so xterm handles cell math, protocol gating, and
+// encoding (xterm exposes no encoding getter; X10 reports arrive on `onBinary`).
 
 import { markDuxReplay } from "./termreplay"
 
 /** Which node an event has to be dispatched at to reach xterm's handler. */
 export type MouseReplayTarget = "element" | "document"
 
-/** One DOM event in a replayed gesture. */
 export interface MouseReplayStep {
   type: "mousedown" | "mouseup" | "wheel"
   target: MouseReplayTarget
@@ -18,14 +13,12 @@ export interface MouseReplayStep {
   button: number
   /** `MouseEvent.buttons`: the bitmask of buttons still held. */
   buttons: number
-  /** Wheel steps only. Negative reveals OLDER output, matching `scrollLines`. */
+  /** Wheel steps only; negative reveals older output, matching `scrollLines`. */
   deltaY?: number
 }
 
-/**
- * The events a single-finger tap would have produced, in order: xterm's own
- * `mousedown` arms the document-level `mouseup`, so the release goes to the document.
- */
+/** Single-finger tap steps; xterm's `mousedown` arms a document-level `mouseup`
+ * listener, so the release targets `document`. */
 export function tapReplaySteps(): MouseReplayStep[] {
   return [
     { type: "mousedown", target: "element", button: 0, buttons: 1 },
@@ -33,13 +26,8 @@ export function tapReplaySteps(): MouseReplayStep[] {
   ]
 }
 
-/**
- * The events `notches` wheel clicks would have produced, one per notch and signed
- * like `Terminal.scrollLines`: negative reveals older output.
- *
- * `deltaY` is ±1 because xterm reads only its sign; the line `deltaMode` keeps the
- * event out of xterm's pixel branch, which accumulates a fractional remainder.
- */
+/** One wheel step per notch, signed like `scrollLines` (negative = older);
+ * `deltaY` is ±1 because xterm reads only its sign under line `deltaMode`. */
 export function wheelReplaySteps(notches: number): MouseReplayStep[] {
   const count = Math.abs(Math.trunc(notches))
   if (count === 0) return []
@@ -53,7 +41,7 @@ export function wheelReplaySteps(notches: number): MouseReplayStep[] {
   }))
 }
 
-/** The centre of a rect, as a client point. A page-scroll has no finger. */
+/** Client-coordinate center of `rect` (used when a page scroll has no touch point). */
 export function rectCenter(rect: {
   left: number
   top: number
@@ -66,11 +54,8 @@ export function rectCenter(rect: {
   }
 }
 
-/**
- * Dispatches a planned replay at `Terminal.element`; a null element (an unopened
- * terminal) is a no-op. The events bubble and carry the dux-replay tag, so the
- * container's capture-phase link intercept judges only what a human did.
- */
+/** Dispatches replay steps at `Terminal.element` (no-op if null), tagged with
+ * `markDuxReplay` so the capture-phase link intercept ignores them. */
 export function dispatchMouseReplay(
   element: HTMLElement | null | undefined,
   steps: readonly MouseReplayStep[],
@@ -102,10 +87,8 @@ export function dispatchMouseReplay(
   }
 }
 
-/**
- * Encodes an xterm `onBinary` payload, whose code units are single bytes: the X10
- * mouse encoding puts `col + 32` in a byte and `TextEncoder` would emit two.
- */
+/** Encodes xterm `onBinary` code units as raw bytes (`TextEncoder` would
+ * UTF-8-encode high bytes such as X10 mouse `col + 32` into two bytes). */
 export function latin1Bytes(data: string): Uint8Array {
   const out = new Uint8Array(data.length)
   for (let i = 0; i < data.length; i++) {

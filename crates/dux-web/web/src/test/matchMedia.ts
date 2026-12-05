@@ -1,13 +1,5 @@
-// Test helper: a jsdom `window.matchMedia` stub.
-//
-// jsdom ships no matchMedia at all, which is why `lib/shellLayout.ts` and
-// `use-coarse-pointer.ts` both guard for it. `useIsCoarsePointer` has no
-// non-matchMedia fallback (there is no other way to ask the question), so any
-// test that needs the compose bar UP has to install this.
-//
-// It also keeps a live listener set, so a test can flip the answer and see the
-// hook re-render, which is what pins the "subscribed, not read once" half of
-// the hook.
+// jsdom `window.matchMedia` stub with live subscriber notifications (jsdom ships
+// no `matchMedia`, so tests exercising `useIsCoarsePointer` install this).
 
 type Listener = () => void
 
@@ -20,12 +12,7 @@ export interface MatchMediaStub {
   listenerCount(): number
 }
 
-/**
- * Install a `window.matchMedia` stub whose answers come from `initial`.
- *
- * An unlisted query answers `false`, which matches jsdom's practical default
- * and keeps an unrelated media query from accidentally reading as true.
- */
+/** Installs a `window.matchMedia` stub seeded with `initial` (unlisted queries return `false`). */
 export function stubMatchMedia(
   initial: Record<string, boolean> = {}
 ): MatchMediaStub {
@@ -70,10 +57,8 @@ export function stubMatchMedia(
   }
 }
 
-/** The query `useIsCoarsePointer` subscribes to. */
 export const COARSE_POINTER_QUERY = "(pointer: coarse)"
 
-/** Install a stub reporting touch as the primary pointer. */
 export function stubCoarsePointer(coarse = true): MatchMediaStub {
   return stubMatchMedia({ [COARSE_POINTER_QUERY]: coarse })
 }

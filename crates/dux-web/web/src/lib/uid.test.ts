@@ -18,7 +18,6 @@ describe("newClientId", () => {
 
   it("falls back to crypto.getRandomValues when randomUUID is undefined (insecure context)", () => {
     const original = crypto.randomUUID
-    // Simulate a plain-HTTP context: randomUUID is gone, getRandomValues stays.
     // @ts-expect-error -- deliberately deleting a required method for the test
     delete crypto.randomUUID
     try {
@@ -26,7 +25,6 @@ describe("newClientId", () => {
       expect(id).toMatch(
         /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
       )
-      // Distinct calls must not collide.
       expect(newClientId()).not.toBe(id)
     } finally {
       crypto.randomUUID = original

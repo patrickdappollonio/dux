@@ -414,7 +414,7 @@ mod tests {
                 None,
             )
             .unwrap();
-        let (handle, _join) = crate::engine_actor::spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let app = crate::server::router(handle.clone());
 
         let listed = get_json(&app, "/api/v1/sessions").await;
@@ -492,7 +492,7 @@ mod tests {
                 None,
             )
             .unwrap();
-        let (handle, _join) = crate::engine_actor::spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let app = crate::server::router(handle);
 
         let listed = get_json(&app, "/api/v1/terminals").await;
@@ -514,7 +514,7 @@ mod tests {
     async fn the_workspace_read_carries_the_run_clock() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
         let engine = crate::test_support::unstarted_test_engine(tmp.path());
-        let (handle, _join) = crate::engine_actor::spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let app = crate::server::router(handle);
         let resp = app
             .oneshot(
