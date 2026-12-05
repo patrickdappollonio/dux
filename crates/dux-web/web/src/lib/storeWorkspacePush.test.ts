@@ -113,7 +113,6 @@ async function waitForResolvers(count: number): Promise<void> {
   })
 }
 
-// Import the store and settle its boot fetch with `body`.
 async function bootStore(body: RawWorkspace) {
   const mod = await import("./store")
   await waitForResolvers(1)

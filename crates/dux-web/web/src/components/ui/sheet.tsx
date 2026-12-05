@@ -9,9 +9,6 @@ import { useBackDismiss } from "@/hooks/use-back-dismiss"
 import { useFocusFallback } from "@/lib/pageControl"
 import { XIcon } from "lucide-react"
 
-// Every sheet closes on the browser's Back, the way its close does
-// (`useBackDismiss`), and one whose opener has gone when it closes hands focus
-// to the page control that opened the menu it came from (`useFocusFallback`).
 function Sheet({ ...props }: SheetPrimitive.Root.Props) {
   const back = useBackDismiss(props)
   const onOpenChangeComplete = useFocusFallback(props.open, props.onOpenChangeComplete)
@@ -60,8 +57,7 @@ function SheetContent({
 }: SheetPrimitive.Popup.Props & {
   side?: "top" | "right" | "bottom" | "left"
   showCloseButton?: boolean
-  // A top or bottom sheet the screen's height less 2.5rem whatever its content,
-  // so its header stays on screen and its body scrolls inside it.
+  // Fixes top/bottom sheets to 100dvh - 2.5rem so the body scrolls inside.
   fullHeight?: boolean
 }) {
   return (
@@ -84,10 +80,7 @@ function SheetContent({
             render={
               <Button
                 variant="ghost"
-                // The dialog's corner X: a 28px box 8px from the corner, whose
-                // invisible margin at phone width and under a coarse pointer
-                // widens the tap area to 40px without moving the glyph (7px,
-                // because it is measured from inside the 1px border).
+                // -inset-[7px] widens the 28px button to a 40px tap target from inside its 1px border.
                 className="absolute top-2 right-2 after:absolute after:-inset-[7px] after:hidden max-md:after:block pointer-coarse:after:block"
                 size="icon-sm"
               />

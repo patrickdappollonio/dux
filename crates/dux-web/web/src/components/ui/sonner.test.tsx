@@ -131,7 +131,6 @@ describe("Toaster severity styling", () => {
       })
       await screen.findByText(`a ${tone} message`)
       const cls = iconSvg().getAttribute("class") ?? ""
-      // The color class is whatever text-* utility the icon carries.
       const color = cls
         .split(/\s+/)
         .filter((c) => c.startsWith("text-"))
@@ -791,8 +790,6 @@ describe("Toaster placement", () => {
     }
   })
 
-  // Marked elements laid out at the given boxes, removed again by the returned
-  // function.
   function chrome(...boxes: Array<[top: number, bottom: number]>): () => void {
     const els = boxes.map(([top, bottom]) => {
       const el = document.createElement("div")

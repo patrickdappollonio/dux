@@ -1,23 +1,5 @@
-// The touch that opens a context menu must not also choose from it.
-//
-// A long press opens the file tree's menu as a card over the bottom of the
-// screen, and the finger that opened it is, for a row low on the screen, still
-// resting over the card's items. Lifting it must choose nothing, on every
-// platform, however the browser reports the lift: Android sends a `contextmenu`
-// while the finger is down, iOS sends none and the menu opens on a timer, and
-// either may follow the lift with a click on whatever is under the finger.
-//
-// So the card is armed when it opens with a touch still down. While armed, the
-// touch's release is cancelled (which is how a browser is told to send no click
-// after it) and any click or mouse release that arrives anyway is swallowed
-// before it reaches an item. The first input that begins afterwards, a new
-// touch, a pointer press or a key, disarms it, so a deliberate tap, a mouse and
-// the keyboard are untouched; a card opened with no touch down (a mouse
-// right-click, the keyboard) is never armed.
-//
-// A browser's compatibility mouse events follow a touch's release, so a mouse
-// press is deliberately not one of the disarming inputs: a real mouse begins
-// with a pointer press, which is.
+// Swallows the lift and compatibility mouse/click events of a touch that opened a menu.
+// `mousedown` is omitted from disarming inputs because browsers synthesize it after `touchend`; real mice emit `pointerdown`.
 
 let touchDown = false
 let tracking: Document | null = null
@@ -37,7 +19,6 @@ export function trackTouches(doc: Document = document): void {
   doc.addEventListener("touchcancel", end, { capture: true, passive: true })
 }
 
-/** Whether a finger is down right now. */
 export function touchIsDown(): boolean {
   return touchDown
 }
@@ -46,11 +27,7 @@ const SWALLOWED = ["click", "auxclick", "mouseup"] as const
 const RELEASES = ["touchend", "touchcancel"] as const
 const NEW_INPUT = ["touchstart", "pointerdown", "keydown"] as const
 
-/**
- * Arms the guard for a card that has just opened, and returns the way to take
- * it down when the card closes. Does nothing, and returns a no-op, when no
- * finger is down.
- */
+/** Arms the guard if a finger is currently down and returns a cleanup callback (no-op otherwise). */
 export function guardOpeningTouch(doc: Document = document): () => void {
   if (!touchDown) return () => {}
   let armed = true
@@ -65,7 +42,6 @@ export function guardOpeningTouch(doc: Document = document): () => void {
   const disarm = () => {
     armed = false
   }
-  // Registered first, so a new input disarms before anything else it reaches.
   for (const type of NEW_INPUT) doc.addEventListener(type, disarm, { capture: true })
   for (const type of RELEASES) doc.addEventListener(type, cancel, { capture: true, passive: false })
   for (const type of SWALLOWED) doc.addEventListener(type, swallow, { capture: true })

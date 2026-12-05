@@ -164,9 +164,7 @@ describe("terminal-keys bar visibility", () => {
 
     // No override and no bootstrap yet (pre-load window) → visible.
     expect(keys(null, undefined)).toBe(true)
-    // No override → follows the bootstrap value.
     expect(keys(null, false)).toBe(false)
-    // An explicit override beats the bootstrap value either way.
     expect(keys(false, true)).toBe(false)
     expect(keys(true, false)).toBe(true)
   })
@@ -307,8 +305,6 @@ describe("terminal-keys bar visibility", () => {
     expect(mod.getSnapshot().mobileAccessoryBarOverride).toBe(true)
     rejectFirst(new Error("boom"))
     await expect(first).resolves.toBe(false)
-    // The overtaken failure must NOT roll the override back to the first
-    // call's captured previous value (null).
     expect(mod.getSnapshot().mobileAccessoryBarOverride).toBe(true)
   })
 

@@ -1,6 +1,4 @@
-// Pure path to icon-kind mapper for the file tree, free of React and lucide imports;
-// `FileTreeIcon.tsx` maps a kind to its glyph. This is the left-side, always-present file-type
-// icon, never the git-status marker, which stays `FileStatusIcon`/`fileStatusMeta`.
+// Maps file paths to tree icon kinds (rendered by `FileTreeIcon`, distinct from git status).
 
 import { extensionForPath, fileNameForPath } from "@/lib/pathExt"
 
@@ -17,8 +15,6 @@ export type FileIconKind =
   | "binary"
   | "file" // generic fallback
 
-// Directory icon kind. "empty" (a loaded dir with zero children) outranks "open", since there
-// is nothing to show open either way.
 export function dirIconKind(opts: { open: boolean; empty: boolean }): FileIconKind {
   if (opts.empty) return "folder-empty"
   return opts.open ? "folder-open" : "folder"
@@ -55,8 +51,7 @@ const BINARY_EXTENSIONS = new Set([
   ".zip", ".tar", ".gz", ".pdf", ".woff", ".woff2", ".ttf",
 ])
 
-// File icon kind by extension or filename, most-specific first: lockfiles before extension
-// matches, since a "*.lock" name has no useful extension mapping.
+// Lockfiles match before extensions so *.lock and known lockfile names (e.g. package-lock.json) win.
 export function fileIconKind(path: string): FileIconKind {
   const name = fileNameForPath(path)
   const ext = extensionForPath(path)

@@ -1,8 +1,3 @@
-// The pane owns the clipboard in place of xterm's defaults, which would send the
-// paste chord to the remote machine: chords are classified by physical key
-// (`classifyClipboardKey`), a finished mouse selection copies, and a right click
-// pastes (`inputSurface.ts`) with no context menu. Under mouse reporting a drag
-// goes to the app, and a one-time hint names the force-local-selection modifier.
 import type { Terminal } from "@xterm/xterm"
 
 import { copyTermSelection } from "@/lib/termClipboard"
@@ -159,37 +154,22 @@ function registerPasteGuards(
     options.term.textarea.value = ""
   }
   const onPaste = (event: ClipboardEvent) => options.onClipboardPaste(event)
-  // xterm parks its helper textarea under the pointer on a contextmenu and
-  // leaves it there, above the screen. A touch contextmenu no longer reaches
-  // xterm (below), but a mouse right click still parks it, and a finger must
-  // never land on it: a long press there would get the browser's text editing
-  // instead of the selection gesture. A mouse must:
-  // on Linux xterm moves it under a middle click so the browser pastes the
-  // primary selection into it. So the latest pointer decides, and the textarea
-  // starts out of reach (see `openTerminal`). A touch press after a mouse
-  // right-click can still land on it once; its own press takes it away.
+  // Hide xterm's helper textarea from touch so long-presses do not hit native
+  // text editing, but restore it for mouse so Linux middle-click paste works.
   const onPointerDown = (event: PointerEvent) => {
     const textarea = options.term.textarea
     if (!textarea) return
     textarea.style.pointerEvents = event.pointerType === "touch" ? "none" : ""
   }
-  // Android follows every long press with a `contextmenu`, and xterm answers it
-  // from a listener on its own element the way it answers a right click: it
-  // focuses its helper textarea. A touch selection must move no focus at all:
-  // with the message box up the focus guard carries that focus into the box,
-  // the soft keyboard rises, the terminal loses rows and xterm clears the
-  // highlight on the resize; in direct mode the textarea itself raises it. So
-  // a touch contextmenu stops here, on the way down, before xterm's element
-  // sees it, and the native menu is refused here too, since the pane's own
-  // handler further up never runs. A mouse right click is untouched.
+  // Stop touch contextmenu in capture phase before xterm sees it: Android fires
+  // contextmenu on long-press and xterm would focus its textarea and raise the keyboard.
   const onTouchContextMenu = (event: MouseEvent) => {
     if (options.pointerTypeRef.current !== "touch") return
     event.preventDefault()
     event.stopPropagation()
   }
-  // With nothing focused by xterm, Android Chrome then starts its own
-  // long-press text selection and cancels the touch (measured), so the lift
-  // never arrives and nothing is copied. dux drives the selection itself.
+  // Prevent Android Chrome's native long-press text selection, which cancels
+  // the touch before touchend so dux's own selection never copies.
   const onTouchSelectStart = (event: Event) => {
     if (options.pointerTypeRef.current === "touch") event.preventDefault()
   }
@@ -210,11 +190,8 @@ function registerPasteGuards(
 }
 
 /**
- * While the message box is up, xterm does not hold the keyboard: a focus landing
- * anywhere in the pane is redirected into the box, so a mouse cannot click into
- * the terminal and type past the buffer. One rule at the focus edge rather than a
- * per-key filter, so selection, copy, links and mouse gestures are untouched.
- * Listens on the pane's CONTAINER, which is the element this pane owns.
+ * Redirects focus from the pane container to the compose box while compose is
+ * active, leaving selection, links, and mouse gestures untouched.
  */
 export function registerComposeFocusGuard(options: {
   container: HTMLElement
@@ -224,10 +201,8 @@ export function registerComposeFocusGuard(options: {
   let disposed = false
   const onFocusIn = () => {
     if (!options.composeActive()) return
-    // Deferred by a microtask, which is load-bearing on Linux: xterm publishes to
-    // the X11 PRIMARY selection with a synchronous `focus()` then `select()`, and
-    // moving focus between them breaks middle-click paste. Re-asked on the way out,
-    // since the surface can switch and the pane can be disposed in between.
+    // Defer by one microtask so xterm's synchronous focus()+select() finishes
+    // publishing the Linux X11 PRIMARY selection before focus moves.
     queueMicrotask(() => {
       if (disposed || !options.composeActive()) return
       options.focusTypingSurface()
@@ -243,11 +218,8 @@ export function registerComposeFocusGuard(options: {
 }
 
 /**
- * Take xterm's hidden textarea out of the tab order while the message box is the
- * typing surface, and return the restore. The focus guard would otherwise bounce
- * a Shift-Tab out of the box straight back, and the edge cannot tell that event
- * from a click into the terminal: same target, same `relatedTarget`. The tab order
- * can, because a pointer does not consult it.
+ * Removes xterm's textarea from tab order while compose is active and returns
+ * a restore callback; otherwise Shift-Tab bounces back into the compose box.
  */
 export function suspendTerminalTabStop(
   textarea: { tabIndex: number } | null | undefined,

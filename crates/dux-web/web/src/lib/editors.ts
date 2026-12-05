@@ -1,6 +1,5 @@
-// The editors offered in the web "Open editor…" menu. `key` is the dux-core
-// editor config key (crates/dux-core/src/editor.rs), which the server resolves
-// and `EditorIcon` renders; order mirrors that file's EDITOR_SPECS.
+// Keys and order mirror `EDITOR_SPECS` in `crates/dux-core/src/editor.rs`
+// (pinned by its cross-language test) and match `EditorIcon`.
 export interface EditorChoice {
   key: string
   label: string

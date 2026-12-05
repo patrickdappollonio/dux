@@ -4,16 +4,8 @@ import { StartAgentButton } from "@/components/StartAgentButton"
 import { DOCS_AGENT_TABS_RESUME } from "@/lib/docs"
 import { cn } from "@/lib/utils"
 
-// The card an agent's part shows when nothing runs in it: the short card beside
-// a stopped agent's terminals, the card of a tab whose last run ended badly, and
-// the plain dormant tab under the idle screen. They differ in what they say and
-// how much room they have; their order, type, spacing, the resume docs link and
-// the Start button's touch size are decided here.
-//
-// The stopped agent's band above the dock is not one of these: it is one line
-// that truncates, shows the output in a popover and words a blocked Start as a
-// short hint, so it shares the parts (`RunOutput`, `StartAgentButton`) rather
-// than the layout.
+// Full-pane placeholder card for a stopped agent or dormant tab; the
+// single-line stopped-agent band above the dock reuses RunOutput directly.
 
 const ICON_SIZE = {
   large: "size-20",
@@ -48,11 +40,8 @@ export function NotRunningCard({
   return (
     <div
       data-testid={testId}
-      // overflow-y-auto: a card that does not fit its pane scrolls, so Start
-      // stays reachable. py-6 keeps the Start button's focus ring inside the
-      // scroller, which would otherwise cut it along the bottom edge. The auto
-      // margins of the block inside centre it only while there is room, since
-      // `justify-center` would push an overflowing card out above the top.
+      // py-6 keeps the focus ring inside the scroll container; my-auto below
+      // centers without pushing an overflowing card above the top edge.
       className="flex h-full w-full select-none flex-col items-center overflow-x-hidden overflow-y-auto px-6 py-6 text-center"
     >
       <div className="my-auto flex w-full flex-col items-center gap-3">
@@ -64,9 +53,8 @@ export function NotRunningCard({
             className={cn("object-contain opacity-70", ICON_SIZE[icon])}
           />
         )}
-        {/* Blocks, not paragraphs: a title or the details may carry what a
-          * paragraph cannot hold. The spaces between them collapse on screen
-          * and keep the sentences apart in the text a script copies out. */}
+        {/* Divs so block titles are valid; literal spaces keep textContent
+            sentences separate without affecting layout. */}
         <div className="max-w-md space-y-2">
           <div className="text-sm font-medium">{title}</div>
           {subtitle ? (
@@ -99,9 +87,7 @@ export function NotRunningCard({
             </a>
           </div>
         </div>
-        {/* The touch floor, at the take-over card's height idiom: that card is
-          * the nearest analogue, a full-pane card with one primary act, so
-          * matching it keeps the two the same size under a finger. */}
+        {/* Matches the take-over card's 44px touch height. */}
         <StartAgentButton
           sessionId={start.sessionId}
           onStart={start.onStart}
@@ -114,10 +100,7 @@ export function NotRunningCard({
   )
 }
 
-/**
- * The last lines a run printed. On a card it is framed and shorter, sitting
- * among other text; in the band's popover the popover is the frame.
- */
+/** Last lines of run output; framed on a card, unframed inside a popover. */
 export function RunOutput({
   lines,
   where,

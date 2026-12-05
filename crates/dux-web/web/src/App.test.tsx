@@ -157,8 +157,6 @@ function reportLayout(changes: number): void {
   })
 }
 
-// A stand-in for the library's imperative handle, so a test can say what the
-// panel reports its width as and see what DesktopShell does about it.
 type FakeHandle = PanelImperativeHandle & { resized: Array<number | string> }
 
 function fakeHandle(asPercentage: number): FakeHandle {
@@ -379,7 +377,6 @@ describe("DesktopShell drag-collapse", () => {
     })
     flushScheduled()
 
-    // No preference write, so the pane is still shown.
     expect(collapseFromDrag).not.toHaveBeenCalled()
     // And nothing remembered either: a cancelled gesture is not a decision.
     expect(localStorage.getItem(SPLIT_KEY)).toBeNull()
@@ -474,7 +471,6 @@ describe("DesktopShell re-show", () => {
   // ?? computed`). So re-showing a pane that was collapsed to zero brings back
   // the ZERO, not the default, and only a reload clears that cache.
   it("resets a re-shown pane that comes back at nothing", () => {
-    // Hidden, then shown again with the panel reporting the cached zero.
     mockState = stateWith(false)
     const { rerender } = render(<DesktopShell />)
     const handle = fakeHandle(0)
@@ -544,7 +540,6 @@ describe("DesktopShell re-show", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
     mockState = stateWith(false)
     const { rerender } = render(<DesktopShell />)
-    // Throws for longer than the shell is willing to wait.
     const handle = throwingHandle(CHANGES_PANE_HEAL_FRAMES + 5, 0)
     nextChangesHandle = handle
     mockState = stateWith(true)
@@ -619,7 +614,6 @@ describe("DesktopShell remembered split", () => {
       `${CHANGES_PANE_DEFAULT_PERCENT}%`,
     )
 
-    // A drag: pointer down, the panel reports as it moves, pointer up.
     act(() => {
       dragPointer()
     })
@@ -629,7 +623,6 @@ describe("DesktopShell remembered split", () => {
     })
     expect(localStorage.getItem(SPLIT_KEY)).toBe("40")
 
-    // Hide it, show it again: it comes back at 40, not at the default.
     mockState = stateWith(false)
     act(() => {
       rerender(<DesktopShell />)

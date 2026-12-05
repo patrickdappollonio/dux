@@ -18,16 +18,6 @@ import {
   useDux,
 } from "@/lib/store"
 
-// The confirmation behind putting back a working copy an agent deleted from
-// under itself.
-//
-// Destructive about what was in that directory rather than about the agent: the
-// directory comes back, its contents do not. The body says so, and says what a
-// tab still running in the deleted directory makes of the recreated one, which
-// is the provider's own answer rather than dux's. When a running tab cannot
-// follow the folder but can pick its conversation back up, a checkbox, ticked
-// by default, restarts it once the copy is back; that stops the tab, so it is
-// guarded like any stop.
 export function ConfirmRecreateWorkingCopyDialog() {
   const { recreateWorkingCopyTarget, spine } = useDux()
 
@@ -38,9 +28,7 @@ export function ConfirmRecreateWorkingCopyDialog() {
   const view = managed && session ? recreateView(managed, session.provider) : null
   const offer = view?.restart_offer ?? []
 
-  // Closes itself when the agent leaves the live view model, like every other
-  // target-keyed dialog. A working copy that came back on its own counts: the
-  // menu entry is gone by then and the dialog behind it has nothing to do.
+  // Also treat a working copy that reappeared on disk as vanished.
   const present = session !== undefined && managed?.worktree_missing === true
   const isOpen = recreateWorkingCopyTarget !== null && present
   const { blockers, pending, cancelRef, confirm } = useAttachedOverride(
@@ -48,8 +36,7 @@ export function ConfirmRecreateWorkingCopyDialog() {
     recreateWorkingCopyTarget,
   )
 
-  // Ticked afresh for every opening: a tab that cannot follow the folder is
-  // stuck until it is restarted.
+  // Default to restarting offered tabs because they cannot follow the recreated directory.
   const [restart, setRestart] = useState({
     target: recreateWorkingCopyTarget,
     ticked: true,

@@ -41,6 +41,48 @@ const ERROR_TTL: Duration = Duration::from_secs(2);
 const POLL_ACTIVE: Duration = Duration::from_secs(2);
 const POLL_IDLE: Duration = Duration::from_secs(10);
 
+/// Disk-existence check cadence for managed working copies, running or idle.
+const EXISTENCE_CHECK_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Poll and existence-check cadences for [`ChangesService`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PollTimings {
+    /// Full git poll cadence while any agent or terminal process is running.
+    pub active: Duration,
+    /// Full git poll cadence while nothing is running.
+    pub idle: Duration,
+    /// Managed working-copy existence-check cadence, running or idle.
+    pub existence: Duration,
+}
+
+impl Default for PollTimings {
+    fn default() -> Self {
+        Self {
+            active: POLL_ACTIVE,
+            idle: POLL_IDLE,
+            existence: EXISTENCE_CHECK_INTERVAL,
+        }
+    }
+}
+
+thread_local! {
+    static NEXT_POLL_TIMINGS: std::cell::Cell<Option<PollTimings>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Apply `timings` to any [`ChangesService`] constructed inside `f` on this thread.
+pub fn with_poll_timings<R>(timings: PollTimings, f: impl FnOnce() -> R) -> R {
+    struct Reset(Option<PollTimings>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            NEXT_POLL_TIMINGS.with(|slot| slot.set(self.0));
+        }
+    }
+    let prev = NEXT_POLL_TIMINGS.with(|slot| slot.replace(Some(timings)));
+    let _reset = Reset(prev);
+    f()
+}
+
 /// Per-session timeout for one poll-tick compute, so one slow/locked repo cannot
 /// stall the fan-out across the other interested sessions.
 const PER_SESSION_TIMEOUT: Duration = Duration::from_secs(15);
@@ -152,6 +194,8 @@ pub(crate) struct ChangesService {
     /// How long a [`Read::Request`] waits for its turn: always
     /// [`dux_core::changes_lane::REQUEST_TURN_WAIT`] outside tests.
     request_turn_wait: Mutex<Duration>,
+    /// Live poll and existence-check cadences; changing this wakes both loops.
+    timings_tx: watch::Sender<PollTimings>,
     /// Total git computes run. Test instrumentation for the single-flight test.
     compute_count: AtomicUsize,
     /// Full listings read outside the cache to validate a folder-children
@@ -181,6 +225,10 @@ impl ChangesService {
     /// within a tokio runtime context (the serve paths call it inside their
     /// runtime; the flip wraps its `build_app` in `runtime.enter()`).
     pub(crate) fn new(engine: EngineHandle, bus: Arc<EventBus>) -> Arc<Self> {
+        let initial_timings = NEXT_POLL_TIMINGS
+            .with(std::cell::Cell::get)
+            .unwrap_or_default();
+        let (timings_tx, _) = watch::channel(initial_timings);
         let svc = Arc::new(Self {
             engine,
             bus,
@@ -189,6 +237,7 @@ impl ChangesService {
             uninterested_since: Mutex::new(HashMap::new()),
             invalidations: Mutex::new(HashMap::new()),
             request_turn_wait: Mutex::new(dux_core::changes_lane::REQUEST_TURN_WAIT),
+            timings_tx,
             compute_count: AtomicUsize::new(0),
             #[cfg(test)]
             fresh_validation_reads: AtomicUsize::new(0),
@@ -196,6 +245,7 @@ impl ChangesService {
             waiters_joined: AtomicUsize::new(0),
         });
         Self::spawn_poller(Arc::downgrade(&svc));
+        Self::spawn_existence_checker(Arc::downgrade(&svc));
         svc
     }
 
@@ -234,23 +284,157 @@ impl ChangesService {
         });
     }
 
+    fn spawn_existence_checker(weak: Weak<Self>) {
+        tokio::spawn(async move {
+            loop {
+                let weak_inner = Weak::clone(&weak);
+                let handle = tokio::spawn(async move { Self::existence_loop(weak_inner).await });
+                match handle.await {
+                    Err(join_err) if join_err.is_panic() => {
+                        dux_core::logger::error(&format!(
+                            "working-copy existence checker panicked; restarting after backoff: \
+                             {join_err}"
+                        ));
+                        let Some(svc) = weak.upgrade() else {
+                            break;
+                        };
+                        svc.engine.post_status(dux_core::poller_status::restarted(
+                            dux_core::poller_status::CHANGED_FILES_LABEL,
+                            dux_core::poller_status::CHANGED_FILES_FEATURE,
+                        ));
+                        tokio::time::sleep(POLL_RESTART_BACKOFF).await;
+                    }
+                    Ok(()) | Err(_) => break,
+                }
+            }
+        });
+    }
+
+    async fn existence_loop(weak: Weak<Self>) {
+        let mut timings_rx = match weak.upgrade() {
+            Some(svc) => svc.timings_tx.subscribe(),
+            None => return,
+        };
+        loop {
+            let interval = timings_rx.borrow_and_update().existence;
+            tokio::select! {
+                () = tokio::time::sleep(interval) => {}
+                res = timings_rx.changed() => {
+                    if res.is_err() {
+                        return;
+                    }
+                    continue;
+                }
+            }
+
+            let Some(svc) = weak.upgrade() else {
+                return;
+            };
+            if svc.engine.shutdown_flag().load(Ordering::SeqCst) {
+                return;
+            }
+            let sessions = svc.bus.interested_sessions();
+            if !sessions.is_empty() {
+                svc.check_working_copies_exist(sessions).await;
+            }
+        }
+    }
+
+    async fn check_working_copies_exist(self: &Arc<Self>, sessions: Vec<String>) {
+        let targets = self.engine.managed_working_copies(sessions).await;
+        if targets.is_empty() {
+            return;
+        }
+        futures_util::stream::iter(targets)
+            .for_each_concurrent(POLL_FANOUT, |(session_id, worktree, known)| {
+                let svc = Arc::clone(self);
+                async move {
+                    let observed = match tokio::time::timeout(
+                        PER_SESSION_TIMEOUT,
+                        tokio::task::spawn_blocking(move || {
+                            dux_core::git::managed_worktree_status(&worktree)
+                        }),
+                    )
+                    .await
+                    {
+                        Ok(Ok(status)) => status,
+                        Ok(Err(join_err)) => {
+                            dux_core::logger::warn(&format!(
+                                "working-copy existence check task failed for session \
+                                 {session_id}: {join_err}"
+                            ));
+                            return;
+                        }
+                        Err(_) => {
+                            if !svc.engine.shutdown_flag().load(Ordering::SeqCst) {
+                                dux_core::logger::warn(&format!(
+                                    "working-copy existence check for session {session_id} \
+                                     timed out after {PER_SESSION_TIMEOUT:?}"
+                                ));
+                            }
+                            return;
+                        }
+                    };
+                    if observed != known {
+                        let applied = svc
+                            .engine
+                            .record_managed_worktree_status(session_id.clone(), observed)
+                            .await;
+                        if !applied {
+                            return;
+                        }
+                    }
+                    if !observed.changes_panel_works()
+                        && (observed != known || svc.has_cached_err(&session_id))
+                    {
+                        let generation = svc.invalidation_of(&session_id);
+                        svc.store_ok_and_maybe_emit(
+                            &session_id,
+                            generation,
+                            Vec::new(),
+                            Vec::new(),
+                        )
+                        .await;
+                    }
+                }
+            })
+            .await;
+    }
+
+    fn has_cached_err(&self, session_id: &str) -> bool {
+        matches!(lock(&self.cache).get(session_id), Some(Cached::Err { .. }))
+    }
+
     /// The poll loop body: pick a cadence from `has_active_processes`, sleep,
     /// recompute every interested session with bounded fan-out and a per-session
     /// timeout, then grace-evict entries that lost all interest. Exits when the
     /// service is dropped and the `Weak` stops upgrading.
     async fn poll_loop(weak: Weak<Self>) {
+        let mut timings_rx = match weak.upgrade() {
+            Some(svc) => svc.timings_tx.subscribe(),
+            None => return,
+        };
         loop {
             let cadence = match weak.upgrade() {
                 Some(svc) => {
+                    let timings = *timings_rx.borrow_and_update();
                     if svc.engine.has_active_processes() {
-                        POLL_ACTIVE
+                        timings.active
                     } else {
-                        POLL_IDLE
+                        timings.idle
                     }
                 }
                 None => return,
             };
-            tokio::time::sleep(cadence).await;
+            tokio::select! {
+                () = tokio::time::sleep(cadence) => {}
+                res = timings_rx.changed() => {
+                    if res.is_err() {
+                        return;
+                    }
+                    continue;
+                }
+            }
 
             let Some(svc) = weak.upgrade() else {
                 return;
@@ -498,6 +682,12 @@ impl ChangesService {
     #[cfg(test)]
     pub(crate) fn set_request_turn_wait(&self, wait: Duration) {
         *lock(&self.request_turn_wait) = wait;
+    }
+
+    /// Override the poll and existence-check cadences on a live service. Test-only.
+    #[cfg(test)]
+    pub(crate) fn set_poll_timings(&self, timings: PollTimings) {
+        let _ = self.timings_tx.send(timings);
     }
 
     /// How long a [`Read::Request`] waits for its turn.
@@ -1200,7 +1390,7 @@ mod tests {
                 .unwrap();
         }
         let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
-        let (handle, _join) = crate::engine_actor::spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         (handle, Arc::new(EventBus::new()), tmp, wt)
     }
 
@@ -1860,5 +2050,256 @@ mod tests {
             before,
             "GETs during a cached error window must not each spawn git"
         );
+    }
+
+    async fn is_worktree_missing(engine: &EngineHandle, id: &str) -> bool {
+        match engine.session(id.to_string()).await {
+            Some(Some((session, _))) => match session.workspace {
+                dux_core::viewmodel::AgentWorkspaceView::Managed {
+                    worktree_missing, ..
+                } => worktree_missing,
+                dux_core::viewmodel::AgentWorkspaceView::Folder { .. } => false,
+            },
+            _ => false,
+        }
+    }
+
+    async fn folder_repo_status_wire(engine: &EngineHandle, id: &str) -> Option<String> {
+        match engine.session(id.to_string()).await {
+            Some(Some((session, _))) => match session.workspace {
+                dux_core::viewmodel::AgentWorkspaceView::Folder { repo_status, .. } => {
+                    Some(repo_status)
+                }
+                dux_core::viewmodel::AgentWorkspaceView::Managed { .. } => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn sample_standalone_session(id: &str, folder: &str) -> dux_core::model::AgentSession {
+        let n = now();
+        dux_core::model::AgentSession {
+            id: id.to_string(),
+            slot_tab_id: format!("{id}-slot"),
+            provider: dux_core::model::ProviderKind::new("claude"),
+            title: None,
+            started_providers: Vec::new(),
+            desired_running: false,
+            auto_reopen_enabled: false,
+            status: dux_core::model::SessionStatus::Detached,
+            created_at: n,
+            updated_at: n,
+            last_focused_tab: None,
+            workspace: dux_core::model::AgentWorkspace::Folder(
+                dux_core::model::FolderWorkspace::chosen(folder.to_string()),
+            ),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_deleted_working_copy_is_reported_missing_while_idle_before_the_idle_poll() {
+        let (engine, bus, _tmp, wt) = boot();
+        assert!(!engine.has_active_processes(), "test requires idle engine");
+        let svc = ChangesService::new(engine.clone(), Arc::clone(&bus));
+        bus.add_interest(&crate::event_bus::changes_topic("s1"));
+
+        let before = svc
+            .get("s1")
+            .await
+            .unwrap_or_else(|_| panic!("expected Ok"));
+        assert!(!before.unstaged.is_empty(), "precondition: unstaged file");
+        let computes_before = svc.compute_count();
+
+        std::fs::remove_dir_all(&wt).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if is_worktree_missing(&engine, "s1").await {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            is_worktree_missing(&engine, "s1").await,
+            "a deleted working copy must be reported missing well before the 10s idle poll"
+        );
+        assert_eq!(
+            svc.compute_count(),
+            computes_before,
+            "the existence check must notice the missing folder without a full git compute"
+        );
+
+        let after = svc
+            .get("s1")
+            .await
+            .unwrap_or_else(|_| panic!("expected empty Ok once missing"));
+        assert_eq!(after.staged, Vec::<ChangedFileView>::new());
+        assert_eq!(after.unstaged, Vec::<ChangedFileView>::new());
+    }
+
+    #[tokio::test]
+    async fn the_existence_check_runs_no_git_and_skips_standalone_folders() {
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let root = tmp.path().to_path_buf();
+        let broken_wt = root.join("broken_wt");
+        std::fs::create_dir_all(&broken_wt).unwrap();
+        // Broken gitdir so any git invocation would fail.
+        std::fs::write(broken_wt.join(".git"), "gitdir: no-such-gitdir\n").unwrap();
+
+        let standalone_dir = root.join("plain_folder");
+        std::fs::create_dir_all(&standalone_dir).unwrap();
+
+        let paths = DuxPaths {
+            root: root.clone(),
+            config_path: root.join("config.toml"),
+            sessions_db_path: root.join("sessions.sqlite3"),
+            worktrees_root: root.join("worktrees"),
+            lock_path: root.join("dux.lock"),
+            socket_path: root.join("dux.sock"),
+        };
+        std::fs::create_dir_all(&paths.worktrees_root).unwrap();
+        {
+            let store = SessionStore::open(&paths.sessions_db_path).unwrap();
+            store
+                .upsert_project(&ProjectConfig {
+                    id: "p1".to_string(),
+                    path: root.to_string_lossy().into_owned(),
+                    name: Some("p1".to_string()),
+                    default_provider: None,
+                    leading_branch: None,
+                    auto_reopen_agents: None,
+                    startup_command: None,
+                    env: std::collections::BTreeMap::new(),
+                })
+                .unwrap();
+            store
+                .create_session(&sample_session(
+                    "s_broken",
+                    broken_wt.to_string_lossy().as_ref(),
+                ))
+                .unwrap();
+            store
+                .create_session(&sample_standalone_session(
+                    "sa1",
+                    standalone_dir.to_string_lossy().as_ref(),
+                ))
+                .unwrap();
+        }
+        let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
+        assert!(!handle.has_active_processes(), "test requires idle engine");
+
+        // Wait for startup's one-shot folder probe on `sa1` to settle to `no_repo`.
+        let startup_deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < startup_deadline {
+            if folder_repo_status_wire(&handle, "sa1").await.as_deref() == Some("no_repo") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            folder_repo_status_wire(&handle, "sa1").await.as_deref(),
+            Some("no_repo"),
+            "precondition: startup probe classified the plain standalone folder"
+        );
+
+        let bus = Arc::new(EventBus::new());
+        let svc = ChangesService::new(handle.clone(), Arc::clone(&bus));
+        bus.add_interest(&crate::event_bus::changes_topic("s_broken"));
+        bus.add_interest(&crate::event_bus::changes_topic("sa1"));
+
+        // Let at least one 2s existence check run while both directories exist.
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert_eq!(
+            svc.compute_count(),
+            0,
+            "the existence check must not run git computes"
+        );
+        assert!(
+            lock(&svc.cache).get("s_broken").is_none(),
+            "broken .git must not produce a cached error while the folder exists"
+        );
+        assert!(
+            !is_worktree_missing(&handle, "s_broken").await,
+            "folder still exists on disk"
+        );
+
+        std::fs::remove_dir_all(&broken_wt).unwrap();
+        std::fs::remove_dir_all(&standalone_dir).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if is_worktree_missing(&handle, "s_broken").await {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            is_worktree_missing(&handle, "s_broken").await,
+            "deleting the folder with broken .git must be noticed by the existence check"
+        );
+        assert_eq!(
+            svc.compute_count(),
+            0,
+            "noticing the deleted folder must run zero git computes"
+        );
+        assert_eq!(
+            folder_repo_status_wire(&handle, "sa1").await.as_deref(),
+            Some("no_repo"),
+            "deleting a standalone folder must not be polled by the working-copy existence check"
+        );
+    }
+
+    #[tokio::test]
+    async fn poll_timings_can_be_shortened_for_tests_and_restore_defaults() {
+        let (engine, bus, _tmp, wt) = boot();
+        assert!(!engine.has_active_processes(), "test requires idle engine");
+        let svc = with_poll_timings(
+            PollTimings {
+                active: Duration::from_millis(30),
+                idle: Duration::from_millis(40),
+                existence: Duration::from_millis(30),
+            },
+            || ChangesService::new(engine.clone(), Arc::clone(&bus)),
+        );
+        // Outside `with_poll_timings`, the next service inherits production defaults.
+        let default_svc = ChangesService::new(engine.clone(), Arc::new(EventBus::new()));
+        assert_eq!(*default_svc.timings_tx.borrow(), PollTimings::default());
+
+        bus.add_interest(&crate::event_bus::changes_topic("s1"));
+        let first = svc
+            .get("s1")
+            .await
+            .unwrap_or_else(|_| panic!("expected Ok"));
+        let mut events = bus.subscribe();
+
+        std::fs::write(wt.join("f.txt"), "line1\nCHANGED\nMORE\n").unwrap();
+        let ev = tokio::time::timeout(Duration::from_secs(1), events.recv())
+            .await
+            .expect("short idle poll should emit well under the 10s default")
+            .expect("event");
+        let Event::Resource { event, id, rev, .. } = ev;
+        assert_eq!(event, "session.changes");
+        assert_eq!(id.as_deref(), Some("s1"));
+        assert!(rev.unwrap() > first.rev);
+
+        // `set_poll_timings` also wakes a service constructed with default timers.
+        let bus2 = Arc::new(EventBus::new());
+        let svc2 = ChangesService::new(engine.clone(), Arc::clone(&bus2));
+        bus2.add_interest(&crate::event_bus::changes_topic("s1"));
+        let _ = svc2.get("s1").await.unwrap_or_else(|_| panic!("ok"));
+        svc2.set_poll_timings(PollTimings {
+            active: Duration::from_millis(30),
+            idle: Duration::from_millis(40),
+            existence: Duration::from_millis(30),
+        });
+        let mut events2 = bus2.subscribe();
+        std::fs::write(wt.join("f.txt"), "line1\nCHANGED\nMORE\nAGAIN\n").unwrap();
+        let ev2 = tokio::time::timeout(Duration::from_secs(1), events2.recv())
+            .await
+            .expect("set_poll_timings must wake the sleeping 10s idle loop")
+            .expect("event");
+        let Event::Resource { event, .. } = ev2;
+        assert_eq!(event, "session.changes");
     }
 }

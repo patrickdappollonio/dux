@@ -116,7 +116,6 @@ function footer(): HTMLElement {
   return el as HTMLElement
 }
 
-/** The footer's buttons and links, by name, in the order they are drawn. */
 function footerControls(): string[] {
   return [...footer().querySelectorAll("button, a")].map((el) => el.textContent ?? "")
 }
@@ -188,7 +187,6 @@ describe("FirstLoadDialog", () => {
           "One git worktree per coding agent, and a real terminal.",
         ),
       ).toBeTruthy()
-      // The prose, including the machine's own config path.
       expect(
         screen.getByText(/\/home\/ada\/\.config\/dux\/config\.toml/),
       ).toBeTruthy()
@@ -213,11 +211,8 @@ describe("FirstLoadDialog", () => {
       const site = within(footer()).getByRole("link", {
         name: /visit the website/i,
       })
-      // The primary is the filled one; the link button is outlined.
       expect(add.className).toContain("bg-primary")
       expect(site.className).toContain("border-border")
-      // And nothing else: two buttons in the footer, the website first, and
-      // the way out is the corner close.
       expect(footerControls()).toEqual(["Visit the website", "Add a project"])
       const close = screen.getByRole("button", { name: "Close" })
       expect(footer().contains(close)).toBe(false)
@@ -245,7 +240,6 @@ describe("FirstLoadDialog", () => {
       expect(site.getAttribute("href")).toBe("https://getdux.app")
       expect(site.getAttribute("target")).toBe("_blank")
       expect(site.getAttribute("rel")).toContain("noopener")
-      // The footer names the destination before it is clicked.
       expect(screen.getByText("https://getdux.app")).toBeTruthy()
     })
 
@@ -304,7 +298,6 @@ describe("FirstLoadDialog", () => {
       expect(screen.getAllByRole("button", { name: "Close" })).toHaveLength(2)
       // The welcome screen's buttons must not leak in.
       expect(within(footer()).queryByText(/add a project/i)).toBeNull()
-      // The footer names where the primary goes.
       expect(screen.getByText(NOTES.html_url)).toBeTruthy()
     })
 
@@ -370,7 +363,6 @@ describe("FirstLoadDialog", () => {
       })
       render(<FirstLoadDialog />)
 
-      // The headline is still the title.
       expect(screen.getByText("Quieter plumbing, louder failures")).toBeTruthy()
       expect(screen.getByText(NO_NOTES_EXPLANATION)).toBeTruthy()
       // No label over an empty list.

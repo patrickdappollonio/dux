@@ -15,16 +15,6 @@ import {
   type SaveEncoding,
 } from "@/lib/editorEncoding"
 
-// The rows of the editor status bar's encoding menu, which is the whole of
-// that menu. Two submenus, not dialogs, so no trailing ellipsis. Any file can
-// be reopened in any encoding: a garbled result is the person's call and a
-// reopen away from undone, while a decode that would lose bytes is refused by
-// the server. Save with is absent where there is no save (a file that can
-// never be written, the large-file diff view).
-//
-// The busy reason greys every row this menu has, so it is the menu's head. The
-// read-only reason greys "Save with encoding" alone, so it sits beneath that
-// row. A row greyed by both names both lines.
 export function EncodingMenuRows({
   busy,
   readOnly,
@@ -95,12 +85,7 @@ export function EncodingMenuRows({
                 <DropdownMenuItem
                   key={`${choice.encoding}:${choice.bom}`}
                   aria-current={isCurrent ? "true" : undefined}
-                  // A file its encoding cannot write back unchanged can be
-                  // converted, never saved again in that same encoding. The
-                  // current encoding and mark is never a row to act on: it is
-                  // not a conversion, and not an edit either, so a save from
-                  // it would only rewrite untouched bytes (the line endings,
-                  // say) for nothing.
+                  // Saving in the current encoding is a no-op conversion that would rewrite untouched bytes.
                   disabled={isCurrent}
                   onClick={() =>
                     onSave({ encoding: choice.encoding, bom: choice.bom })

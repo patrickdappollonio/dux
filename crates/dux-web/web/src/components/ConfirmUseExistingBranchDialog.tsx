@@ -6,12 +6,6 @@ import {
   useDux,
 } from "@/lib/store"
 
-// Consent before a new agent attaches to an existing branch's history. The
-// server refuses an unconfirmed create whose name matches a branch and returns
-// a confirmable conflict; the store opens this dialog with the branch name and
-// location. Confirm re-creates with `use_existing_branch: true`; Cancel goes
-// back to the New agent form, with the name still typed, when the question was
-// raised over it, and otherwise abandons the create. Cancel is the default focus.
 export function ConfirmUseExistingBranchDialog() {
   const { existingBranchTarget } = useDux()
   const name = existingBranchTarget?.name ?? ""
@@ -25,8 +19,7 @@ export function ConfirmUseExistingBranchDialog() {
       kind="confirm"
       open={existingBranchTarget !== null}
       onClose={closeExistingBranch}
-      // Raised by the server's refusal, not by a click, so it takes no history
-      // entry for the browser's Back.
+      // Opened by a server conflict rather than user navigation, so skip pushing a history entry.
       historyEntry={false}
       title={
         <>
@@ -42,8 +35,7 @@ export function ConfirmUseExistingBranchDialog() {
         </>
       }
       cancelLabel="Cancel"
-      // Primary, not destructive: attaching adopts the branch's history and
-      // changes nothing in it.
+      // Primary rather than destructive: attaching adopts the branch without modifying it.
       confirm={{
         label: "Attach to branch",
         tone: "primary",

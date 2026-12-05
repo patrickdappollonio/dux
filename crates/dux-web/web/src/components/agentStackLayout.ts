@@ -3,13 +3,10 @@ import { foldForDivider, type ComputerLayout } from "@/lib/layoutModel"
 // The smallest share either part keeps in the split before a drag folds it.
 export const STACK_PART_MIN_PERCENT = 15
 
-/// The class a part's box wears when it is the one typing does not go to. Its
-/// strip keeps its colour, and a phone, with one part on screen, greys nothing.
+// Applied to the inactive part's pane box (not its strip) in desktop split.
 export const NOT_TYPING_CLASS = "grayscale opacity-80"
 
-/// The panel sizes, in percent of the stack, for a layout: the split at its
-/// share, or the folded part down to its strip (nothing with the strips
-/// hidden) and the other part taking the rest.
+/** Returns the agent panel's height percentage for `layout` (0–100). */
 export function panelSizes(
   layout: ComputerLayout,
   hasDock: boolean,
@@ -29,10 +26,8 @@ export function panelSizes(
   }
 }
 
-/// What a divider release in the split means: a fold into the other part's
-/// maximized layout when a part was dragged past its minimum, or the agent's
-/// new share to remember. A fold is never remembered as the split: the next
-/// restore would come back at a size that folds again.
+/** Maps a split divider release to a fold or a new persisted share; folds
+ * are not persisted so restoring a split does not immediately re-fold. */
 export function dividerRelease(
   agentShare: number,
   dockShare: number,

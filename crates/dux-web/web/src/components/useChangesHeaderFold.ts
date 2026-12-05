@@ -7,16 +7,8 @@ function px(value: string): number {
   return Number.isFinite(parsed) ? parsed : 0
 }
 
-// Whether the title, the editor button and the `⋯` fail to fit side by side.
-// The recap is not counted: it shrinks to nothing to make room, so only a pane
-// too narrow for the title and the buttons folds the editor button. Every
-// width read here is one folding cannot move: the title's full text
-// (`scrollWidth`, which ignores its own clipping), the `⋯`, which never
-// leaves, and the editor button, which the header keeps laid out (out of sight
-// and out of the flow) while it is folded, because its word makes it wider than
-// the `⋯` and no other node can say by how much. So the answer is the same
-// before and after the fold it causes, and a fold cannot undo itself.
-// `null` when the header has no width to judge by (not laid out, or hidden).
+// Excludes the shrinkable recap; all measured widths stay invariant across
+// folding (editor stays laid out off-flow) so folding cannot oscillate.
 function tooNarrow(nodes: Record<Part, HTMLElement | null>): boolean | null {
   const { header, title, recap, editor, trigger } = nodes
   if (!header || !title || !editor || !trigger) return null
@@ -37,17 +29,12 @@ function tooNarrow(nodes: Record<Part, HTMLElement | null>): boolean | null {
     editor.offsetWidth +
     buttonGap +
     trigger.offsetWidth
-  // `scrollWidth` rounds to whole pixels, so one pixel of slack keeps a
-  // rounded-down title from touching the first button.
+  // +1px slack covers scrollWidth integer rounding so the title clears the button.
   return needed + 1 > room
 }
 
-/** Whether the Changes pane header folds its editor button into its `⋯`, with
- * the refs the header hangs on the parts it measures. It is measured when a
- * part mounts and whenever one of them changes size (a divider drag, the recap
- * appearing or going, a pointer change resizing the buttons), and at no other
- * time, so scrolling and typing elsewhere cost nothing. A missing
- * `ResizeObserver` (jsdom) leaves the mount-time answer standing. */
+/** Measures whether the Changes header folds its editor button into the
+ * overflow menu, returning `folded` and refs for the observed elements. */
 export function useChangesHeaderFold() {
   const [folded, setFolded] = useState(false)
   const nodes = useRef<Record<Part, HTMLElement | null>>({
@@ -88,7 +75,6 @@ export function useChangesHeaderFold() {
   const editorRef = useCallback((node: HTMLElement | null) => track("editor", node), [track])
   const triggerRef = useCallback((node: HTMLElement | null) => track("trigger", node), [track])
 
-  // A button that folds away while it holds focus hands it to the `⋯`.
   useLayoutEffect(() => {
     if (folded && focusInFolding.current) nodes.current.trigger?.focus()
     focusInFolding.current = false

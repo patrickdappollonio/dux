@@ -28,13 +28,6 @@ type TriggerProps = Omit<
 
 type Reveal = "hover" | "hover-or-focus"
 
-/**
- * What a placement may ask for, one shape per placement so that a choice that
- * means nothing there is a compile error (`ellipsisTypeContract.tsx` pins it).
- * `reveal` is for a trigger inside a row or pill whose ancestor carries
- * `REVEAL_ROW`, and only those two place it so; `fit` is a row's, see
- * `ROW_BOX`; `phoneOnly` is a header's.
- */
 type Placement =
   | { placement: "row"; reveal?: Reveal; fit?: RowFit }
   | { placement: PillPlacement; reveal?: Reveal }
@@ -48,20 +41,10 @@ type Refused<T> = T extends unknown
   : never
 
 /**
- * The one `⋯` that opens a menu. It goes inside a `DropdownMenu`, where a
- * `DropdownMenuTrigger` would, and may itself be the child of a tooltip.
+ * Shared `⋯` trigger for a `DropdownMenu` (may sit inside a tooltip).
  *
- * Without `reveal` it is painted. With one of the two hover reveals it takes no
- * room while idle, opens on hover or keyboard focus in the row, stays open
- * while its menu is, and is always there under a finger. `hover-or-focus` also
- * opens on mouse focus anywhere in the row; `hover` does not, for a row whose
- * menu hands focus back to its trigger and would strand it open.
- *
- * `phoneOnly` leaves a header's out of the computer layout, for a fold that
- * exists only where the controls beside it do not fit.
- *
- * `busy` swaps the dots for a spinner, takes no press, and holds a hover reveal
- * open so the spinner outlives the menu.
+ * @param reveal Requires a `REVEAL_ROW` ancestor; `"hover"` ignores mouse focus so menu close does not strand it open.
+ * @param busy Disables activation, shows a spinner, and keeps a hover-revealed trigger visible.
  */
 export function EllipsisMenuTrigger({
   busy = false,

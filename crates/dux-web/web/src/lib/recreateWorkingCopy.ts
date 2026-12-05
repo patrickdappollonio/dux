@@ -1,9 +1,5 @@
-// Recreating a working copy an agent deleted from under itself: the pure half.
-// What the confirmation says, and whether the action exists at all.
-//
-// The wording mirrors `dux_core::working_copy::recreate_confirm_body` word for
-// word, and each side has a test asserting the exact sentences, so a change on
-// one fails on the side that changed.
+// Recreate-working-copy rules and confirmation prose.
+// Mirrors `dux_core::working_copy::recreate_confirm_body`.
 
 import {
   type AgentWorkspaceWire,
@@ -13,10 +9,8 @@ import {
 } from "./agentWorkspace"
 import { chip, type Prose, proseText, quotedChip } from "./prose"
 
-/** Whether the recreate action exists for this agent. Its own helper rather
- * than an inline check, because the menu, the dialog and the test all have to
- * agree: a managed working copy that is gone, and nothing else. dux never
- * creates, moves or removes a standalone agent's folder. */
+/** Whether the recreate action is available: only a managed working copy
+ * whose worktree is missing; standalone folders are never recreated. */
 export function canRecreateWorkingCopy(workspace: AgentWorkspaceWire): boolean {
   return matchWorkspace(workspace, {
     managed: (w) => w.worktree_missing === true,
@@ -28,11 +22,8 @@ export function canRecreateWorkingCopy(workspace: AgentWorkspaceWire): boolean {
  * mirroring `FOLDER_FOLLOWING_CLIS` in dux-core's `working_copy`. */
 const FOLDER_FOLLOWING_CLIS = ["claude", "grok"]
 
-/** What the confirmation is written from: the server's sorted running tabs and
- * restart offer. Which CLI follows the folder and which can resume is the
- * server's answer, so the browser never decides it. A server that predates the
- * field sends none, and the dialog then speaks about the agent's own provider
- * and offers no restart. */
+/** Returns the server's `recreate` view, or falls back to the agent's
+ * provider with no restart offer for servers that omit the field. */
 export function recreateView(
   workspace: Extract<AgentWorkspaceWire, { kind: "managed" }>,
   provider: string,
@@ -47,12 +38,10 @@ export function recreateView(
   return { running, restart_offer: [] }
 }
 
-/** The provider as a sentence names it: its own word, first letter capital. */
 function providerName(provider: string): string {
   return provider.charAt(0).toUpperCase() + provider.slice(1)
 }
 
-/** Each provider once, in the order first met, as a sentence names it. */
 function distinctNames(providers: string[]): string[] {
   const names: string[] = []
   for (const provider of providers) {
@@ -62,8 +51,6 @@ function distinctNames(providers: string[]): string[] {
   return names
 }
 
-/** Several provider names as one subject, each marked as a name, with `last`
- * before the final one: "Codex", "Codex or Opencode". */
 function providersJoined(names: string[], last: string): Prose {
   return names.flatMap((name, index): Prose => {
     if (index === 0) return [chip(name)]
@@ -71,7 +58,6 @@ function providersJoined(names: string[], last: string): Prose {
   })
 }
 
-/** Sentences joined with one space, skipping the empty ones. */
 function sentences(parts: Prose[]): Prose {
   return parts
     .filter((part) => part.length > 0)
@@ -88,22 +74,12 @@ function leftRunningProse(providers: string[]): Prose {
   ]
 }
 
-/** What the tabs still running in the deleted directory do once the working
- * copy is back, mirroring `dux_core::working_copy::recreate_running_tab_clause`:
- * one sentence per fate present, each naming every provider it is about.
- *
- * Measured against the real CLIs. The Claude CLI never notices its directory
- * going, and once one exists at the same path again it keeps working in it with
- * its conversation intact; Grok behaves like it, assumed rather than measured
- * separately. The Codex CLI answers every turn with "invalid cwd"
- * from the moment the directory goes and stays stuck there after the recreate,
- * until it is quit and resumed in the new folder. OpenCode and Copilot have not
- * been measured, so they get the cautious answer rather than a promise. */
+/** Plain-text running-tab clause for the recreate dialog.
+ * Mirrors `dux_core::working_copy::recreate_running_tab_clause`. */
 export function recreateRunningTabClause(running: RunningTabs): string {
   return proseText(recreateRunningTabProse(running))
 }
 
-/** The same clause with each provider marked, for the web to chip. */
 function recreateRunningTabProse(running: RunningTabs): Prose {
   const parts: Prose[] = []
   if (running.follows.length > 0)
@@ -124,9 +100,8 @@ function recreateRunningTabProse(running: RunningTabs): Prose {
   return sentences(parts)
 }
 
-/** The label of the confirmation's restart checkbox, mirroring
- * `dux_core::working_copy::recreate_restart_checkbox_prose`. One entry per tab,
- * so two tabs of one CLI read as plural while the CLI is named once. */
+/** Restart checkbox label; mirrors `dux_core::working_copy::recreate_restart_checkbox_prose`.
+ * Takes one entry per tab so duplicate providers still read plural. */
 export function recreateRestartCheckboxProse(restartable: string[]): Prose {
   return [
     "Restart the ",
@@ -137,24 +112,8 @@ export function recreateRestartCheckboxProse(restartable: string[]): Prose {
   ]
 }
 
-/** The body of the recreate confirmation.
- *
- * All three branch arms are stated because asking the server which one applies
- * would cost a round trip to open a dialog; the status that follows names the
- * arm that actually ran. The path is the server's, home-collapsed there,
- * because the browser is not necessarily on the server's machine.
- *
- * `conversationResumes` is the agent's provider's own answer rather than a
- * constant: a provider that keeps no directory-scoped history (copilot ships
- * with no resume arguments) would have this dialog promising something that
- * cannot happen, and the same path buys it nothing.
- *
- * `running` are the tabs running right now, or the agent's own when none is,
- * from `recreateView`.
- *
- * The path and every branch are marked for the web to chip. dux-core's
- * `recreate_confirm_prose` builds the same segments for the terminal UI, and
- * both are pinned by `crates/dux-core/tests/fixtures/prose_cross_language.json`. */
+/** Recreate confirmation body; mirrors `dux_core::working_copy::recreate_confirm_prose`
+ * (pinned by `crates/dux-core/tests/fixtures/prose_cross_language.json`). */
 export function recreateConfirmProse(
   worktreeLabel: string,
   branchName: string,

@@ -83,9 +83,6 @@ function selectTerminalAndOpen(
   selectTerminal(terminalId, owner)
 }
 
-// The hub: the shared flat agent list at touch size. Search and sort live in
-// the list header; the launcher corner sits in the bottom bar, the same
-// component and size tokens as the desktop sidebar's footer.
 function HomeScreen() {
   const { bootstrap } = useDux()
   const [menuOpen, setMenuOpen] = useState(false)
@@ -128,17 +125,6 @@ function HomeScreen() {
   )
 }
 
-// The spoke for a terminal that is not session-owned: one identity crumb over
-// the shared terminal. It has no agent, so its flap carries no changed-file
-// count and its header no pull-request chip.
-//
-// Everything else is the agent screen's: the actions hang off the band as the
-// flap, fly into the floating pill and back, and the `⋯` opens the terminal's
-// own merged menu, leaving the header Back and the identity.
-//
-// Shared by the project-owned and standalone screens, which differ only in what
-// the crumb says and what must exist for the screen to be valid; the wrappers
-// below own that difference, so the spokes cannot drift in layout or targets.
 function AgentlessTerminalScreen({
   owner,
   terminalId,
@@ -150,15 +136,9 @@ function AgentlessTerminalScreen({
 }) {
   const duxState = useDux()
   const { spine } = duxState
-  // This owner's own terminals, selected out of the flat collection by owner, so
-  // the crumb still disambiguates against its true siblings.
   const ownedTerminals = terminalsForOwner(spine?.terminals ?? [], owner)
   const terminal = ownedTerminals.find((t) => t.id === terminalId)
-  // On the phone shell the app header is the chrome stack theater takes away,
-  // and theater is deliberately the only way to hide it: two flows for one
-  // intent could disagree about what is on screen. Its one exception is a
-  // full-pane cover, which withholds the pill and would otherwise leave this
-  // screen with no way back at all. Desktop is untouched: it has Escape.
+  // Full-pane covers withhold the theater pill, so they force the header back.
   const coverOwnsPane = usePaneCoverOwned(terminalId)
   const chromeHidden = topChromeHidden({
     theater: duxState.theater,
@@ -167,8 +147,6 @@ function AgentlessTerminalScreen({
   // Armed on the pane's first published verdict: this screen mounts before the
   // lazy pane resolves, and that first answer is initial state, not a change.
   useChromeGesture(chromeHidden, usePaneCoverKnown(terminalId))
-  // The one phase both clusters render from, so the handoff cannot land in the
-  // gap between two controls each deciding for itself.
   const flight = useTheaterFlight(coverOwnsPane)
   const target: SelectedTarget = { kind: "terminal", terminalId, owner }
   const subject: PaneMenuSubject = { kind: "terminal", terminalId, owner }
@@ -208,11 +186,7 @@ function AgentlessTerminalScreen({
         )}
       </TheaterChrome>
       <div className="relative min-h-0 flex-1">
-        {/* The flap is a sibling of the pane, not part of its overlay, which is
-          * withheld while a full-pane cover owns the terminal; under such a
-          * cover it rides the returned chrome, docked rather than half flown.
-          * It hangs from the terminal row's strip, or from the plain band of a
-          * terminal no row is known for. */}
+        {/* Sibling of the pane rather than its overlay so full-pane covers do not hide it. */}
         {flapMounted(flight) ? (
           <MobileActionFlap
             target={target}
@@ -229,9 +203,6 @@ function AgentlessTerminalScreen({
               kind="terminal"
               id={terminalId}
               owner={owner}
-              // The only chrome left in theater: everything else lives in the
-              // header and the flap's dock, which the mode takes away. It is the
-              // flap's own cluster in the air, carrying the terminal's menu.
               overlay={
                 pillMounted(flight) ? (
                   <TheaterPill
@@ -249,8 +220,6 @@ function AgentlessTerminalScreen({
   )
 }
 
-// The project-owned spoke: the crumb is the project's name, and a project that
-// is no longer in the workspace has no screen, so it lands home.
 function ProjectTerminalScreen({
   owner,
   terminalId,
@@ -270,10 +239,6 @@ function ProjectTerminalScreen({
   )
 }
 
-// The standalone spoke: the crumb is the directory the terminal opened in,
-// `~`-shortened by the server, as its sidebar row says. There is no owner that
-// could go missing, so nothing falls home from here; a terminal id the spine no
-// longer carries is the router's case.
 function StandaloneTerminalScreen({
   owner,
   terminalId,
@@ -294,9 +259,6 @@ function StandaloneTerminalScreen({
   )
 }
 
-// The phone header's identity block. It renders `mobileHeaderLanes`, which
-// derives both lanes from the desktop chip model, and the shared
-// `HeaderChipGlyph`, so a chip kind is drawn as the same glyph on both surfaces.
 function MobileHeaderLanes({
   session,
   provider,
@@ -312,8 +274,6 @@ function MobileHeaderLanes({
     name: sessionLabel(session),
     provider,
     projectName,
-    // A standalone agent's answer to the project question: without the label,
-    // nothing in the header says where the agent is working.
     folderLabel: folderWorkspace(session.workspace)?.folder_label,
     branchName: workspaceBranchName(session.workspace),
   })
@@ -366,23 +326,9 @@ interface TerminalHeaderProps {
   focusedTab: AgentTabView | undefined
   projectName: string | undefined
   agentMark: ProviderMark | null
-  /// Whether the flap's show/hide takes presses (see `FlapToggle`).
   flapToggleStill: boolean
 }
 
-// The agent screen's header: Back, the identity, the pull request and the
-// flap's show/hide.
-//
-// It carries no actions, which is what buys the identity the remaining width:
-// the agent's name, assistant, branch and project are what tell you which of
-// half a dozen near-identical terminals you are looking at. The actions live in
-// the flap hanging off the band below; the show/hide is fixed-size, so the name
-// still ellipsizes before it gives way.
-//
-// The pull requests stay as the compact chip, the phone's whole PR surface: one
-// tap to the review, or with several to the list of them. It carries `#N`
-// beside the glyph, as the sidebar row and the desktop banner do, so the chip
-// can be matched against the tab open in the review.
 function TerminalHeader({
   session,
   focusedTab,
@@ -415,9 +361,6 @@ function TerminalHeader({
   )
 }
 
-// The header's pull-request chip. With one pull request it is a link to it;
-// with several, or while finished ones are hidden, it opens the list as a
-// bottom sheet (the shared dropdown primitive at phone width), "#418 +2".
 function HeaderPrChip({ session }: { session: SessionView }) {
   const finishedHidden = useDuxSelector(
     (s) => s.bootstrap?.hide_finished_pull_requests ?? false,
@@ -429,10 +372,6 @@ function HeaderPrChip({ session }: { session: SessionView }) {
     prIconClass(shown.state),
     prIconHoverClass(shown.state),
   )
-  // The number is data, so it stays where this surface otherwise prefers
-  // icon-only, and the chip is content-sized rather than square. `shrink-0`
-  // makes the identity give up width first: a truncated agent name still
-  // reads, half a PR number does not.
   const face = (
     <>
       <GitPullRequest className="size-4 shrink-0" />
@@ -488,9 +427,7 @@ function HeaderPrChip({ session }: { session: SessionView }) {
   )
 }
 
-// Which pane screen is on, and nothing else: a router with no state of its own.
-// The flight machine belongs to the screen, and a router holding one too would
-// step timers and re-render this tree for a flight it is not showing.
+// Kept stateless so AgentlessTerminalScreen and AgentTerminalScreen each own one flight hook.
 function TerminalScreen() {
   const { spine, selectedSessionId, selectedTarget } = useDux()
   const ownerScreen = terminalOwnerScreen(selectedTarget)
@@ -501,10 +438,6 @@ function TerminalScreen() {
   return <AgentTerminalScreen session={session} target={selectedTarget} />
 }
 
-// The agent spoke: the agent's chrome stack over its stack, with the flap and
-// the pill rendered from the ONE flight phase this screen owns. A phone shows
-// the agent or its terminals, never both: the part the selection names, with
-// that part's strip, and the switch in the flap moves between them.
 function AgentTerminalScreen({
   session,
   target: selectedTarget,
@@ -535,10 +468,7 @@ function AgentTerminalScreen({
     model.view === "terminals" && model.activeTerminal !== null
       ? model.activeTerminal
       : model.tabId
-  // Theater's one exception, phone only (desktop has Escape): a full-pane cover
-  // withholds the pill, so the header is the only way back and comes back with
-  // it. Nothing writes the mode; the chrome leaves again once the cover goes.
-  // The row's card counts too, over a tab with no pane of its own.
+  // Row key ensures a row-level take-over card still brings the header back over a dormant tab.
   const coverOwnsPane = usePaneCoverOwned(shownId, agentRowKey(session.id))
   const chromeHidden = topChromeHidden({
     theater: duxState.theater,
@@ -556,10 +486,7 @@ function AgentTerminalScreen({
     session,
     duxState.pendingSlotTab,
   )
-  // Both strips show or neither, and only the shown part's is on screen. Under
-  // the take-over card nothing says the agent has terminals to a device that
-  // does not drive it: whichever part is shown, the strip is the agent's, drawn
-  // only where an agent with no terminals would draw it.
+  // Watchers under a take-over card see only the agent strip, hiding dock terminals.
   const watching = useAgentRowWatch(session.id).watched
   const agentStrip = (
     <AgentTabsStrip
@@ -583,10 +510,6 @@ function AgentTerminalScreen({
 
   return (
     <div data-debug-box="pane-screen" className="flex h-full min-h-0 flex-col overflow-hidden">
-      {/* The phone shell's chrome stack: the header and the shown part's strip,
-        * which leave together on the one flag. The actions beside them are in
-        * the flap below, which detaches into the floating pill rather than
-        * leaving. Theater is the only thing that hides them. */}
       <TheaterChrome hidden={chromeHidden}>
         <TerminalHeader
           session={session}
@@ -598,9 +521,7 @@ function AgentTerminalScreen({
         {strip}
       </TheaterChrome>
       <div className="relative min-h-0 flex-1">
-        {/* The flap is a sibling of the stack, not part of its overlay, which is
-          * withheld while a full-pane cover owns the terminal; under such a
-          * cover it rides the returned chrome, docked rather than half flown. */}
+        {/* Sibling of the stack rather than its overlay so full-pane covers do not hide it. */}
         {flapMounted(flight) ? (
           <MobileActionFlap
             target={selectedTarget}
@@ -628,9 +549,6 @@ function AgentTerminalScreen({
   )
 }
 
-// The changes spoke: a slim back bar over the full-screen shared changed-files
-// pane. A tapped file opens in the standalone editor page in this same browser
-// tab, and Back comes back here.
 function ChangesScreen() {
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden">
@@ -655,11 +573,6 @@ function ChangesScreen() {
   )
 }
 
-// The screen the URL names, plus the one it cannot name: a route pointing at an
-// agent or a terminal that no longer exists. Not-found is checked first only to stay ahead of
-// the hub, which is the fallthrough at the bottom; it cannot compete with the
-// other branches, since `setRouteNotFound` commits the home screen in the same
-// patch and any patch carrying a target clears the flag.
 export function MobileShell() {
   const { mobileScreen, routeNotFound } = useDux()
 

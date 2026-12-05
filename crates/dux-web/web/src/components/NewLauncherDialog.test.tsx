@@ -178,7 +178,6 @@ describe("NewLauncherDialog agent step", () => {
     expect(
       screen.getAllByRole("group").map((g) => g.getAttribute("aria-label")),
     ).toEqual(["demo-api"])
-    // The match is lit in the name it matched.
     expect(screen.getByText("login").tagName).toBe("MARK")
   })
 
@@ -190,8 +189,6 @@ describe("NewLauncherDialog agent step", () => {
     expect((screen.getByLabelText("Search agents") as HTMLInputElement).type).toBe("text")
   })
 
-  // Enter picks the marked row only from the search field, so with focus
-  // anywhere else no row is marked.
   it("marks the row Enter would pick only while the search field has focus", () => {
     render(<NewLauncherDialog />)
     fireEvent.click(row("New terminal for an agent"))

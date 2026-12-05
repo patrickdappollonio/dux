@@ -1,13 +1,7 @@
 import type { FileDiffHead } from "./fileApi"
 
-// The one sentence shown ABOVE a diff that was cut short, word for word the one
-// the terminal UI puts there (`dux_core::diff::diff_head_banner`). Empty when
-// nothing was cut, so a caller can render it unconditionally.
-//
-// Above rather than below: a reader who has to scroll four thousand rows to
-// learn the diff was cut has already been misled by everything before it. The
-// counts are grouped with commas, the same way the Rust half groups them, so
-// the two strings stay identical.
+// Mirrors `dux_core::diff::diff_head_banner` word for word (`en-US` comma
+// grouping matches Rust); returns `""` when not truncated.
 export function diffHeadBanner(head: FileDiffHead): string {
   if (!head.truncated) return ""
   const grouped = head.total_lines.toLocaleString("en-US")

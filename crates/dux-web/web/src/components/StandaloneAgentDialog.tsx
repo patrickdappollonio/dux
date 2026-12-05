@@ -37,14 +37,12 @@ interface FolderTaken {
   agent: string | null
 }
 
-/** Why the name's folder is taken, as the create says it. */
 function folderTakenWords(taken: FolderTaken): Prose {
   return taken.agent === null
     ? prose`A folder with that name is already there.`
     : prose`Agent ${quotedChip(taken.agent)} already has that folder.`
 }
 
-/** Why Create agent waits on the name step, or `null` when it may go. */
 function newFolderBlocker(name: string, taken: FolderTaken | null): string | Prose | null {
   if (name === "") return "Give the agent a name first."
   if (!isValidAgentName(name)) return INVALID_AGENT_NAME
@@ -52,7 +50,6 @@ function newFolderBlocker(name: string, taken: FolderTaken | null): string | Pro
   return null
 }
 
-/** What one step puts in the modal: its words, its submit and its body. */
 interface StepParts {
   title: string
   description: string
@@ -60,18 +57,15 @@ interface StepParts {
   body: ReactNode
 }
 
-/** The name step: dux creates the agent's folder, named after it. A taken name
- * is refused here, and again atomically by the server's create. The pet-name box
- * starts ticked, with a generated name, only while random names are on by
- * default, as every new-agent name does; ticking and unticking it is for this
- * one agent. */
+// Name step for creating a standalone agent in a new dux-managed folder;
+// the taken-folder check here is advisory (the server enforces it atomically).
 function useNewFolderStep(
   onUseExisting: () => void,
   provider: string | undefined,
   onProvider: (provider: string) => void,
 ): StepParts {
   const randomizeByDefault = useDux().bootstrap?.randomize_agent_names_by_default ?? false
-  // Read once, at opening, as the New agent dialog reads it.
+  // Snapshotted on open so later config updates do not flip the checkbox mid-flow.
   const [randomize, setRandomize] = useState(randomizeByDefault)
   const [name, setName] = useState("")
   // The name the box put in the field, so unticking clears it only while the
@@ -79,9 +73,7 @@ function useNewFolderStep(
   const [generatedName, setGeneratedName] = useState<string | null>(null)
   const [generating, setGenerating] = useState(randomize)
   const [rootLabel, setRootLabel] = useState<string | null>(null)
-  // The latest answer about whether the create would refuse a name for its
-  // folder, kept with the name it answers so a stale one never speaks for
-  // another.
+  // Tagged with the checked name so a late reply cannot apply to a newer draft.
   const [takenAnswer, setTakenAnswer] = useState<{
     name: string
     taken: FolderTaken | null
@@ -144,7 +136,6 @@ function useNewFolderStep(
   useEffect(() => {
     if (!valid) return
     let live = true
-    // Asked once typing settles, not on every key.
     const timer = setTimeout(() => {
       sessionsApi
         .newAgentFolder(name)
@@ -232,36 +223,12 @@ function useNewFolderStep(
   }
 }
 
-/** The folder a new agent called `name` gets, home-collapsed as the server
- * says it, with `…` for a part not known yet. */
 function newAgentFolderLabel(rootLabel: string | null, name: string | null): string {
   return `${rootLabel ?? "…"}/${name === null ? "…" : agentFolderName(name)}`
 }
 
-/**
- * Pick a folder you already have and run an agent in it.
- *
- * The browsing is the add-project picker's, through the shared `FolderBrowseList`
- * and the store's one browse slice. That picker's inspection ladder is
- * deliberately absent: a standalone agent accepts whatever is there, initializes
- * nothing and never modifies the folder, so there is nothing to check.
- *
- * Above the explorer sit the user's projects as shortcuts. Picking one is
- * browsing to that project's folder and choosing it, nothing more: the agent
- * is an ordinary standalone agent with no tie to the project. The list is the
- * server's, rendered as it arrives, and is absent when there are no projects.
- *
- * Inside the modal's scrolling body the explorer is the one part that gives
- * up height; only once it is at its floor does the body scroll.
- *
- * A project pick targets its folder only once the explorer has really landed
- * there: a browse that fails, or that a newer browse replaced, leaves nothing
- * targeted, so Create agent can never act on a folder the explorer never
- * reached.
- *
- * Every refusal is the server's and arrives as a toast, shared with the terminal
- * UI so the two surfaces cannot answer the same question differently.
- */
+// Existing-folder step for creating a standalone agent; unlike AddProjectDialog,
+// skips git inspection because standalone agents accept any folder untouched.
 function useExistingFolderStep(
   provider: string | undefined,
   onProvider: (provider: string) => void,
@@ -272,23 +239,15 @@ function useExistingFolderStep(
   // how much room the list will take before the shortcuts answer.
   const knownProjects = spine?.projects.length ?? null
   const [selected, setSelected] = useState<string | null>(null)
-  // The project whose shortcut put the explorer where it is, so its row paints
-  // as chosen. Tracked by id rather than by comparing paths: the explorer's
-  // path is whatever spelling the server echoed.
+  // Tracked by project id rather than comparing paths, since the server may
+  // echo a different path spelling for the browsed directory.
   const [pickedProject, setPickedProject] = useState<string | null>(null)
   const [name, setName] = useState("")
-  // Choosing a folder reveals the name field at the end of the scrolling
-  // body, which on a short screen is below the fold: bring it into view, so
-  // the choice visibly did something. Scrolling only; focus stays where it
-  // was (the field has never taken it by itself, and on a phone that would
-  // raise the keyboard). No glide under reduced motion.
+  // Scroll the name block into view on selection without focusing (avoids raising phone keyboard).
   const reducedMotion = usePrefersReducedMotion()
   const nameBlock = useRef<HTMLDivElement | null>(null)
-  // Asked again when the project list arrives above the explorer after a
-  // folder was already chosen (it pushes everything below it down), and
-  // whenever the block itself changes size: the body gaining a scrollbar
-  // narrows it, a long path then wraps onto another line, and the block grows
-  // after the first reveal was aimed.
+  // Re-reveal when late-arriving shortcuts push the block down or when
+  // scrollbar-induced wrapping grows its height.
   const shortcutsShown = (standaloneProjectShortcuts?.rows.length ?? 0) > 0
   useEffect(() => {
     const block = nameBlock.current
@@ -319,13 +278,11 @@ function useExistingFolderStep(
   }
 
   function handlePick(row: ProjectShortcutView) {
-    // Nothing is targeted while the explorer is on its way.
     setSelected(null)
     setPickedProject(null)
     void browseDir(row.path).then((landed) => {
       // Null: the browse failed (the store said why) or was replaced.
       if (landed === null) return
-      // Exactly what browsing there and pressing the pinned row does.
       setSelected(landed)
       setPickedProject(row.project_id)
     })
@@ -333,8 +290,6 @@ function useExistingFolderStep(
 
   return {
     title: "Use an existing folder or project",
-    // The words "standalone agent" appear here on purpose: every other
-    // surface uses that name, so the dialog that creates one teaches it.
     description:
       "Pick any folder and a standalone agent runs there directly: no branch, no worktree, and dux never creates, moves or removes the folder.",
     submit: {
@@ -374,13 +329,10 @@ function useExistingFolderStep(
         commitLabel="Run an agent here"
         committed={selected === browsePath}
         onCommit={(path) => {
-          // Another folder chosen by hand is no longer the project's pick.
           if (path !== selected) setPickedProject(null)
           setSelected(path)
         }}
         onOpen={(entry) => {
-          // Navigating away abandons the pending choice, so the footer can
-          // never act on a folder the user has left.
           setSelected(null)
           setPickedProject(null)
           void browseDir(entry.path)
@@ -393,12 +345,8 @@ function useExistingFolderStep(
           data-standalone-name
           className="flex shrink-0 flex-col gap-2 pb-px"
         >
-          {/* Empty is the ordinary case: the server names the agent after the
-            * folder. No branch is created, but the name follows the same rules
-            * as every other agent's, so the field is the New agent dialog's.
-            * The default is derived through the twin of the server's folder
-            * conversion, so it cannot promise another name, and it is said
-            * under the field, where a long one is not cut off. */}
+          {/* Default name mirrors the server's folder conversion and sits in help
+            * rather than placeholder so long names are not truncated on phones. */}
           <FormGroup
             layout="stacked"
             control="single"
@@ -439,9 +387,8 @@ function useExistingFolderStep(
  * keeps what it holds while the other is shown. */
 function StandaloneAgentSteps({ open, onClosed }: { open: boolean; onClosed: () => void }) {
   const [step, setStep] = useState<"name" | "folder">("name")
-  // One choice for both steps, so going back and forth keeps it. Until the
-  // user picks, it is the global default; with neither, no provider is sent
-  // and the server applies the global default itself.
+  // Shared across both steps so switching preserves the pick; undefined lets
+  // the server apply its global default.
   const defaultProvider = useDux().bootstrap?.global_default_provider
   const [picked, setProvider] = useState<string | null>(null)
   const provider = picked ?? defaultProvider
@@ -456,8 +403,7 @@ function StandaloneAgentSteps({ open, onClosed }: { open: boolean; onClosed: () 
       onClosed={onClosed}
       size={step === "name" ? "lg" : "xl"}
       step={step}
-      // The picker's own height, rather than the shorter name step's it comes
-      // from, so the explorer is not squeezed.
+      // Fixed height on the folder step so the explorer list is not squeezed.
       height={step === "name" ? "content" : "h680"}
       back={
         step === "folder"

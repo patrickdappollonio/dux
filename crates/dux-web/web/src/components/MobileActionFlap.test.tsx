@@ -109,7 +109,6 @@ function makeState(over: Partial<DuxState> = {}): DuxState {
   } as unknown as DuxState
 }
 
-/// The `z-N` utility the class list carries, as a number to compare.
 function zLevel(className: string): number {
   const found = /(?:^| )z-(\d+)(?: |$)/.exec(className)
   if (!found) throw new Error(`no z utility in ${className}`)

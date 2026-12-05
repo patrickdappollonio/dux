@@ -1,6 +1,5 @@
-// Scoped REST client for agent-session mutations. Requests include the
-// connection id so server-side operation status is routed back to the
-// initiating client; failures surface as `SessionsApiError`.
+// Scoped REST client for agent-session mutations; sends the connection id
+// so server operation status routes back to this client.
 
 import { forceConnectedQuery } from "./attached"
 import { createJsonRequest } from "./jsonRequest"
@@ -15,9 +14,8 @@ import type {
   StartupLogsList,
 } from "./types"
 
-// A failed sessions REST call. `status` is 0 for a transport failure with no
-// response, and `body` carries the server's parsed JSON error when there was one,
-// which is how the existing-branch 409 delivers its confirm payload.
+// Failed sessions REST call: `status` is 0 on transport failure, and `body`
+// holds any parsed JSON payload (e.g. the existing-branch 409).
 export class SessionsApiError extends Error {
   readonly status: number
   readonly body: unknown
@@ -30,9 +28,8 @@ export class SessionsApiError extends Error {
   }
 }
 
-// The discriminated create body the server matches on `kind`. Without
-// `use_existing_branch`, a name matching an existing branch is refused with a
-// confirmable 409 that the client re-sends with the flag set.
+// Discriminated create payload; without `use_existing_branch`, an existing
+// branch returns a confirmable 409.
 export type CreateSessionBody =
   | {
       kind: "new"
@@ -54,26 +51,22 @@ export type CreateSessionBody =
       review_copy_warned?: string
       ask_id?: string
     }
-  // A STANDALONE agent: it carries no project (it belongs to none), and it is
-  // the only kind that carries a provider, because the others take their
-  // project's default and this one has no project to take one from.
+  // Standalone agent: carries no project, and is the only kind that sets
+  // `provider` directly (others inherit their project's default).
   | {
       kind: "standalone"
       folder: string
       name?: string
       provider?: string
     }
-  // A STANDALONE agent in a new folder the server creates for it, named after
-  // the agent, in the standalone agents folder. The name is required.
+  // Standalone agent in a server-created folder named after `name`.
   | {
       kind: "standalone_new_folder"
       name: string
       provider?: string
     }
 
-// The parsed body of the server's existing-branch refusal (409). Present on a
-// `SessionsApiError` when the server asks the client to confirm attaching a new
-// agent to an existing branch's history rather than silently adopting it.
+// Parsed 409 body asking whether to attach a new agent to an existing branch.
 export interface ExistingBranchConflict {
   name: string
   location: "local" | "remote"
@@ -116,9 +109,6 @@ export interface PatchSessionBody {
   auto_reopen?: boolean
 }
 
-// Parse a response body as JSON, returning null for an empty string or invalid
-// JSON. Used to attach the server's structured error payload (e.g. the
-// existing-branch 409) without letting a non-JSON body throw.
 function parseJsonOrNull(text: string): unknown {
   if (!text) return null
   try {
@@ -133,17 +123,14 @@ const request = createJsonRequest(
     new SessionsApiError(message, status, parseJsonOrNull(responseText)),
 )
 
-// What the server made of a typed pull-request reference. Callers branch on
-// `projects.length`: one proceeds, several ask, none reports and offers the picker.
-// `repository` is `host/owner/repo`, or `owner/repo` when the reference named no
-// host, which dux must not fill in as github.com.
+// Server resolution of a typed PR reference; `repository` omits the host
+// when unnamed rather than defaulting to github.com.
 export interface ResolvedPullRequestReference {
   repository: string | null
   number: number | null
   projects: { id: string; name: string }[]
-  // How many projects the server could not inspect at all, and a clause naming them.
-  // They are unknowns rather than non-matches, so an empty `projects` must not be
-  // reported as "no project is a checkout of that repository" while any remain.
+  // Projects the server could not inspect; treated as unknown rather than
+  // non-matches when `projects` is empty.
   uninspected_count: number
   uninspected_summary: string | null
   // Present on a zero-match answer when the repository could be cloned: the address
@@ -199,10 +186,8 @@ export interface OfferedBranch {
 
 type UnpushedPayload = { count: number; has_remote_refs: boolean }
 
-// The answer to `GET /api/v1/sessions/:id/branch-unpushed`: the branch the
-// worktree is on (the first box, `null` when git could not read it) and every
-// other branch it has been on (the second box), each box with how much of its
-// work exists on no remote, or why git could not count it.
+// Reply from `GET /api/v1/sessions/:id/branch-unpushed`: current branch,
+// other visited branches, unpushed counts, and uncommitted file count.
 export interface BranchOffer {
   // The branch the worktree was on when this was read.
   current_name: string
@@ -224,16 +209,13 @@ export interface BranchOffer {
   uncommitted_files_error: string | null
 }
 
-// How many files in a worktree are not committed, or why git could not look.
 export type UncommittedFiles = Pick<
   BranchOffer,
   "uncommitted_files" | "uncommitted_files_error"
 >
 
-// One box's answer on a delete. A ticked box carries exactly the entries the
-// offer pinned; an unticked one carries none. `unchecked` says why a box had
-// no offer to answer from (still checking, or the check failed), and the
-// server then keeps every branch.
+// One delete-dialog branch box answer: pinned `{name, oid}` entries when
+// ticked, or `unchecked` when no offer was available (server keeps all).
 export interface BranchBoxAnswer {
   delete: boolean
   branches: { name: string; oid: string }[]
@@ -253,9 +235,8 @@ export interface FolderFilesReply {
     | null
 }
 
-// Where a new standalone agent called `name` would run, home-shortened, and
-// whether the create would refuse the name for its folder: something is
-// already there, or an agent is recorded there (`taken_by_agent`).
+// Home-shortened destination for a new standalone agent and whether its
+// folder is already taken on disk or by another agent (`taken_by_agent`).
 export interface NewAgentFolderReply {
   root_label: string
   folder_label: string | null
@@ -271,25 +252,17 @@ export interface DeleteBranchAnswers {
 }
 
 export const sessionsApi = {
-  // The agent's tabs as they are now, read live rather than from the workspace
-  // document, which can still lack a tab whose create has already answered.
-  // An agent that is gone answers 404.
+  // Live tabs for an agent (bypasses workspace snapshot lag); 404 if gone.
   liveTabs: (id: string) =>
     request<{ tabs: { id: string }[] }>("GET", `/api/v1/sessions/${encodeURIComponent(id)}`),
-  // 201 with the created session once it surfaces, otherwise 202 with the
-  // operation id to correlate the outcome on the events socket. Nothing reads
-  // the deferred half today; the type says it exists so a reader cannot assume
-  // a `SessionView` is always what came back.
+  // Returns 201 with `SessionView`, or 202 with `AcceptedOperation` to
+  // correlate the outcome on the events socket.
   create: (body: CreateSessionBody) =>
     request<SessionView | AcceptedOperation>("POST", "/api/v1/sessions", body),
-  // The same create followed as an operation: the answer comes as soon as the
-  // create is dispatched (202), or refused before anything started, rather
-  // than once the agent exists. Its outcome arrives on the events socket.
+  // Dispatches create asynchronously (202); outcome arrives on the events socket.
   createFollowed: (body: CreateSessionBody) =>
     request<AcceptedOperation>("POST", "/api/v1/sessions?operation=1", body),
-  // Ask which project a typed pull-request reference belongs to. A read: it
-  // starts nothing, so a refusal (unreadable text, a bare number, a host dux
-  // may not ask about) comes back as a 400 with the reason rather than a toast.
+  // Read-only PR reference lookup; validation refusals return 400.
   resolvePullRequest: (reference: string) =>
     request<ResolvedPullRequestReference>(
       "POST",
@@ -311,12 +284,8 @@ export const sessionsApi = {
       "/api/v1/pull-requests/clone-destination",
       body,
     ),
-  // `branches` is the delete dialog's two branch boxes, sent as the body. `null`
-  // means no box was on screen (the worktree is kept, or a standalone agent),
-  // and the request then carries no body at all.
-  // `deleteFolder` is the folder box's answer, `null` when no box was on
-  // screen (a folder the user chose, or an agent in a worktree), and then the
-  // request carries none.
+  // `branches` is omitted from the body when `null` (no branch boxes shown);
+  // `deleteFolder` is omitted from the query when `null` (no folder box shown).
   remove: (
     id: string,
     deleteWorktree: boolean,
@@ -331,20 +300,16 @@ export const sessionsApi = {
         forceConnectedQuery(accepted, false),
       branches === null ? undefined : { branches },
     ),
-  // Whether dux created a standalone agent's folder and how many files it holds.
   folderFiles: (id: string) =>
     request<FolderFilesReply>(
       "GET",
       `/api/v1/sessions/${encodeURIComponent(id)}/folder-files`,
     ),
-  // The folder a new standalone agent called `name` would get.
   newAgentFolder: (name: string) =>
     request<NewAgentFolderReply>(
       "GET",
       `/api/v1/standalone-agents/new-folder?name=${encodeURIComponent(name)}`,
     ),
-  // What the delete dialog's branch boxes offer, each pinned to the commit a
-  // tick deletes, and how much work each would destroy.
   branchUnpushed: (id: string) =>
     request<BranchOffer>(
       "GET",
@@ -357,9 +322,7 @@ export const sessionsApi = {
       "GET",
       `/api/v1/sessions/${encodeURIComponent(id)}/uncommitted-files`,
     ),
-  // Whether renaming the agent's branch would leave a pushed copy behind on the
-  // old name. `null` when git could not answer; the dialog then warns about
-  // nothing it does not know.
+  // Whether renaming leaves a pushed remote branch (`null` if git could not tell).
   branchPushed: (id: string) =>
     request<{ pushed: boolean | null }>(
       "GET",
@@ -378,10 +341,8 @@ export const sessionsApi = {
         forceConnectedQuery(accepted, true),
       { force },
     ),
-  // Stop the agent's processes (it detaches; it is NOT deleted). `force` skips
-  // the shutdown grace and ends them at once, for the Task Manager's "Stop
-  // everything"; without it the agent is asked to shut down and given the
-  // configured wait. A non-2xx throws.
+  // Detaches the agent by stopping its processes (does not delete it);
+  // `force` skips the shutdown grace period.
   kill: (id: string, force = false, accepted: readonly string[] | null = null) =>
     request<void>(
       "POST",
@@ -389,11 +350,8 @@ export const sessionsApi = {
         forceConnectedQuery(accepted, true),
       { force },
     ),
-  // Check the agent's branch out again at the path its working copy used to
-  // occupy. Answers with a keyed busy on the status stream; a refusal is a 400
-  // and throws. `restartTabs` also restarts the running tabs that cannot follow
-  // the folder, which stops them, so it is guarded like a stop: somebody else
-  // attached is a 409 unless `accepted` names who the dialog showed.
+  // Recreates a missing worktree (async status op); `restartTabs` stops
+  // non-following tabs and returns 409 if another client is attached without `accepted`.
   recreateWorkingCopy: (
     id: string,
     restartTabs: boolean,
@@ -405,9 +363,7 @@ export const sessionsApi = {
         forceConnectedQuery(accepted, true),
       { restart_tabs: restartTabs },
     ),
-  // Attaches a pull request from the raw typed reference, beside the ones the
-  // agent has. Replies 202 with the keyed status op id, and the outcome rides the
-  // status stream; a synchronous refusal is a 400 and throws.
+  // Attaches a PR reference (202 with status op id; 400 on sync refusal).
   attachPullRequest: (id: string, pr: string) =>
     request<{ op_id: string }>(
       "POST",
@@ -467,9 +423,7 @@ export const sessionsApi = {
     request<void>("POST", "/api/v1/sessions/reorder-global", {
       session_ids: sessionIds,
     }),
-  // Re-run the agent's project startup command in its worktree. The server runs
-  // it off-thread and routes the busy/success/error toasts back over `/ws`, so
-  // this resolves as soon as the run is accepted (a non-2xx still throws).
+  // Runs the startup command asynchronously; status toasts arrive over `/ws`.
   rerunStartupCommand: (id: string) =>
     request<void>(
       "POST",

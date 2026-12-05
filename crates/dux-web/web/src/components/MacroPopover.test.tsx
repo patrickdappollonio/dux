@@ -55,8 +55,6 @@ const target: SelectedTarget = {
   tabId: "s1",
 } as SelectedTarget
 
-// Base UI runs its open/close transitions and focus moves on timers; a short
-// settle lets them land (the idiom the dropdown-menu tests use).
 function ownerPane(over: Partial<PaneMacroTarget> = {}): PaneMacroTarget {
   return {
     takeoverCard: false,
@@ -67,6 +65,8 @@ function ownerPane(over: Partial<PaneMacroTarget> = {}): PaneMacroTarget {
   }
 }
 
+// Base UI runs its open/close transitions and focus moves on timers; a short
+// settle lets them land (the idiom the dropdown-menu tests use).
 const settle = () => new Promise((r) => setTimeout(r, 40))
 
 function stubMatchMedia(coarse = false) {

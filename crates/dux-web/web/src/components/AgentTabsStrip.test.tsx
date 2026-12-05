@@ -150,7 +150,6 @@ describe("AgentTabsStrip", () => {
     expect(menu.getByText("claude")).toBeTruthy()
     expect(menu.getByText("codex")).toBeTruthy()
     expect(menu.getByText("opencode")).toBeTruthy()
-    // The project default (codex, per the mocked spine) is tagged "default".
     expect(menu.getByText("default")).toBeTruthy()
   })
 

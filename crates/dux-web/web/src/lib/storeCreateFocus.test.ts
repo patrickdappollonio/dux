@@ -219,7 +219,6 @@ describe("auto-focus the agent this client created", () => {
     expect(mod.getSnapshot().selectedSessionId).toBe("s2")
     // The URL is the source of truth for position, so the address moved with it.
     expect(fakeLocation.hash).toBe("#/agent/s2")
-    // Selecting also subscribes the new session's changed-files topic.
     expect(subSpy).toHaveBeenCalledWith(["session:s2:changes"])
     // The coarse app-wide topics are NOT clobbered by the focus change; the
     // interest set still carries them alongside the new fine topic.
@@ -281,7 +280,6 @@ describe("auto-focus the agent this client created", () => {
   it("does not auto-focus a session this client did not create", async () => {
     const mod = await loadStore()
     await pushSpine(mod, [{ id: "s1", project_id: "p1" }])
-    // No create was armed on this client; a session created elsewhere arrives.
     await pushSpine(mod, [
       { id: "s1", project_id: "p1" },
       { id: "s2", project_id: "p1" },
@@ -344,21 +342,17 @@ describe("auto-focus the agent this client created", () => {
     await pushSpine(mod, [{ id: "s1", project_id: "p1" }])
     mod.openCreateAgent("p1")
     mod.submitNameDialog("first")
-    // Submit a second create (in p2) before either agent appeared: the token is
-    // overwritten so the latest create wins focus.
     mod.openCreateAgent("p2")
     mod.submitNameDialog("second")
     expect(mod.getSnapshot().pendingCreateFocus?.scope).toEqual({
       kind: "project",
       projectId: "p2",
     })
-    // A session arriving in the superseded project (p1) must NOT be focused.
     await pushSpine(mod, [
       { id: "s1", project_id: "p1" },
       { id: "a1", project_id: "p1" },
     ])
     expect(mod.getSnapshot().selectedSessionId).toBeNull()
-    // The current target project (p2) gets the focus when its agent appears.
     await pushSpine(mod, [
       { id: "s1", project_id: "p1" },
       { id: "a1", project_id: "p1" },
@@ -370,7 +364,6 @@ describe("auto-focus the agent this client created", () => {
   it("forces the owning project open so the new agent is visible", async () => {
     const mod = await loadStore()
     await pushSpine(mod, [{ id: "s1", project_id: "p1" }])
-    // The user had collapsed p1 (a project that already has agents).
     mod.setProjectOpen("p1", false)
     expect(mod.getSnapshot().projectOpen.p1).toBe(false)
     mod.openCreateAgent("p1")
@@ -380,7 +373,6 @@ describe("auto-focus the agent this client created", () => {
       { id: "s2", project_id: "p1" },
     ])
     expect(mod.getSnapshot().selectedSessionId).toBe("s2")
-    // Creating under the collapsed project re-opens it so the selected row shows.
     expect(mod.getSnapshot().projectOpen.p1).toBe(true)
   })
 
@@ -403,7 +395,6 @@ describe("auto-focus the agent this client created", () => {
     await pushSpine(mod, [{ id: "s1", project_id: "p1" }])
     mod.openCreateAgent("p1")
     mod.submitNameDialog("my-agent")
-    // The async agent launch fails, surfaced as an error-toned status event.
     mod.eventsSocket.onEvent({
       event: "status",
       tone: "error",
@@ -434,9 +425,6 @@ describe("auto-focus the agent this client created", () => {
   })
 
   it("expires a stale pending focus instead of grabbing a later session", async () => {
-    // A create that never lands must not leave the token armed forever: once it
-    // ages past the TTL, a later unrelated session in the same project is ignored
-    // and the token disarms itself.
     const realNow = Date.now
     const spy = vi.spyOn(Date, "now").mockImplementation(() => realNow.call(Date))
     try {
@@ -466,7 +454,6 @@ describe("auto-focus the agent this client created", () => {
     mod.openForkAgent("ghost")
     mod.submitNameDialog("fork-name")
     expect(mod.getSnapshot().pendingCreateFocus).toBeNull()
-    // With no token armed, a new session must not be auto-focused.
     await pushSpine(mod, [
       { id: "s1", project_id: "p1" },
       { id: "x", project_id: "p1" },
@@ -492,14 +479,12 @@ describe("auto-focus the agent this client created", () => {
     const mod = await loadStore()
     await pushSpine(mod, [{ id: "s1", project_id: "p1" }])
     mod.createStandaloneAgent("/home/dev/scratch", "scratch", "claude")
-    // Another client's project agent lands first: it is not the one we created.
     await pushSpine(mod, [
       { id: "s1", project_id: "p1" },
       { id: "theirs", project_id: "p1" },
     ])
     expect(mod.getSnapshot().selectedSessionId).toBeNull()
     expect(mod.getSnapshot().pendingCreateFocus).not.toBeNull()
-    // Ours arrives with a folder of its own and wins the focus.
     await pushSpine(mod, [
       { id: "s1", project_id: "p1" },
       { id: "theirs", project_id: "p1" },
@@ -513,8 +498,6 @@ describe("auto-focus the agent this client created", () => {
     await pushSpine(mod, [{ id: "s1", project_id: "p1" }])
     mod.openCreateAgent("p1")
     mod.submitNameDialog("my-agent")
-    // A standalone agent belongs to no project, so it cannot satisfy a
-    // project-scoped token however new it is.
     await pushSpine(mod, [
       { id: "s1", project_id: "p1" },
       { id: "loose", folder: "/home/dev/scratch" },

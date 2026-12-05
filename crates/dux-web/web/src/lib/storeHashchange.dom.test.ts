@@ -272,7 +272,6 @@ describe("a plain hash anchor drives the router", () => {
     expect(mod.getSnapshot().mobileScreen).toBe("changes")
     expect(mod.getSnapshot().selectedSessionId).toBe("s1")
     expect(mod.getSnapshot().editorRoute).toBeNull()
-    // A push: the editor stays behind it in history, and nothing traversed.
     expect(history.length).toBe(before + 1)
     expect(back).not.toHaveBeenCalled()
     expect(go).not.toHaveBeenCalled()

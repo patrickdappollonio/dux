@@ -9,24 +9,8 @@ import {
 } from "@/lib/spinnerFrames"
 import { cn } from "@/lib/utils"
 
-// The web UI's one loading indicator, in two kinds:
-//
-// - `glyph`: the six stepping arcs the terminal UI and its status line spin
-//   with, drawn as a character of the line it sits in (`spinnerFrames.ts` has
-//   the frames and cadence, index.css the fixed-width slot and the face that
-//   carries them). Its size is the line's text (`text`) or the large text
-//   size (`lg`).
-// - `ring`: a turning ring, sized as an icon (`xs` 12px, `sm` 14px, `md` 16px,
-//   `lg` 20px), for a slot that holds an icon when nothing is loading.
-//
-// Every caller names its kind and its size, so neither is ever a default
-// nobody chose. The colour is the surrounding text's unless `tone` asks for
-// the muted or the primary one.
-//
-// Neither kind moves under reduced motion: the ring stands still and the glyph
-// holds its first frame, so the page still says "loading" without motion.
-// Both are decorative: whatever the spinner stands for is said in words beside
-// it.
+// Decorative loading indicator: `glyph` for inline text arcs or `ring` for
+// icon slots. Inherits text color and freezes under reduced motion.
 
 const TONES = {
   current: "",
@@ -85,11 +69,8 @@ function GlyphFrames({ className }: { className: string }) {
   )
 }
 
-// A spinner and the sentence that says what is loading, on one muted line.
-// The spinner's size follows the sentence's: the glyph is a character of it,
-// and the ring is 16px beside `sm` text and 14px beside `xs`. Where the line
-// sits (padding, centring) is the caller's. `announce` makes the sentence a
-// live region, for a line that appears without the user asking for it.
+// Muted inline spinner paired with loading text; callers own outer spacing.
+// Set `announce` to mark the text `role="status"` when it appears unsolicited.
 export function LoadingSentence({
   spinner,
   size,

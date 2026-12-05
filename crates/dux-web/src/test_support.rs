@@ -6,6 +6,7 @@
 
 use std::net::SocketAddr;
 use std::path::Path;
+use std::time::Duration;
 
 use axum::Router;
 use dux_core::test_scratch::ScratchDir;
@@ -34,6 +35,16 @@ pub(crate) fn bootstrap_test_engine(
     Ok(engine)
 }
 
+/// Engine loop tick used by web tests so sequential requests do not wait up to
+/// the 50 ms production tick each time.
+pub(crate) const TEST_ENGINE_TICK: Duration = Duration::from_millis(5);
+
+pub(crate) fn spawn_test_engine(
+    engine: dux_core::engine::Engine,
+) -> (EngineHandle, std::thread::JoinHandle<()>) {
+    crate::engine_actor::spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK)
+}
+
 /// Boot a minimal headless engine handle rooted at `tmp`. The handle just needs
 /// to exist; routing-only tests never drive a real agent through it.
 pub(crate) fn test_engine_handle(tmp: &Path) -> EngineHandle {
@@ -47,7 +58,7 @@ pub(crate) fn test_engine_handle(tmp: &Path) -> EngineHandle {
     };
     std::fs::create_dir_all(&paths.worktrees_root).unwrap();
     let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
-    let (handle, _join) = crate::engine_actor::spawn_engine_thread(engine);
+    let (handle, _join) = spawn_test_engine(engine);
     handle
 }
 

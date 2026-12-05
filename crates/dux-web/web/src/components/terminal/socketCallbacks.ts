@@ -38,8 +38,7 @@ type TerminalSocketCallbackOptions = {
   resetReplayWait: () => void
 }
 
-// `holder` is the socket the id was registered for: two panes of one page on
-// one row share an id, and retiring it for one must leave the other's.
+// Scoped by holder so retiring an id for one pane leaves sibling panes sharing it.
 export function retireConnectionIdentity(
   connectionIdentity: ConnectionIdentity,
   holder: unknown,
@@ -80,15 +79,13 @@ export function registerTerminalSocketCallbacks(
   }
 
   pty.onPtyGrid = (grid, fromHandshake) => {
-    // Adopt before notifying: a heal replay must parse at the PTY's own grid, and
-    // the handshake's replay was drawn for it, which the owner honours too.
+    // Adopt the grid before notifying viewerGrid so any replay parses at the PTY's size.
     resize.noteRemoteGrid(grid, fromHandshake)
     noteRemotePtyGrid(grid, fromHandshake)
   }
 
   pty.onOpen = () => {
-    // Each open gets a new server-side identity. The stale one must not answer
-    // ownership questions while the next handshake is still in flight.
+    // Clear the prior connection id on open so it cannot answer ownership before the new handshake.
     if (!retireConnectionIdentity(connId, pty)) connId.write(null)
     setReconnecting(false)
     noteSocketOpen()
@@ -112,20 +109,16 @@ export function registerTerminalSocketCallbacks(
     notePtyConn(connectionState)
   }
 
-  // Every agent tab, the slot's included: a clean exit of the slot tab hands the
-  // slot to a sibling and deletes the exited row, so this socket's own tab can
-  // vanish while its session stays up. Keyed on the LIVE tab list rather than on
-  // slot-ness, which is what keeps a not-yet-arrived spine from reading as gone.
+  // Includes the first tab: a clean exit promotes a sibling and removes this tab
+  // while the session stays up; checking the live tab list avoids false gone before spine load.
   if (kind === "agent" && sessionId !== null) {
     pty.shouldRetry = () =>
       !agentTabSocketGone(live.current.sessionTabs, sessionId, id)
     pty.onGone = () => handleTabGone(id)
   }
 
-  // A terminal is runtime-only, so one that is not on the spine is gone for good
-  // and its route keeps 404ing. `onGone` is left at its quiet default: the spine
-  // update that removed the terminal also prunes its selection and unmounts the
-  // pane, so there is nothing for the socket to announce.
+  // Deliberately leaves pty.onGone unset (unlike agent tabs above): removing a
+  // runtime-only terminal from the spine already unmounts the pane.
   if (kind === "terminal") {
     pty.shouldRetry = () => {
       const listed = live.current.terminalListed

@@ -19,15 +19,8 @@ export default defineConfig([
       globals: globals.browser,
     },
     rules: {
-      // Options named here replace the preset's defaults wholesale rather than
-      // extending them, so every pattern the codebase relies on must be
-      // restated:
-      //   ignoreRestSiblings exempts only a binding next to a rest element in
-      //   the same destructure, the `const { omitted, ...rest }` idiom.
-      //   `^_` is this codebase's marker for a deliberately unused parameter or
-      //   caught error, which test doubles rely on constantly.
-      // An unused local variable is left an error: nothing forces it to exist,
-      // so it is likelier to be a mistake than a marker.
+      // Replaces preset defaults wholesale rather than extending them; unused
+      // local variables stay errors deliberately.
       '@typescript-eslint/no-unused-vars': [
         'error',
         {
@@ -38,10 +31,8 @@ export default defineConfig([
       ],
     },
   },
-  // The vendored shadcn/base-ui primitives in `components/ui/**` export a
-  // component alongside its `cva` variants object or a context hook such as
-  // `useSidebar`, which `react-refresh/only-export-components` cannot exempt
-  // because they are not literal constants, and they stay unforked.
+  // Vendored primitives stay unforked and export hooks and variant helpers
+  // alongside components, which fast-refresh cannot exempt automatically.
   {
     files: ['src/components/ui/**/*.{ts,tsx}'],
     rules: {

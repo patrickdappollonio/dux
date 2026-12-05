@@ -1,19 +1,11 @@
-// What the delete-agent dialog says about the branches its two boxes offer,
-// built in step with dux-core's `delete_agent_prose` for the terminal UI.
+// Delete-agent dialog prose mirroring dux-core's `delete_agent_prose`, pinned
+// by `crates/dux-core/tests/fixtures/prose_cross_language.json`.
 
 import { assertNever } from "./assertNever"
 import { chip, joinProse, type Prose } from "./prose"
 import type { FolderFilesReply } from "./sessionsApi"
 
-/**
- * The sentence saying the unpushed commits on `branches` could not be counted,
- * with git's `reason`. Every branch is a name; the reason is relayed error text
- * and stays plain. Two branches (a drifted agent) take the plural.
- *
- * dux-core's `unpushed_count_failure_prose` builds the same segments for the
- * terminal UI, and both are pinned by
- * `crates/dux-core/tests/fixtures/prose_cross_language.json`.
- */
+/** Mirrors dux-core's `unpushed_count_failure_prose`. */
 export function unpushedCountFailureProse(
   branches: string[],
   reason: string,
@@ -57,12 +49,10 @@ function sentences(parts: readonly Prose[]): Prose {
   )
 }
 
-/** The first box's label. */
 export function currentBranchLabelProse(branch: string): Prose {
   return ["Also delete the branch ", chip(branch)]
 }
 
-/** The second box's label, naming every branch a tick deletes. */
 export function otherBranchesLabelProse(branches: readonly string[]): Prose {
   return joinProse(
     [
@@ -77,13 +67,7 @@ export function otherBranchesLabelProse(branches: readonly string[]): Prose {
   )
 }
 
-/**
- * What deleting `branches` (every box ticked right now) loses: their commits
- * on no remote and no local branch that stays, or why git could not count;
- * `null` when git counted no such commit, since there is nothing to warn
- * about. Mirrors dux-core's `branch_loss_prose`, pinned by the shared prose
- * fixture.
- */
+/** Mirrors dux-core's `branch_loss_prose`; returns `null` when no commits would be lost. */
 export function branchLossProse(
   branches: readonly string[],
   lost: { count: number; has_remote_refs: boolean } | { failed: string },
@@ -100,11 +84,7 @@ export function branchLossProse(
   return ["Deleting ", ...nameList(branches, " and "), said]
 }
 
-/**
- * The warning under the first box, `null` for a branch dux can prove is its
- * own. An origin this page has never heard of reads as `unknown`: nothing here
- * can claim more about it.
- */
+/** Returns `null` when dux created the branch; unrecognized origins fall back to `unknown`. */
 export function currentBranchWarningProse(origin: BranchOrigin): Prose | null {
   let reason: string | null
   switch (origin) {
@@ -130,10 +110,6 @@ export function currentBranchWarningProse(origin: BranchOrigin): Prose | null {
   return reason === null ? null : [reason]
 }
 
-/**
- * The warning under the second box: who dux cannot vouch for, and what
- * unticking leaves.
- */
 export function otherBranchesWarningProse(
   others: readonly { name: string; origin: BranchOrigin }[],
   ticked: boolean,
@@ -195,32 +171,16 @@ export function otherBranchesWarningProse(
   return sentences(parts)
 }
 
-/** What the branch boxes say while the dialog is still asking git about them. */
 export function branchesCheckingProse(): Prose {
   return ["Looking for unpushed work on the branches…"]
 }
 
-/** What git answered about the commits a box would delete, or why it could not count. */
 export type UnpushedAnswer =
   | { count: number; has_remote_refs: boolean }
   | { failed: string }
 
-/**
- * What git answered about the branches the boxes offer (`current`, the first
- * box's, when there is one, and `others`), said before anything is ticked:
- * whether deleting them would lose work that exists nowhere else. The count is
- * the one a tick of every offered box would lose, so it agrees with the loss
- * warning; `failed` is the sentence for a count git could not make, naming
- * the branches of every box `boxCountFailures` says it could not count.
- *
- * The commits are said to be on the branches whose own box's count is not
- * zero, or on every offered branch when only their union holds them. More
- * than two such branches are counted rather than named, and the second box
- * counts as a whole, since git counts it as one. `losesCommits` is whether
- * that count is not zero, which is what the dialogs warn on. `ok: null` is no
- * box offering a branch, which has nothing to say. Mirrors dux-core's
- * `branches_checked_prose`, pinned by the shared prose fixture.
- */
+/** Mirrors dux-core's `branches_checked_prose`; returns `{ ok: null }` when no
+ * branch box is offered, or `{ failed }` if any offered count failed. */
 export function branchesCheckedProse(
   current: string | null,
   currentLost: UnpushedAnswer,
@@ -302,14 +262,8 @@ export function branchesCheckedProse(
   }
 }
 
-/**
- * Why git could not count what each box (`[first, second]`) would lose, or
- * `null` for a box it counted or that is not offered (its answer `null`). A box is counted by its
- * own count and, while the other box is offered too, by the count of both
- * together, since ticking both needs that one. A box with a reason cannot be
- * answered: it is disabled and unticked, and keeps its branches. Mirrors
- * dux-core's `box_count_failures`.
- */
+/** Mirrors dux-core's `box_count_failures`; returns `[currentError, othersError]`
+ * where a non-null reason disables that checkbox so its branches are kept. */
 export function boxCountFailures(
   currentLost: UnpushedAnswer | null,
   othersLost: UnpushedAnswer | null,
@@ -325,15 +279,10 @@ export function boxCountFailures(
   ]
 }
 
-/** What the branch boxes say when git could not be asked about them. */
 export function branchesCheckFailedProse(reason: string): Prose {
   return [`dux could not check the branches (${reason}), so they will be kept.`]
 }
 
-/**
- * What the branch boxes say when git answered about every branch but the one
- * the worktree is on, which is the only one kept on that account.
- */
 export function currentBranchCheckFailedProse(
   branch: string,
   reason: string,
@@ -341,11 +290,7 @@ export function currentBranchCheckFailedProse(
   return ["dux could not check ", chip(branch), ` (${reason}), so it will be kept.`]
 }
 
-/**
- * The line naming branches the agent was on that are the project's own, which
- * no box offers and dux never deletes. Mirrors dux-core's
- * `protected_branches_prose`, pinned by the shared prose fixture.
- */
+/** Mirrors dux-core's `protected_branches_prose`. */
 export function protectedBranchesProse(branches: string[]): Prose {
   return [
     ...nameList(branches, " and "),
@@ -355,28 +300,14 @@ export function protectedBranchesProse(branches: string[]): Prose {
   ]
 }
 
-/**
- * What git answered about the agent's worktree: how many files in it are not
- * committed, or why it could not look.
- */
 export type UncommittedAnswer = { count: number } | { failed: string }
 
-/**
- * What the worktree box says while the dialog is still asking git about the
- * files in `agent`'s worktree. Mirrors dux-core's
- * `worktree_files_checking_prose`, pinned by the shared prose fixture.
- */
+/** Mirrors dux-core's `worktree_files_checking_prose`. */
 export function worktreeFilesCheckingProse(agent: string): Prose {
   return ["Looking for uncommitted files in ", chip(agent), "…"]
 }
 
-/**
- * The warning under a ticked worktree box: how many files in `agent`'s
- * worktree are not committed and go with it, or that git could not look;
- * `null` when every file is committed (or the folder is already gone), as
- * `branchLossProse` says nothing about a branch that loses no commit. Mirrors
- * dux-core's `worktree_files_prose`, pinned by the shared prose fixture.
- */
+/** Mirrors dux-core's `worktree_files_prose`; returns `null` when count is 0. */
 export function worktreeFilesProse(
   agent: string,
   answer: UncommittedAnswer,
@@ -397,11 +328,7 @@ export function worktreeFilesProse(
       ]
 }
 
-/**
- * A worktree count as the wire carries it, read as an answer: the count, or
- * the reason git could not look (a missing reason still reads as a failed
- * look, never as a clean worktree).
- */
+/** Treats a missing count and missing error as a failed check rather than a clean worktree. */
 export function uncommittedAnswer(
   count: number | null,
   error: string | null,
@@ -411,13 +338,6 @@ export function uncommittedAnswer(
     : { failed: error ?? "no count came back" }
 }
 
-/**
- * What a dialog that removes `agent`'s worktree says about the files in it:
- * quietly that git is still being asked (`answer` `null`), then as a warning
- * how many uncommitted files go with it or that git could not look; `null`
- * once git counted none. The agent delete dialog says it under its ticked
- * worktree box, the project delete dialog once per agent.
- */
 export function worktreeFilesNote(
   agent: string,
   answer: UncommittedAnswer | null,
@@ -428,16 +348,12 @@ export function worktreeFilesNote(
   return prose === null ? null : { prose, tone: "warning" }
 }
 
-/** The folder box's label for an agent whose folder dux created, naming the
- * folder a tick deletes. Mirrors `folder_box_label_prose`. */
+/** Mirrors dux-core's `folder_box_label_prose`. */
 export function folderBoxLabelProse(folderLabel: string): Prose {
   return ["Also delete its folder ", chip(folderLabel)]
 }
 
-/** The warning under a ticked folder box: how many files go with the folder
- * dux created, or that dux could not count them; `null` for an empty or
- * missing folder, or while the count is on its way. Mirrors
- * `folder_files_prose`. */
+/** Mirrors dux-core's `folder_files_prose`; returns `null` if empty, missing, or pending. */
 export function folderFilesProse(files: FolderFilesReply["files"] | undefined): Prose | null {
   if (files === null || files === undefined) return null
   switch (files.state) {

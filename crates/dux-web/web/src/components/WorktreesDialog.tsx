@@ -47,15 +47,11 @@ import {
 import type { LeftoverFolderView, ProjectWorktreeEntryView } from "@/lib/types"
 import { sessionLabel } from "@/lib/agentWorkspace"
 
-// The last path segment (the worktree directory's name) is what the TUI shows
-// as the entry label. Falls back to the full path for a root-level path.
 function pathTail(path: string): string {
   const parts = path.split("/").filter(Boolean)
   return parts.length > 0 ? parts[parts.length - 1] : path
 }
 
-// The row truncates its branch, so the hover tooltip gives the full name beside
-// the path (plus any disabled reason for attached rows).
 function rowTooltip(entry: ProjectWorktreeEntryView): ReactNode {
   return (
     <span className="flex flex-col gap-0.5">
@@ -66,9 +62,6 @@ function rowTooltip(entry: ProjectWorktreeEntryView): ReactNode {
   )
 }
 
-// The shared row body: the folder icon plus the worktree's branch over its path,
-// with a marker when it holds uncommitted work. `heldBy` is the display name of
-// the agent attached to it, which an attached row points at in place of a delete.
 function WorktreeRowBody({
   entry,
   heldBy,
@@ -76,16 +69,13 @@ function WorktreeRowBody({
 }: {
   entry: ProjectWorktreeEntryView
   heldBy?: string
-  // The server's sentence for what is using a worktree, other than the agent
-  // holding it.
+  // Server's sentence for non-agent use of this worktree.
   inUse?: string | null
 }) {
   return (
     <>
       <FolderGit2 className="size-4 shrink-0 text-muted-foreground" />
-      {/* The branch over the path, so neither competes for the row's width.
-         The branch truncates; the path is what tells two worktrees apart, so
-         it wraps and is always read in full. */}
+      {/* Path wraps in full because it disambiguates worktrees; branch truncates. */}
       <div className="flex min-w-0 flex-1 flex-col">
         <span className="truncate font-mono text-sm">{entry.branch_name}</span>
         <span className="text-xs break-all text-muted-foreground">
@@ -102,10 +92,7 @@ function WorktreeRowBody({
       </div>
       {entry.dirty ? (
         <SimpleTooltip content="This worktree has changes that are not committed anywhere.">
-          {/* The warning tone the toast layer also uses, paired
-             with an icon so colour is never the only signal. On a phone it
-             takes a line of its own under the path, in line with the text,
-             and leaves the row's width to the path. */}
+          {/* On phone, wraps onto its own line indented 26px (icon + gap) under the path. */}
           <span className="flex shrink-0 items-center gap-1 text-xs text-dux-warning max-md:basis-full max-md:pl-[26px]">
             <FileWarning className="size-3.5" />
             Uncommitted changes
@@ -116,32 +103,19 @@ function WorktreeRowBody({
   )
 }
 
-// The confirmation for removing a worktree. The removal is forcible and there is
-// no trash, so this names the branch and the full path, says what is lost, and
-// says it cannot be undone; a dirty worktree gets its own sentence, because work
-// that exists nowhere else is the whole reason to stop.
-//
-// The branch checkbox defaults on: a leftover branch is what makes recreating an
-// agent under that name fail, and it is not a bigger step than the removal
-// already being confirmed. The server still defaults to false, so a request that
-// says nothing never deletes a branch.
+// Defaults branch deletion on (unlike the server's `false` default) so a
+// leftover branch does not block recreating an agent with the same name.
 function ConfirmDeleteWorktree() {
   const { deleteWorktreeTarget, attachWorktreeEntries } = useDux()
   const open = deleteWorktreeTarget !== null
-  // The worktree this was opened on, kept while the close animates.
   const target = useHeldWhileClosed(open, deleteWorktreeTarget)
-  // The answer, kept with the worktree it was given for: the component stays
-  // mounted across opens, and a confirmation on another row starts at the
-  // default however soon it follows the last one.
+  // Keyed by worktree path so reopening on another row resets to the default.
   const [answer, setAnswer] = useState<{ path: string; deleteBranch: boolean } | null>(null)
   const targetPath = target?.entry.worktree_path ?? null
   const deleteBranch = answer !== null && answer.path === targetPath ? answer.deleteBranch : true
   const setDeleteBranch = (next: boolean) => {
     if (targetPath !== null) setAnswer({ path: targetPath, deleteBranch: next })
   }
-  // The listing is refetched after every delete, so it is a live truth this
-  // dialog can close itself on: a worktree that left the list (removed from
-  // another tab, adopted by an agent) is no longer this dialog's subject.
   const stillListed =
     deleteWorktreeTarget !== null &&
     attachWorktreeEntries.some(
@@ -150,8 +124,6 @@ function ConfirmDeleteWorktree() {
         e.adoptable,
     )
   const entry = target?.entry
-  // A detached worktree has no branch, so there is no choice to offer and the
-  // request must not ask for one.
   const branch = entry?.branch ?? null
 
   function handleConfirm() {
@@ -226,7 +198,6 @@ function ConfirmDeleteWorktree() {
   )
 }
 
-// The kept branches a left-over row names, every one a chip.
 function keptBranchesLine(branches: string[]): Prose {
   if (branches.length === 1) return ["Kept branch ", chip(branches[0])]
   return [
@@ -237,10 +208,7 @@ function keptBranchesLine(branches: string[]): Prose {
   ]
 }
 
-// Whether the row the delete dialog was opened on is still the row listed: the
-// same folder, still deletable, with the same branches to delete, the same
-// branches kept for the same reasons and the same folder state, since the
-// dialog's sentences and its request are built from those.
+// Closes the confirm dialog if any field its copy or delete payload depends on changes.
 function sameLeftover(listed: LeftoverFolderView, opened: LeftoverFolderView): boolean {
   return (
     listed.path === opened.path &&
@@ -258,11 +226,6 @@ function sameLeftover(listed: LeftoverFolderView, opened: LeftoverFolderView): b
   )
 }
 
-// A left-over folder row: the folder's name over its full path, the branches
-// kept with it, and what is using it now when something is. Once the folder
-// itself is gone the row says so, and its delete is about the branches. A row
-// with nothing a delete can remove offers no delete, and says of each branch
-// it keeps why, and how to delete it yourself.
 function LeftoverRow({
   projectId,
   folder,
@@ -320,10 +283,6 @@ function LeftoverRow({
             <Copy />
             Copy path
           </DropdownMenuItem>
-          {/* Absent while something uses the folder, since the server refuses
-             the delete then, and when nothing on the row is a delete can
-             remove; the row already says why in both cases. Neutral colour,
-             per the row-menu convention. */}
           {folder.in_use || !folder.offers_delete ? null : (
             <DropdownMenuItem
               onClick={() => openDeleteLeftover(projectId, folder)}
@@ -342,30 +301,15 @@ function LeftoverRow({
   )
 }
 
-// The confirmation for deleting a left-over folder. Like the worktree removal
-// it is forcible with no trash, and it says why the last delete failed, since
-// whatever kept writing there will make this one fail too. Its sentences are
-// dux-core's, shared with the terminal UI (see lib/leftoverFolder.ts).
-//
-// With the folder already gone the delete is the kept branches and nothing
-// else, so there is no box: every branch a delete can remove goes with the
-// request, and the confirm says so. A kept branch a delete cannot remove is
-// never in the request or the box; the dialog says why it is kept instead.
-//
-// The branch box is ticked to begin with for a branch dux created, and for a
-// folder the manager's own removal left (null provenance), whose branch the
-// user had already asked to delete; a branch that predates its agent starts
-// unticked and carries the agent-delete dialog's warning for its provenance.
+// Copy comes from `lib/leftoverFolder.ts` (shared with the TUI). Null
+// provenance defaults ticked because the user already confirmed branch deletion.
 function ConfirmDeleteLeftoverFolder() {
   const { deleteLeftoverTarget, attachWorktreeLeftovers } = useDux()
   const open = deleteLeftoverTarget !== null
-  // The folder this was opened on, kept while the close animates.
   const folder = useHeldWhileClosed(open, deleteLeftoverTarget)?.folder
   const provenance = folder?.branch_provenance ?? null
   const tickedByDefault = provenance === null || provenance === "created"
-  // The user's answer, kept with the folder it was given for, so each
-  // confirmation starts at the default for its own folder however soon it
-  // follows the last one.
+  // Keyed by folder path so reopening on another row resets to its default.
   const [answer, setAnswer] = useState<{ path: string; ticked: boolean } | null>(null)
   const choice = answer !== null && answer.path === folder?.path ? answer.ticked : null
   const folderPresent = folder?.folder_present ?? true
@@ -457,8 +401,6 @@ function ConfirmDeleteLeftoverFolder() {
               {renderProse(branchCheckboxLabel(branches))}
             </CheckboxRow>
           ) : null}
-          {/* The danger sits in the sentence, never in a red checkbox, as in
-             the agent-delete dialog. */}
           {warning !== null ? (
             <p
               data-testid="delete-leftover-branch-warning"
@@ -477,9 +419,6 @@ function ConfirmDeleteLeftoverFolder() {
 function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void }) {
   const state = useDux()
   const { spine } = state
-  // The project this open is about, and the listing as it was when the close
-  // began: closing empties the store's copy. The store's target is followed
-  // while open, because the listing it holds is that project's.
   const projectId = useHeldWhileClosed(open, state.attachWorktreeTarget) ?? ""
   const attachWorktreeEntries = useHeldWhileClosed(open, state.attachWorktreeEntries)
   const attachWorktreeLeftovers = useHeldWhileClosed(open, state.attachWorktreeLeftovers)
@@ -487,7 +426,6 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
   const attachWorktreeFromPicker = useHeldWhileClosed(open, state.attachWorktreeFromPicker)
   const [selected, setSelected] = useState<string | null>(null)
   const [name, setName] = useState("")
-  // A pick and a name are about one project's worktrees.
   const [pickedIn, setPickedIn] = useState(projectId)
   if (pickedIn !== projectId) {
     setPickedIn(projectId)
@@ -503,29 +441,18 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
   const attached = attachWorktreeEntries.filter(
     (e) => !e.adoptable && !e.being_removed && e.agent_id !== null,
   )
-  // A worktree no agent of its own holds, but something is using: an agent
-  // being created in it, a standalone agent living inside it, or the CLI of an
-  // agent deleted a moment ago (worktree kept) still stopping. Telling the
-  // user to delete the agent holding it would point at nobody, so it gets its
-  // own group, and the server's reason sits on the row itself.
+  // Occupied by a non-owning process (e.g. standalone agent or stopping CLI).
   const inUse = attachWorktreeEntries.filter(
     (e) => !e.adoptable && !e.being_removed && e.agent_id === null,
   )
-  // A worktree whose agent was just deleted: its removal is already under
-  // way, so it is neither free nor held, and it cannot be removed twice.
   const beingRemoved = attachWorktreeEntries.filter((e) => e.being_removed)
 
-  // Resolve the holding agent's display name from the spine, the one place the
-  // web derives an agent's name (`title || branch_name`).
   function agentName(entry: ProjectWorktreeEntryView): string | undefined {
     const session = spine?.sessions.find((s) => s.id === entry.agent_id)
     if (!session) return undefined
     return sessionLabel(session)
   }
 
-  // The display name mirrors the TUI prompt: empty is rejected (a worktree
-  // adoption requires a name) and a non-empty name must pass the agent-name
-  // rules. The branch already exists, so this is a display name only.
   const empty = name.trim() === ""
   const invalidNonEmpty = !empty && !isValidAgentName(name)
   const disabled = !selected || empty || invalidNonEmpty
@@ -539,8 +466,6 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
 
   function handleSelect(entry: ProjectWorktreeEntryView) {
     setSelected(entry.worktree_path)
-    // Default the display name to the worktree's tail, like the TUI seeds the
-    // managed worktree's relative name; the user can edit it.
     if (name.trim() === "") setName(sanitizeAgentName(pathTail(entry.worktree_path)))
   }
 
@@ -550,8 +475,6 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
     closeAttachWorktree()
   }
 
-  // Back goes UP to the project list; it is offered only when the user came down
-  // from there. Cancel still closes the whole flow.
   function handleBack() {
     closeAttachWorktree()
     openNewAgentPicker("from_worktree")
@@ -561,7 +484,6 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
     <Modal
       kind="form"
       open={open}
-      // Managing the worktrees of a deleted project is moot.
       vanished={open && project === undefined}
       onClose={closeAttachWorktree}
       onClosed={onClosed}
@@ -572,8 +494,6 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
         </>
       }
       description="Every worktree dux manages for this project. Pick an unused one to start an agent on its existing branch, or remove one you are done with."
-      // Up to the project list, offered only when the user came down from
-      // there. Cancel still closes the whole flow.
       back={attachWorktreeFromPicker ? { label: "Projects", onSelect: handleBack } : undefined}
       submit={{
         label: "Create agent",
@@ -613,8 +533,6 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
                     }`}
                   >
                     <SimpleTooltip content={rowTooltip(entry)}>
-                      {/* min-h-11 gives a ≥44px touch target on phones; desktop
-                         keeps the compact density via md:. */}
                       <button
                         type="button"
                         onClick={() => handleSelect(entry)}
@@ -626,9 +544,6 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
                     <DropdownMenu>
                       <EllipsisMenuTrigger placement="row" aria-label="Worktree actions" />
                       <DropdownMenuContent align="end">
-                        {/* Neutral colour: the trailing ellipsis and the
-                           confirmation carry the danger, per the row-menu
-                           convention. */}
                         <DropdownMenuItem
                           onClick={() => openDeleteWorktree(projectId, entry)}
                         >
@@ -647,9 +562,6 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
                       Already has an agent
                     </ModalGroupHeading>
                   </div>
-                  {/* Deliberately no delete action: removing a worktree from under
-                    * a live agent breaks the session, and deleting the agent is
-                    * the path that already exists and already confirms. */}
                   {attached.map((entry) => (
                     <SimpleTooltip
                       key={entry.worktree_path}
@@ -673,8 +585,6 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
                       In use
                     </ModalGroupHeading>
                   </div>
-                  {/* No actions: the server refuses a removal while the folder is
-                    * in use, so offering one would only end in that refusal. */}
                   {inUse.map((entry) => (
                     <SimpleTooltip
                       key={entry.worktree_path}
@@ -694,8 +604,6 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
                       Being removed
                     </ModalGroupHeading>
                   </div>
-                  {/* No actions: the removal is already running, and a second
-                    * one would only race it. */}
                   {beingRemoved.map((entry) => (
                     <SimpleTooltip
                       key={entry.worktree_path}
@@ -757,9 +665,6 @@ function WorktreesBody({ open, onClosed }: { open: boolean; onClosed: () => void
   )
 }
 
-// The per-project worktree manager: it lists every worktree dux manages for a
-// project, adopts an unused one as an agent, and removes one no longer wanted.
-// Its store surface is named `attachWorktree` rather than after these labels.
 export function WorktreesDialog() {
   const open = useDux().attachWorktreeTarget !== null
   const life = useModalLifetime(open)

@@ -170,11 +170,9 @@ describe("AddProjectDialog picker", () => {
     expect(within(upRow).getByText("alice")).toBeTruthy()
     expect(upRow.textContent).not.toContain("/home/alice")
     expect(upRow.querySelector("svg.lucide-corner-left-up")).toBeTruthy()
-    // The shared folder pill contributes a folder glyph to the row.
     expect(upRow.querySelector("svg.lucide-folder")).toBeTruthy()
     expect(screen.queryByText("../")).toBeNull()
 
-    // A normal git entry still renders its label and the git badge.
     const repoRow = screen.getByText("repo").closest("button")!
     expect(repoRow.textContent).toContain("git")
   })
@@ -194,7 +192,6 @@ describe("AddProjectDialog picker", () => {
     })
     render(<AddProjectDialog />)
     const upRow = screen.getByText("Up to").closest("button")!
-    // Exactly one "/" node: the basename. No path suffix is ever rendered.
     expect(within(upRow).getAllByText("/")).toHaveLength(1)
   })
 
@@ -220,7 +217,6 @@ describe("AddProjectDialog picker", () => {
     fireEvent.click(screen.getByText("Use this folder").closest("button")!)
     rerender(<AddProjectDialog />)
 
-    // The init panel names the candidates (the confirmation surface).
     expect(
       screen.getByText("This folder is not a git repository."),
     ).toBeTruthy()
@@ -368,13 +364,11 @@ describe("AddProjectDialog non-default branch", () => {
     render(<AddProjectDialog />)
     fireEvent.click(screen.getByText("Use this folder").closest("button")!)
 
-    // Both branches in the headline are chips.
     const headline = screen.getByText(/This repository is on branch/)
     expect(
       [...headline.querySelectorAll("code")].map((c) => c.textContent),
     ).toEqual(["feature", "main"])
 
-    // The checkbox label names the default branch as a chip, with no quotes.
     const label = screen.getByRole("checkbox").parentElement!.querySelector("label")!
     expect(label.textContent).toBe("Check out main before adding")
     expect(within(label).getByText("main", { selector: "code" })).toBeTruthy()

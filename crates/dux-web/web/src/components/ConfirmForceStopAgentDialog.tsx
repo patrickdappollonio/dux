@@ -7,15 +7,6 @@ import { forceStopConfirmProse } from "@/lib/detachAgent"
 import { renderProse } from "@/lib/prose"
 import { closeForceStopAgent, killSessionPty, useDux } from "@/lib/store"
 
-// The confirmation behind the Task Manager's Force stop on an agent row.
-//
-// A sibling of `ConfirmDetachAgentDialog` rather than a mode inside it: that
-// dialog exists so the row menu and the palette cannot promise different
-// things, and this one deliberately promises something else. The Task Manager is
-// the panic surface, so its stop is immediate and quotes no shutdown grace.
-//
-// It lives at the app root beside its polite sibling, because both are
-// target-keyed and neither belongs to the surface that opened it.
 export function ConfirmForceStopAgentDialog() {
   const { forceStopAgentTarget, spine } = useDux()
 
@@ -24,8 +15,6 @@ export function ConfirmForceStopAgentDialog() {
     : undefined
   const label = session ? sessionLabel(session) : ""
 
-  // Closes itself when the agent leaves the live view model, like every other
-  // target-keyed dialog.
   const isOpen = forceStopAgentTarget !== null && session !== undefined
   const { blockers, pending, cancelRef, confirm } = useAttachedOverride(
     isOpen,

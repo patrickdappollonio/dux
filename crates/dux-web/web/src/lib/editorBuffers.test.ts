@@ -50,11 +50,9 @@ describe("isBufferStale", () => {
   })
 })
 
-// `pruneByIds` backs the finding-4 fix: EditorBody keys its `buffers` Map and
-// the file/diff request-token maps by tab id, and none of them shrank on
-// their own when a tab closed. This is the pure prune step those caches now
-// run through in the same `[tabs]`-keyed effect that already disposes Monaco
-// models by path.
+// `EditorBody` keys its `buffers` Map and file/diff request-token maps by tab
+// id, which do not shrink on their own when a tab closes; `pruneByIds` is the
+// pure prune step those caches run in the `[tabs]`-keyed cleanup effect.
 describe("pruneByIds", () => {
   it("drops entries whose key is no longer live", () => {
     const map = new Map([
@@ -122,17 +120,16 @@ describe("unionRevalidateBatch", () => {
   })
 })
 
-// `shouldSkipFileLoad` backs the finding-2 fix: a failed `fileApi.read` left
-// `loadedPath: null` and `loading: false`, so EditorBody's load effect saw
-// "not loaded, not loading" on every render while the tab stayed active and
-// fired a fresh `fileApi.read` forever (reachable via a delete/rename race,
-// or any plain 404). A settled error must count as "don't auto-retry": the
-// error pane is the surface, and only an explicit Retry click (or opening a
-// different path) should trigger another fetch. `errorPath` records which
-// path a load last failed FOR, mirroring how `loadedPath` records which path
-// last succeeded; both are compared against the tab's CURRENT path so a
-// preview-replace onto the same failing path still gets skipped only for
-// that exact path.
+// Without `errorPath`, a failed `fileApi.read` left `loadedPath: null` and
+// `loading: false`, so EditorBody's load effect saw "not loaded, not loading"
+// on every render while the tab stayed active and fired a fresh `fileApi.read`
+// forever (reachable via a delete/rename race, or any plain 404). A settled
+// error must count as "don't auto-retry": the error pane is the surface, and
+// only an explicit Retry click (or opening a different path) should trigger
+// another fetch. `errorPath` records which path a load last failed FOR,
+// mirroring how `loadedPath` records which path last succeeded; both are
+// compared against the tab's CURRENT path so a preview-replace onto the same
+// failing path still gets skipped only for that exact path.
 describe("shouldSkipFileLoad", () => {
   function buffer(over: Partial<Parameters<typeof shouldSkipFileLoad>[0]> = {}) {
     return {
@@ -315,11 +312,10 @@ describe("changeSignalFor", () => {
   })
 })
 
-// The truth table the plan review demanded, because an empty-string signal is
-// ambiguous: it means "git lists nothing for this file", which is the truth
-// only once the slice has actually LOADED and belongs to this session. Read off
-// a loading, errored or foreign slice it means "we do not know yet", and
-// treating that as absence would fire a check (and, on a clean buffer, a
+// An empty-string signal is ambiguous: it means "git lists nothing for this
+// file" only once the slice has actually LOADED and belongs to this session.
+// Read off a loading, errored or foreign slice it means "we do not know yet",
+// and treating that as absence would fire a check (and, on a clean buffer, a
 // reload) every time the changes pane refetched.
 describe("fileSignalMoved", () => {
   it("is false when the buffer holds the signal the slice reports", () => {

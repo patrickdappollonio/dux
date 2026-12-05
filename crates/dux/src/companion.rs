@@ -28,6 +28,8 @@ pub(crate) struct WebCompanion {
     server: Option<BackgroundServer>,
     /// What the last hand-over's drain did, reported with the next service turn.
     carried: ServiceOutcome,
+    /// Unwatched warnings/errors carried across core hand-overs for the first browser.
+    held_unwatched: Vec<dux_core::statusline::KeyedWireStatus>,
 }
 
 impl WebCompanion {
@@ -53,6 +55,7 @@ impl WebCompanion {
         };
         let handed = server.hand_over(engine);
         self.carried.absorb(handed.drained);
+        self.held_unwatched.extend(handed.held_unwatched);
         if let Some(err) = handed.error {
             dux_core::logger::warn(&format!(
                 "[server] the background web server had already stopped serving before it was \
@@ -73,7 +76,8 @@ impl WebCompanion {
         if !failed {
             return None;
         }
-        let server = self.server.take()?;
+        let mut server = self.server.take()?;
+        self.held_unwatched.extend(server.drain_held_unwatched());
         let error = server.stop();
         // The control socket outlives the web serve that failed.
         self.start_control_socket(engine);
@@ -196,7 +200,11 @@ impl BackgroundServeCompanion for WebCompanion {
             return;
         }
         match BackgroundServer::start_control_only(engine) {
-            Ok(core) => self.server = core,
+            Ok(Some(mut core)) => {
+                core.restore_held_unwatched(std::mem::take(&mut self.held_unwatched));
+                self.server = Some(core);
+            }
+            Ok(None) => self.server = None,
             Err(err) => dux_core::logger::error(&format!(
                 "[server] could not serve the control socket: {err:#}. Command-line clients \
                  cannot reach this dux until it restarts."
@@ -238,7 +246,8 @@ impl BackgroundServeCompanion for WebCompanion {
         // taken away from the terminal UI, and dropping `listeners` with the error
         // releases the addresses again.
         match BackgroundServer::start(engine, listeners, urls, claims, &startup) {
-            Ok(server) => {
+            Ok(mut server) => {
+                server.restore_held_unwatched(std::mem::take(&mut self.held_unwatched));
                 let urls = server.urls();
                 self.server = Some(server);
                 Ok(urls)
@@ -276,5 +285,317 @@ impl BackgroundServeCompanion for WebCompanion {
         // anything, then reaps the legs and the runtime under bounded timeouts.
         self.hand_over(engine);
         self.start_control_socket(engine);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpListener, TcpStream};
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+
+    use dux_core::background_serve::{BackgroundServeCompanion, ServeClaims};
+    use dux_core::config::DuxPaths;
+    use dux_core::engine::{EventReaction, MISSING_PROVIDERS_STATUS_KEY, StatusUpdate};
+    use dux_core::serve_log::StartupNotes;
+
+    use super::WebCompanion;
+
+    struct ScratchRoot(PathBuf);
+
+    impl ScratchRoot {
+        fn new(name: &str) -> Self {
+            static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir()
+                .join(format!("dux-companion-{name}-{}-{seq}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).expect("create temp root");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
+                .expect("owner-only temp root");
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for ScratchRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn engine_with_control_socket(
+        name: &str,
+        config_toml: &str,
+    ) -> (dux_core::engine::Engine, ScratchRoot) {
+        let scratch = ScratchRoot::new(name);
+        let paths = DuxPaths {
+            root: scratch.path().to_path_buf(),
+            config_path: scratch.path().join("config.toml"),
+            sessions_db_path: scratch.path().join("sessions.sqlite3"),
+            worktrees_root: scratch.path().join("worktrees"),
+            lock_path: scratch.path().join("dux.lock"),
+            socket_path: scratch.path().join("dux.sock"),
+        };
+        std::fs::create_dir_all(&paths.worktrees_root).expect("worktrees dir");
+        std::fs::write(&paths.config_path, config_toml).expect("write config");
+        let mut engine = dux_web::bootstrap::bootstrap_engine(&paths).expect("bootstrap engine");
+        engine.config.server.tailscale = "no".to_string();
+        engine
+            .changed_files_poller_started
+            .store(true, Ordering::Relaxed);
+        assert_eq!(
+            dux_core::control_socket::open(&mut engine.single_instance_lock, &paths.socket_path),
+            None
+        );
+        (engine, scratch)
+    }
+
+    fn collect_events_frames_over_ws(
+        addr: SocketAddr,
+        window: Duration,
+    ) -> std::thread::JoinHandle<Vec<serde_json::Value>> {
+        std::thread::spawn(move || {
+            let mut stream =
+                TcpStream::connect_timeout(&addr, Duration::from_secs(3)).expect("connect ws");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .expect("handshake timeout");
+            write!(
+                stream,
+                "GET /ws/events HTTP/1.1\r\n\
+                 Host: {addr}\r\n\
+                 Origin: http://{addr}\r\n\
+                 Upgrade: websocket\r\n\
+                 Connection: Upgrade\r\n\
+                 Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+                 Sec-WebSocket-Version: 13\r\n\r\n"
+            )
+            .expect("send upgrade");
+            let mut buf = Vec::new();
+            let mut byte = [0u8; 1];
+            while !buf.ends_with(b"\r\n\r\n") {
+                stream.read_exact(&mut byte).expect("read handshake");
+                buf.push(byte[0]);
+            }
+            let headers = String::from_utf8_lossy(&buf);
+            assert!(
+                headers.starts_with("HTTP/1.1 101"),
+                "expected 101 upgrade, got {headers}"
+            );
+
+            stream
+                .set_read_timeout(Some(Duration::from_millis(40)))
+                .expect("frame timeout");
+            let mut frames = Vec::new();
+            let deadline = Instant::now() + window;
+            while Instant::now() < deadline {
+                let mut header = [0u8; 2];
+                match stream.read_exact(&mut header) {
+                    Ok(()) => {}
+                    Err(err)
+                        if matches!(
+                            err.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) =>
+                    {
+                        continue;
+                    }
+                    Err(_) => break,
+                }
+                let opcode = header[0] & 0x0f;
+                let masked = (header[1] & 0x80) != 0;
+                let mut len = u64::from(header[1] & 0x7f);
+                if len == 126 {
+                    let mut ext = [0u8; 2];
+                    if stream.read_exact(&mut ext).is_err() {
+                        break;
+                    }
+                    len = u64::from(u16::from_be_bytes(ext));
+                } else if len == 127 {
+                    let mut ext = [0u8; 8];
+                    if stream.read_exact(&mut ext).is_err() {
+                        break;
+                    }
+                    len = u64::from_be_bytes(ext);
+                }
+                let mask = if masked {
+                    let mut m = [0u8; 4];
+                    if stream.read_exact(&mut m).is_err() {
+                        break;
+                    }
+                    Some(m)
+                } else {
+                    None
+                };
+                let payload_len = usize::try_from(len).expect("frame length fits usize");
+                let mut payload = vec![0u8; payload_len];
+                if stream.read_exact(&mut payload).is_err() {
+                    break;
+                }
+                if let Some(m) = mask {
+                    for (idx, b) in payload.iter_mut().enumerate() {
+                        *b ^= m[idx % 4];
+                    }
+                }
+                if opcode == 0x8 {
+                    break;
+                }
+                if opcode == 0x1
+                    && let Ok(frame) = serde_json::from_slice::<serde_json::Value>(&payload)
+                    && matches!(
+                        frame.get("event").and_then(serde_json::Value::as_str),
+                        Some("status" | "status_cleared")
+                    )
+                {
+                    frames.push(frame);
+                }
+            }
+            let _ = stream.write_all(&[0x88, 0x80, 0, 0, 0, 0]);
+            frames
+        })
+    }
+
+    fn connect_and_collect(
+        companion: &mut WebCompanion,
+        engine: &mut dux_core::engine::Engine,
+        addr: SocketAddr,
+        window: Duration,
+    ) -> Vec<serde_json::Value> {
+        let reader = collect_events_frames_over_ws(addr, window);
+        let deadline = Instant::now() + window + Duration::from_secs(2);
+        while !reader.is_finished() && Instant::now() < deadline {
+            companion.service(engine);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        reader.join().expect("ws reader thread")
+    }
+
+    fn start_companion_on_loopback(
+        companion: &mut WebCompanion,
+        engine: &mut dux_core::engine::Engine,
+    ) -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        companion
+            .start(
+                engine,
+                vec![listener],
+                vec![format!("http://{addr}")],
+                ServeClaims::Nothing,
+                StartupNotes::default(),
+            )
+            .expect("background serve starts");
+        addr
+    }
+
+    fn count_status_key(frames: &[serde_json::Value], key: &str) -> usize {
+        frames
+            .iter()
+            .filter(|f| f["event"] == "status" && f["key"] == key)
+            .count()
+    }
+
+    #[test]
+    fn starting_the_background_server_keeps_other_held_unwatched_messages_for_the_first_browser() {
+        let (mut engine, _scratch) =
+            engine_with_control_socket("held-messages", "[defaults]\nprovider = \"ghost\"\n");
+        while engine.worker_rx.try_recv().is_ok() {}
+
+        let mut companion = WebCompanion::new();
+        companion.start_control_socket(&mut engine);
+        assert!(companion.has_core() && !companion.is_serving());
+
+        companion.on_reaction(
+            &mut engine,
+            &EventReaction::Status(
+                StatusUpdate::warning("Could not refresh pull requests right now.")
+                    .with_key("pr-sync"),
+            ),
+        );
+        companion.on_reaction(
+            &mut engine,
+            &EventReaction::Status(
+                StatusUpdate::error("Agent launch failed for alpha.").with_key("launch:alpha"),
+            ),
+        );
+
+        let addr = start_companion_on_loopback(&mut companion, &mut engine);
+
+        let first_frames = connect_and_collect(
+            &mut companion,
+            &mut engine,
+            addr,
+            Duration::from_millis(350),
+        );
+        assert_eq!(
+            count_status_key(&first_frames, MISSING_PROVIDERS_STATUS_KEY),
+            1,
+            "first browser must see missing-providers once: {first_frames:?}"
+        );
+        assert_eq!(
+            count_status_key(&first_frames, "pr-sync"),
+            1,
+            "first browser must see the warning held before background serve started: {first_frames:?}"
+        );
+        assert_eq!(
+            count_status_key(&first_frames, "launch:alpha"),
+            1,
+            "first browser must see the error held before background serve started: {first_frames:?}"
+        );
+
+        let second_frames = connect_and_collect(
+            &mut companion,
+            &mut engine,
+            addr,
+            Duration::from_millis(250),
+        );
+        assert_eq!(
+            count_status_key(&second_frames, "pr-sync"),
+            0,
+            "second browser must not replay carried warning: {second_frames:?}"
+        );
+        assert_eq!(
+            count_status_key(&second_frames, "launch:alpha"),
+            0,
+            "second browser must not replay carried error: {second_frames:?}"
+        );
+
+        let disconnect_deadline = Instant::now() + Duration::from_secs(2);
+        while companion.browsers() != 0 && Instant::now() < disconnect_deadline {
+            companion.service(&mut engine);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(companion.browsers(), 0, "second browser disconnected");
+        std::thread::sleep(Duration::from_millis(20));
+
+        companion.on_reaction(
+            &mut engine,
+            &EventReaction::Status(
+                StatusUpdate::error("Worktree removal failed for beta.")
+                    .with_key("worktree-remove:beta"),
+            ),
+        );
+        companion.stop(&mut engine);
+        let addr2 = start_companion_on_loopback(&mut companion, &mut engine);
+        let after_restart = connect_and_collect(
+            &mut companion,
+            &mut engine,
+            addr2,
+            Duration::from_millis(350),
+        );
+        assert_eq!(
+            count_status_key(&after_restart, "worktree-remove:beta"),
+            1,
+            "error held before stop/start must survive to the next serve's first browser: {after_restart:?}"
+        );
+
+        companion.release(&mut engine);
     }
 }

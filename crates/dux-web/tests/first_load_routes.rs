@@ -28,7 +28,9 @@ use axum::Router;
 use dux_core::config::DuxPaths;
 use dux_core::storage::SessionStore;
 use dux_web::bootstrap::bootstrap_engine;
-use dux_web::engine_actor::spawn_engine_thread;
+use dux_web::engine_actor::spawn_engine_thread_with_tick;
+
+const TEST_ENGINE_TICK: std::time::Duration = std::time::Duration::from_millis(5);
 use dux_web::server::{RouterParams, build_app};
 
 const SAMPLE: &str = include_str!("../../dux-core/tests/fixtures/sample_release_notes.md");
@@ -147,7 +149,7 @@ async fn boot_with(
 
     let mut engine = bootstrap_engine(&paths).expect("bootstrap the test engine");
     dux_core::test_provider::defuse_config(&mut engine.config);
-    let (handle, _join) = spawn_engine_thread(engine);
+    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
     let app = build_app(
         handle,
         Router::new(),

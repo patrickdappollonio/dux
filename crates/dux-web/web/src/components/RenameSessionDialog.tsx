@@ -21,17 +21,10 @@ import {
   useDux,
 } from "@/lib/store"
 
-// Rename an agent: the same dialog the terminal UI shows. The field pre-fills the
-// current custom name (empty when none), with the branch name (a standalone
-// agent's folder name, converted into a valid agent name) as the placeholder,
-// because an empty name goes back to it. Every agent's name follows the same
-// rules, a standalone agent's included. An agent with a branch also gets an unticked "Also rename the git branch"
-// box, with a line saying what stays on the old name when the branch has an
-// open or draft pull request or a pushed copy.
+// Dialog to rename an agent and optionally its git branch.
 export function RenameSessionDialog() {
   const live = useDux()
   const isOpen = live.renameTarget !== null
-  // What the dialog showed when the close began, kept while the close animates.
   const renameTarget = useHeldWhileClosed(isOpen, live.renameTarget)
   const renameDraft = useHeldWhileClosed(isOpen, live.renameDraft)
   const renameBranch = useHeldWhileClosed(isOpen, live.renameBranch)
@@ -51,8 +44,7 @@ export function RenameSessionDialog() {
       })
     : ""
   const branchNamed = branch !== null
-  // The open or draft pull request that keeps the old name, as the engine
-  // answers it for every surface.
+  // Server-computed open/draft PR warning so every surface agrees.
   const openPr = branch !== null ? (session?.rename_warning_pr ?? null) : null
 
   // Whether the branch has a pushed copy, tagged with the agent it was asked
@@ -98,7 +90,6 @@ export function RenameSessionDialog() {
     <Modal
       kind="form"
       open={isOpen}
-      // An agent removed while the dialog is open closes it.
       vanished={isOpen && session === undefined}
       onClose={closeRename}
       row={renameTarget === null ? null : { sessionId: renameTarget }}

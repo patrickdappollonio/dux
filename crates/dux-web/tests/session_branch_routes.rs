@@ -24,7 +24,9 @@ use axum::Router;
 use dux_core::config::{DuxPaths, ProjectConfig};
 use dux_core::storage::SessionStore;
 use dux_web::bootstrap::bootstrap_engine;
-use dux_web::engine_actor::spawn_engine_thread;
+use dux_web::engine_actor::spawn_engine_thread_with_tick;
+
+const TEST_ENGINE_TICK: std::time::Duration = std::time::Duration::from_millis(5);
 use dux_web::server::{AppState, RouterParams, build_app};
 use futures_util::StreamExt;
 
@@ -211,7 +213,7 @@ async fn boot() -> Fixture {
     seed_store(&paths, &repo, &drifted_wt, &duxs_wt, &folder);
     let mut engine = bootstrap_engine(&paths).expect("bootstrap the test engine");
     dux_core::test_provider::defuse_config(&mut engine.config);
-    let (handle, _join) = spawn_engine_thread(engine);
+    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
     let app = build_app(
         handle,
         Router::<AppState>::new(),

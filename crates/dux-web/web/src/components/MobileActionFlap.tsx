@@ -20,21 +20,8 @@ import {
 import { useDux, type SelectedTarget } from "@/lib/store"
 import { cn } from "@/lib/utils"
 
-// Where the phone's pane actions live when theater is off: a flap hanging from
-// the band above the terminal, taking the colour of whichever band that is
-// (usually the header, since the tab strip is only on screen for an agent with
-// two or more tabs). Its silhouette is one SVG measured from the cluster, not
-// CSS borders, so it meets the band without a seam at fractional pixel ratios.
-//
-// Every pane screen has one, agent or terminal. A project or standalone
-// terminal has no changed-file count and no pull request, so its cluster is one
-// control shorter and its `⋯` opens the terminal's menu; everything else is the
-// same component doing the same thing.
-//
-// It is dux's own chrome painted over the terminal, so a press on it is never
-// forwarded to the PTY, and it sits outside the pane's overlay slot: that slot
-// is withheld while a full-pane cover owns the pane, and the flap is the only
-// surface carrying the `⋯`, the changed files and the way into theater.
+// Docked phone action flap hanging from the top band while theater is off.
+// Uses a measured SVG silhouette rather than CSS borders to avoid subpixel seams.
 export function MobileActionFlap({
   target,
   subject,
@@ -42,47 +29,27 @@ export function MobileActionFlap({
   hidden = false,
   moving = false,
 }: {
-  /// The pane on screen, which is what Macros writes to and what the `⋯` reads
-  /// its input group under. A different question from `subject`: a companion
-  /// terminal's pane wears its agent's menu.
+  // Active pane target for macros and input; may differ from subject for a companion terminal.
   target: SelectedTarget
-  /// What the pane is about, which decides the menu the `⋯` opens and whether
-  /// there is a changed-file count at all. A project or standalone terminal has
-  /// neither a count nor a pull request, so its cluster is one control shorter.
+  // Agent or terminal subject deciding the menu and whether a changed-file count renders.
   subject: PaneMenuSubject
-  /// What the flap is hanging from, which decides its body color: the tab
-  /// strip's own composited tone, or the plain app background when the strip is
-  /// not on screen (a single-tab agent, or a hidden top bar).
+  // Top band this flap hangs from ("strip" for tab strip tone, "plain" for app background).
   band: "strip" | "plain"
-  /// Mounted but not painted, which is what the flap is for the whole return
-  /// flight: it is the dock the capsule flies onto, so the choreography
-  /// measures the real element and the final swap moves nothing.
+  // Mounted at opacity 0 during return flight so flight measurements match the real dock.
   hidden?: boolean
-  /// The theater gesture is not at rest. The flap rises with the collapsing
-  /// header over the spot where the header's controls were, so a press meant
-  /// for them must not open the flap's menu just before the flap goes away.
+  // Marks the flap inert during theater transitions so late taps do not open its menu.
   moving?: boolean
 }) {
   const ref = useRef<HTMLDivElement | null>(null)
   const theaterRef = useRef<HTMLButtonElement | null>(null)
   const shape = useFlapShape(ref)
-  // Folded away by the header's show/hide button: still mounted, so showing it
-  // again can slide it back down out of the band.
   const folded = useFlapHidden()
   const reducedMotion = usePrefersReducedMotion()
-  // The way back into focus after the pill's own theater button was pressed:
-  // that press destroyed the pill, and this is the control that replaced it.
-  // Only once the flap is really on screen; focus on an invisible control is a
-  // keyboard pointed at nothing.
   useTheaterToggleFocusWhen(theaterRef, !hidden && !folded)
-  // Published so the flight can measure the dock. What travels is one
-  // measurement, never control over what the flap does.
   useLayoutEffect(() => registerFlapElement(ref.current), [])
 
   return (
-    // The fold's clip: it starts at the top of the SVG's bleed into the band,
-    // so a flap sliding up retracts INTO the band rather than painting over the
-    // header. It passes every press through to the terminal beneath.
+    // Clips the folded flap at the band hairline (1px) plus SVG bleed.
     <div
       className="pointer-events-none absolute inset-x-0 bottom-0 overflow-hidden"
       style={{ top: -(1 + FLAP_BLEED) }}
@@ -91,44 +58,22 @@ export function MobileActionFlap({
         ref={ref}
         data-testid="mobile-action-flap"
         data-toast-clear
-        // One pixel above the pane (the clip's top plus the bleed) is the one
-        // pixel that makes it a flap rather than a box: the body starts ON the
-        // band's bottom hairline, so the fill covers that line for the flap's own
-        // width and the two are visibly one shape.
-        //
-        // Top right, over the few cells where xterm paints its own scrollbar,
-        // which is the accepted cost of chrome painted over the terminal.
-        //
-        // `z-30` clears the chrome stack's `z-10` and the pane's full-pane covers
-        // at `z-20`: the flap paints over the band's border to interrupt it, and
-        // it is the only surface carrying these controls while a cover owns the
-        // terminal. Same level as the floating pill it becomes, which is never
-        // painted at the same time.
+        // z-30 sits above chrome (z-10) and full-pane covers (z-20) so controls remain reachable.
+        // No drop shadow on purpose: soft shadows band into a visible box on the dark terminal.
         className={cn(
           "pointer-events-auto absolute right-3 z-30 flex items-center gap-0.5 p-[5px]",
-          // No drop shadow, deliberately: on the near-black terminal a big soft
-          // shadow quantizes into one-step bands whose contours read as a squared
-          // ghost box around the flap. The hairline outline is its whole edge
-          // treatment.
         )}
-        // Hidden by its own opacity rather than `visibility`: visibility is
-        // inherited, and the cluster's buttons transition `all`, so each of them
-        // eased an inherited `hidden` in and stayed painted for a whole button
-        // transition beside the pill already flying away. `inert` is what
-        // `visibility` also did: no press, no focus, nothing announced.
+        // Hidden uses opacity: 0 + inert instead of visibility: hidden because
+        // child buttons' transition-all delays inherited visibility changes.
         inert={hidden || folded || moving}
-        // Folded, it is out of the accessibility tree as well as out of reach.
         aria-hidden={folded || undefined}
-        // PUBLISHED, not merely used: the detach and the arrival snap paint the
-        // travelling capsule in this colour, and they read it back off this
-        // element rather than assuming the strip's tone (see `peekFlapFill`).
+        // TheaterPill reads this CSS var back via peekFlapFill() during flight.
         style={
           {
             [FLAP_FILL_VAR]:
               band === "strip" ? "var(--dux-flap-bg)" : "var(--background)",
             top: FLAP_BLEED,
-            // Folded: lifted by its own height and the band rows above it, which
-            // puts the whole silhouette, bleed included, above the clip.
+            // Lifts the entire silhouette (including bleed and hairline) above the clip.
             transform: folded
               ? `translateY(calc(-100% - ${FLAP_BLEED + 2}px))`
               : undefined,
@@ -162,16 +107,12 @@ export function MobileActionFlap({
           target={target}
           sessionId={subject.kind === "agent" ? subject.session.id : undefined}
           theaterRef={theaterRef}
-          // The one pane menu, which the floating pill opens too: the cluster
-          // flies across the screen as one object, so its `⋯` cannot mean
-          // something else once it lands.
           ellipsis={
             <PaneMenu
               subject={subject}
               pane={target}
               side="bottom"
-              // A phone pane screen's header carries no cog (it stayed behind
-              // on the hub), so the drill is the way to the app's own actions.
+              // Phone pane headers omit the Settings cog, so app actions drill out from here.
               settingsDrill
             />
           }
@@ -182,27 +123,17 @@ export function MobileActionFlap({
 }
 
 /**
- * The phone header's one show/hide for the whole flap: the flap covers the
- * terminal's first lines, and this takes it off them and brings it back,
- * remembered on this device for every pane.
- *
- * Ghost like Back beside it: it changes what the header's own chrome shows
- * rather than acting on the session, so it stays quieter than the cluster. Its
- * name, like its tooltip, says what a press does, which also says which way it
- * is set, so it carries no expanded state.
+ * Header toggle that folds or shows the phone action flap across panes.
+ * Ghost variant because it toggles header chrome rather than acting on the session.
  */
 export function FlapToggle({ still }: {
-  /// The header is on screen and the theater gesture at rest. Anything else
-  /// takes no press: the header is on its way out or in, and a fold that lands
-  /// under the flight would change what the flight flies from or to.
+  // False while the header or theater flight is moving, marking the toggle inert.
   still: boolean
 }) {
   const folded = useFlapHidden()
   const { theater } = useDux()
   const ref = useRef<HTMLButtonElement | null>(null)
-  // Leaving theater from the pill destroys the control that was pressed; with
-  // the flap folded its theater button is out of reach, so this takes focus.
-  // Asked on the mode leaving too, since the collapsing header may never remount.
+  // Takes focus on theater exit when the flap is folded and its own toggle is inert.
   useTheaterToggleFocusWhen(ref, folded && !theater)
   const label = folded ? "Show actions" : "Hide actions"
   return (
@@ -222,22 +153,14 @@ export function FlapToggle({ still }: {
   )
 }
 
-/// Measure the flap's own box and turn it into a silhouette. Generated rather
-/// than drawn once, because the cluster's width is not a constant: the count
-/// grows a digit, and a pane with no agent behind it carries no count at all.
 function useFlapShape(ref: React.RefObject<HTMLDivElement | null>) {
   const [box, setBox] = useState({ width: 0, height: 0 })
   useLayoutEffect(() => {
     const el = ref.current
     if (!el) return
     const read = () => {
-      // The width the browser PAINTS: the box's edges snapped to device
-      // pixels, which is how the pill landing on this box paints its own. The
-      // cluster is fractional whenever it carries the changed-file count, and
-      // `offsetWidth` rounds in whole CSS pixels, so the silhouette's right side
-      // could sit half a pixel off the pill's border at the swap. The SVG's
-      // origin snaps with the box's left edge wherever the fillet and overhang
-      // span a whole number of device pixels, which every integer ratio gives.
+      // Snap edges to device pixels to match the browser's painted CSS box;
+      // fractional widths otherwise leave the SVG half a pixel off the landing pill.
       const r = el.getBoundingClientRect()
       const dpr = window.devicePixelRatio || 1
       const snap = (v: number) => Math.round(v * dpr) / dpr

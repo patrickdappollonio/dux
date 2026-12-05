@@ -131,20 +131,16 @@ describe("Changes-pane visibility", () => {
 
     // No override and no bootstrap yet (pre-load window) → visible.
     expect(v(null, undefined)).toBe(true)
-    // No override → follows the bootstrap default.
     expect(v(null, false)).toBe(false)
     expect(v(null, true)).toBe(true)
-    // An explicit per-session override beats the bootstrap default either way.
     expect(v(true, false)).toBe(true)
     expect(v(false, true)).toBe(false)
   })
 
   it("toggleChangesPane sets an optimistic override and persists via REST", async () => {
     const mod = await loadStore()
-    // Bootstrap default is visible; no override → visible.
     expect(mod.getSnapshot().changesPaneOverride).toBe(null)
     expect(mod.changesPaneVisible(mod.getSnapshot())).toBe(true)
-    // First toggle hides it (optimistic override = false) and PUTs the new value.
     mod.toggleChangesPane()
     expect(mod.getSnapshot().changesPaneOverride).toBe(false)
     expect(mod.changesPaneVisible(mod.getSnapshot())).toBe(false)
@@ -155,7 +151,6 @@ describe("Changes-pane visibility", () => {
         body: JSON.stringify({ visible: false }),
       }),
     )
-    // Second toggle shows it again, persisting the new value.
     mod.toggleChangesPane()
     expect(mod.getSnapshot().changesPaneOverride).toBe(true)
     expect(fetchMock).toHaveBeenLastCalledWith(
@@ -169,10 +164,8 @@ describe("Changes-pane visibility", () => {
 
   it("a config.changed refetch clears the override once the server confirms", async () => {
     const mod = await loadStore()
-    mod.toggleChangesPane() // optimistic hide → override = false
+    mod.toggleChangesPane()
     expect(mod.getSnapshot().changesPaneOverride).toBe(false)
-    // The server persisted the hide and emits config.changed; the refetched
-    // bootstrap now reports it hidden, so the override retires.
     bootstrapBody = makeBootstrap(false)
     mod.eventsSocket.onEvent({ event: "config.changed" })
     await vi.waitFor(() => {
@@ -182,7 +175,7 @@ describe("Changes-pane visibility", () => {
 
   it("a config.changed refetch keeps the override until the server value matches", async () => {
     const mod = await loadStore()
-    mod.toggleChangesPane() // override = false
+    mod.toggleChangesPane()
     // Server still reports the pane visible (the persist hasn't taken effect or
     // another client re-showed it): the override must stand.
     bootstrapBody = makeBootstrap(true)
@@ -201,8 +194,6 @@ describe("Changes-pane visibility", () => {
     await expect(mod.setChangesPaneVisibility(false)).resolves.toBe(true)
     expect(mod.getSnapshot().changesPaneOverride).toBe(false)
 
-    // The PUT fails: the promise resolves false and the optimistic override
-    // rolls back so the pane doesn't strand in the toggled state.
     fetchMock.mockImplementationOnce(
       async () =>
         ({

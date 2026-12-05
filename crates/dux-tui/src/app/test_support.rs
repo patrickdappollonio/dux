@@ -38,10 +38,11 @@ use dux_core::process_sessions::AgentProcessRegistry;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use tempfile::tempdir;
 
 /// Whether a worktree a test builds has uncommitted changes.
@@ -82,11 +83,92 @@ pub(crate) fn run_git_output(cwd: &std::path::Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
-pub(crate) fn init_test_repo(path: &std::path::Path) {
+enum TemplateEntry {
+    Dir(PathBuf),
+    File {
+        rel: PathBuf,
+        bytes: Vec<u8>,
+        mode: u32,
+    },
+    Symlink {
+        rel: PathBuf,
+        target: PathBuf,
+    },
+}
+
+fn init_test_repo_with_git(path: &Path) {
     run_git(path, &["init", "-b", "main"]);
     run_git(path, &["config", "user.name", "test"]);
     run_git(path, &["config", "user.email", "t@t"]);
     run_git(path, &["commit", "--allow-empty", "-m", "init"]);
+}
+
+fn collect_template_entries(root: &Path, dir: &Path, out: &mut Vec<TemplateEntry>) {
+    let mut children: Vec<_> = std::fs::read_dir(dir)
+        .expect("read template .git dir")
+        .map(|entry| entry.expect("read template .git entry"))
+        .collect();
+    children.sort_by_key(std::fs::DirEntry::file_name);
+    for child in children {
+        let full = child.path();
+        let rel = full
+            .strip_prefix(root)
+            .expect("entry lives under template .git")
+            .to_path_buf();
+        let meta = std::fs::symlink_metadata(&full).expect("stat template .git entry");
+        let kind = meta.file_type();
+        if kind.is_dir() {
+            out.push(TemplateEntry::Dir(rel));
+            collect_template_entries(root, &full, out);
+        } else if kind.is_symlink() {
+            let target = std::fs::read_link(&full).expect("read template .git symlink");
+            out.push(TemplateEntry::Symlink { rel, target });
+        } else {
+            let bytes = std::fs::read(&full).expect("read template .git file");
+            let mode = meta.permissions().mode() & 0o7777;
+            out.push(TemplateEntry::File { rel, bytes, mode });
+        }
+    }
+}
+
+fn cached_test_repo_template() -> &'static [TemplateEntry] {
+    static TEMPLATE: OnceLock<Vec<TemplateEntry>> = OnceLock::new();
+    TEMPLATE.get_or_init(|| {
+        let tmp = tempdir().expect("create template repo tempdir");
+        init_test_repo_with_git(tmp.path());
+        let git_dir = tmp.path().join(".git");
+        let mut entries = vec![TemplateEntry::Dir(PathBuf::new())];
+        collect_template_entries(&git_dir, &git_dir, &mut entries);
+        entries
+    })
+}
+
+// Materialize one process-cached `.git` snapshot instead of spawning four git
+// processes per test; each caller gets an independent private repository.
+pub(crate) fn init_test_repo(path: &Path) {
+    let git_dir = path.join(".git");
+    assert!(
+        !git_dir.exists(),
+        "init_test_repo expects a directory without an existing .git: {}",
+        path.display()
+    );
+    for entry in cached_test_repo_template() {
+        match entry {
+            TemplateEntry::Dir(rel) => {
+                std::fs::create_dir(git_dir.join(rel)).expect("create template .git dir");
+            }
+            TemplateEntry::File { rel, bytes, mode } => {
+                let dest = git_dir.join(rel);
+                std::fs::write(&dest, bytes).expect("write template .git file");
+                std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(*mode))
+                    .expect("set template .git file mode");
+            }
+            TemplateEntry::Symlink { rel, target } => {
+                std::os::unix::fs::symlink(target, git_dir.join(rel))
+                    .expect("create template .git symlink");
+            }
+        }
+    }
 }
 
 #[expect(
@@ -935,6 +1017,83 @@ fn the_shared_fixture_repository_never_signs_under_a_signing_global_config() {
             "{key} in the shared fixture repository"
         );
     }
+}
+
+#[test]
+fn init_test_repo_matches_fresh_git_init_and_isolates_callers() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fresh = dir.path().join("fresh");
+    let fast_a = dir.path().join("fast-a");
+    let fast_b = dir.path().join("fast-b");
+    for repo in [&fresh, &fast_a, &fast_b] {
+        std::fs::create_dir_all(repo).expect("repo dir");
+    }
+    init_test_repo_with_git(&fresh);
+    init_test_repo(&fast_a);
+    init_test_repo(&fast_b);
+
+    run_git(&fast_a, &["fsck", "--full", "--strict"]);
+    assert_eq!(
+        run_git_output(&fast_a, &["symbolic-ref", "--quiet", "--short", "HEAD"]),
+        run_git_output(&fresh, &["symbolic-ref", "--quiet", "--short", "HEAD"]),
+    );
+    assert_eq!(
+        run_git_output(&fast_a, &["log", "-1", "--format=%an|%ae|%cn|%ce|%s|%T"]),
+        run_git_output(&fresh, &["log", "-1", "--format=%an|%ae|%cn|%ce|%s|%T"]),
+    );
+    assert_eq!(
+        run_git_output(&fast_a, &["rev-list", "--count", "HEAD"]),
+        run_git_output(&fresh, &["rev-list", "--count", "HEAD"]),
+    );
+    assert_eq!(
+        run_git_output(&fast_a, &["status", "--porcelain=v1", "-z"]),
+        run_git_output(&fresh, &["status", "--porcelain=v1", "-z"]),
+    );
+
+    let sorted_local_config = |repo: &Path| {
+        let mut lines: Vec<String> = run_git_output(repo, &["config", "--local", "--list"])
+            .lines()
+            .map(str::to_string)
+            .collect();
+        lines.sort();
+        lines
+    };
+    assert_eq!(sorted_local_config(&fast_a), sorted_local_config(&fresh));
+
+    let toplevel = PathBuf::from(run_git_output(&fast_a, &["rev-parse", "--show-toplevel"]))
+        .canonicalize()
+        .expect("canonical toplevel");
+    assert_eq!(toplevel, fast_a.canonicalize().expect("canonical fast_a"));
+
+    // Mutating one repository leaves another initialized from the template untouched.
+    let head_b_before = run_git_output(&fast_b, &["rev-parse", "HEAD"]);
+    run_git(&fast_a, &["checkout", "-b", "topic"]);
+    run_git(&fast_a, &["commit", "--allow-empty", "-m", "second"]);
+    let wt = dir.path().join("wt-a");
+    let head_a = run_git_output(&fast_a, &["rev-parse", "HEAD"]);
+    run_git(
+        &fast_a,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "wt-branch",
+            wt.to_string_lossy().as_ref(),
+            &head_a,
+        ],
+    );
+    assert_eq!(
+        run_git_output(&fast_b, &["symbolic-ref", "--quiet", "--short", "HEAD"]),
+        "main"
+    );
+    assert_eq!(
+        run_git_output(&fast_b, &["rev-list", "--count", "HEAD"]),
+        "1"
+    );
+    assert_eq!(
+        run_git_output(&fast_b, &["rev-parse", "HEAD"]),
+        head_b_before
+    );
 }
 
 /// Run a sleeping shell as terminal `id` owned by `owner`, placed after every

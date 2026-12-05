@@ -1,66 +1,34 @@
-// The sole owner of touch disambiguation. Every finger on the terminal is one of
-// three things, and this decides which, once, for everybody:
-//
-//   a one-finger drag scrolls, locally or as forwarded wheel notches,
-//   a stationary long press selects the word under the finger, and the drag
-//   after it extends the selection,
-//   a quick tap is neither and falls through to its client.
-//
-// A long-press timer marks the gesture as a selection once the finger has been
-// held still past the delay, and from then on every move re-selects rather than
-// scrolling; a move past a small threshold before that cancels the timer and
-// scrolls instead. A short, still tap trips neither.
-//
-// Any second finger cancels the whole gesture, not just the pending timer, or
-// lifting one finger out of a pinch takes the selecting branch and copies. The
-// painted selection is left alone: the user may be pinching in order to read it.
-//
-// It emits events and does no work of its own, so that scroll-or-selection is
-// answered in one place rather than re-derived from flags at each site.
+// Disambiguates single-finger touch gestures into scroll, long-press selection,
+// or tap; any second finger cancels the active gesture without clearing selection.
 export type TouchGestureOutcome = {
-  /// Neither a scroll nor a long press: the gesture the tap redirect acts on.
   wasTap: boolean
-  /// The long press fired, so this lift ends a SELECTION. Deliberately not a
-  /// tap: the lift must not focus anything or raise the keyboard over the text
-  /// the user has just selected.
+  // Mutually exclusive with wasTap so lifting after selection never raises the keyboard.
   wasSelecting: boolean
 }
 
 export type TouchGestureClient = {
-  /// May a move drive a scroll at all right now? Asked FRESH on every move,
-  /// because an agent can flip in or out of an alt-screen TUI mid-drag.
+  // Queried on every move because the terminal can enter or leave alt-screen mid-drag.
   scrollAllowed: () => boolean
-  /// Drop whatever the previous gesture was holding: the selection anchor and
-  /// the resize hold. Fires on every new touch and on every ending.
+  // Fires on every new touch and gesture end to drop holds and anchors.
   onGestureReset: () => void
   /// The gesture is over (a lift or a cancel): release what it held back.
   onGestureFinished: () => void
-  /// The long-press timer fired. The gesture is a selection from here on
-  /// WHATEVER the press landed on: a press on blank space selects nothing, but
-  /// it is still not a tap.
+  // Fires at LONG_PRESS_MS; commits the gesture to selection even over blank space.
   onLongPress: (touch: Touch) => void
-  /// The finger moved while selecting.
   onSelectMove: (touch: Touch) => void
-  /// The finger has clearly moved: this is a scroll. Fires once per gesture.
+  // Fires once per gesture when movement passes SCROLL_THRESHOLD_PX.
   onScrollStart: () => void
-  /// The finger moved while scrolling, carrying the accumulated pixels.
-  /// Returns the accumulator to carry into the next move (the remainder left
-  /// over after whole rows were consumed).
+  // Receives accumulated delta pixels and returns the unconsumed pixel remainder.
   onScrollMove: (accumPx: number, touch: Touch) => number
-  /// The lift, with what the gesture turned out to be.
   onLift: (outcome: TouchGestureOutcome, e: TouchEvent) => void
 }
 
-/// How long a still finger must be held before the gesture becomes a selection.
 export const LONG_PRESS_MS = 400
-/// How far a finger must travel before the gesture becomes a scroll.
 export const SCROLL_THRESHOLD_PX = 8
 
 export type TouchGesture = {
-  /// Register on the container. Touch-only listeners, so a touchscreen laptop
-  /// lights up too, not just the mobile layout. `touchend` is always non-passive,
-  /// which is harmless: its passivity does not gate the browser's scroll
-  /// optimizations the way touchmove's does.
+  // Attaches touch listeners directly (working on touchscreen laptops too);
+  // non-passive touchend does not block browser scroll optimizations.
   attach: (container: Element) => void
   dispose: () => void
 }
@@ -75,14 +43,8 @@ export function createTouchGesture(client: TouchGestureClient): TouchGesture {
   let attached: Element | null = null
 
   const onTouchStart = (e: TouchEvent) => {
-    // Any new touch (including a second finger landing mid-gesture) supersedes
-    // a pending long press, so always cancel it first.
     clearTimeout(longPressTimer)
-    // Track single-finger touches on BOTH buffers: the normal buffer scrolls
-    // xterm's scrollback, the alt-screen may forward to the app (decided per
-    // move, since mouse-tracking state can change mid-gesture).
     if (e.touches.length !== 1) {
-      // A pinch, or a second finger landing on an ACTIVE selection.
       active = false
       scrolling = false
       selecting = false
@@ -105,24 +67,16 @@ export function createTouchGesture(client: TouchGestureClient): TouchGesture {
   const onTouchMove = (e: TouchEvent) => {
     if (!active || e.touches.length !== 1) return
     if (selecting) {
-      // Ours now: keep the page from scrolling under the gesture and grow the
-      // span instead. Never falls through to the scroll path.
       e.preventDefault()
       client.onSelectMove(e.touches[0])
       return
     }
-    // Asked fresh each move, so an app flipping into a full-screen TUI with no
-    // mouse tracking stops the drag mid-gesture rather than scrolling a buffer
-    // that has no scrollback.
     if (!client.scrollAllowed()) return
     const y = e.touches[0].clientY
     accum += y - lastY
     lastY = y
-    // Engage only once the finger has clearly moved, so a tap or an
-    // about-to-be long press is never stolen.
     if (!scrolling && Math.abs(accum) < SCROLL_THRESHOLD_PX) return
     if (!scrolling) {
-      // Movement won the race against the long press: this is a scroll.
       clearTimeout(longPressTimer)
       scrolling = true
       client.onScrollStart()
@@ -149,8 +103,6 @@ export function createTouchGesture(client: TouchGestureClient): TouchGesture {
     client.onLift(outcome, e)
   }
 
-  // A cancel is an ending with no lift: the gesture releases what it held, and
-  // nothing acts on what it might have been.
   const onTouchCancel = () => reset()
 
   return {
@@ -170,9 +122,7 @@ export function createTouchGesture(client: TouchGestureClient): TouchGesture {
       })
     },
     dispose() {
-      // Finish any in-flight gesture first: `reset()` releases the resize hold
-      // and ends the selection, which is what stops the edge auto-scroll
-      // interval firing against a disposed terminal.
+      // Release resize holds and stop any active selection auto-scroll timer before detaching.
       reset()
       clearTimeout(longPressTimer)
       attached?.removeEventListener("touchstart", onTouchStart as EventListener)

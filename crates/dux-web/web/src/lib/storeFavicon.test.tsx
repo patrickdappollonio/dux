@@ -143,8 +143,6 @@ describe("store applies the configured favicon", () => {
     const mod = await loadStore()
     expect(iconHref()).toBe("/favicon.png")
 
-    // A curated colour applied over the config.changed path swaps the bundled png
-    // for the tinted-duck data URI.
     bootstrapBody = makeBootstrap({ favicon: "amber" })
     mod.eventsSocket.onEvent({ event: "config.changed" })
     await vi.waitFor(() => {

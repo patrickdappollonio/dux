@@ -5,15 +5,11 @@ import type { SaveEncoding } from "@/lib/editorEncoding"
 export interface SaveConflictTarget {
   tabId: string
   path: string
-  // The text the refused save was carrying, kept so "Overwrite" can re-send
-  // exactly what the user asked to save rather than re-reading the draft,
-  // which may have moved on.
+  // Snapshot of the refused save's text so Overwrite sends what the user saved,
+  // not a later draft.
   body: string
-  // The encoding the refused save was writing in, so "Overwrite" writes the
-  // same bytes the person asked for.
+  // Encoding snapshot of the refused save.
   encoding: SaveEncoding
-  // The file is gone rather than merely different: there is nothing to reload,
-  // so the offer is to write it back or to cancel.
   deleted: boolean
 }
 
@@ -22,22 +18,15 @@ interface SaveConflictDialogProps {
   onOverwrite: () => void
   onReload: () => void
   onClose: () => void
-  // Another operation is out on the file (lib/editorLane.ts): both offers
-  // would start a second one, so they wait for it.
+  // In-flight file operation (lib/editorLane.ts); disables both Overwrite and Reload.
   busy?: boolean
   // Why this page may not write here now (another device drives the row), or
   // null. Overwriting writes to disk; reloading only discards the buffer.
   writeBlocked?: string | null
 }
 
-// What a refused save looks like to the user: the file is not what this buffer
-// was read from, so somebody else's work is on disk. Three honest answers, all
-// offered: keep this version and overwrite theirs, take the disk version through
-// its own destructive confirm, or do nothing. Cancel takes focus, doing nothing
-// being the only choice that loses no work.
-//
-// Deliberately not a toast: a toast retires itself, and every option here
-// destroys something.
+// Modal (not an auto-dismissing toast) for a save refused due to disk conflict
+// or deletion, because both resolution choices discard edits.
 export function SaveConflictDialog({
   target,
   onOverwrite,
@@ -49,7 +38,6 @@ export function SaveConflictDialog({
   const path = target?.path ?? ""
   const deleted = target?.deleted ?? false
 
-  // Both offers would start a second operation on the file, so they wait.
   const busyReason = busy
     ? "Another action on this file is still running. Wait for it to finish."
     : null

@@ -5,13 +5,11 @@ import { createSgrColonNormalizer } from "./sgrColonForm"
 const enc = new TextEncoder()
 const dec = new TextDecoder()
 
-/// Feed one whole string through a fresh normaliser and read back what came out.
 function once(input: string): string {
   const n = createSgrColonNormalizer()
   return dec.decode(n.push(enc.encode(input)))
 }
 
-/// Feed the same string in two pieces, split at `at`, and concatenate the output.
 function split(input: string, at: number): string {
   const n = createSgrColonNormalizer()
   const bytes = enc.encode(input)

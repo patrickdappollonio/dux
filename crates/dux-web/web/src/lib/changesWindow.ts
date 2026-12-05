@@ -1,10 +1,5 @@
-// React-free windowing for the Changes pane. The pane lists every changed file,
-// which can be tens of thousands of rows (an unignored dependency folder), so it
-// mounts only the rows near the viewport. The list is flat: a heading per
-// section, that section's rows while it is open, and a separator between the
-// two sections when both have rows. An expanded folder's contents are flattened
-// into it right under the folder, a level deeper, so an expansion of hundreds
-// of rows is windowed like everything else.
+// Flat-list windowing for the Changes pane so listings of tens of thousands of
+// rows (e.g. an unignored dependency folder) mount only rows near the viewport.
 
 import {
   NO_EXPANSIONS,
@@ -25,17 +20,13 @@ export type ChangesListItem =
       file: ChangedFileView
       // 0 for a row of the listing itself, one more per expanded folder above.
       depth: number
-      // A folded folder whose contents are showing under it.
       expanded: boolean
       // Why the last quiet refresh of this expanded folder failed; its rows
       // under it are the ones from before.
       refreshError: string | null
     }
-  // An expanded folder that turned out to hold nothing git lists.
   | { kind: "empty"; key: string; section: ChangesSection; dir: string; depth: number }
-  // An expanded folder whose contents are being asked for.
   | { kind: "loading"; key: string; section: ChangesSection; dir: string; depth: number }
-  // An expanded folder whose contents could not be listed.
   | {
       kind: "failed"
       key: string
@@ -48,9 +39,8 @@ export type ChangesListItem =
 
 export type ChangesItemKind = ChangesListItem["kind"]
 
-// The height each kind of item occupies, its spacing included. Measured from
-// the DOM once one of each is mounted, since the rows grow on a phone and under
-// a coarse pointer through CSS alone.
+// Pixel height per item kind, spacing included; measured from the DOM because
+// CSS resizes rows on phones and coarse pointers.
 export type ChangesItemHeights = Record<ChangesItemKind, number>
 
 export interface ChangesSectionInput {
@@ -58,10 +48,6 @@ export interface ChangesSectionInput {
   open: boolean
 }
 
-// The flat list. A section with no (filtered) files renders nothing at all,
-// heading included, and the separator appears only between two sections that
-// both have rows to show. Under each expanded folder come its contents, or a
-// loading row until they land, or a failure row when they could not be listed.
 export function buildChangesItems(sections: {
   staged: ChangesSectionInput
   unstaged: ChangesSectionInput
@@ -134,9 +120,7 @@ export function buildChangesItems(sections: {
   return items
 }
 
-// The list's outline in reading order: a heading or the separator by its item
-// index, and each open section's rows as one contiguous range, so the pane can
-// hold a section's rows in one container its heading points at.
+// Contiguous row ranges let the pane wrap each open section in one container its heading points at.
 export type ChangesListPart =
   | { kind: "header" | "separator"; index: number }
   | { kind: "rows"; section: ChangesSection; first: number; last: number }
@@ -159,13 +143,8 @@ export function changesListStructure(items: ChangesListItem[]): ChangesListPart[
   return parts
 }
 
-// A section's rows as a tree: each expanded folder's contents (its rows, and
-// its loading or failure row) as one contiguous range right after the folder's
-// own row, nested the way the folders are. The pane gives each range a
-// container of its own, which is what a folder's toggle points at. Rows
-// between containers come as ranges, never one part per row, so the tree has
-// one part per run of rows and one per expanded folder, however many rows the
-// listing holds.
+// Groups each expanded folder into a nested range for its toggle's container,
+// coalescing surrounding rows into ranges so tree size scales with folders.
 export type ChangesRowPart =
   | { kind: "items"; first: number; last: number }
   | { kind: "folder"; key: string; first: number; last: number; parts: ChangesRowPart[] }
@@ -189,7 +168,6 @@ export function changesRowTree(
       const item = items[index]!
       index += 1
       if (item.kind !== "row" || !item.expanded) continue
-      // The folder's contents run while the depth stays below the folder's.
       const start = index
       while (index <= to && depthOf(index) > item.depth) index += 1
       if (index > start) {
@@ -222,7 +200,6 @@ export function layoutChangesItems(
   return offsets
 }
 
-// The first index whose item ends below `y`, by binary search over the offsets.
 function firstEndingBelow(offsets: number[], y: number): number {
   let low = 0
   let high = offsets.length - 1
@@ -234,11 +211,8 @@ function firstEndingBelow(offsets: number[], y: number): number {
   return low
 }
 
-// The indices to mount: everything intersecting the viewport, `overscan` more
-// on each side, and the pinned index (the row holding keyboard focus) wherever
-// it is, so scrolling a focused row away never unmounts it and drops focus to
-// the page. Always ascending, so the DOM order, and with it the Tab order,
-// matches the visual order.
+// Indices are returned ascending so DOM Tab order matches visual order;
+// `pinned` stays mounted off-screen so scrolling away does not drop keyboard focus.
 export function visibleChangesIndices(
   offsets: number[],
   scrollTop: number,

@@ -19,24 +19,14 @@ import { MOUSE_DRAG_ACTIVATION, TOUCH_DRAG_ACTIVATION } from "@/lib/dragActivati
 import { SORT_MODIFIERS } from "@/lib/dragBounds"
 import { moveItem, ordersMatch } from "@/lib/reorder"
 
-// The drag half of a pill strip, shared by every strip whose pills reorder along
-// themselves: wrap the pills in `SortableStrip` and give each one `usePillSort`
-// (`hooks/use-pill-sort.ts`).
-// It renders no element of its own, so the strip keeps its own container and
-// layout. A strip reorders within itself only: it is its own DndContext holding
-// only its own ids, so a pill can never be dropped on another list.
-//
-// Mouse drags on the sidebar's small pull and touch drags on a hold, from
-// `lib/dragActivation.ts`, so a plain press is still a select.
-// dnd-kit has no way to cancel a drag from outside, but every sensor is handed
-// its context's cancel, so these sensors pass it on to the strip that made them.
+// dnd-kit exposes no imperative cancel API outside sensors; sensors forward
+// their cancel callback through this option so the strip can abort a drag.
 interface CancelSink {
   onCancellable?: (cancel: () => void) => void
 }
 
-// Only the main button drags. dnd-kit's own sensor takes every button but the
-// right one, so a middle press that moved would reorder the strip and then
-// still deliver its middle click.
+// Restricts mouse drags to the primary button: dnd-kit's MouseSensor accepts
+// middle-click, which would drag before delivering middle-click-to-close.
 class StripMouseSensor extends MouseSensor {
   static activators = [
     {
@@ -91,8 +81,8 @@ export function SortableStrip({
     useSensor(StripTouchSensor, { activationConstraint: TOUCH_DRAG_ACTIVATION, onCancellable }),
   )
 
-  // A drag that outlives its strip's reorder would otherwise drop once the
-  // strip is enabled again.
+  // dnd-kit's disabled prop does not abort an active drag; cancel it now or
+  // releasing after re-enabling would still commit the reorder.
   useLayoutEffect(() => {
     if (!disabled) return
     const cancel = cancelRef.current

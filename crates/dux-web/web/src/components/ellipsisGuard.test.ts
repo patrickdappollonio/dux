@@ -19,7 +19,6 @@ import { filesUnder, withoutCommentsLineStrings } from "@/test/sourceFiles"
 // is: the character inside a comment, or inside a sentence of prose that names
 // the menu, is not one, and the comments and copy here name it all the time.
 
-// Files that may reach the glyph, by path under `src/`, each with its reason.
 const ALLOWED: Record<string, string> = {
   "components/EllipsisMenuTrigger.tsx": "the shared trigger itself",
   "components/ui/breadcrumb.tsx":

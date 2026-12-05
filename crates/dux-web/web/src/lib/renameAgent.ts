@@ -1,18 +1,9 @@
-// The rename dialog's rules, kept pure so the dialog, the store and the tests
-// read the same answers. The terminal UI's dialog follows the same rules
-// through `dux_core::engine::rename_agent`.
+// Rename-dialog rules; mirrors `dux_core::engine::rename_agent`.
 
 import { chip, type Prose } from "./prose"
 
-/**
- * The line under the "Also rename the git branch" box. Renaming moves the
- * branch on this machine only, so when it has an open pull request or a pushed
- * copy the line says which of them stays on the old name.
- *
- * dux-core's `rename_branch_note_prose` builds the same segments for the
- * terminal UI, and both are pinned by
- * `crates/dux-core/tests/fixtures/prose_cross_language.json`.
- */
+/** Note under the branch-rename checkbox; mirrors `rename_branch_note_prose`
+ * in `dux-core` (pinned by `crates/dux-core/tests/fixtures/prose_cross_language.json`). */
 export function renameBranchNoteProse(
   branch: string,
   openPr: number | null,

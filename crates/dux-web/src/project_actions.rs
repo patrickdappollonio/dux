@@ -1735,7 +1735,7 @@ mod tests {
                 .slot_tab_id_of(dux_core::ids::SessionIdRef::new("s1"))
                 .to_owned(),
         ));
-        let (handle, _join) = crate::engine_actor::spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         (tmp, crate::server::router(handle))
     }
 
@@ -1828,7 +1828,7 @@ mod tests {
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         let mut engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
         engine.config.server.operation_retention_seconds = 0;
-        let (handle, _join) = crate::engine_actor::spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let app = crate::server::router(handle);
 
         let repo = tempfile::tempdir().unwrap();

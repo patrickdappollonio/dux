@@ -11,7 +11,6 @@ export interface CreateAgentDialogView {
   // The project or agent it names is a chip; a generic fallback noun is prose.
   title: Prose
   description: string
-  // Whether the branch name may be left empty (a fork must name its branch).
   nameOptional: boolean
   showPrFields: boolean
   prPlaceholder: string

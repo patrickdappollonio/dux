@@ -91,8 +91,6 @@ function isTransparent(color: string): boolean {
   return color === "" || color === "transparent" || /rgba\(.*,\s*0\)$/.test(color)
 }
 
-// The element the browser hit-tests at a point, and the first painted
-// background at or above it, which is what shows there.
 function describePoint(x: number, y: number): string {
   if (typeof document.elementFromPoint !== "function") return "unsupported"
   const hit = document.elementFromPoint(x, y)
@@ -208,7 +206,6 @@ export function ViewportDebug(props: ViewportDebugProps) {
 
   const remeasure = useCallback(() => {
     let next: { text: string; vvTop: number; vvBottom: number }
-    // A readout that throws must not take the app under it down with it.
     try {
       next = measure(propsRef.current, probes.current, logRef.current)
     } catch (error) {
@@ -271,7 +268,7 @@ export function ViewportDebug(props: ViewportDebugProps) {
   const vvHeight = snapshot.vvBottom - snapshot.vvTop
   const top = snapshot.vvTop + (position === "top" ? 4 : Math.round(vvHeight * 0.3))
   const maxHeight = Math.max(60, snapshot.vvBottom - BOTTOM_KEEPOUT_PX - top)
-  // Keeps the soft keyboard up: a press on the panel must not move focus.
+  // Prevents focus transfer on press so the soft keyboard stays open.
   const keepFocus = (e: React.PointerEvent) => e.preventDefault()
   const button: CSSProperties = {
     font: "inherit",

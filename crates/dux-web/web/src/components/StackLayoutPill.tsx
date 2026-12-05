@@ -16,16 +16,10 @@ export type LayoutPillPlacement =
   /** Tucked under a divider folded to the top, below the agent's strip or band. */
   | { kind: "top"; belowPx: number }
 
-// The pill's buttons are the cluster's: one height token, lifted to the touch
-// floor under a finger. Their neighbours are each other, 2px apart.
 const PILL_BUTTON = "size-8 shrink-0 rounded-full pointer-coarse:size-10"
 
-// What an agent's stack floats over its divider when its strips are hidden:
-// the layout controls, in a rounded pill styled like the phone's floating one,
-// at the right end of the divider. With the terminal maximized it leads with a
-// dot carrying the agent's state, since the agent is then off screen. Only an
-// agent with terminals has a layout to change, so only its stack floats one;
-// adding a tab or a terminal is the pane header's New tab….
+// Floating layout-control pill over an agent stack's divider; includes an
+// agent state dot when the terminal is maximized and hides the agent pane.
 export function StackLayoutPill({
   session,
   layout,
@@ -73,11 +67,7 @@ function placementStyle(placement: LayoutPillPlacement): React.CSSProperties {
   }
 }
 
-// What the agent is doing, for the pill over its maximized terminal: the
-// attention look when it needs you, the working pulse while it works, nothing
-// when it is idle. Needs-you outranks working, as on its row. It is the working
-// glyph drawn as a dot, without the bounce: a hand-over to needs-you lets the
-// pulse land before the attention look eases in, as on the list.
+// Non-bouncing agent activity dot shown in the pill while the terminal is maximized.
 export function AgentStateDot({ session }: { session: SessionView }) {
   const attention = session.needs_attention
   const working = !attention && session.status === "active" && session.working && !session.typing

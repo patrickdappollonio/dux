@@ -176,8 +176,6 @@ describe("the desktop pane in theater", () => {
     for (const chrome of screen.getAllByTestId("theater-chrome")) {
       expect(chrome.dataset.hidden).toBe("true")
     }
-    // The strip's pills are gone; the pill's own mini strip is collapsed until
-    // its status half is pressed, so nothing claims to be a tab right now.
     expect(screen.queryAllByRole("tab").length).toBe(0)
   })
 })

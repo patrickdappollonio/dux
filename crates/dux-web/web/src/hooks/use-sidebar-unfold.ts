@@ -5,18 +5,13 @@ import {
   WORKING_PULSE_NAME,
 } from "@/hooks/use-working-cue"
 
-// How long the floating sidebar takes to unfold out of the rail (and fold back
-// into it), and how long its contents take to fade in over that.
 const UNFOLD_MS = 180
 const CONTENT_FADE_MS = 120
 
-// "open" and "closing" both lay the sidebar out expanded; only "closed" is the
-// rail.
+// Both "open" and "closing" render the expanded layout; "closed" renders the rail.
 type Phase = "closed" | "open" | "closing"
 
-// The working cue's animations on one row: the glyph's bounce and pulse, the
-// state word's pulse and its ellipsis all start together, so they share a
-// start time.
+// Row animations that start together and share one clock across layout swaps.
 const CUE_ANIMATIONS = new Set([
   WORKING_BOUNCE_NAME,
   WORKING_PULSE_NAME,
@@ -34,11 +29,8 @@ function cueAnimations(row: Element): CSSAnimation[] {
     )
 }
 
-// The rail and the expanded list are the same rows laid out twice, and the
-// one not on screen is `display: none`, which ends its animations. Swapping
-// between them would restart every working cue from its first frame, so the
-// clock each row's cue is on is read off the rows on screen before the swap
-// and handed to the same rows in the other layout after it.
+// Swapping rail and expanded layouts toggles display:none and restarts CSS
+// animations; snapshot each row's start time before the swap to carry it over.
 function readCueClocks(root: Element | null): Map<string, number> {
   const clocks = new Map<string, number>()
   if (!root) return clocks
@@ -53,19 +45,11 @@ function readCueClocks(root: Element | null): Map<string, number> {
   return clocks
 }
 
-// Chromium replaces the animations a row gets once it is shown, more than once
-// over its first frames, and a start time set on a replaced one is lost. So the
-// clocks are handed over on every frame of the contents' fade-in, which starts
-// at opacity 0 and so hides the first frame or two of any restarted cue.
-//
-// Only while the row is still in the working cycle the clock was read from: a
-// bounce that has begun settling is sized to end against its own start time,
-// so moving that would end it at once, and a cue that went away and came back
-// is a new cycle on a clock of its own. Either way the row is let go for good.
-// Rows are tracked by element, not key: the layout that is not on screen keeps
-// the same keys on rows that run no cue, and must not let go of the shown ones.
+// Chromium replaces newly shown CSS animations over the first few frames, so
+// reapply start times across the fade-in (leaving settling or restarted cues alone).
 function applyCueClocks(root: Element | null, clocks: Map<string, number>) {
   if (!root || clocks.size === 0) return
+  // Keyed by element, not row key: the hidden layout has duplicate keys with no animations.
   const seen = new WeakSet<Element>()
   const released = new WeakSet<Element>()
   // Frames as well as time: a page that is not painting steadily (a busy main
@@ -107,18 +91,8 @@ function reducedMotion(): boolean {
   )
 }
 
-/**
- * The collapsed rail's floating sidebar, unfolding out of the rail rather than
- * appearing whole: the expanded sidebar is revealed from the rail's own edge
- * out to its full width while its contents fade in, and folds back the same
- * way before the rail returns. Clip and opacity only, so nothing is laid out
- * twice and the page underneath never moves. Reduced motion gets a plain fade.
- *
- * `enabled` says there is a rail to float from; `wantOpen` is the float's own
- * open state. `floating` is what lays the sidebar out expanded, and it outlasts
- * `wantOpen` by the length of the fold. `attachContainer` and `attachInner` go
- * on the fixed container and the element holding the sidebar's sections.
- */
+/** Animates the floating sidebar unfolding from and folding back into the collapsed rail
+ *  using clip and opacity; `floating` stays true until the fold finishes. */
 export function useSidebarUnfold(enabled: boolean, wantOpen: boolean) {
   const [phase, setPhase] = useState<Phase>("closed")
   if (!enabled && phase !== "closed") setPhase("closed")
@@ -136,8 +110,7 @@ export function useSidebarUnfold(enabled: boolean, wantOpen: boolean) {
     animations.current = []
   }, [])
 
-  // Drives the phase from the wanted state. Leaving "closed" swaps the layout,
-  // so the clocks are read here, while the rail is still what is rendered.
+  // Snapshot cue clocks before changing phase swaps the layout and hides the current rows.
   useLayoutEffect(() => {
     if (!enabled) return
     // The phase is what the layout follows, so it has to move in this layout
@@ -147,8 +120,6 @@ export function useSidebarUnfold(enabled: boolean, wantOpen: boolean) {
       clocks.current = readCueClocks(container.current)
       setPhase("open")
     } else if (wantOpen && phase === "closing") {
-      // Reopened mid-fold: the same animations run forward again from where
-      // they are, so nothing jumps.
       for (const animation of animations.current) {
         if (animation.playbackRate < 0) animation.reverse()
       }
@@ -162,7 +133,6 @@ export function useSidebarUnfold(enabled: boolean, wantOpen: boolean) {
       }
       const el = container.current
       if (el && reducedMotion() && !fadedIn.current) {
-        // Reduced motion came on while it was open: no fold, just the fade.
         cancelAll()
         const fade = el.animate([{ opacity: 0 }, { opacity: 1 }], {
           duration: CONTENT_FADE_MS,
@@ -186,7 +156,6 @@ export function useSidebarUnfold(enabled: boolean, wantOpen: boolean) {
     /* eslint-enable react-hooks/set-state-in-effect */
   }, [enabled, wantOpen, phase, cancelAll])
 
-  // Runs on the commit that swapped the layout, before it is painted.
   useLayoutEffect(() => {
     const from = prevPhase.current
     prevPhase.current = phase
@@ -213,8 +182,7 @@ export function useSidebarUnfold(enabled: boolean, wantOpen: boolean) {
         ]
         return
       }
-      // From the rail's width out past the full one, far enough to take the
-      // sidebar's shadow along once the edge has passed.
+      // Negative end insets leave room for the sidebar's box-shadow.
       const beyondRail = el.offsetWidth - railWidth(el)
       animations.current = [
         el.animate(
@@ -233,8 +201,7 @@ export function useSidebarUnfold(enabled: boolean, wantOpen: boolean) {
       ]
     } else if (phase === "closed") {
       cancelAll()
-      // The rail's width comes back at once: the fold already showed it
-      // narrowing, so the container's own width tween must not run again.
+      // Suppress the container's width transition via forced reflow; the fold already narrowed it.
       const transition = el.style.transition
       el.style.transition = "none"
       void el.offsetWidth

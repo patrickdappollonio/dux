@@ -127,7 +127,6 @@ function seed(
   } as unknown as DuxState
 }
 
-// The listed macro names, in list order.
 function listedNames(): string[] {
   return screen
     .getAllByRole("option")
@@ -165,7 +164,6 @@ async function typeInto(label: string, value: string) {
   })
 }
 
-// Opens the selected macro's `⋯` and picks `item`.
 async function menuPick(item: string) {
   await click(screen.getByRole("button", { name: /^Actions for / }))
   await click(await screen.findByRole("menuitem", { name: item }))

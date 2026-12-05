@@ -1,11 +1,6 @@
 import type { CharRange } from "@/lib/searchMatch"
 
-// The one look for "this is what your search matched", on every web search.
-// The caller computes `ranges` with the helper that mirrors its own filter
-// (`lib/searchMatch.ts`), so the lit text is always why the row is shown; this
-// component only paints them. Ranges are code points, sorted and disjoint, and
-// anything past the end of the text is ignored. Array.from keeps CJK and emoji
-// whole.
+// Highlights sorted, disjoint Unicode code-point ranges (from lib/searchMatch.ts) in text.
 export function MatchHighlight({
   text,
   ranges,

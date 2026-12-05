@@ -63,7 +63,7 @@ async fn reload(handle: &EngineHandle) {
 mod tests {
     use super::*;
     use crate::bootstrap::bootstrap_engine;
-    use crate::engine_actor::spawn_engine_thread;
+    use crate::test_support::spawn_test_engine;
     use dux_core::config::DuxPaths;
 
     fn temp_paths() -> (tempfile::TempDir, DuxPaths) {
@@ -89,7 +89,7 @@ mod tests {
         dux_core::reload_signal::install().expect("install the flag handler");
         let (_tmp, paths) = temp_paths();
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = spawn_test_engine(engine);
         let guard_set = handle.live_limits().allowed_hosts();
         let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
         let task = tokio::spawn(reload_on_signal(handle.clone(), stop_rx));

@@ -56,7 +56,6 @@ const fetchMock = vi.fn(async (url: string) => {
       headers: { get: () => null },
     } as unknown as Response
   }
-  // Anything else: return empty 200.
   return {
     status: 200,
     json: async () => ({}),
@@ -122,7 +121,6 @@ describe("bootstrap slice", () => {
     expect(b?.dux_version).toBe("v9.9.9")
     expect(b?.available_providers).toEqual(["claude", "opencode", "copilot"])
     expect(b?.welcome_tips).toEqual(["surprise!"])
-    // Exactly one bootstrap GET on boot.
     expect(bootstrapFetches).toBe(1)
   })
 
@@ -164,7 +162,6 @@ describe("bootstrap slice", () => {
     expect(mod.getSnapshot().bootstrap?.welcome_tips).toEqual(["tip one"])
     const before = bootstrapFetches
 
-    // The server's config was edited/reloaded: the new body has fresh values.
     bootstrapBody = makeBootstrap({
       welcome_tips: ["edited tip"],
       gh_available: true,
@@ -175,7 +172,6 @@ describe("bootstrap slice", () => {
       expect(mod.getSnapshot().bootstrap?.welcome_tips).toEqual(["edited tip"])
     })
     expect(mod.getSnapshot().bootstrap?.gh_available).toBe(true)
-    // The event drove exactly one additional GET.
     expect(bootstrapFetches).toBe(before + 1)
   })
 
@@ -242,7 +238,6 @@ describe("bootstrap slice", () => {
   it("an unrelated event does not refetch bootstrap", async () => {
     const mod = await loadStore()
     const before = bootstrapFetches
-    // A session.changes event for an unselected session must not touch bootstrap.
     mod.eventsSocket.onEvent({ event: "session.changes", id: "s-unknown", rev: 1 })
     expect(bootstrapFetches).toBe(before)
   })
@@ -282,7 +277,6 @@ describe("bootstrap slice", () => {
     expect(mod.getSnapshot().changesPaneOverride).toBe(null)
     expect(mod.changesPaneVisible(mod.getSnapshot())).toBe(false)
 
-    // A config.changed flip to visible is reflected through the same consumer.
     bootstrapBody = makeBootstrap({ show_changes_pane: true })
     mod.eventsSocket.onEvent({ event: "config.changed" })
     await vi.waitFor(() => {
@@ -335,7 +329,6 @@ describe("bootstrap slice", () => {
       const mod = await loadStore()
       expect(document.title).toBe("first")
 
-      // The server's config was edited and reloaded with a new instance name.
       bootstrapBody = makeBootstrap({ title: "renamed" })
       mod.eventsSocket.onEvent({ event: "config.changed" })
       await vi.waitFor(() => {

@@ -1,7 +1,5 @@
-// What a caller of `HeaderButton` cannot write, checked by `tsc -b` in the
-// build: each line under a directive is a compile error, and a directive with
-// no error under it is one. Nothing imports this file, so none of it reaches
-// the bundle.
+// Compile-time negative contract for `HeaderButton`, checked by `tsc -b`.
+// Unimported, so it stays out of the bundle.
 import { Plus } from "lucide-react"
 
 import { HeaderButton } from "./HeaderButton"

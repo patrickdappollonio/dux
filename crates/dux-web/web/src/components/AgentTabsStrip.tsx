@@ -68,17 +68,8 @@ import type { AgentTabView, SessionView } from "@/lib/types"
 const FIRST_TAB_HINT =
   "The agent's first tab: the one that starts when you open a stopped agent."
 
-// The provider-tab strip at the top of the center pane; whether it shows is the
-// caller's decision. All tabs render uniformly: clicking a
-// pill focuses it, the hover-revealed ⋯ retargets the provider and closes the
-// tab, and the trailing + adds one, disabled at the cap or mid-create. While
-// this device does not drive the agent, the strip stays above the take-over
-// card and everything in it that changes the agent is disabled, as in the
-// agent's menu, dragging a pill to reorder included; selecting a tab is not a
-// change and stays. A pill
-// drags along the strip to reorder it, like a browser tab; the order is the
-// agent's own and survives a restart. The agent's first tab, the one that starts
-// and resumes the agent, wears a pin while there are two or more tabs.
+// Provider-tab strip for an agent; stays interactive for tab selection above
+// the take-over card while gating all mutations on row ownership.
 export function AgentTabsStrip({
   session,
   activeTabId,
@@ -92,7 +83,6 @@ export function AgentTabsStrip({
     useDux()
   const providers = bootstrap?.available_providers ?? []
   const configured = bootstrap?.provider_drop_paste
-  // The order just dragged shows at once; the server's answer replaces it.
   const shown = sessionAsShown(
     session,
     pendingTabOrder[session.id],
@@ -108,7 +98,6 @@ export function AgentTabsStrip({
   const block = useAgentChangeBlock(session)
   const device = useRowDriverLabel({ sessionId: session.id })
   const disabled = atCap || creating || block !== null
-  // Said on the + and on the chooser beside it, whichever reason disables them.
   const newTabHint =
     block !== null
       ? addToAgentBlockHint(block, device)
@@ -175,13 +164,8 @@ function AddTabControls({
 }) {
   return (
     <>
-      {/* Split "+" control: the main button quick-adds the project default
-          provider, the adjacent caret opens a menu to pick another configured
-          one. The gap between the halves is the misclick-safe spacing. On a
-          tablet both keep their 24px boxes and take a 40px tap area (8px a
-          side), so 16px between them keeps the two areas from overlapping,
-          and 2px more before the "+" keeps its area off the last pill's ⋯,
-          whose own reaches 1px past its pill. */}
+      {/* Tablet 40px tap areas extend 8px per side on these 24px controls: gap-4
+          separates + from the caret, and ml-0.5 clears the last pill's ⋯ tap area. */}
       <div className="flex shrink-0 items-center gap-0.5 md:pointer-coarse:ml-0.5 md:pointer-coarse:gap-4">
         <ExplainedWhenDisabled
           disabled={disabled}
@@ -253,11 +237,8 @@ function AgentTabPill({
   active: boolean
   providers: string[]
   configured: ConfiguredDropPaste
-  /** This is the agent's first tab and the agent has two or more. */
   pinned: boolean
-  /** This is the agent's first tab. */
   first: boolean
-  /** Why nothing here may change the agent, or null when it may. */
   block: RowBlock | null
 }) {
   const changesBlocked = block !== null
@@ -266,10 +247,8 @@ function AgentTabPill({
     block === null ? null : agentChangeBlockReason(block, device),
   )
   const sort = usePillSort(tab.id)
-  // No successor means no slot to hand on, which is the one close the server
-  // refuses. Answered from the tab list rather than from slot-ness, because
-  // "this is the first tab" and "this is the only tab" are different facts and
-  // only the second one refuses.
+  // Closing is refused only on the sole tab (no successor for the slot),
+  // not on the first tab when others exist.
   const soleTab = session.tabs.length <= 1
   const soleTabReason = useMenuReason(soleTab ? ONLY_TAB_CLOSE_REFUSAL : null)
 
@@ -283,10 +262,8 @@ function AgentTabPill({
       active={active}
       sort={sort}
       onSelect={select}
-      // A middle click asks to close, as the menu's Close tab… does, and only
-      // where that item is enabled. The press is cancelled so the browser
-      // starts no autoscroll or paste. The target check keeps a middle click
-      // inside the ⋯ menu, which bubbles here through its portal, out of it.
+      // Middle-down preventDefault suppresses autoscroll/paste; contains() filters
+      // out middle clicks bubbling from the portaled ⋯ menu.
       onMouseDown={(e) => {
         if (e.button === 1) e.preventDefault()
       }}
@@ -295,8 +272,6 @@ function AgentTabPill({
         if (soleTab || changesBlocked) return
         openCloseTab(session.id, tab.id)
       }}
-      // The same glyph cue as the sidebar, on the pill's own ladder: typing and
-      // needs-you outrank working, so either one stands the cue down.
       icon={
         <WorkingGlyph
           mark={providerMarkForTab(configured, tab)}
@@ -304,11 +279,8 @@ function AgentTabPill({
           className="size-3.5"
         />
       }
-      // A permission prompt or a finished turn on this specific tab.
       badge={tab.needs_attention ? <AttentionDot /> : null}
       label={label}
-      // The pin marks the tab that starts and resumes the agent, in the quiet
-      // text color. It follows the slot when the slot passes on.
       marker={
         pinned ? (
           <SimpleTooltip content={FIRST_TAB_HINT}>
@@ -351,8 +323,6 @@ function AgentTabPill({
                 })}
               </DropdownMenuSubContent>
             </DropdownMenuSub>
-            {/* Moves the pin here at once: not destructive, so no dialog and
-                no trailing ellipsis. The first tab has nothing to move to. */}
             {first ? null : (
               <DropdownMenuItem
                 disabled={changesBlocked}
@@ -364,8 +334,7 @@ function AgentTabPill({
               </DropdownMenuItem>
             )}
             <DropdownMenuSeparator />
-            {/* Unlike Close, the only tab can stop too, since the tab stays.
-                Absent rather than disabled with no process, like Detach. */}
+            {/* Unlike Close below, the sole tab can still stop because the tab stays. */}
             {tab.has_live_process ? (
               <DropdownMenuItem
                 disabled={changesBlocked}
@@ -376,25 +345,8 @@ function AgentTabPill({
                 Stop tab…
               </DropdownMenuItem>
             ) : null}
-            {/* Every tab closes the same way, the agent's FIRST included: the
-                slot is a pointer, so closing the tab holding it hands the slot
-                to the leftmost other tab rather than being refused. The
-                confirmation dialog is where the difference is spelled out.
-
-                The exception is an agent's ONLY tab, which has no successor to
-                hand the slot to and which the server refuses with the sentence
-                shown here. The browser refuses it in the same place the
-                terminal UI does, BEFORE any dialog: walking a user through a
-                confirmation into a 400 promises a detach that was never going
-                to happen. The item stays and renders disabled (a missing item
-                reads as a bug, a dimmed one reads as a rule), with the reason
-                said beneath it: a disabled item is `pointer-events-none`, so a
-                tooltip hung on it could never be opened, by a pointer or by
-                anything else.
-
-                Reachable at all only because `ui.always_show_tab_strip` renders
-                the strip for a single-tab agent; without it there is no pill to
-                open a menu on. */}
+            {/* Refused inline before the confirm dialog (reachable under
+                ui.always_show_tab_strip) so the user is not walked into a server 400. */}
             {soleTab ? (
               <>
                 <DropdownMenuItem disabled aria-describedby={soleTabReason.describedBy}>

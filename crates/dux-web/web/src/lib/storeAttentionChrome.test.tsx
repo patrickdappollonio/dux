@@ -179,11 +179,9 @@ describe("store attention chrome (browser-tab count)", () => {
     const mod = await loadStore()
     expect(document.title).toBe(BASE_TITLE)
 
-    // One flagged agent → "(1) " prefix.
     await pushSpine(mod, makeSpine({ sessions: [session("s1", true)] }))
     expect(document.title).toBe(`(1) ${BASE_TITLE}`)
 
-    // Flag cleared → prefix gone.
     await pushSpine(mod, makeSpine({ sessions: [session("s1", false)] }))
     expect(document.title).toBe(BASE_TITLE)
   })

@@ -39,8 +39,7 @@ interface ScopedSelection extends ChangedFileSelection {
 
 interface ChangedFilesModel {
   changed: { staged: ChangedFileView[]; unstaged: ChangedFileView[] }
-  // Every row a user can select and act on: the listing's own rows and the
-  // rows loaded under expanded folders.
+  // Top-level listing rows plus rows loaded under expanded folders.
   actionable: { staged: ChangedFileView[]; unstaged: ChangedFileView[] }
   filtered: { staged: ChangedFileView[]; unstaged: ChangedFileView[] }
   recap: {
@@ -66,10 +65,7 @@ function emptySelection(): ChangedFileSelection {
 const EMPTY_SELECTION: ChangedFileSelection = emptySelection()
 const EMPTY_FILES: ChangedFileView[] = []
 
-// The pane's derived model, every piece memoized on exactly what it reads. The
-// pane re-renders for reasons that move none of it (a busy flag, the discard
-// dialog opening), and at tens of thousands of files a filter, a recap sum or a
-// Set rebuild per render is what makes the tab stutter.
+// Memoized per slice so UI-only re-renders (busy/dialog) skip O(N) work on large listings.
 function useChangedFilesModel(
   selectedSessionId: string | null,
   changes: ChangesSlice,
@@ -92,17 +88,11 @@ function useChangedFilesModel(
     }),
     [stagedSource, unstagedSource, query],
   )
-  // The recap describes exactly the rows visible beneath it, so it is summed over
-  // the filtered lists and the header's figure is the visible sets added
-  // together, never an unfiltered total.
   const recap = useMemo(() => {
     const staged = summarizeChangedFiles(filtered.staged)
     const unstaged = summarizeChangedFiles(filtered.unstaged)
     return { staged, unstaged, all: mergeChangedFilesRecaps(staged, unstaged) }
   }, [filtered])
-  // A row loaded under an expanded folder is as real as a row of the listing:
-  // it can be checked, counted and acted on, so the selection survives against
-  // both.
   const actionable = useMemo(
     () =>
       expansions.size === 0
@@ -125,8 +115,6 @@ function useChangedFilesModel(
     () => reconcileSelection(scopedSelection, actionable),
     [scopedSelection, actionable],
   )
-  // Every row shown: the filtered listing, and the rows under the expanded
-  // folders among it, which "Select all" covers as much as the rest.
   const visible = useMemo(() => {
     const shown = (section: "staged" | "unstaged") => [
       ...filtered[section].map((file) => file.path),
@@ -161,14 +149,9 @@ function bulkResultToast(
   rows: readonly ChangedFileView[],
 ): void {
   const past = verb === "stage" ? "staged" : "unstaged"
-  // Repositories inside a staged folder are left out on purpose, which only
-  // a message can say.
   const notice = verb === "stage" ? leftOutNotice(result) : null
   if (notice) notifyInfo(notice)
-  // A clean stage or unstage says nothing: the rows moving between the pane's
-  // sections is the whole feedback. A refusal still speaks, because rows that
-  // did not move are the ones there is nothing on screen to explain. The count
-  // is of files, so a folded folder counts what is inside it.
+  // Clean stage/unstage stays silent: rows moving between sections is the feedback.
   if (result.refused.length === 0) return
   const done = selectedFileCount(new Set(result.done), rows)
   const reasons = result.reasons ?? {}
@@ -180,8 +163,6 @@ function bulkResultToast(
       prose`${formatRegularCount(gone.length, "file")} had already left the list, starting with ${chip(gone[0]!)}.`,
     )
   }
-  // The server's own sentence says why it refused a path, relayed as it came;
-  // the first one is spelled out and the rest are counted.
   if (explained.length > 0) {
     parts.push([explained[0]!])
     if (explained.length > 1) {
@@ -198,13 +179,11 @@ function discardResultToast(
     // The server's count of what each done folder actually took.
     deleted?: Record<string, number>
     failed: { path: string; message: string }[]
-    // The batch ended early: another device drives the agent.
     stopped?: { message: string; unsent: number }
   },
   rows: readonly ChangedFileView[],
 ): void {
-  // The rows discarded, as they were listed: a path the list no longer has is
-  // worded as a plain file.
+  // Fallback for paths already gone from the listing: describe as a plain file.
   const byPath = new Map(rows.map((row) => [row.path, row]))
   const doneRows = result.done.map(
     (path) =>
@@ -257,8 +236,7 @@ interface BulkTransaction {
   dropActed: (section: "staged" | "unstaged", paths: string[]) => void
 }
 
-/// Whether the request ran. A refused one changed nothing, so nothing that
-/// describes its outcome may follow it.
+// Returns false if the request threw, so callers skip follow-up notices.
 async function runBulkTransaction({
   verb,
   sessionId,
@@ -299,17 +277,13 @@ async function runDiscardTransaction({
   rows,
   dropActed,
 }: DiscardTransaction): Promise<boolean> {
-  // What the user confirmed for each folder travels with its request.
   const result = await git.discardMany(sessionId, paths, confirmations)
-  // A batch stopped because another device drives the agent keeps the checks
-  // of the rows it never discarded: they are still there to act on.
+  // On early stop, uncheck only completed rows so unsent ones stay selected.
   dropActed("unstaged", result.stopped ? result.done : paths)
   discardResultToast(result, rows)
   return result.stopped === undefined
 }
 
-// Why each selected row a bulk action will leave out is left out, in the
-// order the list shows them.
 function leftOutReasons(
   selected: ReadonlySet<string>,
   rows: readonly ChangedFileView[],
@@ -344,13 +318,8 @@ export function useChangedFilesController(
     expansions,
   )
 
-  // A check belongs to a row on screen. When a loaded listing no longer holds a
-  // checked path (it was staged elsewhere, its folder lost it), the check is
-  // forgotten for good rather than only hidden, so the row does not come back
-  // checked if it returns. Only against a loaded listing for this agent, so a
-  // listing still loading clears nothing. Adjusted during render, React's
-  // pattern for state derived from what was rendered: it runs again at once
-  // with the pruned selection, and settles because that one needs no pruning.
+  // Prune vanished paths from selection once loaded so they do not return
+  // checked later; adjusted during render per React's derived-state pattern.
   const listingLoaded =
     changes.sessionId === selectedSessionId && changes.phase === "loaded"
   if (
@@ -381,8 +350,6 @@ export function useChangedFilesController(
     [sessionId],
   )
 
-  // Collapsing a folder hides what is under it, so it unchecks it too: a
-  // checked row nobody can see must not be counted or acted on.
   const uncheckUnder = useCallback(
     (section: "staged" | "unstaged", folder: string): void => {
       const inside = `${folder}/`
@@ -404,8 +371,7 @@ export function useChangedFilesController(
     })
   }
 
-  // Stable per session, because every row holds it and the rows are memoized:
-  // a fresh function per render would re-render every mounted row with it.
+  // Memoized per session (unlike toggleVisible) because memoized rows receive it.
   const toggleOne = useCallback(
     (section: "staged" | "unstaged", path: string): void => {
       editSelection((next) => {
@@ -432,12 +398,7 @@ export function useChangedFilesController(
 
   async function runBulk(verb: ChangesBulkVerb): Promise<void> {
     const section = verb === "stage" ? "unstaged" : "staged"
-    // A worktree of this repository is never staged (the server refuses it),
-    // so a bulk stage leaves it out rather than failing the whole batch.
     const { actionable } = model
-    // A checked row inside a checked folder the verb acts on is already part of
-    // it; a row the verb does not act on (a worktree of this repository, a
-    // folder holding only repositories) is left out and covers nothing.
     const paths = actingPaths(
       model.selected[section],
       verb === "stage" ? actionable.unstaged : actionable.staged,
@@ -493,10 +454,6 @@ export function useChangedFilesController(
 
   return {
     ...model,
-    // What the selection row counts: files, so a checked folder counts what is
-    // inside it, the same count its dialog and its toast use.
-    // A checked row inside a checked folder the verb acts on is counted once,
-    // in the folder; inside one it does not act on, it counts on its own.
     selectedCounts: {
       staged: selectedFileCount(
         new Set(actingPaths(model.selected.staged, model.actionable.staged, () => true).acting),
