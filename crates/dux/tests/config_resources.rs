@@ -447,6 +447,11 @@ fn providers_with_no_dux_running() {
         "{}",
         run.stderr()
     );
+    assert!(
+        run.stderr().contains("or does not list at all"),
+        "{}",
+        run.stderr()
+    );
 
     let run = dux(
         &stopped,
@@ -513,7 +518,77 @@ fn providers_with_no_dux_running() {
     assert!(file.contains("default_provider = \"claude\""), "{file}");
     assert!(!stopped.join("sessions.sqlite3").exists());
 
+    add_edit_and_set_default_with_no_dux_running(&stopped);
+
     let _ = std::fs::remove_dir_all(&stopped);
+}
+
+/// With no dux running, add, edit and set-default write only what they change,
+/// and a change that changes nothing says so and leaves the file as it was.
+fn add_edit_and_set_default_with_no_dux_running(stopped: &Path) {
+    let read = || std::fs::read_to_string(stopped.join("config.toml")).expect("read the config");
+    let before = read();
+    let run = dux(
+        stopped,
+        &[
+            "providers",
+            "add",
+            "extra",
+            "--command",
+            "extra-cli",
+            "--arg",
+            "--fast",
+            "--yes",
+        ],
+        "",
+    );
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    assert!(
+        run.stdout().starts_with("Saved provider settings.\nSaved in "),
+        "{}",
+        run.stdout()
+    );
+    let added = read();
+    assert_eq!(
+        added,
+        format!(
+            "{before}\n[providers]\n\n[providers.extra]\ncommand = \"extra-cli\"\nargs = [\"--fast\"]\n"
+        )
+    );
+
+    let run = dux(
+        stopped,
+        &[
+            "providers",
+            "edit",
+            "extra",
+            "--install-hint",
+            "brew install extra",
+            "--yes",
+        ],
+        "",
+    );
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    assert_eq!(
+        read(),
+        format!("{added}install_hint = \"brew install extra\"\n")
+    );
+
+    let run = dux(stopped, &["providers", "set-default", "extra", "--yes"], "");
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    assert!(
+        run.stdout().starts_with("Saved provider settings.\n"),
+        "{}",
+        run.stdout()
+    );
+    let run = dux(stopped, &["config", "get", "defaults.provider"], "");
+    assert_eq!(run.stdout(), "extra\n", "{}", run.stderr());
+
+    let set = read();
+    let run = dux(stopped, &["providers", "set-default", "extra", "--yes"], "");
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    assert_eq!(run.stdout(), "Provider settings unchanged.\n");
+    assert_eq!(read(), set);
 }
 
 /// A built-in provider is edited, then put back to what dux ships.
