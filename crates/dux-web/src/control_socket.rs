@@ -1,12 +1,5 @@
-//! Serving the API on the control socket: the listener that admits only this
-//! process's own user, the routes the socket serves, and the serve task every
-//! servicing core runs over its clone of the one bound listener.
-//!
-//! The socket is bound once per process by the lock holder
-//! ([`dux_core::control_socket`]); this module only serves it. A request over
-//! it reaches the same router as a browser's, carrying [`Arrival::Unix`], which
-//! the Host guard, the Origin check and the auth layer read as this machine's
-//! owner.
+//! Serving the API on the control socket the lock holder binds once per process;
+//! requests carry [`Arrival::Unix`], read as this machine's own user.
 
 use std::future::Future;
 use std::io;
@@ -22,7 +15,7 @@ use axum::serve::IncomingStream;
 use crate::auth::Arrival;
 
 /// Patterns under `/api/v1/` the socket refuses, `*` standing for one segment:
-/// the browser's file editor and file drop, which write files its checks guard.
+/// the browser's file editor and file-drop routes.
 const NOT_ON_SOCKET: &[&str] = &[
     "file-drop",
     "file",
@@ -31,7 +24,6 @@ const NOT_ON_SOCKET: &[&str] = &[
     "projects/*/terminals/*/files",
 ];
 
-/// Whether the control socket serves `path`.
 pub(crate) fn served_on_control_socket(path: &str) -> bool {
     let Some(rest) = path.strip_prefix("/api/v1/") else {
         return false;
@@ -90,8 +82,7 @@ pub(crate) struct ControlListener {
 }
 
 impl ControlListener {
-    /// Serve `listener` (a clone of the bound control socket) for this
-    /// process's own user. Needs an entered tokio runtime.
+    /// Needs an entered tokio runtime; `listener` is a clone of the bound control socket.
     pub(crate) fn new(listener: std::os::unix::net::UnixListener) -> io::Result<Self> {
         Self::for_uid(listener, dux_core::control_socket::current_uid())
     }
@@ -115,8 +106,7 @@ impl axum::serve::Listener for ControlListener {
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
         loop {
-            // axum's own accept for a Unix listener, its error handling
-            // included.
+            // axum's own accept for the inner Unix listener, its error handling included.
             let (stream, _) = axum::serve::Listener::accept(&mut self.inner).await;
             match stream.peer_cred() {
                 Ok(cred) if cred.uid() == self.uid => {
@@ -147,9 +137,8 @@ impl Connected<IncomingStream<'_, ControlListener>> for Arrival {
     }
 }
 
-/// A handle on the control socket `engine`'s lock holds, for a core to serve,
-/// or `None` when dux runs without one. A clone that cannot be made is logged
-/// and leaves this core without the socket.
+/// A handle on the control socket `engine`'s lock holds, for a core to serve, or
+/// `None` when dux runs without one; a clone that cannot be made is logged.
 pub fn listener_of(engine: &dux_core::engine::Engine) -> Option<std::os::unix::net::UnixListener> {
     let socket = engine.single_instance_lock.control_socket()?;
     match socket.listener() {
@@ -257,7 +246,6 @@ mod tests {
         }
     }
 
-    /// Bind a socket in a fresh folder and serve `app` on it for `uid`.
     fn serve_for(uid: u32) -> (tempfile::TempDir, std::path::PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("dux.sock");
@@ -303,7 +291,6 @@ mod tests {
         assert_eq!(exchange(&theirs).await, "");
     }
 
-    /// The patterns match whole segments, never a prefix of one.
     #[test]
     fn the_route_set_matches_whole_segments() {
         for (path, served) in [
