@@ -1,24 +1,8 @@
 //! The value dux uses for every setting it parses, defaults or clamps where
 //! the value is USED rather than when the file is loaded.
 //!
-//! One function per such setting, `effective_<setting>`, and it is the one
-//! place that setting's rule lives. Every runtime reader goes through it; `dux
-//! config get` reports what it returns, with why, through
-//! [`use_time_corrections`]; and `dux config set` refuses a value of a
-//! fixed-value setting its parser does not accept, through [`fixed_values`].
-//! So what dux runs with, what `get` says it runs with and what `set` lets you
-//! write cannot disagree.
-//!
-//! Every function here is pure. A value dux reads as something else is said
-//! once, when the config is loaded (the load logs every reason
-//! [`use_time_corrections`] gives), never on each read: several of these are
-//! read every engine tick or on every bootstrap fetch.
-//!
-//! A value whose MEANING is the setting itself is not a correction and has no
-//! entry here: `0` that switches something off, unlimits it or means "keep
-//! trying forever" is read as written. A value dux uses in place of the one
-//! written is, even when the config comment says so ("0 falls back to the
-//! default", "clamped to 600").
+//! Each `effective_<setting>` is the one place that setting's rule lives, and
+//! runtime readers, `dux config get` and `dux config set` all go through it.
 
 use serde::Serialize;
 
@@ -117,11 +101,8 @@ pub fn effective_log_keep(configured: u32) -> u32 {
 // Shutdown
 // ---------------------------------------------------------------------------
 
-/// `shutdown_timeout_seconds` (top level, for the terminal UI's quit) and
-/// `[server] shutdown_timeout_seconds`: at most
-/// [`MAX_SHUTDOWN_TIMEOUT_SECONDS`]. The field is seconds, but a `u16` reaches
-/// about 18 hours, so a value meant as milliseconds would otherwise block quit
-/// for that long.
+/// Every `shutdown_timeout_seconds` setting: at most
+/// [`MAX_SHUTDOWN_TIMEOUT_SECONDS`], so a value meant as milliseconds is capped.
 pub(crate) fn effective_shutdown_timeout_seconds(configured: u16) -> u16 {
     configured.min(MAX_SHUTDOWN_TIMEOUT_SECONDS)
 }
@@ -139,10 +120,8 @@ pub fn effective_agent_tabs_max(configured: u16) -> u16 {
     configured.min(MAX_AGENT_TABS_MAX)
 }
 
-/// `[ui] pr_poll_interval_seconds`: `0` turns the blind poll off; anything
-/// else is held in [`MIN_PR_POLL_INTERVAL_SECONDS`]..=
-/// [`MAX_PR_POLL_INTERVAL_SECONDS`], so a mistyped tiny value cannot hammer
-/// the GitHub API and a huge one cannot quietly neuter the backstop.
+/// `[ui] pr_poll_interval_seconds`: `0` turns the blind poll off; anything else
+/// is clamped between the floor and ceiling, so no value can hammer the API.
 pub fn effective_pr_poll_interval_seconds(configured: u16) -> u16 {
     if configured == 0 {
         return 0;
@@ -150,10 +129,8 @@ pub fn effective_pr_poll_interval_seconds(configured: u16) -> u16 {
     configured.clamp(MIN_PR_POLL_INTERVAL_SECONDS, MAX_PR_POLL_INTERVAL_SECONDS)
 }
 
-/// `[ui] pr_poll_inactive_interval_seconds`: `0` never polls an inactive
-/// agent; anything else is held between the active poll's floor (the floor
-/// is about not hammering the API, whichever clock an agent is on) and
-/// [`MAX_PR_POLL_INACTIVE_INTERVAL_SECONDS`].
+/// `[ui] pr_poll_inactive_interval_seconds`: `0` never polls an inactive agent;
+/// anything else is clamped between the active poll's floor and the ceiling.
 pub fn effective_pr_poll_inactive_interval_seconds(configured: u32) -> u32 {
     if configured == 0 {
         return 0;
@@ -164,9 +141,8 @@ pub fn effective_pr_poll_inactive_interval_seconds(configured: u32) -> u32 {
     )
 }
 
-/// `[ui] pr_history_branches_per_cycle`: held to at most
-/// [`MAX_PR_HISTORY_BRANCHES_PER_CYCLE`]; `0` asks only about the current
-/// branch.
+/// `[ui] pr_history_branches_per_cycle`: at most
+/// [`MAX_PR_HISTORY_BRANCHES_PER_CYCLE`]; `0` asks only about the current branch.
 pub fn effective_pr_history_branches_per_cycle(configured: u16) -> u16 {
     configured.min(MAX_PR_HISTORY_BRANCHES_PER_CYCLE)
 }
@@ -185,10 +161,8 @@ pub(crate) const MIN_PANE_HEIGHT_PCT: u16 = 10;
 /// The most share of the terminal UI's height a resizable pane takes.
 pub(crate) const MAX_PANE_HEIGHT_PCT: u16 = 80;
 
-/// `[ui] terminal_dock_pct`, `staged_pane_height_pct` and
-/// `commit_pane_height_pct`: held in [`MIN_PANE_HEIGHT_PCT`]..=
-/// [`MAX_PANE_HEIGHT_PCT`], the same bounds a resize with the keyboard or
-/// the mouse stops at.
+/// Every `[ui]` pane-height setting: held in [`MIN_PANE_HEIGHT_PCT`]..=
+/// [`MAX_PANE_HEIGHT_PCT`], the bounds a resize stops at.
 pub fn effective_pane_height_pct(configured: u16) -> u16 {
     configured.clamp(MIN_PANE_HEIGHT_PCT, MAX_PANE_HEIGHT_PCT)
 }
@@ -273,30 +247,25 @@ pub fn effective_pr_banner_position(configured: &str) -> PrBannerPosition {
 }
 
 /// `[ui] compose_bar`: the mode it names, read without regard to case or
-/// surrounding spaces, and `auto` for anything else (which the load also
-/// corrects, with a warning of its own).
+/// surrounding spaces, and `auto` for anything else.
 pub(crate) fn effective_compose_bar(configured: &str) -> ComposeBarMode {
     ComposeBarMode::parse(configured).unwrap_or_default()
 }
 
 /// `[ui] extended_keys`: the mode it names, read without regard to case or
-/// surrounding spaces, and `auto` for anything else (which the load also
-/// corrects, with a warning of its own).
+/// surrounding spaces, and `auto` for anything else.
 pub(crate) fn effective_extended_keys(configured: &str) -> ExtendedKeysMode {
     ExtendedKeysMode::parse(configured).unwrap_or_default()
 }
 
-/// `[ui] upload_directory`: the relative path dux creates, its components
-/// rejoined without `.` and without surrounding spaces, or
-/// [`DEFAULT_UPLOAD_DIRECTORY`] when the value is unusable (which the load
-/// also corrects, with a warning naming why).
+/// `[ui] upload_directory`: the relative path dux creates, or
+/// [`DEFAULT_UPLOAD_DIRECTORY`] when the value is unusable.
 pub fn effective_upload_directory(configured: &str) -> String {
     if crate::config::upload_directory_rejection(configured).is_some() {
         return DEFAULT_UPLOAD_DIRECTORY.to_string();
     }
-    // NORMAL components only. Anything a usable value can still hold at this
-    // point is a `.`, which names the directory it sits in and so contributes
-    // nothing to the walk that creates the path.
+    // NORMAL components only: anything else a usable value can hold here is a
+    // `.`, which contributes nothing to the walk that creates the path.
     std::path::Path::new(configured.trim())
         .components()
         .filter_map(|c| match c {
@@ -310,21 +279,14 @@ pub fn effective_upload_directory(configured: &str) -> String {
 /// The longest `[ui] terminal_font_family` the web UI uses.
 pub(crate) const MAX_TERMINAL_FONT_FAMILY_CHARS: usize = 200;
 
-/// Whether `c` may stay in a terminal font family name. The name is
-/// concatenated into a CSS `font-family` declaration and into the font
-/// loader's shorthand, so only a class narrow enough to prove safe stays:
-/// non-ASCII names (accented Latin, CJK) are taken out, and the bundled fonts
-/// stand in.
+/// Whether `c` may stay in a terminal font family name, which reaches a CSS
+/// `font-family` and the font loader, so only a provably safe class stays.
 fn font_family_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-' | ',' | '\'' | '"')
 }
 
 /// `[ui] terminal_font_family`: the name the web terminal puts ahead of its
-/// bundled fonts, with every character outside the safe class taken out, at
-/// most [`MAX_TERMINAL_FONT_FAMILY_CHARS`] characters, and no surrounding
-/// spaces. Empty means the bundled fonts alone. The browser's own guard at
-/// the CSS sink reads any value this returns as it is (a shared fixture pins
-/// the two).
+/// bundled fonts, filtered to the safe class and capped; empty adds none.
 pub(crate) fn effective_terminal_font_family(configured: &str) -> String {
     let kept: String = configured
         .trim()
@@ -335,10 +297,8 @@ pub(crate) fn effective_terminal_font_family(configured: &str) -> String {
     kept.trim().to_string()
 }
 
-/// Whether the terminal UI can load the theme `name`, given dux's config
-/// directory `root` (whose `themes/` holds the user's own): its own theme
-/// loader, installed by the terminal UI, the one crate that has it, so
-/// [`effective_theme`] answers by the very code the terminal UI runs.
+/// Whether the terminal UI can load theme `name`, given dux's config directory
+/// `root`: its own theme loader, installed by the terminal UI.
 pub(crate) type ThemeResolver = fn(name: &str, root: &std::path::Path) -> bool;
 
 static THEME_RESOLVER: std::sync::OnceLock<ThemeResolver> = std::sync::OnceLock::new();
@@ -349,11 +309,8 @@ pub fn install_theme_resolver(resolver: ThemeResolver) {
     let _ = THEME_RESOLVER.set(resolver);
 }
 
-/// `[ui] theme`: the theme the terminal UI draws with, given dux's config
-/// directory `root`: the one named when the terminal UI can load it (built
-/// in, or a file in `root/themes/`), and its default theme otherwise.
-/// `None` when no theme loader is installed in this process (no terminal UI
-/// here, `dux server`, which draws no theme), so nothing can be said.
+/// `[ui] theme`: the theme the terminal UI draws with for config directory
+/// `root`, or `None` when no theme loader is installed (as in `dux server`).
 pub(crate) fn effective_theme(configured: &str, root: &std::path::Path) -> Option<String> {
     let resolves = THEME_RESOLVER.get()?;
     Some(if resolves(configured, root) {
@@ -373,10 +330,8 @@ pub(crate) fn effective_terminal_identity(configured: &str) -> TerminalIdentityM
     TerminalIdentityMode::parse(configured).unwrap_or(TerminalIdentityMode::Auto)
 }
 
-/// `[capabilities] clipboard_passthrough`: `off` while `passthrough` (the
-/// master switch over every passthrough) is off; otherwise the mode it names,
-/// read without regard to case or surrounding spaces, and `focused` for
-/// anything else.
+/// `[capabilities] clipboard_passthrough`: `off` while `passthrough` is off;
+/// otherwise the mode it names, and `focused` for anything else.
 pub(crate) fn effective_clipboard_passthrough(
     capabilities: &CapabilitiesConfig,
 ) -> ClipboardPassthroughMode {
@@ -391,9 +346,8 @@ pub(crate) fn effective_clipboard_passthrough(
 // [providers.<name>]
 // ---------------------------------------------------------------------------
 
-/// `[providers.<name>] web_dragdrop_paste`: the form it names, read without
-/// regard to case or surrounding spaces, and `bare` when it is left out or
-/// names no form.
+/// `[providers.<name>] web_dragdrop_paste`: the form it names, and `bare` when
+/// it is left out or names no form.
 pub(crate) fn effective_web_dragdrop_paste(configured: Option<&str>) -> WebDragDropPaste {
     configured
         .and_then(WebDragDropPaste::parse)
@@ -404,9 +358,8 @@ pub(crate) fn effective_web_dragdrop_paste(configured: Option<&str>) -> WebDragD
 // [editor]
 // ---------------------------------------------------------------------------
 
-/// `[editor] default`: the config key of the editor it names (by its key,
-/// an alias or one of its commands), or `None` when it names none, in which
-/// case dux opens the first supported editor it finds on PATH.
+/// `[editor] default`: the config key of the editor it names, or `None` when it
+/// names none, in which case dux opens the first supported editor on PATH.
 pub(crate) fn effective_editor_default(configured: &str) -> Option<&'static str> {
     crate::editor::configured_editor_key(configured)
 }
@@ -416,8 +369,7 @@ pub(crate) fn effective_editor_default(configured: &str) -> Option<&'static str>
 // ---------------------------------------------------------------------------
 
 /// `[server] tailscale`: the mode it names, read without regard to case or
-/// surrounding spaces, and `auto` for anything else (which the load also
-/// corrects, with a warning of its own).
+/// surrounding spaces, and `auto` for anything else.
 pub(crate) fn effective_tailscale(configured: &str) -> TailscaleMode {
     TailscaleMode::parse(configured).unwrap_or_default()
 }
@@ -465,8 +417,7 @@ pub fn effective_log_viewer_lines(configured: usize) -> usize {
 }
 
 /// `[server] file_drop_max_concurrency`: at least 1, since no slots at all
-/// would stall every drop forever (`file_drop_max_bytes = 0` is how file drop
-/// is switched off).
+/// would stall every drop forever (`file_drop_max_bytes = 0` switches drop off).
 pub fn effective_file_drop_max_concurrency(configured: u32) -> u32 {
     configured.max(1)
 }
@@ -490,11 +441,8 @@ pub(crate) fn effective_heartbeat_seconds(configured: u32) -> u32 {
 /// How many beat periods a deadline at or below the period is raised to.
 const INVERTED_DEADLINE_PERIODS: u32 = 2;
 
-/// `[server] heartbeat_deadline_seconds`, beside `heartbeat_seconds`: `0`
-/// means the default, and a deadline at or below the (effective) period is
-/// twice the period. The deadline is checked on the beat's own timer, so one
-/// at or below it would find itself passed on the first tick and drop a
-/// healthy connection over and over.
+/// `[server] heartbeat_deadline_seconds`: `0` means the default, and a deadline
+/// at or below the period is doubled: the beat could never arrive in time.
 pub fn effective_heartbeat_deadline_seconds(configured: u32, heartbeat_seconds: u32) -> u32 {
     let deadline = nonzero_or(configured, DEFAULT_HEARTBEAT_DEADLINE_SECONDS);
     let period = effective_heartbeat_seconds(heartbeat_seconds);
@@ -538,12 +486,8 @@ pub(crate) fn effective_new_agent_request_timeout_seconds(configured: u32) -> u3
 /// The longest `[server] title` dux shows, in characters.
 pub(crate) const MAX_SERVER_TITLE_CHARS: usize = 200;
 
-/// True for a character that must not survive into a title: a Unicode control
-/// code (category Cc, via `char::is_control`) OR one of the bidi/format
-/// characters (a subset of Cf) that can visually reorder or hide text.
-/// `char::is_control` alone misses Cf, so a right-to-left override (U+202E) or
-/// zero-width joiner would pass through and spoof the rendered tab title and the
-/// on-disk `config.toml`, a Trojan-Source-style display attack.
+/// True for a character that must not survive into a title: a control code, or
+/// a bidi/format character that could visually reorder or spoof the title.
 fn is_unsafe_title_char(ch: char) -> bool {
     ch.is_control()
         || matches!(ch,
@@ -556,11 +500,8 @@ fn is_unsafe_title_char(ch: char) -> bool {
             | '\u{FEFF}')
 }
 
-/// `[server] title`: every unsafe character (Unicode control codes and
-/// bidi/format characters; see [`is_unsafe_title_char`]) replaced with a
-/// space, runs of whitespace collapsed to one, trimmed, and at most
-/// [`MAX_SERVER_TITLE_CHARS`] characters (counted by `char`, never bytes). An
-/// empty result is the default, `dux`.
+/// `[server] title`: unsafe characters become a space, whitespace runs collapse,
+/// the result is trimmed and capped at [`MAX_SERVER_TITLE_CHARS`]; empty is `dux`.
 pub(crate) fn effective_server_title(configured: &str) -> String {
     let mut collapsed = String::new();
     let mut pending_space = false;
@@ -588,18 +529,14 @@ pub(crate) fn effective_server_title(configured: &str) -> String {
     }
 }
 
-/// The curated favicon TINT color names `[server] favicon` accepts. The
-/// default (an empty value) is the original full-color yellow duck; these
-/// names recolor a flat duck silhouette instead, so `yellow` is intentionally
-/// NOT a tint. This is the CANONICAL list; the web frontend mirrors it. Keep
-/// the two in sync.
+/// The curated favicon tint names `[server] favicon` accepts. The default (an
+/// empty value) is the full-color duck, so `yellow` is deliberately not a tint.
 pub(crate) const CURATED_FAVICON_COLORS: &[&str] = &[
     "violet", "blue", "sky", "cyan", "teal", "green", "amber", "orange", "red", "pink", "rose",
 ];
 
-/// The favicon a `[server] favicon` value names, read without regard to case
-/// or surrounding spaces: a curated tint, or the empty string for the default
-/// duck. `None` for anything else.
+/// The favicon a `[server] favicon` value names, read without regard to case or
+/// surrounding spaces; `None` for anything else.
 pub(crate) fn parse_server_favicon(value: &str) -> Option<String> {
     let normalized = value.trim().to_lowercase();
     if normalized.is_empty() || CURATED_FAVICON_COLORS.contains(&normalized.as_str()) {
@@ -632,16 +569,14 @@ pub(crate) struct UseTimeCorrection {
     pub reason: String,
 }
 
-/// Every setting of `config` dux uses as something other than what it says,
-/// each with what it uses and why. `get` reports these beside what the file
-/// says, and the load logs each reason once.
+/// Every setting of `config` dux uses as something other than what it says, with
+/// what it uses and why; the load logs each reason once.
 pub(crate) fn use_time_corrections(config: &Config) -> Vec<UseTimeCorrection> {
     use_time_corrections_at(config, None)
 }
 
-/// [`use_time_corrections`], with dux's config directory `root` when it is
-/// known, so a setting that depends on files beside the config (the theme)
-/// is judged too.
+/// [`use_time_corrections`] with dux's config directory `root` when it is known,
+/// so the theme is judged too.
 pub(crate) fn use_time_corrections_at(
     config: &Config,
     root: Option<&std::path::Path>,
@@ -714,9 +649,8 @@ impl<T> From<Option<T>> for Parse {
     }
 }
 
-/// Why a worded value is not used as written, from its parser's answer: one
-/// it reads (only the spelling differs from the config comment's), or one it
-/// does not.
+/// Why a worded value is not used as written: its parser read it (only the
+/// spelling differs), or it did not.
 fn worded(parsed: Parse, known: &str, fallback: &str) -> String {
     if parsed == Parse::Read {
         "dux reads this setting without regard to case or surrounding spaces".to_string()
@@ -1199,9 +1133,8 @@ impl<T: Serialize + ?Sized> ErasedSerialize for T {
 // What `set` accepts
 // ---------------------------------------------------------------------------
 
-/// A setting with a fixed set of values: the values, as `set` lists them,
-/// and the parser that decides what it accepts, which is the one its
-/// `effective_*` function (or the load) reads the setting with.
+/// A setting with a fixed set of values: the values as `set` lists them, and the
+/// parser that decides what it accepts.
 pub(crate) struct FixedValues {
     /// The values, spelled as the config comment spells them.
     pub listed: Vec<&'static str>,

@@ -1,15 +1,9 @@
 //! `[server.auth]`: the web login's settings.
 //!
-//! This section FAILS CLOSED. Every other section of `config.toml` recovers
-//! from a bad value by resetting it to its default, but here the default is
-//! "no password", so a typo would quietly open dux to anyone who can reach it.
-//! Instead, an unknown key, a value of the wrong type, a value outside its
-//! range or a password hash dux will not use makes the whole section invalid,
-//! and an invalid section stops dux from starting and stops a reload from
-//! changing the running config (see `crate::config::load_config`). The checks
-//! live in [`ServerAuthConfig`]'s deserializer, so every reader of the file
-//! (startup, reload, the raw config editor, `dux config set`) applies the same
-//! rules with no way to skip them.
+//! The section fails closed: any bad value makes it invalid, which stops dux
+//! starting and stops a reload, because the default is no password. The checks
+//! live in the deserializer of [`ServerAuthConfig`], so every reader applies
+//! them.
 
 use std::fmt;
 use std::net::IpAddr;
@@ -94,9 +88,8 @@ pub(crate) const DEFAULT_MAX_FAILED_LOGINS_PER_MINUTE: u32 = 30;
 pub(crate) const DEFAULT_MAX_TRACKED_ADDRESSES: u32 = 10_000;
 pub(crate) const DEFAULT_MAX_BLOCKED_ADDRESSES: u32 = 1_000;
 
-/// The `[server.auth]` table. Field meanings are documented once, in the
-/// canonical config template (`crates/dux-tui/src/config.rs`); the summaries
-/// here are for code readers.
+/// The `[server.auth]` table. Field meanings are documented in the canonical
+/// config template (`crates/dux-tui/src/config.rs`); these are for code readers.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "RawServerAuthConfig")]
 pub struct ServerAuthConfig {
@@ -112,15 +105,8 @@ pub struct ServerAuthConfig {
     /// Failed logins from one address, within `failed_login_window_seconds`,
     /// before dux adds it to `blocked_addresses`. 0 never blocks.
     pub max_failed_logins: u32,
-    /// Addresses and CIDR ranges refused before anything else, with or
-    /// without a password. Each entry parses as an [`AddressBlock`].
-    ///
-    /// A save from memory never writes this list: it is one plain value, so
-    /// a three-way save would write it whole, and a ban another dux added
-    /// meanwhile would be lost. Every change to it, an automatic ban
-    /// included, goes through the locked mutation path
-    /// ([`crate::config_write::mutate_config_file`]), which changes it in the
-    /// file as it is under the config write lock.
+    /// Addresses and CIDR ranges refused before anything else, with or without
+    /// a password; each is an [`AddressBlock`], written under the config lock.
     pub blocked_addresses: Vec<String>,
     /// Seconds a session survives with no request and no open socket.
     pub session_idle_seconds: u32,
@@ -288,9 +274,8 @@ impl ServerAuthConfig {
         }
     }
 
-    /// Every rule this section breaks, in [`Self::validate`]'s order.
-    /// Problems name settings and positions, never values: they reach the
-    /// status line, toasts and dux.log.
+    /// Every rule this section breaks, in [`Self::validate`]'s order. Problems
+    /// name settings and positions, never values, since they reach status and log.
     pub fn problems(&self) -> Vec<String> {
         self.problems_with(CrossKeyRules::Judged)
             .into_iter()
@@ -361,9 +346,8 @@ impl ServerAuthConfig {
         }
         for (index, entry) in self.blocked_addresses.iter().enumerate() {
             if let Err(reason) = AddressBlock::parse(entry) {
-                // Known by the entry's own text (digested, never shown) and
-                // the reason, never its position: removing the entry above
-                // it moves it without making it a new problem.
+                // Keyed by the entry's text and reason, not its position:
+                // removing an earlier entry must not make this one a new problem.
                 problems.push(Problem {
                     id: format!("blocked_addresses:{:016x}:{reason}", digest(entry)),
                     message: format!(
@@ -389,10 +373,8 @@ enum CrossKeyRules {
     Skipped,
 }
 
-/// A problem that stops dux starting with a config file: the sentence shown
-/// (`message`) and what it is about (`id`). Two problems are the same when
-/// their ids are, so a problem that only moved (an entry that is now entry 1
-/// rather than 2) is still the one the file already had.
+/// A problem that stops dux starting with a config file. Problems are the same
+/// when their ids are, so one that only moved is not a new problem.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Problem {
     /// What the problem is about: the setting, the kind of problem, and for
@@ -400,9 +382,8 @@ pub struct Problem {
     pub id: String,
     /// The sentence shown.
     pub message: String,
-    /// The settings it is about, each as its path's segments (`["server",
-    /// "auth", "max_password_bytes"]`), never a dotted string: a name may
-    /// hold a dot. Empty for a problem about the file as a whole.
+    /// The settings it is about, each as its path's segments, never a dotted
+    /// string: a name may hold a dot. Empty when the problem is the whole file.
     pub keys: Vec<Vec<String>>,
     /// What kind of problem it is.
     pub kind: ProblemKind,
@@ -475,11 +456,7 @@ fn digest(text: &str) -> u64 {
 }
 
 /// Every problem a `server.auth` table has, key by key, so no problem hides
-/// another: each key that is not a setting, or whose value has the wrong
-/// type, is a problem of its own (named by its key, never by its value),
-/// and every rule is then checked on the keys that read (see
-/// [`ServerAuthConfig::problems`]). A rule spanning keys is checked only
-/// when every key it involves reads. A loader still refuses on any of them.
+/// another; a rule spanning keys is judged only when every key it involves reads.
 pub(crate) fn rule_problems_of(auth: toml::Value) -> Vec<Problem> {
     rule_problems_located(auth, &|_| None)
 }
@@ -501,10 +478,8 @@ pub fn auth_setting_names() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// [`rule_problems_of`], placing a key dux does not know by its line in the
-/// file (`line_of`, `None` when it cannot tell) rather than by its name: an
-/// unknown name may be a value pasted in the wrong place, the password above
-/// all, so it is never repeated.
+/// [`rule_problems_of`], placing an unknown key by its line in the file rather
+/// than its name: the name may be a pasted value, the password above all.
 pub(crate) fn rule_problems_located(
     auth: toml::Value,
     line_of: &dyn Fn(&str) -> Option<usize>,
@@ -555,9 +530,8 @@ pub(crate) fn rule_problems_located(
     problems
 }
 
-/// The rules spanning keys that cannot be judged in the `server.auth` table
-/// `auth`, because a key they involve does not read or is out of its own
-/// range. A rule that could not be judged was not satisfied.
+/// The rules spanning keys that cannot be judged in `auth`, because a key they
+/// involve does not read or is out of range; an unjudged rule was not satisfied.
 pub(crate) fn unjudgeable_rules_of(auth: &toml::Value) -> Vec<String> {
     let Some(table) = auth.as_table() else {
         return vec![LENGTH_FITS_BYTES_RULE.to_string()];
@@ -692,15 +666,13 @@ impl AddressBlock {
     /// Parse an entry. Surrounding whitespace is not accepted, so what the
     /// file says is exactly what is matched.
     ///
-    /// An IPv4-mapped IPv6 entry (`::ffff:203.0.113.0/120`) whose prefix
-    /// reaches into the mapped part (96 or more) is the IPv4 range it covers
-    /// (`203.0.113.0/24`), so it reads and matches like the IPv4 form; with
-    /// a shorter prefix it stays an IPv6 range. Its prefix is checked
-    /// against 128, the length of what was written.
+    /// An IPv4-mapped IPv6 entry whose prefix reaches into the mapped part is
+    /// the IPv4 range it covers; with a shorter prefix it stays an IPv6 range.
     ///
     /// # Errors
     ///
-    /// Fails when `entry` is not an IP address or CIDR range, or its prefix length is out of range.
+    /// Fails when `entry` is not an IP address or CIDR range, or its prefix
+    /// length is out of range.
     pub fn parse(entry: &str) -> Result<Self, String> {
         let (addr, prefix) = match entry.split_once('/') {
             Some((addr, prefix)) => (addr, Some(prefix)),
@@ -737,9 +709,8 @@ impl AddressBlock {
         })
     }
 
-    /// Whether `ip` is inside this block. A client address is compared in
-    /// its canonical form ([`canonical`]): an IPv4 client, however it was
-    /// reported, is inside an IPv6 range that covers its mapped form.
+    /// Whether `ip` is inside this block. A client address is compared in its
+    /// canonical form, so an IPv4 client matches the IPv6 range covering it.
     pub fn contains(&self, ip: IpAddr) -> bool {
         match (self.network, canonical(ip)) {
             (IpAddr::V4(net), IpAddr::V4(ip)) => {

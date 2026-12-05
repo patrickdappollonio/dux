@@ -1,18 +1,8 @@
-//! Load-time config migrations, applied by `config::load_config` in memory at
-//! every entrypoint (the TUI, `dux server`, and the web bootstrap), because a
-//! migrated key can configure the server itself. Two kinds:
+//! Load-time config migrations, applied in memory by `config::load_config` at
+//! every entrypoint because a migrated key can configure the server itself.
 //!
-//! - Deprecated-key migrations: an old key is rewritten to its replacement
-//!   (`[server] bind` to host/port, `[defaults] prompt_for_name` to the inverse
-//!   `enable_randomized_pet_name_by_default`).
-//! - Retired-provider pruning: an untouched stock block for a provider dux no
-//!   longer ships is removed so its picker stops offering it. A user-customized
-//!   block of the same name is preserved, because config wins for explicit
-//!   preferences.
-//!
-//! These operate on a `toml_edit::DocumentMut` and return whether the document
-//! changed. Persisting the migrated document to disk is a surface concern the
-//! TUI handles; `load_config` only applies the result in memory.
+//! A deprecated key is rewritten to its replacement, and an untouched stock
+//! block for a retired provider is pruned; a customized block is kept.
 
 use anyhow::{Result, bail};
 use toml_edit::{DocumentMut, Item, Table, Value};
@@ -21,10 +11,7 @@ use crate::config::ProviderCommandConfig;
 use crate::config_write::{ensure_table, remove_table_key_item};
 
 /// Apply every load-time config migration to `doc`, returning whether it
-/// changed. Called from `config::load_config` (in memory, every entrypoint) and
-/// from the TUI's `ensure_config` (which then persists the change). Retired
-/// KEYBINDING actions are NOT handled here: they only matter to the TUI's
-/// `validate_keys`, so that pruning stays TUI-side.
+/// changed. Retired keybinding actions stay in the TUI's `validate_keys`.
 ///
 /// # Errors
 ///
@@ -35,9 +22,8 @@ pub fn apply_load_migrations(doc: &mut DocumentMut) -> Result<bool> {
     Ok(deprecations_changed || retired_changed)
 }
 
-/// Log `message` once per process. The migrations run on every read of the
-/// file (each load, each save's record of what it has seen), and a deprecated
-/// key the user has not touched says the same thing every time.
+/// Log `message` once per process: migrations run on every read of the file, so
+/// an untouched deprecated key would otherwise repeat itself.
 fn warn_once(message: &str) {
     static LOGGED: std::sync::Mutex<std::collections::BTreeSet<String>> =
         std::sync::Mutex::new(std::collections::BTreeSet::new());
@@ -114,8 +100,7 @@ const DEPRECATED_CONFIG_KEYS: &[DeprecatedConfigKeyRule] = &[
 ];
 
 /// Every deprecated key in `doc` the load migrations cannot carry over, each
-/// tried on its own (so one failure never hides another), as its dotted key
-/// and the sentence the migration fails with.
+/// tried on its own, as its dotted key and the sentence it fails with.
 pub(crate) fn load_migration_failures(doc: &DocumentMut) -> Vec<(Vec<String>, String)> {
     DEPRECATED_CONFIG_KEYS
         .iter()
@@ -141,11 +126,8 @@ pub(crate) fn is_deprecated_key(section: &str, key: &str) -> bool {
         .any(|rule| rule.old.section == section && rule.old.key == key)
 }
 
-/// Migrate the one deprecated key `[section] key` in `doc`, if it is there
-/// and a migration rule carries its value: the value is written under the
-/// key that replaced it (unless `doc` already sets that one) and the
-/// deprecated key is removed. A value its rule cannot read is left as it is,
-/// for the caller to remove or keep.
+/// Migrate the deprecated `[section] key` in `doc` to its replacement, unless
+/// `doc` already sets that one; a value the rule cannot read is left alone.
 pub(crate) fn carry_over_deprecated_key(doc: &mut DocumentMut, section: &str, key: &str) {
     let Some(rule) = DEPRECATED_CONFIG_KEYS
         .iter()
@@ -173,10 +155,8 @@ pub(crate) struct CarriedOver {
     pub(crate) replace_with: &'static str,
 }
 
-/// Every value the deprecated-key migrations would write into `doc`, each
-/// rule tried on its own: a key that is absent before and present after.
-/// A migration that fails, or drops its key without carrying a value over,
-/// writes none.
+/// Every value the deprecated-key migrations would write into `doc`, each rule
+/// tried on its own: a key absent before and present after.
 pub(crate) fn carried_over(doc: &DocumentMut) -> Vec<CarriedOver> {
     let mut found = Vec::new();
     for rule in DEPRECATED_CONFIG_KEYS {
@@ -296,13 +276,8 @@ fn migrate_prompt_for_name(
     Ok(())
 }
 
-/// Migrate the deprecated `[server] bind` key to the new host / port shape. A
-/// NON-LOOPBACK bind writes its IP into `host` and its port into `port` (so a
-/// previously public bind keeps serving where the operator put it), warning so
-/// the change is visible. A LOOPBACK bind is dropped silently; the new
-/// loopback-host default already covers it. An empty or unparseable value is
-/// dropped silently. Existing new-key values are never overwritten (the user's
-/// explicit choice wins).
+/// Migrate `[server] bind` to `host` and `port`; a loopback or unparsable bind
+/// is dropped silently, since the new defaults already cover it.
 fn migrate_server_bind(
     doc: &mut DocumentMut,
     old: DeprecatedConfigKey,
@@ -317,21 +292,17 @@ fn migrate_server_bind(
     };
 
     let Ok(addr) = raw.trim().parse::<std::net::SocketAddr>() else {
-        // Not a valid IP:port, so there is nothing safe to migrate; the new
-        // defaults apply. This also drops a hostname bind such as
-        // "localhost:9000", which `SocketAddr` cannot parse and which the bind
-        // key never supported.
+        // Not an IP:port, so there is nothing safe to migrate; the defaults
+        // apply. A hostname bind such as "localhost:9000" is dropped too.
         return Ok(());
     };
 
     if addr.ip().is_loopback() {
-        // Loopback bind: the new default host is already loopback, so there is
-        // nothing to carry over. Drop it silently.
+        // Loopback: the new default host already covers it, so drop it.
         return Ok(());
     }
 
-    // Non-loopback bind: carry the IP into `host` and the port into `port` so a
-    // previously reachable bind keeps serving where the operator placed it.
+    // Carry the IP and port over so a previously reachable bind keeps serving.
     let table = ensure_table(doc, "server");
     if !table.contains_key("host") {
         table["host"] = toml_edit::value(addr.ip().to_string());
@@ -357,17 +328,8 @@ fn migrate_server_bind(
     Ok(())
 }
 
-/// Migrate the deprecated boolean `[server] tailscale_enabled` to the tri-state
-/// `[server] tailscale` key. `true` becomes `"yes"` and `false` becomes `"no"`:
-/// a boolean says bind it or do not, and neither of them says "keep watching for
-/// the interface", so neither becomes `"auto"`.
-///
-/// The new key wins whenever both are present, and the boolean is removed from
-/// the document either way, so the next canonical save stops carrying it.
-///
-/// A non-boolean value is dropped silently rather than failing the load: the key
-/// no longer exists, so there is nothing to be strict about, and the new key's
-/// own default (`auto`) is a safe answer.
+/// Migrate `[server] tailscale_enabled` to `[server] tailscale`: `true` is "yes"
+/// and `false` is "no"; a non-boolean value is dropped, and `tailscale` wins.
 #[expect(
     clippy::unnecessary_wraps,
     reason = "its signature is the migration table's fn pointer type, which other migrations fail through"
@@ -407,18 +369,10 @@ fn migrate_tailscale_enabled(
 
 // ---------------------------------------------------------------------------
 // Retired providers
-//
-// A retired provider once shipped as a default but no longer does: it is not
-// rendered into new configs and not re-added by `ProvidersConfig::ensure_defaults`.
-// An untouched stock block is pruned on load so nobody keeps a dead one forever;
-// a customized block of the same name is kept, since config wins for explicit
-// preferences.
 // ---------------------------------------------------------------------------
 
-/// The retired providers and the exact stock block dux wrote for each (as its
-/// renderer WROTE it: an absent `resume_wait_timeout_ms` was materialized to `0`,
-/// and `forward_scroll` was left unset). Recognizes an untouched stock block so
-/// it can be pruned while a user-customized block of the same name is preserved.
+/// The retired providers and the exact stock block dux wrote for each, as its
+/// renderer wrote it.
 fn retired_providers() -> [(&'static str, ProviderCommandConfig); 1] {
     [("gemini", retired_stock_gemini())]
 }
@@ -439,10 +393,8 @@ fn retired_stock_gemini() -> ProviderCommandConfig {
     }
 }
 
-/// Remove `[providers.<name>]` tables for retired providers when they still
-/// match the stock block. A customized block (or one a user adds
-/// back later) does not match and is left untouched. Returns whether the
-/// document changed.
+/// Remove `[providers.<name>]` tables that still match the stock block, leaving
+/// a customized one alone. Returns whether the document changed.
 fn prune_retired_providers(doc: &mut DocumentMut) -> bool {
     let Some(providers) = doc.get_mut("providers").and_then(Item::as_table_mut) else {
         return false;
@@ -461,9 +413,8 @@ fn prune_retired_providers(doc: &mut DocumentMut) -> bool {
     changed
 }
 
-/// Parse a `[providers.<name>]` table (as it appears in config.toml) into a
-/// `ProviderCommandConfig`, wrapping it in a standalone document to avoid table
-/// header ambiguity.
+/// Parse a `[providers.<name>]` table into a `ProviderCommandConfig`, wrapped in
+/// a document of its own to avoid table-header ambiguity.
 fn provider_table_config(table: &Table) -> Option<ProviderCommandConfig> {
     #[derive(serde::Deserialize)]
     struct Wrapper {
@@ -476,10 +427,8 @@ fn provider_table_config(table: &Table) -> Option<ProviderCommandConfig> {
         .map(|wrapper| wrapper.provider)
 }
 
-/// Whether a config's provider table is the exact stock block (so it
-/// can be retired), as opposed to one the user customized (which is preserved).
-/// `resume_wait_timeout_ms` is compared through `unwrap_or(0)` so an absent value
-/// and an explicit `0` (semantically identical: no timeout) both match the stock.
+/// Whether the table is the exact stock block rather than a customized one;
+/// an absent `resume_wait_timeout_ms` and an explicit `0` both match.
 fn table_matches_provider_config(table: &Table, stock: &ProviderCommandConfig) -> bool {
     let Some(user) = provider_table_config(table) else {
         return false;

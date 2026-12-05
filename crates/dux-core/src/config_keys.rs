@@ -1,38 +1,12 @@
 //! The write-policy registry behind `dux config get` and `dux config set`.
 //!
-//! A small, core-owned boundary for addressing ONE setting by a dot path and
-//! writing it safely, shared by the CLI and (later) the web's structured
-//! writers. Deliberately not a universal config framework: it knows how to
-//! find a setting, how to read a typed value for it, and whether that setting
-//! may be written as plain text at all.
+//! A path is table names and a key joined by dots (`server.port`); a list is
+//! written whole as a TOML array, and `[[projects]]`, `[keys]` and `[macros]`
+//! are read but never written, each having its own rules.
 //!
-//! # Paths
-//!
-//! A path is table names and a key joined by dots: `server.port`,
-//! `ui.theme`, `server.auth.require`. Each part is letters, digits, `_` or
-//! `-`; a key whose own name contains a dot cannot be addressed (edit the file
-//! for that). The settings are the ones `Config::default()` has, plus the
-//! entries of two named maps: `providers.<name>.<field>` (a provider by its
-//! name, existing or new) and `env.<NAME>`. A list is replaced whole, written
-//! as a TOML array (`'["a", "b"]'`). `[[projects]]`, `[keys]` and `[macros]`
-//! are read with `get` but not written with `set`: each has its own rules
-//! (identity, the keybinding parser, ordering) that a one-key write would
-//! bypass.
-//!
-//! # Write policies
-//!
-//! [`WritePolicy::Plain`] settings take their value on the command line.
-//! [`WritePolicy::Secret`] ones never do: `server.auth.password` is a VIRTUAL
-//! key, read from a hidden prompt or a pipe, checked against the configured
-//! minimums, and stored as its Argon2id hash at `server.auth.password_hash`.
-//! `get` on it prints that hash. `env.<NAME>` values are secrets too
-//! ([`SecretKind::Text`]): asked for or piped in, stored as typed, and printed
-//! by `get` only on request ([`Key::is_sensitive`]). A future write-only
-//! setting is one more row in [`VIRTUAL_KEYS`].
-//!
-//! Every write goes through [`crate::config_write::mutate_config_file`], so it
-//! keeps the file's comments, never loses a concurrent writer's update, and
-//! can never leave `[server.auth]` in a state dux would refuse to start with.
+//! A [`WritePolicy::Secret`] value is never given on the command line, and
+//! every write goes through [`crate::config_write::mutate_config_file`], so it
+//! keeps the file's comments and a concurrent writer's update.
 
 use std::fmt;
 use std::path::Path;
@@ -128,9 +102,7 @@ impl Key {
     }
 
     /// Whether reading it shows a secret: an environment value, or a table
-    /// holding them (`env`, and `projects`, whose entries carry their own
-    /// `env`). `get` prints these only when asked to. The password's virtual
-    /// key is not one: what it reads is the hash.
+    /// holding them. `get` prints these only when asked to.
     pub fn is_sensitive(&self) -> bool {
         matches!(self.path[0].as_str(), "env" | "projects")
     }
@@ -140,8 +112,7 @@ impl Key {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum KeyError {
     /// Not a well-formed path. `known` is the longest start of it that is a
-    /// setting or table (empty when none is), the only part of what was typed
-    /// that is ever repeated; `reason` holds nothing that was typed.
+    /// setting or table, the only part of what was typed that is ever repeated.
     Malformed {
         /// The longest start of the path that is a setting or table.
         known: String,
@@ -149,9 +120,7 @@ pub enum KeyError {
         reason: String,
     },
     /// No such setting. `known` is the longest start of the path that is a
-    /// setting or table (empty when none is); the rest is never repeated,
-    /// since it may be a value typed where a name goes. `suggestion` is the
-    /// closest setting directly below `known`.
+    /// setting or table; the rest may be a value typed where a name goes.
     Unknown {
         /// The longest start of the path that is a setting or table.
         known: String,
@@ -206,11 +175,8 @@ fn known_prefix(segments: &[String]) -> String {
     crate::config::shown_path("", &segments[..known])
 }
 
-/// THE refusal of a path that is not well formed: it repeats only the longest
-/// start of `typed` that names a setting or table (see [`known_prefix`]),
-/// read up to the first part that is empty or holds what no name can, and
-/// never what follows it, which may be a value typed where a name goes.
-/// `reason` must hold nothing that was typed.
+/// The refusal of a path that is not well formed: it repeats only the longest
+/// start of `typed` that names a setting or table, never what follows it.
 fn malformed_at(typed: &str, reason: impl Into<String>) -> KeyError {
     let segments: Vec<String> = typed
         .split('.')
@@ -234,11 +200,8 @@ fn malformed_at(typed: &str, reason: impl Into<String>) -> KeyError {
 ///
 /// Fails when `path` is not a well-formed setting path, or names no setting.
 pub fn lookup(path: &str) -> Result<Key, KeyError> {
-    // `name=value` is how other tools take a setting. What follows `=` may be
-    // a password, so it is never repeated: only the name is.
-    // A path is repeated in a message only when it is made of what a setting
-    // name can hold; anything else may be a value typed into it (a password
-    // after `:` or a space), so it is refused without being repeated.
+    // `name=value` is how other tools take a setting, and what follows `=` may
+    // be a password, so only the name is ever repeated.
     let name_like = |text: &str| {
         text.chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
@@ -367,9 +330,8 @@ fn shape_of(segments: &[String]) -> Option<Shape> {
             return provider_template().get(*field).map(shape_of_json);
         }
         ["env", _] => return Some(Shape::Text),
-        // Maps whose keys are names: an action's bindings, a macro by its
-        // name (and the fields of one written as a table). Any name is a
-        // setting there, set or not, as for `[env]` and `[providers]`.
+        // Maps whose keys are names: an action's bindings, a macro by its name.
+        // Any name is a setting there, as for `[env]` and `[providers]`.
         ["keys" | "macros", _] | ["macros", _, _] => return Some(Shape::Unknown),
         _ => {}
     }
@@ -400,9 +362,8 @@ fn known_paths() -> Vec<Vec<String>> {
     out
 }
 
-/// The setting directly below `known` whose name is closest to `typed` (the
-/// segment typed after it), printed through the one formatter, when it is
-/// close enough to be the one meant.
+/// The setting directly below `known` whose name is closest to the segment typed
+/// after it, printed through the one formatter, when it is close enough.
 fn suggest(known: &[String], typed: &str) -> Option<String> {
     let mut best: Option<(usize, Vec<String>)> = None;
     for candidate in known_paths() {
@@ -435,8 +396,7 @@ fn edit_distance(a: &str, b: &str) -> usize {
 }
 
 /// Read `raw` (as typed on the command line) as a value for `key`, checked
-/// against the setting's type, range and allowed values. Text settings take
-/// `raw` verbatim, with no quotes needed; lists take a TOML array.
+/// against the setting's type, range and allowed values.
 pub(crate) fn parse_value(key: &Key, raw: &str) -> Result<Value, String> {
     if let WritePolicy::Secret(_) = key.policy {
         return Err(format!(
@@ -474,9 +434,8 @@ pub(crate) fn parse_value(key: &Key, raw: &str) -> Result<Value, String> {
             .collect(),
         Shape::Table => Vec::new(),
     };
-    // A setting with a fixed set of values is checked by the parser dux reads
-    // it with (see `config_effective`), so `set` accepts exactly what dux
-    // then uses as written.
+    // A fixed-value setting is checked by the parser dux reads it with, so `set`
+    // accepts exactly what dux then uses as written.
     if let Some(fixed) = crate::config_effective::fixed_values(&key.path)
         && !fixed.accepts(raw)
     {
@@ -505,12 +464,8 @@ fn parse_literal(raw: &str) -> Result<Value, String> {
     raw.trim().parse::<Value>().map_err(|e| e.to_string())
 }
 
-/// Deserialize a config holding only this one value, so the setting's own
-/// type and range decide (a port above 65535, a negative count). A
-/// `server.auth` setting is checked for its type only here: its rules,
-/// cross-field ones included, are checked against the file's own values
-/// with this one applied, under the lock (see [`write_value`]), never
-/// against the defaults.
+/// Deserialize a config holding only this one value, so the setting's own type
+/// and range decide. `server.auth` is checked for types only here.
 fn check_alone(key: &Key, value: &Value) -> Result<(), String> {
     let mut doc = DocumentMut::new();
     set_in_doc(&mut doc, &key.path, value.clone()).map_err(|e| e.to_string())?;
@@ -594,14 +549,11 @@ pub struct SetReport {
     pub previous: Option<String>,
     /// The value written, as TOML.
     pub now: String,
-    /// What still stops a surface starting with the file after the write,
-    /// each with the surfaces it stops: a set may repair one of several
-    /// broken values, and says what is left.
+    /// What still stops a surface starting with the file after the write, each
+    /// with the surfaces it stops: a repair may leave other problems.
     pub remaining_problems: Vec<crate::config::StartProblem>,
-    /// Why the value written is not in effect yet, when the entry or section
-    /// holding it was already dropped or reset by the load before the set
-    /// (over another of its values): it stays at its default until that is
-    /// fixed.
+    /// Why the value written is not in effect yet, when the load already
+    /// dropped or reset the entry or section holding it.
     pub held_back: Option<String>,
 }
 
@@ -641,8 +593,7 @@ fn write_value(
 }
 
 /// [`write_value`], with `check` run on the document under the same file
-/// lock as the write, before the value goes in: what it reads cannot change
-/// between the check and the write. An error from it writes nothing.
+/// lock as the write, before the value goes in; an error writes nothing.
 fn write_value_checked(
     config_path: &Path,
     missing: MissingConfig<'_>,
@@ -654,9 +605,8 @@ fn write_value_checked(
     let now = toml_value(&Item::Value(value.clone()))
         .and_then(|now| printed_value("", path, &now, ValueForm::Line))
         .unwrap_or_else(|| NOT_SHOWN.to_string());
-    // A set may leave problems `[server.auth]` already had, so a section
-    // with several broken values can be repaired one value at a time; one
-    // that adds a problem is refused.
+    // A set may leave problems `[server.auth]` already had, so a section with
+    // several broken values can be repaired one at a time; a new one is refused.
     let ((previous, held_back), remaining_problems) =
         crate::config_write::mutate_config_file_repairing(config_path, missing, path, |doc| {
             check(doc)?;
@@ -688,9 +638,8 @@ fn write_value_checked(
     })
 }
 
-/// The load correction (a drop, a reset of a whole section or entry) that
-/// already covers an entry or section holding `path` in the file `raw`, if
-/// any: the setting there is not in effect whatever it says.
+/// The load correction that already covers an entry or section holding `path` in
+/// the file `raw`, if any: the setting there is not in effect whatever it says.
 fn held_back_by(raw: &str, path: &[String]) -> Option<crate::config::LoadCorrection> {
     crate::config::load_corrections_with_sources(raw)
         .into_iter()
@@ -698,12 +647,7 @@ fn held_back_by(raw: &str, path: &[String]) -> Option<crate::config::LoadCorrect
 }
 
 /// Refuse a set whose value dux's load would not use as written, by the same
-/// corrections `get` reports (a value dropped, reset, clamped or read as
-/// another): reporting it as set and then running something else would be a
-/// lie the user finds later. A set inside an entry or section the load
-/// already dropped or reset before it (over another of its values) is not
-/// what keeps it out of effect, so it is taken, and the reason is returned
-/// so the report can say the value stays at its default until that is fixed.
+/// corrections `get` reports. A setting the load already dropped is taken.
 fn refuse_a_set_dux_would_undo(
     before: &str,
     after: &str,
@@ -757,11 +701,8 @@ fn refuse_a_set_dux_would_undo(
     }
 }
 
-/// The refusal while the file `raw` has a web UI password setting where dux
-/// does not read it (see [`crate::config::misplaced_auth_problem_list`]):
-/// dux cannot tell `what`, so no `[server.auth]` write is made until it is
-/// fixed. `None` when nothing is misplaced. Each problem is named by its
-/// place, never its value.
+/// The refusal while the file `raw` has a web UI password setting where dux does
+/// not read it: no `[server.auth]` write is made until it is fixed.
 fn misplaced_auth_refusal(raw: &str, what: &str) -> Option<String> {
     let misplaced: Vec<String> = crate::config::misplaced_auth_problem_list(raw)
         .into_iter()
@@ -776,13 +717,8 @@ fn misplaced_auth_refusal(raw: &str, what: &str) -> Option<String> {
     })
 }
 
-/// Before one field of a provider the file does not list is set: a
-/// provider dux ships is written as dux runs it (every default field), so
-/// the set changes that one field and nothing else, rather than leaving a
-/// table that reads back with an empty command. A provider dux does not
-/// know needs its command first. Providers are the one map of tables `set`
-/// can add an entry to (`env` holds plain values), so this is the one place
-/// a partial entry could read back as defaults.
+/// Before one field of a provider the file does not list is set: write the
+/// provider as dux runs it, so the table never reads back with an empty command.
 fn prepare_provider(doc: &mut DocumentMut, path: &[String]) -> Result<()> {
     let [section, name, field] = path else {
         return Ok(());
@@ -830,8 +766,6 @@ fn prepare_provider(doc: &mut DocumentMut, path: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// After a provider field is set: the provider must still have a command,
-/// or dux could not start it.
 /// What a provider's entry says of its command, before or after a set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ProviderCommand {
@@ -869,10 +803,8 @@ fn provider_command_in(doc: &DocumentMut, path: &[String]) -> Option<ProviderCom
     )
 }
 
-/// After a provider field is set: a provider must not lose its command, and
-/// a set must not create a provider entry without one. Attributed like every
-/// other rule: a provider the file already lists without a command (`had`)
-/// never blocks a set of its other fields, so they can still be repaired.
+/// After a provider field is set: a provider must not lose its command, and a
+/// set must not create a provider entry without one.
 fn check_provider_command(
     doc: &DocumentMut,
     path: &[String],
@@ -895,11 +827,8 @@ fn check_provider_command(
     Ok(())
 }
 
-/// What `doc` holds at `path`, however it is written (a value, an inline
-/// table, a `[section]`, an array of tables), as `set` reports what it
-/// replaced, through the one value printer: a value that is or holds a table
-/// at any depth is said to be one, never printed, since its keys are names
-/// the file chose. `None` only when nothing is there.
+/// What `doc` holds at `path`, however it is written, as `set` reports what it
+/// replaced. A value that is or holds a table is never printed.
 fn value_in_doc(doc: &DocumentMut, path: &[String]) -> Option<String> {
     let mut item = doc.as_item();
     for segment in path {
@@ -936,9 +865,7 @@ pub enum SetPasswordError {
     /// password was set or changed meanwhile by someone else. Nothing written.
     ChangedMeanwhile,
     /// What the file holds stops the change until it is fixed (its minimums
-    /// cannot be read, a password setting sits where dux does not read it, or
-    /// dux would undo the change when it loads the file), in a sentence that
-    /// says so. Nothing written.
+    /// cannot be read, or dux would undo the change on load). Nothing written.
     Refused(String),
 }
 
@@ -985,12 +912,8 @@ const PASSWORD_POLICY_KEYS: [&str; 3] = [
     "max_password_bytes",
 ];
 
-/// The password minimums `config_path` asks for right now, read key by key
-/// from the file, so a broken key elsewhere in `[server.auth]` never changes
-/// them. A file with no `[server.auth]` (or none at all) asks for the
-/// defaults. A policy key that does not read, or breaks its rule, is an
-/// error naming it: dux cannot tell what a new password has to meet, so it
-/// sets none until that key is fixed.
+/// The password minimums `config_path` asks for right now, read key by key from
+/// the file, so a broken key elsewhere in `[server.auth]` never changes them.
 ///
 /// # Errors
 ///
@@ -1017,11 +940,8 @@ fn password_policy_of(raw: &str) -> Result<crate::auth::PasswordPolicy> {
             crate::config::describe_toml_error(raw, &e)
         )
     })?;
-    // An auth setting written where dux does not read it (a minimum spelled
-    // `minimum-password-length`, or written one level too high) may be the
-    // minimum the user meant, so no policy can be read with any confidence
-    // until it is fixed: checking against the defaults could let through a
-    // password the user's own minimum would refuse.
+    // An auth setting written where dux does not read it may be the minimum the
+    // user meant, so no policy is read until it is fixed.
     if let Some(refusal) = misplaced_auth_refusal(raw, "what a new password has to meet") {
         anyhow::bail!("{refusal}");
     }
@@ -1073,19 +993,13 @@ fn password_policy_of(raw: &str) -> Result<crate::auth::PasswordPolicy> {
 pub struct PasswordSet {
     /// How strong it is.
     pub strength: Strength,
-    /// What still stops dux starting with the file (see
-    /// [`SetReport::remaining_problems`]): a surface any of them stops keeps
-    /// its old password until they are fixed.
+    /// What still stops dux starting with the file; a surface any of them stops
+    /// keeps its old password until they are fixed.
     pub remaining_problems: Vec<crate::config::StartProblem>,
 }
 
-/// Check `password` against the minimums in `config_path`, hash it, and store
-/// the hash at `server.auth.password_hash` through the coordinated mutation
-/// path. The hash is made before the file lock is taken, so a slow hash never
-/// holds up another writer; the minimums are read again under the lock, from
-/// the very text the hash is written into, and the password checked against
-/// them once more, so minimums raised meanwhile can never let a weaker
-/// password through.
+/// Check `password` against the file's minimums, hash it, and store the hash at
+/// `server.auth.password_hash`; the minimums are re-read under the write lock.
 ///
 /// # Errors
 ///
@@ -1118,17 +1032,8 @@ pub fn set_password_with(
     set_password_over(config_path, missing, None, password, user_inputs)
 }
 
-/// [`set_password`], but only over the hash the caller checked: `expected` is
-/// the `password_hash` the caller verified the current password against (empty
-/// when it found none, for a first password). The comparison, the minimums and
-/// the write all happen under the config write lock, so a change that lands
-/// between the caller's check and this write makes this one fail with
-/// [`SetPasswordError::ChangedMeanwhile`] rather than silently replacing it,
-/// and minimums raised meanwhile refuse it.
-///
-/// Otherwise it is [`set_password`]: the locked, repairing, start-checked
-/// mutation, so it adds no problem the file did not have and reports the ones
-/// left.
+/// [`set_password`], but only over the `password_hash` the caller checked, all of
+/// it under the config write lock, or [`SetPasswordError::ChangedMeanwhile`].
 ///
 /// # Errors
 ///
@@ -1273,11 +1178,7 @@ pub enum BanWrite {
 }
 
 /// Append `ip` to `[server.auth] blocked_addresses` through the coordinated
-/// mutation path, keeping every comment and every entry another writer added
-/// meanwhile. The repairing path: a problem the file already had elsewhere
-/// never refuses a ban, while one the append would add does. An IPv4-mapped IPv6 address is written as the IPv4 address it
-/// carries. `max_entries` is `max_blocked_addresses`: a list already that long
-/// is left alone.
+/// mutation path, keeping every comment and every entry another writer added.
 ///
 /// # Errors
 ///
@@ -1292,10 +1193,8 @@ pub fn append_blocked_address(
     append_blocked_entry(config_path, ip, &ip.to_string(), max_entries)
 }
 
-/// [`append_blocked_address`] writing `entry` (the address itself, or a
-/// range holding it) for `ip`. Nothing is written when an entry already
-/// covers all of `entry`, and a range takes the place of the single-address
-/// entries inside it in the same save.
+/// [`append_blocked_address`] writing `entry` for `ip`; nothing is written when
+/// an entry already covers all of `entry`.
 ///
 /// # Errors
 ///
@@ -1331,9 +1230,8 @@ pub fn append_blocked_entry(
                 .iter()
                 .filter_map(|v| v.as_str().map(str::to_string))
                 .collect();
-            // Nothing is written when an entry already covers all of it: the
-            // address, or both ends of the range (an entry is one contiguous
-            // range, so covering both ends covers everything between).
+            // Nothing is written when an entry already covers all of it: an
+            // entry is one contiguous range, so covering both ends covers it.
             let covered = entries.iter().any(|entry| {
                 crate::config_auth::AddressBlock::parse(entry)
                     .is_ok_and(|block| block.contains(first) && block.contains(last))
@@ -1342,9 +1240,7 @@ pub fn append_blocked_entry(
                 return Err(anyhow::Error::new(BanNoop(BanWrite::AlreadyBlocked)));
             }
             // Folded on write: a range takes the place of the single-address
-            // entries inside it, in the same save, so the list gets shorter
-            // and nobody refused before is let in. Every other entry, and its
-            // comments, stays as it was.
+            // entries inside it, so the list gets shorter and nobody is let in.
             let folds = |value: &toml_edit::Value| {
                 first != last
                     && value
@@ -1356,10 +1252,8 @@ pub fn append_blocked_entry(
             if entries.len() - folded >= crate::numeric::u32_to_usize(max_entries) {
                 return Err(anyhow::Error::new(BanNoop(BanWrite::AtLimit)));
             }
-            // toml_edit keeps the comment trailing an entry in the NEXT
-            // value's prefix, so a dropped value hands its prefix on to the
-            // next value that stays (or to the new entry, which always comes
-            // last) rather than taking the kept entry's comment with it.
+            // toml_edit keeps an entry's trailing comment in the next value's
+            // prefix, so a dropped value hands its prefix to the next kept one.
             let mut kept = toml_edit::Array::new();
             kept.set_trailing(array.trailing().as_str().unwrap_or_default());
             kept.set_trailing_comma(array.trailing_comma());
@@ -1488,9 +1382,8 @@ impl fmt::Display for BanNoop {
 
 impl std::error::Error for BanNoop {}
 
-/// Store a [`SecretKind::Text`] value (an environment value) as given,
-/// through the coordinated mutation path. The caller never prints it.
-/// Returns what still stops dux starting with the file.
+/// Store a [`SecretKind::Text`] value (an environment value) as given, through
+/// the coordinated mutation path, and return what still stops dux starting.
 ///
 /// # Errors
 ///
@@ -1537,16 +1430,14 @@ fn password_hash_path() -> Vec<String> {
 pub enum GetValue {
     /// The file sets it; the TOML text of the value (a string unquoted).
     Set(String),
-    /// The file leaves it out; dux uses this (as above), read through the
-    /// same loader a start uses. Empty when that is what dux reads, such as
-    /// the command of a provider the file lists without one.
+    /// The file leaves it out; dux uses this, read through the same loader a
+    /// start uses. Empty when the file lists an entry without it.
     Default(String),
     /// The file leaves it out and dux has no value for it (an optional
     /// setting, or a provider or env entry that does not exist).
     Unset,
     /// dux cannot load the file, so the value it would use cannot be worked
-    /// out: `in_file` is what the file's own text says, if anything, and
-    /// `reason` is the problem that stops the load.
+    /// out; the fields give the file's own text and the problem that stops it.
     Unknown {
         /// What the file's own text says, if anything.
         in_file: Option<String>,
@@ -1561,47 +1452,39 @@ pub struct Correction {
     /// The setting it is about, as segments: the key asked for, or an entry
     /// inside the table asked for.
     pub path: Vec<String>,
-    /// What the file says, as TOML text (a string unquoted), or `None`
-    /// when the file leaves the setting out and the load writes it from a
-    /// deprecated key.
+    /// What the file says, as TOML text, or `None` when the file leaves the
+    /// setting out and the load writes it from a deprecated key.
     pub in_file: Option<String>,
     /// What dux uses, or `None` when the load drops the entry holding it.
     pub used: Option<String>,
-    /// The setting sits where the formatter names no key (see
-    /// [`printed_value`]), so no value is printed for it: `in_file` is then
-    /// `None` although the file has a value there, and `used` is
-    /// [`NOT_SHOWN`] when dux uses one.
+    /// The setting sits where the formatter names no key, so no value is
+    /// printed for it, and `used` is [`NOT_SHOWN`] when dux uses one.
     pub value_hidden: bool,
     /// Why dux uses something else: the load's own sentence.
     pub reason: String,
     /// The one surface that uses something else, when only one does (the
-    /// terminal UI's own `[keys]` migrations); `None` for every surface that
-    /// starts with the file. The reason then says it all.
+    /// terminal UI's own `[keys]` migrations); `None` for every surface.
     pub surface: Option<crate::config::Surface>,
     /// The setting of the file the value came from, when it came from
     /// another one (a deprecated key, a retired binding).
     pub from: Option<Vec<String>>,
 }
 
-/// What `get` found: the value every surface that starts with the file
-/// uses, what the load changes of what the file says (each with why), and
-/// each surface that will not start with the file, with why.
+/// What `get` found: the value every surface that starts with the file uses,
+/// what the load changes of what the file says, and each refusing surface.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GetReport {
     /// The value in use. [`GetValue::Unknown`] only when no surface starts
     /// with the file.
     pub value: GetValue,
     /// For a single setting, at most one: what the file says when dux uses
-    /// something else. For a table, one per entry inside it the load changes
-    /// or drops.
+    /// something else. For a table, one per entry the load changes or drops.
     pub corrections: Vec<Correction>,
-    /// The surfaces that will not start with the file, each with why: their
-    /// value cannot be worked out. Empty when [`Self::value`] is unknown,
-    /// which says why itself.
+    /// The surfaces that will not start with the file, each with why; empty when
+    /// [`Self::value`] is unknown, which says why itself.
     pub refused_by: Vec<(crate::config::Surface, String)>,
     /// For a table whose printed form replaced a name that breaks its map's
-    /// rule with a marker: the table as the file names its entries, which
-    /// only `--show` prints.
+    /// rule: the table as the file names its entries, which `--show` prints.
     pub with_names: Option<String>,
 }
 
@@ -1614,21 +1497,8 @@ pub fn get(raw: &str, key: &Key) -> Result<GetValue> {
     get_report(raw, key).map(|report| report.value)
 }
 
-/// The value a surface that starts with the file `raw` uses for `key`: what
-/// the file says, after every correction and prune the load makes (an
-/// out-of-range value reset, a retired provider's stock block dropped, a
-/// wrong-typed value `dux server` reads as its default), or the default when
-/// the file leaves it out. Every surface that starts with a file reads it
-/// through the same load, so they use the same value; a surface that will
-/// not start with it is named with why. A whole table is shown as dux uses
-/// it: every entry, those the file leaves to their defaults (stock providers
-/// among them) marked `# default`, with each entry the file writes that the
-/// load changes or drops listed beside it. `[keys]` is the terminal UI's, so
-/// it is what the terminal UI's own key resolution makes of the file.
-/// Reads the text itself rather than a loaded config, so it works on a file
-/// a surface would refuse to start with: `get` is how you look at the broken
-/// part. For a [`WritePolicy::Secret`] key it reads where the secret is
-/// stored (the password's hash).
+/// The value a surface that starts with the file `raw` uses for `key`: what the
+/// file says after every load correction, or the default when it leaves it out.
 ///
 /// # Errors
 ///
@@ -1637,9 +1507,8 @@ pub fn get_report(raw: &str, key: &Key) -> Result<GetReport> {
     get_report_inner(raw, key, None)
 }
 
-/// [`get_report`] for the config file in dux's config directory `root`, so
-/// a value that depends on files beside the config (the theme) is reported
-/// as dux uses it too.
+/// [`get_report`] for the config file in dux's config directory `root`, so the
+/// theme is reported as dux uses it too.
 ///
 /// # Errors
 ///
@@ -1686,9 +1555,8 @@ pub fn sensitive_auth_setting(path: &[String]) -> Option<SensitiveAuthSetting> {
     }
 }
 
-/// Whether a printer shows what dux holds back by default (hidden and
-/// sensitive values, and names that break their map's rule), as `--show` asks.
-/// A plaintext password is never shown either way.
+/// Whether a printer shows what dux holds back by default (hidden and sensitive
+/// values, and names that break their map's rule), as `--show` asks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HeldBack {
     /// Held back, as every printer does by default.
@@ -1697,23 +1565,8 @@ pub enum HeldBack {
     Shown,
 }
 
-/// The user's config file `raw` as a printer may show it line by line (the
-/// previews of `dux config regenerate` and `restore-docs` diff it): every
-/// line dux can map to a key path goes through the same rules as the one
-/// value printer. A plaintext password (each one [`crate::config::plaintext_passwords`]
-/// finds, by its path and by its lines) is never shown, whatever `values` says;
-/// with [`HeldBack::Masked`], a value whose path is hidden or sensitive (anything under
-/// an unknown key or a name that breaks its map's rule, an `[env]` value, a
-/// project's values, a binding `binding_understood` refuses, a
-/// [`SensitiveAuthSetting`]) is its key, as
-/// the formatter prints it, and `(not shown)`, and a comment inside a hidden
-/// or sensitive table, a header's trailing one included, is a placeholder
-/// too, since a comment can hold a pasted token as well. Every other line is
-/// as the user wrote it.
-///
-/// An error, naming the parse problem by line and kind only, when `raw` is
-/// not TOML: dux cannot tell where anything sits in such a file, a secret
-/// included, so none of its text is shown, whatever `values` says.
+/// The user's config file `raw` as a printer may show it line by line; a
+/// plaintext password is never shown, and each held-back value is `(not shown)`.
 ///
 /// # Errors
 ///
@@ -1999,9 +1852,8 @@ impl ShownFile<'_> {
         mask
     }
 
-    /// The header on `line`, for the table at `path`, as it is shown when its
-    /// values are held back: the header as dux names it, and never the comment
-    /// after it. `None` when it is shown as written.
+    /// The header on `line`, for the table at `path`, as it is shown when values
+    /// are held back: the header as dux names it, never the comment after it.
     fn held_back_header(
         &self,
         line: usize,
@@ -2044,9 +1896,8 @@ impl ShownFile<'_> {
         Some(format!("{header}{comment}{}", line_ending(line_text)))
     }
 
-    /// The line `start` that the value at `path` begins on, as it is shown when
-    /// the value is held back: its key, a placeholder, and a placeholder for its
-    /// own trailing comment. `None` when it is shown as written.
+    /// The line `start` of the value at `path` as it is shown when held back: its
+    /// key, a placeholder, and a placeholder for its own trailing comment.
     fn held_back_value(
         &self,
         start: usize,
@@ -2120,9 +1971,8 @@ impl ShownFile<'_> {
         }
     }
 
-    /// A placeholder in `shown` for every comment line inside a held-back table:
-    /// a comment belongs to the table whose header, of `headers`, comes last
-    /// before it.
+    /// A placeholder in `shown` for every comment line inside a held-back table,
+    /// which is the table whose header comes last before it.
     fn mask_held_back_comments(
         &self,
         mut headers: Vec<(usize, Vec<ShownStep>)>,
@@ -2158,26 +2008,16 @@ pub enum ValueForm {
     /// As `get` prints it: a string as its text, a table as the lines of
     /// TOML it is.
     Get,
-    /// As one line of TOML, as `set` reports what it replaced and wrote. A
-    /// value that is, or holds at any depth, a table is
-    /// [`A_TABLE_NOT_SHOWN`]: a table's keys are names the file chose.
+    /// As one line of TOML, as `set` reports what it replaced and wrote; a value
+    /// that is or holds a table is [`A_TABLE_NOT_SHOWN`].
     Line,
-    /// As `dux config diff` summarizes it: one line, strings unquoted, a list
-    /// as `[a, b]`, and a value that is or holds a table
-    /// [`A_TABLE_NOT_SHOWN`].
+    /// As `dux config diff` summarizes it: one line, strings unquoted, a list as
+    /// `[a, b]`, and a value that is or holds a table [`A_TABLE_NOT_SHOWN`].
     Summary,
 }
 
 /// THE value printer: every value dux prints from a config file goes through
-/// here, with the full key path of where it sits in the file `raw`.
-///
-/// `None` when any segment of `path` is one the formatter does not name (a
-/// key the schema has no place for, a name that breaks its map's rule): such
-/// a key may be a token pasted where a name goes, and its value then may be
-/// too, so nothing at or below it is printed and the caller says the file has
-/// a value there instead. Below a path it does name, every key it does not
-/// name is a marker naming its line with its whole value [`NOT_SHOWN`],
-/// arrays walked element by element at every depth.
+/// here. `None` when any segment of `path` is one the formatter does not name.
 pub fn printed_value(
     raw: &str,
     path: &[String],
@@ -2225,10 +2065,8 @@ fn is_at(steps: &[crate::config::PathStep], path: &[String]) -> bool {
             .all(|(step, key)| matches!(step, crate::config::PathStep::Key(at) if at == key))
 }
 
-/// `value`, at `path`, with every plaintext password the start check finds
-/// in it (see [`crate::config::plaintext_passwords_at`]) replaced by the
-/// words that say what it is: the one rendering `--show` uses, which shows
-/// every name.
+/// `value`, at `path`, with every plaintext password replaced by the words that
+/// say what it is: the one rendering `--show` uses, which shows every name.
 fn plaintext_masked(path: &[String], value: &toml::Value) -> toml::Value {
     use crate::config::PathStep;
     fn masked(
@@ -2281,8 +2119,7 @@ fn holds_a_table(value: &toml::Value) -> bool {
 }
 
 /// `value`, at `path`, with every key below it the formatter does not name
-/// replaced by a marker naming its line, whose whole value is
-/// [`NOT_SHOWN`].
+/// replaced by a marker naming its line, whose whole value is [`NOT_SHOWN`].
 fn names_hidden(
     raw: &str,
     path: &[String],
@@ -2306,8 +2143,7 @@ fn names_hidden(
                     path.push(Step::Key(key.clone()));
                     let at = parts(path);
                     // Once a key is hidden, nothing below it is printed: its
-                    // whole value (a table or an array can hold more names
-                    // pasted in the wrong place) is the placeholder.
+                    // whole value is the placeholder.
                     if crate::config::part_is_hidden(&at) {
                         out.insert(
                             format!("<{}>", crate::config::shown_parts(raw, &at)),
@@ -2347,14 +2183,8 @@ fn names_hidden(
     shown(raw, &mut start, value, passwords)
 }
 
-/// The table `in_use` (what dux uses at `path`) as `get` prints it: every
-/// entry, each one the file `file` leaves out marked with where it came
-/// from, and, with `names` [`HeldBack::Masked`], every name that breaks its map's rule a
-/// marker naming its line (see [`printed_value`]). The mark comes from the
-/// same corrections the lines on stderr say (`corrections`), so the two
-/// never disagree: an entry a correction wrote from another setting is
-/// `# from <that setting>`, and only one no correction wrote is
-/// `# default`.
+/// The table `in_use` as `get` prints it: every entry, each the file leaves out
+/// marked `# default` or `# from <setting>` from the load's corrections.
 fn render_in_use(
     raw: &str,
     path: &[String],
@@ -2488,9 +2318,7 @@ fn get_report_inner(raw: &str, key: &Key, root: Option<&Path>) -> Result<GetRepo
 }
 
 /// What a starting surface runs with: the file `raw` through the load a start
-/// uses, or why nothing can say what the setting at `path` is. A file that does
-/// not load stops every surface, and `[keys]` is the terminal UI's alone, so a
-/// file the terminal UI will not start with has no binding in use anywhere.
+/// uses, or why nothing can say what the setting at `path` is.
 fn config_in_use_or_why_not(
     raw: &str,
     path: &[String],
@@ -2528,9 +2356,8 @@ fn config_in_use_or_why_not(
     Ok(effective)
 }
 
-/// What dux uses beside what a config file says: the value in use at every
-/// path, and every correction the load and the places it is used make, with
-/// where each came from.
+/// What dux uses beside what a config file says: the value in use at every path,
+/// and every correction the load and the places it is used make.
 struct InUse<'a> {
     /// The file's text.
     raw: &'a str,
@@ -2546,11 +2373,8 @@ struct InUse<'a> {
 }
 
 impl<'a> InUse<'a> {
-    /// What dux uses for the file `raw` (parsed as `file`) that loads as
-    /// `effective`, with the settings in `root` where that matters.
-    /// `refused_by` names the surfaces that will not start with it: whether the
-    /// terminal UI is among them decides whether its `[keys]` resolution
-    /// applies.
+    /// What dux uses for the file `raw` that loads as `effective`, with `root`
+    /// where that matters, and `[keys]` resolved only when the terminal UI starts.
     fn resolve(
         raw: &'a str,
         file: &'a toml::Value,
@@ -2561,9 +2385,8 @@ impl<'a> InUse<'a> {
         let terminal_ui_starts = !refused_by
             .iter()
             .any(|(surface, _)| *surface == crate::config::Surface::TerminalUi);
-        // What dux makes of a value where it is used (a level it does not know
-        // read as info, a ceiling, `0` meaning the default), by the same
-        // `effective_*` function every runtime reader goes through.
+        // What dux makes of a value where it is used, by the same `effective_*`
+        // function every runtime reader goes through.
         let use_time = crate::config_effective::use_time_corrections_at(effective, root);
         let mut effective = serde_json::to_value(effective).ok();
         for correction in &use_time {
@@ -2578,9 +2401,8 @@ impl<'a> InUse<'a> {
                 *slot = correction.used.clone();
             }
         }
-        // `[keys]` is the terminal UI's alone, so it is what the terminal UI
-        // runs with, by its own resolution: its key migrations, and every
-        // action's default where the file has none.
+        // `[keys]` is the terminal UI's alone, so it runs with its own resolution:
+        // its key migrations, and every action's default where the file has none.
         let keys_resolved = terminal_ui_starts
             .then(|| crate::config::terminal_ui_keys(raw))
             .flatten();
@@ -2663,10 +2485,8 @@ impl<'a> InUse<'a> {
             .find(|(scope, _)| key == scope.as_slice() || Self::inside(key, scope))
     }
 
-    /// Why the load uses something other than what the file says at `key`:
-    /// the load's own record (the correction or recovery step that covers it,
-    /// a sibling included), and a difference it has no record of is still
-    /// reported.
+    /// Why the load uses something other than what the file says at `key`: the
+    /// load's own record of the correction or recovery step that covers it.
     fn reason_at(&self, key: &[String]) -> String {
         self.covering(key).map_or_else(
             || "that is how dux server's load reads the file".to_string(),
@@ -2675,8 +2495,7 @@ impl<'a> InUse<'a> {
     }
 
     /// The report for `path`, which the file leaves out, in use as `used`: the
-    /// load may still write it, from a deprecated key; that is said with where
-    /// it came from.
+    /// load may still write it from a deprecated key, and says where it came from.
     fn left_out_report(
         &self,
         path: &[String],
@@ -2705,11 +2524,8 @@ impl<'a> InUse<'a> {
         }
     }
 
-    /// The report for the table `table` at `path`, shown as dux uses it: every
-    /// entry, the ones the file leaves to their defaults (stock providers among
-    /// them) marked as defaults, and every entry the file writes whose value
-    /// the load changes or drops listed beside it. An entry dropped whole (a
-    /// provider, a retired block) is listed once, at the entry.
+    /// The report for the table `table` at `path`: every entry as dux uses it, the
+    /// ones left to their defaults marked, and every changed or dropped entry listed.
     fn table_report(
         &self,
         path: &[String],
@@ -2782,8 +2598,8 @@ impl<'a> InUse<'a> {
                     from: None,
                     surface: Self::surface_of(scope),
                     path: scope.clone(),
-                    // Through the one value printer: the entry's own keys may
-                    // not all be setting names, nor the entry's name itself.
+                    // Through the one value printer: not every key here is a
+                    // setting name, nor the entry's own name itself.
                     in_file: value_at(self.file, scope)
                         .and_then(|value| printed_value(self.raw, scope, value, ValueForm::Get)),
                     used: None,
@@ -2796,9 +2612,8 @@ impl<'a> InUse<'a> {
                     from: None,
                     surface: Self::surface_of(&at),
                     reason: self.reason_at(&at),
-                    // Through the one value printer: a list may hold
-                    // tables whose keys are no setting names, and a key
-                    // it does not name prints no value at all.
+                    // Through the one value printer: a list may hold tables
+                    // whose keys are no setting names, so no value is printed.
                     in_file: printed_value(self.raw, &at, value, ValueForm::Get),
                     used: if value_hidden {
                         used.map(|_| NOT_SHOWN.to_string())
@@ -2833,9 +2648,8 @@ fn leaves_of<'a>(
     }
 }
 
-/// Whether a value from the file can be compared with what the load uses
-/// by its text: an array of tables (the projects) reads back with every
-/// default filled in, which is not a correction, so it is not.
+/// Whether a value from the file can be compared with what the load uses by its
+/// text: an array of tables reads back with its defaults filled in, so it cannot.
 fn compared(value: &toml::Value) -> bool {
     !matches!(value, toml::Value::Array(items) if items.iter().any(toml::Value::is_table))
 }
