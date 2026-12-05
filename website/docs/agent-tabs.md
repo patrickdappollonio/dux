@@ -113,7 +113,7 @@ like a browser tab, so Back takes you to the tab you were on before.
 
 ### Reordering tabs
 
-Tabs sit in the order you give them, like tabs in a browser. Drag a pill along the strip and
+Tabs sit in the order you give them, like tabs in a browser. Drag a tab along the strip and
 drop it where you want it: on the web with the mouse, or with a press and hold on a touch
 screen, and in the terminal UI with the mouse. The terminal UI also has the
 `move-tab-left` and `move-tab-right` palette commands, which move the focused tab one place
@@ -238,7 +238,7 @@ it; on the web the entry is greyed out with the reason.
 ### Stopping a tab keeps it
 
 To end a tab's session without throwing the tab away, stop it instead. dux asks first,
-then ends the tab's process; the pill stays in the strip, dormant, ready to start again.
+then ends the tab's process; the tab stays in the strip, dormant, ready to start again.
 
 - **On the web:** **Stop tab** in a running tab's menu.
 - **In the terminal UI:** the `stop-agent-tab` palette command, which acts on the focused

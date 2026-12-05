@@ -388,6 +388,48 @@ mod tests {
         );
     }
 
+    /// The tab under a dragged one wears the focused edge columns even while
+    /// the pane itself is unfocused, so the drop target stands out from the
+    /// muted border around it.
+    #[test]
+    fn a_dragged_over_tab_shows_focused_edges_in_an_unfocused_pane() {
+        let mut app = app_with_three_tabs();
+        let mut terminal = Terminal::new(TestBackend::new(170, 30)).unwrap();
+        draw(&mut app, &mut terminal);
+        app.set_focused_tab("session-1", "session-1-slot");
+        let (_, y) = middle_of(&app, "session-1-slot");
+        let (to_x, _) = middle_of(&app, "tab-2");
+
+        app.focus = FocusPane::Left;
+        app.arm_tab_drag("session-1-slot");
+        app.continue_tab_drag(mouse(MouseEventKind::Drag(MouseButton::Left), to_x, y));
+        draw(&mut app, &mut terminal);
+
+        let rect = |app: &App, tab: &str| {
+            app.agent_tab_regions
+                .iter()
+                .find(|(id, _)| id == tab)
+                .map_or_else(|| panic!("the strip drew {tab}"), |(_, rect)| *rect)
+        };
+        let slot = rect(&app, "session-1-slot");
+        let hovered = rect(&app, "tab-2");
+        let buf = terminal.backend().buffer();
+        for x in [hovered.x, hovered.x + hovered.width - 1] {
+            assert_eq!(buf[(x, hovered.y)].symbol(), "│");
+            assert_eq!(
+                buf[(x, hovered.y)].fg,
+                app.theme.border_focused,
+                "the drop target keeps its focused edges without pane focus"
+            );
+        }
+        assert_eq!(buf[(slot.x, slot.y + 1)].symbol(), "╯");
+        assert_eq!(
+            buf[(slot.x, slot.y + 1)].fg,
+            app.theme.border_normal,
+            "the unfocused pane's opening stays muted"
+        );
+    }
+
     #[test]
     fn a_release_off_the_strip_drops_nothing() {
         let mut app = app_with_three_tabs();

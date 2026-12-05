@@ -198,7 +198,7 @@ terminal remembers the tab you looked at last.
 - **Close the terminal with all its tabs** with `close-terminal-tabs`, or the delete key on
   it in the list, the way deleting an agent row deletes the whole agent. It asks once and says how
   many tabs will close.
-- **Reorder the tabs** by dragging a pill, or with `move-tab-left` and `move-tab-right`.
+- **Reorder the tabs** by dragging a tab, or with `move-tab-left` and `move-tab-right`.
 
 One device drives the whole terminal, whichever tab is showing: while another device drives it,
 the take-over card covers every tab, and adding or moving a tab is refused with the name of

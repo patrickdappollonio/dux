@@ -181,9 +181,9 @@ fn tab_strip_start_index(seg_w: &[u16], avail: u16, focused_idx: usize) -> usize
     start.min(focused_idx)
 }
 
-/// The ordinal cell a tab pill carries in its own segment, left of the label and
-/// behind a full-height divider (`│ 1 │ codex │`): one space, the tab's 1-based
-/// strip position, one space, so the cell's width follows the number's.
+/// The ordinal cell a folder tab carries between its left edge and its activity
+/// slot: one space, the tab's 1-based strip position, one space, so the cell's
+/// width follows the number's.
 ///
 /// The ordinal is the tab's switch-key address, so it follows strip order and
 /// renumbers when a tab closes: a position, never a stable id. Every pill is
@@ -4448,7 +4448,7 @@ impl App {
         let session_id = session.id.clone();
         let tab_ids = self.session_tab_ids(&session_id);
         // One label row above the pane; the pane's own border opens under the
-        // active tab, so two rows less than the old bordered band.
+        // active tab.
         if !self.strips_shown() || area.height < 4 || area.width < MIN_FOLDER_STRIP_WIDTH {
             return (area, None);
         }
@@ -4532,8 +4532,9 @@ impl App {
         let strip_x = strip_area.x + indent;
 
         // If the focused segment alone is wider than the available strip width,
-        // truncate its label (UTF-8/width-safe) so it fits within `avail`.
-        let squeezed_idx = squeeze_focused_segment(
+        // truncate its label (UTF-8/width-safe) so it fits within `avail`. The
+        // pin slot is chrome, so a cut label never drops it.
+        squeeze_focused_segment(
             (&mut seg_content, &mut seg_w),
             &seg_ord_w,
             focused_idx,
@@ -4558,9 +4559,11 @@ impl App {
         let mut x = strip_x;
         for i in start..seg_content.len() {
             if x + seg_w[i] > strip_x + avail {
-                // No more room; show an overflow marker if any remain.
-                let ell_style = Style::default().fg(self.theme.hint_dim_desc_fg);
-                if x < strip_x + avail {
+                // No more room; show an overflow marker if any remain. The
+                // marker may take the last free column when the visible tabs
+                // fill the room exactly.
+                if x < strip_area.x + strip_width {
+                    let ell_style = Style::default().fg(self.theme.hint_dim_desc_fg);
                     buf[(x, y)].set_symbol("…").set_style(ell_style);
                 }
                 break;
@@ -4573,7 +4576,6 @@ impl App {
             });
             let edge_style = self.tab_edge_style(&items[i], strip, focused);
             let ord_w = seg_ord_w[i];
-            let label_w = seg_content[i].as_str().cell_width();
             let right_edge = x + seg_w[i] - 2;
             if is_active || self.tab_is_drop_target(&items[i], strip) {
                 buf[(x, y)]
@@ -4591,8 +4593,9 @@ impl App {
                 label_style,
             );
             buf.set_string(x + 3 + ord_w, y, &seg_content[i], label_style);
-            let pin_at = (items[i].pinned && squeezed_idx != Some(i) && label_w >= 4)
-                .then_some((x + 4 + ord_w + label_w, y));
+            let pin_at = items[i]
+                .pinned
+                .then_some((x + 4 + ord_w + seg_content[i].as_str().cell_width(), y));
             self.paint_tab_pin(buf, pin_at);
             if is_active {
                 opening = Some(StripOpening {
@@ -21154,7 +21157,7 @@ mod tests {
     /// The maximized (fullscreen) agent pane must NOT render the tab strip:
     /// tabs cannot be switched there, so the strip would be dead chrome. Only
     /// the windowed center pane shows it.
-    /// With the strip gone, the only rounded boxes in a bare fullscreen render
+    /// With the strip gone, the only rounded frames in a bare fullscreen render
     /// are the agent pane itself and, for a dormant tab, its card and that card's
     /// button: three top-left corner glyphs, and never a fourth from a tab.
     #[test]
@@ -21193,19 +21196,19 @@ mod tests {
             .count();
         assert_eq!(
             corner_count, 3,
-            "fullscreen must draw only the agent pane's own box plus the dormant \
-             card and its button, no tab boxes"
+            "fullscreen must draw only the agent pane's own frame plus the dormant \
+             card and its button, no tab strip"
         );
         let painted: String = (0..24)
             .flat_map(|y| (0..80).map(move |x| (x, y)))
             .map(|(x, y)| buf[(x, y)].symbol().to_string())
             .collect();
-        // The direct statement of the same rule, immune to how many boxes the
-        // pane's own empty state happens to draw: a pill is labelled with its
-        // provider, and no pill is painted here.
+        // The direct statement of the same rule, immune to how many frames the
+        // pane's own empty state happens to draw: a tab is labelled with its
+        // provider, and no tab is painted here.
         assert!(
             !painted.contains("claude"),
-            "no tab pill may be painted in fullscreen; got:\n{painted}"
+            "no tab may be painted in fullscreen; got:\n{painted}"
         );
         assert!(
             !painted.contains(crate::theme::ATTENTION_GLYPH),
@@ -21457,6 +21460,51 @@ mod tests {
         (row(border_y - 1), row(border_y))
     }
 
+    /// One rendered cell: its symbol, its foreground colour and its modifiers.
+    type StripCell = (String, Color, Modifier);
+
+    /// Draw the strip and the pane under it with `focus`, returning every cell
+    /// of the label row and of the pane's top border row as symbol, colour and
+    /// modifier.
+    fn folder_strip_focus_cells(
+        app: &mut App,
+        width: u16,
+        focus: FocusState,
+    ) -> (Vec<StripCell>, Vec<StripCell>) {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let height = 12u16;
+        let area = Rect::new(0, 0, width, height);
+        let mut border_y = 0u16;
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
+        terminal
+            .draw(|frame| {
+                let (term_area, strip) =
+                    app.render_agent_tab_strip_if_needed(frame, area, 0, focus);
+                border_y = term_area.y;
+                let title = app.center_pane_agent_title();
+                app.render_agent_terminal(
+                    frame,
+                    (CenterPart::Main, term_area),
+                    &title,
+                    focus,
+                    strip.and_then(|strip| strip.opening),
+                );
+            })
+            .expect("render frame");
+        let buf = terminal.backend().buffer();
+        let row = |y: u16| -> Vec<StripCell> {
+            (0..width)
+                .map(|x| {
+                    let cell = &buf[(x, y)];
+                    (cell.symbol().to_string(), cell.fg, cell.modifier)
+                })
+                .collect()
+        };
+        (row(border_y - 1), row(border_y))
+    }
+
     /// Five provider tabs in the reference order: claude (the session slot),
     /// agy, codex, opencode-deepseek-flash and grok.
     fn five_folder_tabs() -> App {
@@ -21578,6 +21626,132 @@ mod tests {
         );
     }
 
+    /// The title shows while three blank columns separate the opening from it
+    /// and is gone at two, so the boundary is pinned on both sides.
+    #[test]
+    fn the_title_shows_only_with_two_blank_columns_before_it() {
+        let mut app = test_app(default_bindings());
+        let session_id = app.engine.sessions[0].id.clone();
+        app.engine.sessions[0].provider = crate::model::ProviderKind::new("claude");
+        seed_render_tab(&mut app, &session_id, "tab-agy", "agy", 1);
+        app.set_focused_tab(&session_id, &session_id);
+
+        let (_, shown) = folder_strip_rows(&mut app, 33);
+        assert!(
+            shown.contains("Claude agent"),
+            "three columns clear of the opening must show the title: {shown:?}"
+        );
+        let (_, hidden) = folder_strip_rows(&mut app, 32);
+        assert!(
+            !hidden.contains("Claude agent"),
+            "two columns clear of the opening must hide the title: {hidden:?}"
+        );
+    }
+
+    /// The first tab keeps its pin slot when its label is only three columns
+    /// wide (`agy`), not only when the label is long.
+    #[test]
+    fn the_first_tab_keeps_its_pin_with_a_short_label() {
+        let mut app = test_app(default_bindings());
+        let session_id = app.engine.sessions[0].id.clone();
+        app.engine.sessions[0].provider = crate::model::ProviderKind::new("agy");
+        seed_render_tab(&mut app, &session_id, "tab-claude", "claude", 1);
+        app.set_focused_tab(&session_id, &session_id);
+        let slot_id = app.engine.sessions[0].slot_tab_id().to_string();
+
+        let (label, _) = folder_strip_focus_cells(&mut app, 80, FocusState::Focused);
+        let pin = app.glyphs().pin;
+        let pins: Vec<usize> = label
+            .iter()
+            .enumerate()
+            .filter(|(_, (symbol, _, _))| symbol == pin)
+            .map(|(x, _)| x)
+            .collect();
+        assert_eq!(
+            pins.len(),
+            1,
+            "the short first tab must wear its pin: {label:?}"
+        );
+        let first = app
+            .agent_tab_regions
+            .iter()
+            .find(|(id, _)| id == &slot_id)
+            .map(|(_, rect)| *rect)
+            .expect("the first tab is drawn");
+        assert!(
+            usize::from(first.x) < pins[0] && pins[0] < usize::from(first.x + first.width),
+            "the pin sits inside the first tab (rect {first:?}): {pins:?}"
+        );
+    }
+
+    /// A squeezed first tab still shows its pin: the pin slot is part of the
+    /// chrome the squeeze keeps.
+    #[test]
+    fn a_squeezed_first_tab_keeps_its_pin() {
+        let mut app = test_app(default_bindings());
+        let session_id = app.engine.sessions[0].id.clone();
+        app.engine.sessions[0].provider =
+            crate::model::ProviderKind::new("opencode-deepseek-flash");
+        seed_render_tab(&mut app, &session_id, "tab-grok", "grok", 1);
+        app.set_focused_tab(&session_id, &session_id);
+        let slot_id = app.engine.sessions[0].slot_tab_id().to_string();
+
+        let (label, _) =
+            folder_strip_focus_cells(&mut app, MIN_FOLDER_STRIP_WIDTH, FocusState::Focused);
+        let row: String = label.iter().map(|(symbol, _, _)| symbol.as_str()).collect();
+        assert!(
+            !row.contains("opencode-deepseek-flash"),
+            "test premise: the label is cut to fit: {row:?}"
+        );
+        let pin = app.glyphs().pin;
+        let pins: Vec<usize> = label
+            .iter()
+            .enumerate()
+            .filter(|(_, (symbol, _, _))| symbol == pin)
+            .map(|(x, _)| x)
+            .collect();
+        assert_eq!(
+            pins.len(),
+            1,
+            "the squeezed first tab must wear its pin: {row:?}"
+        );
+        let first = app
+            .agent_tab_regions
+            .iter()
+            .find(|(id, _)| id == &slot_id)
+            .map(|(_, rect)| *rect)
+            .expect("the first tab is drawn");
+        assert!(
+            usize::from(first.x) < pins[0] && pins[0] < usize::from(first.x + first.width),
+            "the pin sits inside the squeezed first tab (rect {first:?}): {pins:?}"
+        );
+    }
+
+    /// Tabs hidden to the right always get their `…`, even when the visible
+    /// tabs fill the room for tabs exactly and the mark lands in the margin.
+    #[test]
+    fn a_trailing_ellipsis_marks_tabs_hidden_to_the_right_even_on_an_exact_fit() {
+        let mut app = test_app(default_bindings());
+        let session_id = app.engine.sessions[0].id.clone();
+        app.engine.sessions[0].provider = crate::model::ProviderKind::new("claude");
+        seed_render_tab(&mut app, &session_id, "tab-agy", "agy", 1);
+        seed_render_tab(&mut app, &session_id, "tab-codex", "codex", 2);
+        app.set_focused_tab(&session_id, &session_id);
+
+        // At 34 columns the two tabs fill the 31 columns left by the inset and
+        // the right margin exactly, so the third tab starts in the margin.
+        let (label, _) = folder_strip_focus_cells(&mut app, 34, FocusState::Focused);
+        let row: String = label.iter().map(|(symbol, _, _)| symbol.as_str()).collect();
+        assert!(
+            row.contains("claude") && row.contains("agy"),
+            "test premise: the first two tabs fit: {row:?}"
+        );
+        assert_eq!(
+            label[33].0, "…",
+            "the third tab is hidden to the right, so the strip must say so: {row:?}"
+        );
+    }
+
     /// A folder tab is one row: the active tab's two edge columns carry the
     /// pane's border colour, an inactive tab's stay blank, and the labels keep
     /// the shared focused/unfocused title styles.
@@ -21650,6 +21824,65 @@ mod tests {
                 .any(|(sym, fg, _)| sym == "o" && *fg == app.theme.title_normal),
             "an unfocused tab's label must use the legible title_normal colour"
         );
+    }
+
+    /// The active tab's edges, the opening's corner and blank cells, and its
+    /// number and label follow the pane's focus: the border takes the muted
+    /// colour without focus and the accent with it, while the active text stays
+    /// bold accent either way.
+    #[test]
+    fn folder_tab_edges_and_the_opening_follow_the_pane_focus() {
+        for focus in [FocusState::Focused, FocusState::Unfocused] {
+            let mut app = test_app(default_bindings());
+            let session_id = app.engine.sessions[0].id.clone();
+            app.engine.sessions[0].provider = crate::model::ProviderKind::new("claude");
+            seed_render_tab(&mut app, &session_id, "tab-agy", "agy", 1);
+            app.set_focused_tab(&session_id, &session_id);
+            let slot_id = app.engine.sessions[0].slot_tab_id().to_string();
+
+            let (label, border) = folder_strip_focus_cells(&mut app, 80, focus);
+            let active = app
+                .agent_tab_regions
+                .iter()
+                .find(|(id, _)| id == &slot_id)
+                .map(|(_, rect)| *rect)
+                .expect("the active tab is drawn");
+            let left = usize::from(active.x);
+            let right = left + usize::from(active.width) - 1;
+            let edge_colour = match focus {
+                FocusState::Focused => app.theme.border_focused,
+                FocusState::Unfocused => app.theme.border_normal,
+            };
+
+            assert_eq!(label[left].0, "│");
+            assert_eq!(label[left].1, edge_colour);
+            assert_eq!(label[right].0, "│");
+            assert_eq!(label[right].1, edge_colour);
+
+            assert_eq!(border[left].0, "╯");
+            assert_eq!(border[left].1, edge_colour);
+            assert_eq!(border[right].0, "╰");
+            assert_eq!(border[right].1, edge_colour);
+            for cell in &border[left + 1..right] {
+                assert_eq!(cell.0, " ");
+                assert_eq!(cell.1, edge_colour);
+            }
+
+            let ordinal = left + 2;
+            let label_start = left + 6;
+            assert_eq!(label[ordinal].0, "1");
+            assert_eq!(label[label_start].0, "c");
+            for cell in [&label[ordinal], &label[label_start]] {
+                assert_eq!(
+                    cell.1, app.theme.title_focused,
+                    "the active number and label stay accent in a {focus:?} pane"
+                );
+                assert!(
+                    cell.2.contains(Modifier::BOLD),
+                    "the active number and label stay bold in a {focus:?} pane"
+                );
+            }
+        }
     }
 
     /// Every pill leads with its strip ordinal, the visible
@@ -21806,7 +22039,7 @@ mod tests {
     /// must be measured by real display columns (unicode-width), not
     /// `chars().count()`. A char-count-based width undercounts "克劳德" (3
     /// chars, 6 display columns) by half, so the label would overflow its
-    /// recorded region and paint past its box.
+    /// recorded region and paint past its segment.
     #[test]
     fn tab_strip_cjk_label_region_matches_rendered_width() {
         use ratatui::Terminal;
@@ -22521,9 +22754,9 @@ mod tests {
 
     /// The truncation path's floor. With the widest ordinal the tab cap allows
     /// (` 100 `) in the narrowest pane the strip will draw in, the focused
-    /// pill's label cell is squeezed to its minimum, and the activity slot must
-    /// still land strictly INSIDE the box: one column past it is the right
-    /// border, and painting a spinner over a border breaks the frame.
+    /// tab's label cell is squeezed to its minimum, and the activity slot must
+    /// still land strictly inside the right edge: one column past it is the
+    /// edge itself, and painting a spinner over the edge breaks the frame.
     #[test]
     fn the_activity_slot_stays_inside_the_narrowest_possible_pill() {
         // ` 100 ` is 5 columns and the edges, slots and spaces take 8 more, so
@@ -22571,11 +22804,11 @@ mod tests {
             "test premise: the label is at its floor here (rect {rect:?}, row {row:?})"
         );
 
-        // The box's own right border column survives the squeeze.
+        // The tab's own right edge column survives the squeeze.
         let right_border = usize::from(rect.x + rect.width - 1);
         assert_eq!(
             cells[right_border].0, "│",
-            "the focused pill's right border must survive the squeeze: {row:?}"
+            "the focused tab's right edge must survive the squeeze: {row:?}"
         );
         // And the slot is still PAINTED at that floor, strictly inside the
         // frame. Asserting only that nothing overflowed would pass just as
@@ -22583,7 +22816,7 @@ mod tests {
         let slot = usize::from(tab_glyph_col_with_ord(&app, "tab-98", ORD_W));
         assert!(
             slot < right_border,
-            "the activity slot ({slot}) must sit strictly inside the right border \
+            "the activity slot ({slot}) must sit strictly inside the right edge \
              ({right_border})"
         );
         assert!(

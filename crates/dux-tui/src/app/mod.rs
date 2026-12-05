@@ -737,10 +737,10 @@ pub(crate) struct App {
     /// stdout logs at most once per [`HOST_FORWARD_ERROR_LOG_INTERVAL`] rather than
     /// every tick. `None` until the first failure.
     pub(crate) host_forward_error_logged_at: Option<Instant>,
-    /// Click hit-boxes for the agent tab strip, rebuilt each frame while the
-    /// strip is drawn: (`tab_id`, cell rect) for each tab, plus the `+` add rect.
-    /// Kept out of `MouseLayoutState` (which is `Copy`); reset by the strip
-    /// renderer, empty when the strip is hidden (< 2 tabs) or in fullscreen.
+    /// Click regions for the agent tab strip, rebuilt each frame while the
+    /// strip is drawn: (`tab_id`, cell rect) for each tab. Kept out of
+    /// `MouseLayoutState` (which is `Copy`); reset by the strip renderer, empty
+    /// when the strip is hidden or in fullscreen.
     pub(crate) agent_tab_regions: Vec<(String, Rect)>,
     /// The geometry last sent to each pty, keyed by pty id, so a frame that
     /// draws two parts resizes each child once and then leaves both alone.
