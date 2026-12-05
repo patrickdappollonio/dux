@@ -1,18 +1,6 @@
-//! Managing a project from the terminal UI: `manage-projects`' action list, the
-//! Project info screen, and Change base branch.
-//!
-//! `manage-projects` opens the project list; a pick opens that project's action
-//! list ([`PromptState::ProjectActions`]), whose rows follow the browser's
-//! project `⋯` menu. Every row runs the existing flow for that project, passed
-//! in explicitly: there is no hidden "target project" any more. A project
-//! palette command run on its own acts on the selected agent's project, or,
-//! with no agent selected, opens the project list and runs on the pick
-//! ([`App::run_project_command`]).
-//!
-//! Anything opened from the action list (a confirmation, Project info, a
-//! settings editor, the worktree manager, the startup logs) carries it in its
-//! `return_to`, so closing it by any way out steps back to the list, the way the
-//! browser's dialogs close back onto its Projects list.
+//! The project action list, the read-only Project info screen, and Change base
+//! branch. A dialog the action list opens carries the list in its `return_to`,
+//! so any way out of the dialog steps back to the list.
 
 use std::sync::mpsc::TryRecvError;
 
@@ -36,10 +24,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread;
 
-/// Name who holds each held branch: the agent whose folder is the holder, when
-/// one is, compared on canonical paths so a symlinked spelling still matches.
-/// Runs in the listing worker, never on the UI thread, because it reads the
-/// filesystem.
+/// Names the agent holding each held branch, matching on canonical paths so a
+/// symlinked spelling works. It reads the filesystem, so it runs off the UI thread.
 pub(crate) fn resolve_branch_holders(
     branches: &[BranchChoice],
     agents: &[(String, String)],
@@ -70,7 +56,7 @@ pub(crate) fn resolve_branch_holders(
         .collect()
 }
 
-/// Take the action list a project configure editor was opened from.
+/// The action list a project configure editor was opened from.
 pub(crate) fn configure_return_to(prompt: &mut PromptState) -> Option<Box<ProjectActionsPrompt>> {
     match prompt {
         PromptState::ConfigureStartupCommand { return_to, .. }
@@ -86,9 +72,8 @@ pub(crate) fn branch_choice_matches(branch: &BranchChoice, needle: &str) -> bool
 }
 
 impl App {
-    /// A project palette command: run `action` on the selected agent's
-    /// project, or, with no agent selected (or an agent with no project),
-    /// open the project list and run it on the pick.
+    /// A project palette command: acts on the selected agent's project, or opens
+    /// the project list and runs on the pick when there is none.
     pub(crate) fn run_project_command(&mut self, action: ProjectAction) -> Result<()> {
         let Some(project) = self.selected_project().cloned() else {
             self.open_project_chooser(ProjectChooserIntent::Action(action));
@@ -97,10 +82,8 @@ impl App {
         self.run_project_action(&project, action, None)
     }
 
-    /// Run `action` on `project` through its existing flow. `return_to` is the
-    /// action list the action was picked from, which a confirmation raised by
-    /// it steps back to on cancel. A refusal leaves whatever prompt is open in
-    /// place, so a refused row keeps the user on the list that offered it.
+    /// Run `action` on `project`. `return_to` is the action list the action was
+    /// picked from, which a confirmation it raises steps back to on cancel.
     pub(crate) fn run_project_action(
         &mut self,
         project: &Project,
@@ -163,10 +146,8 @@ impl App {
                 Ok(())
             }
             ProjectAction::StartupLogs => {
-                // The logs open in their own modal once they are read, over
-                // whatever is open then: the action list stays up meanwhile
-                // (a project with no runs yet answers on the status line), and
-                // the arriving logs take it as the place to step back to.
+                // The read is asynchronous, so the action list stays up until the
+                // logs arrive in their own modal.
                 self.open_project_startup_command_logs(project);
                 Ok(())
             }
@@ -203,9 +184,7 @@ impl App {
     }
 
     /// The rows of `target`'s action list, derived from the live project so a
-    /// folder that goes missing, or an auto-reopen that flips, shows at once.
-    /// An orphaned group offers Remove project… alone; a target that no longer
-    /// exists offers nothing.
+    /// missing folder or a flipped auto-reopen shows at once.
     pub(crate) fn project_action_rows(
         &self,
         target: &ProjectActionsTarget,
@@ -271,9 +250,8 @@ impl App {
         }
     }
 
-    /// Step back to the action list a dialog was raised from, when there was
-    /// one and its project still exists. A project that is gone leaves nothing
-    /// to step back to, so the stack simply closes.
+    /// Steps back to the action list a dialog was raised from, when its project
+    /// still exists; a project that is gone leaves nothing to step back to.
     pub(crate) fn return_to_project_actions(
         &mut self,
         return_to: Option<Box<ProjectActionsPrompt>>,
@@ -287,8 +265,7 @@ impl App {
     }
 
     /// Escape on the action list: back to the project list it was opened from,
-    /// with the same search and the same project under the cursor, or closed
-    /// when it was opened on its own.
+    /// or closed when it was opened on its own.
     pub(super) fn leave_project_actions(&mut self) {
         let PromptState::ProjectActions(prompt) = &self.prompt else {
             return;
@@ -322,8 +299,6 @@ impl App {
         };
     }
 
-    /// Where the action list's cursor is among `rows`: on the action it was
-    /// on when that action is still a row, else at its last index, clamped.
     pub(crate) fn project_actions_cursor(
         prompt: &ProjectActionsPrompt,
         rows: &[ProjectActionRow],
@@ -335,7 +310,6 @@ impl App {
             .min(rows.len().saturating_sub(1))
     }
 
-    /// Put the action list's cursor on row `index` of `rows`.
     fn place_project_actions_cursor(&mut self, index: usize, rows: &[ProjectActionRow]) {
         if let PromptState::ProjectActions(prompt) = &mut self.prompt
             && let Some(row) = rows.get(index)
@@ -345,8 +319,7 @@ impl App {
         }
     }
 
-    /// Run the action list's selected row. An unavailable row says why and runs
-    /// nothing.
+    /// An unavailable row says why and runs nothing.
     pub(crate) fn activate_project_action_row(&mut self) -> Result<()> {
         let PromptState::ProjectActions(prompt) = &self.prompt else {
             return Ok(());
@@ -408,8 +381,7 @@ impl App {
         Ok(Some(false))
     }
 
-    /// A click on the action list's `index`th row selects it; a double click
-    /// runs it, like every other picker.
+    /// A double click runs the row, like every other picker.
     pub(super) fn click_project_action_row(&mut self, index: usize, clicks: ClickCount) {
         let rows = match &self.prompt {
             PromptState::ProjectActions(prompt) => self.project_action_rows(&prompt.target),
@@ -423,10 +395,7 @@ impl App {
         }
     }
 
-    // ── Project info ───────────────────────────────────────────────────────
-
-    /// Open the read-only Project info screen for `project`: the facts the
-    /// browser's Project info dialog shows.
+    /// The read-only Project info screen, showing what the browser's dialog shows.
     pub(crate) fn open_project_info(
         &mut self,
         project: &Project,
@@ -526,7 +495,7 @@ impl App {
         ]
     }
 
-    /// Close the Project info screen, back onto the action list it came from.
+    /// Back onto the action list the screen came from.
     pub(crate) fn close_project_info(&mut self) {
         let PromptState::ProjectInfo(prompt) = &self.prompt else {
             return;
@@ -549,17 +518,14 @@ impl App {
         Some(false)
     }
 
-    // ── Change base branch ─────────────────────────────────────────────────
-
-    /// `change-project-base-branch`: for the selected agent's project, or for
-    /// one picked from the project list first.
+    /// `change-project-base-branch`: for the selected agent's project, or for one
+    /// picked from the project list first.
     pub(crate) fn change_selected_project_base_branch(&mut self) -> Result<()> {
         self.run_project_command(ProjectAction::ChangeBaseBranch)
     }
 
-    /// Open the Change base branch picker for `project` and list its branches
-    /// in a worker, after one bounded fetch of origin. The picker shows a
-    /// loading row until the answer lands in [`App::drain_branch_listing`].
+    /// Opens the Change base branch picker and lists its branches in a worker
+    /// after one bounded fetch of origin; a loading row shows until the answer lands.
     pub(crate) fn open_change_base_branch(
         &mut self,
         project: &Project,
@@ -573,8 +539,8 @@ impl App {
             );
             return;
         }
-        // One listing at a time: an earlier one's answer would be about a
-        // picker that is no longer open, so its busy ends here.
+        // One listing at a time; an earlier one's answer would be about a picker
+        // that is no longer open, so its busy ends here.
         if let Some(previous) = self.pending_branch_listing.take() {
             self.apply_reaction(
                 previous
@@ -617,8 +583,8 @@ impl App {
         let (tx, rx) = mpsc::channel();
         let project_id = project.id.clone();
         let path = PathBuf::from(&project.path);
-        // The agents as they are now, labels and folders, so the worker can say
-        // which agent holds a branch without the UI thread touching disk.
+        // The agents as they are now, labels and folders, so the worker can name
+        // a branch's holder without the UI thread touching disk.
         let agents: Vec<(String, String)> = self
             .engine
             .sessions
@@ -655,9 +621,8 @@ impl App {
         self.apply_reaction(dux_core::engine::EventReaction::Status(pending));
     }
 
-    /// Fold a landed branch listing into the picker that asked for it, and end
-    /// the listing's busy. An answer for a picker the user already closed only
-    /// ends the busy.
+    /// Fold a landed branch listing into the picker that asked for it and end its
+    /// busy; an answer for a picker the user already closed only ends the busy.
     pub(crate) fn drain_branch_listing(&mut self) {
         let Some(pending) = self.pending_branch_listing.as_ref() else {
             return;
@@ -692,10 +657,8 @@ impl App {
                         prompt.fetch_note = listing.fetch_error();
                         prompt.branches = listing.branches;
                         prompt.holders = holders;
-                        // A search typed while the list was loading already
-                        // narrows the rows, and a query highlights its first
-                        // match, so only an empty query starts on the current
-                        // base.
+                        // A search typed while the list loaded already highlights its
+                        // first match, so only an empty query starts on the current base.
                         prompt.list.selected = if prompt.list.filter.text.trim().is_empty() {
                             prompt
                                 .current_base
@@ -723,8 +686,8 @@ impl App {
         self.apply_reaction(pending.op.resolve(&outcome).into_reaction());
     }
 
-    /// Pick the highlighted branch: a free one raises the confirmation, a held
-    /// one says why it cannot be picked.
+    /// A held branch says why it cannot be picked; a free one raises the
+    /// confirmation.
     pub(crate) fn pick_change_base_branch_row(&mut self) {
         let PromptState::ChangeBaseBranch(prompt) = &self.prompt else {
             return;
@@ -769,8 +732,8 @@ impl App {
             }));
     }
 
-    /// Escape on the picker: leave its search first, then step back to the
-    /// action list it came from, or close.
+    /// Escape on the picker: leave its search first, then step back to the action
+    /// list it came from.
     fn leave_change_base_branch(&mut self) {
         let PromptState::ChangeBaseBranch(prompt) = &mut self.prompt else {
             return;
@@ -817,8 +780,7 @@ impl App {
         };
         match action {
             Some(Action::CloseOverlay) => self.leave_change_base_branch(),
-            // Enter picks the highlighted visible row, mid-search too, as the
-            // project list does.
+            // Enter picks the highlighted visible row, mid-search too.
             Some(Action::Confirm) => self.pick_change_base_branch_row(),
             _ => {
                 let PromptState::ChangeBaseBranch(prompt) = &mut self.prompt else {
@@ -842,8 +804,7 @@ impl App {
         Some(false)
     }
 
-    /// A click on the picker's `index`th visible row selects it; a double
-    /// click picks it.
+    /// A double click picks the row.
     pub(super) fn click_change_base_branch_row(&mut self, index: usize, clicks: ClickCount) {
         if let PromptState::ChangeBaseBranch(prompt) = &mut self.prompt {
             let visible = prompt
@@ -859,10 +820,8 @@ impl App {
         }
     }
 
-    /// Answer the "change base branch?" confirmation. Confirming hands the
-    /// change to the engine (which takes the folder's lock, switches it in a
-    /// worker and saves the base); cancelling steps back to the picker and
-    /// says nothing moved.
+    /// Answer the "change base branch?" confirmation. Confirming hands the change
+    /// to the engine; cancelling steps back to the picker and says nothing moved.
     pub(crate) fn resolve_confirm_change_base_branch(&mut self, answer: ConfirmAnswer) -> bool {
         let PromptState::ConfirmChangeBaseBranch(prompt) = &self.prompt else {
             return false;

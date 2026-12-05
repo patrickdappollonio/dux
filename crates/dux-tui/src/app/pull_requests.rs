@@ -1,9 +1,6 @@
-//! An agent's pull requests on the terminal UI: which one the band shows and
-//! the next-pull-request key that steps it, and the Pull requests modal, a
-//! Picker over the agent's pull requests or over the branches its worktree has
-//! been on. Every list is read from engine memory each frame, in the order
-//! `dux_core::pr_list` gives, so the band, the badge and the modal agree with
-//! the web and the command line.
+//! An agent's pull requests on the terminal UI: the band, the key that steps it,
+//! and the Pull requests modal. Every list is read from engine memory in
+//! `dux_core::pr_list`'s order, so the band, the badge, the modal and the web agree.
 
 use dux_core::engine::EventReaction;
 use dux_core::pr_list::{MoveTo, OrderedPrs, PrSortMode, Step};
@@ -51,8 +48,8 @@ fn key_of(view: &PrKeyView) -> PrKey {
     PrKey::new(view.host.clone(), view.owner_repo.clone(), view.number)
 }
 
-/// "Showing pull request 2 of 3 on "store-tab-rows"; Ctrl-n steps to the
-/// next one."
+/// A status line naming the shown pull request and, when the key is set, which
+/// key steps to the next one.
 fn stepped_message(index: usize, count: usize, agent: &str, key: &str) -> String {
     let tail = if key.is_empty() {
         String::new()
@@ -165,7 +162,6 @@ impl App {
         self.engine.pull_request_branches(session_id).ok()
     }
 
-    /// The modal's rows for `prompt`, in the order they are drawn.
     pub(crate) fn pull_request_modal_rows(&self, prompt: &PullRequestsPrompt) -> Vec<ModalRow> {
         let mut rows = Vec::new();
         match prompt.view {
@@ -239,7 +235,6 @@ impl App {
         Some((at, rows[at].clone()))
     }
 
-    /// The agent's row for `key`, visible or hidden.
     fn agent_pr(&self, session_id: &str, key: &PrKey) -> Option<&AgentPr> {
         self.engine
             .agent_prs
@@ -248,9 +243,8 @@ impl App {
             .find(|row| row.is(key))
     }
 
-    /// The modal's keys. Its own scope first, then the shared picker
-    /// vocabulary, so a rebind can never leave the hints naming one key and
-    /// the modal answering another.
+    /// The modal's keys: its own scope first, then the shared picker vocabulary, so
+    /// a rebind cannot leave the hints and the modal naming different keys.
     pub(crate) fn handle_pull_requests_prompt_key(
         &mut self,
         key: crossterm::event::KeyEvent,
@@ -337,7 +331,6 @@ impl App {
         }
     }
 
-    /// Put the cursor on `key`'s row, wherever a change moved it.
     fn follow_pull_request(&mut self, key: &PrKey) {
         let PromptState::PullRequests(prompt) = &self.prompt else {
             return;
@@ -437,8 +430,7 @@ impl App {
         self.follow_pull_request(&key);
     }
 
-    /// The attach key: the reference field, which the close key leaves for
-    /// this modal as it was.
+    /// The attach field; closing it returns to this modal as it was.
     fn open_attach_pull_request_prompt(&mut self, back: PullRequestsPrompt) {
         if !self.github_pr_agent_command_available() {
             self.set_error(
@@ -476,7 +468,6 @@ impl App {
         }
     }
 
-    /// The band's background for a state.
     pub(crate) fn pr_state_band_color(&self, state: &PrState) -> Color {
         match state {
             PrState::Open => self.theme.pr_open_bg,

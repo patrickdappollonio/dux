@@ -1,12 +1,6 @@
-//! The run loop's redraw gate.
-//!
-//! The poll cadence and the draw cadence are two different questions. The loop
-//! polls as often as it always did (a browser's request latency while the
-//! background server is serving, the animation cadence otherwise), but a full
-//! `render` rebuilds the sidebar, the PTY grid, the changes pane and the header
-//! from scratch, so it runs only when something could have changed since the
-//! last frame: a mutation marked dirty, an animation frame that advanced, the
-//! status line, or the once-a-second backstop.
+//! The run loop's redraw gate: the loop polls at its usual cadence, but a full
+//! `render` runs only when something it draws could have changed, or the
+//! one-second backstop comes due.
 
 use super::{App, CenterMode, CenterPart, FullscreenOverlay, PromptState, attention_blink_phase};
 use crate::app::pty_ownership::PtyTakeoverCard;
@@ -18,18 +12,14 @@ use std::time::{Duration, Instant};
 /// point that forgot to mark dirty costs a one-second lag, not a stuck screen.
 pub(crate) const REDRAW_BACKSTOP: Duration = Duration::from_secs(1);
 
-/// The phase of every wall-clock animation the renderer reads, each quantized
-/// to ITS OWN frame interval and present only while it is actually painted. The
-/// gate compares phases rather than elapsed time, so every animation redraws at
-/// its own cadence: a working row at the spinner's, its slower cue riding along,
-/// and a screen with no animation at nothing but the backstop.
+/// The phase of every wall-clock animation the renderer paints, each quantized
+/// to its own frame interval; the gate compares phases rather than elapsed time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct AnimationPhase {
     /// Index into [`crate::theme::SPINNER_FRAMES`].
     spinner: Option<usize>,
-    /// The working cue's step, counted at
-    /// [`dux_core::working_cue::ELLIPSIS_STEP_MS`]: the state word's shade and
-    /// its ellipsis both change on it, and neither has a glyph of its own.
+    /// The working cue's step at [`dux_core::working_cue::ELLIPSIS_STEP_MS`]: the
+    /// state word and its ellipsis change on it, and neither has a glyph of its own.
     cue: Option<usize>,
     attention_on: Option<bool>,
     /// The modal refusal cue's own phase, false whenever the cue is not running.
@@ -38,9 +28,8 @@ pub(crate) struct AnimationPhase {
     status_countdown: Option<u64>,
 }
 
-/// The per-row live state the sidebar reflects. Packed into one byte so a tick
-/// can tell a state change (a row that started working) from mere output on a
-/// pane nobody is looking at.
+/// The per-row live state the sidebar reflects, packed into one byte so a tick
+/// can tell a state change from output on a hidden pane.
 const ROW_ACTIVE: u8 = 1 << 0;
 const ROW_WORKING: u8 = 1 << 1;
 const ROW_TYPING: u8 = 1 << 2;
@@ -55,17 +44,16 @@ pub(crate) struct RedrawGate {
     /// The card over the shown pane. Ownership moves on the socket thread while
     /// nothing on this surface happens, so there is no mutation point to mark.
     takeover_card: Option<PtyTakeoverCard>,
-    /// Every agent's pull-request revision summed. A revision only ever
-    /// counts up, so the sum moves whenever any of them does, including when
-    /// a browser changes one while this process serves.
+    /// Every agent's pull-request revision summed; a revision only counts up, so
+    /// the sum moves whenever any of them does, including from a browser.
     pr_revisions: u64,
     rows: HashMap<String, u8>,
     /// Frames actually drawn. Tests assert cadence against it.
     pub(crate) renders: u64,
     /// Iterations whose passthrough half ran, drawn or not.
     pub(crate) forwards: u64,
-    /// The last draw failed, so the failure has already been reported and a
-    /// draw that keeps failing does not report it again every iteration.
+    /// The last draw failed, so a run of failures is reported once rather than
+    /// every iteration.
     draw_failing: bool,
 }
 
@@ -75,9 +63,8 @@ impl App {
         self.redraw.dirty = true;
     }
 
-    /// The center parts this frame draws, the focused one first. Computed from
-    /// the same state the render pass walks, so output on a part that is drawn
-    /// always marks the frame and output on one that is not never does.
+    /// The center parts this frame draws, the focused one first. Derived from the
+    /// state the render pass walks, so the two agree on what is on screen.
     pub(crate) fn drawn_parts(&self) -> Vec<CenterPart> {
         match self.fullscreen_overlay {
             FullscreenOverlay::StartupLog => Vec::new(),
@@ -89,8 +76,7 @@ impl App {
         }
     }
 
-    /// The PTYs whose output is on screen. Output on every other PTY changes the
-    /// sidebar's row state or nothing at all.
+    /// The PTYs whose output is on screen.
     #[cfg(test)]
     pub(crate) fn visible_pty_ids(&self) -> Vec<String> {
         self.drawn_parts()
@@ -100,8 +86,7 @@ impl App {
     }
 
     /// Whether a pane on screen holds grid changes the next snapshot would pick
-    /// up. A non-consuming read: the snapshot refresh is the consumer, and it
-    /// runs inside the draw this answer decides.
+    /// up; a non-consuming read, since the snapshot refresh inside the draw consumes.
     fn visible_pty_has_pending_output(&self) -> bool {
         self.drawn_parts().into_iter().any(|part| {
             self.part_client(part)
@@ -109,18 +94,16 @@ impl App {
         })
     }
 
-    /// The card over the drawn stack, if any. Every part of the center belongs
-    /// to one row and a row has one driver, so the first drawn part answers for
-    /// all of them.
+    /// The card over the drawn stack, if any. Every part of the center belongs to
+    /// one row and a row has one driver, so the first part answers for all.
     fn drawn_takeover_card(&self) -> Option<PtyTakeoverCard> {
         self.drawn_parts()
             .into_iter()
             .find_map(|part| self.part_takeover_card(part))
     }
 
-    /// Poll every PTY for activity (the consuming read the row indicators need)
-    /// and mark the frame dirty only for output on the pane on screen. Output
-    /// anywhere else reaches the screen through a row's state, if at all.
+    /// Poll every PTY for activity and mark the frame dirty only for output on the
+    /// pane on screen; output elsewhere reaches the screen through a row's state.
     pub(crate) fn note_visible_pty_output(&mut self) {
         self.engine.poll_pty_activity();
         if self.visible_pty_has_pending_output() {
@@ -129,8 +112,7 @@ impl App {
     }
 
     /// Re-derive the sidebar's per-row live state and report whether any of it
-    /// moved. This is what turns output on a hidden pane into a redraw exactly
-    /// once: when the row it belongs to starts or stops working.
+    /// moved; this is what turns output on a hidden pane into exactly one redraw.
     pub(crate) fn refresh_row_activity(&mut self) -> bool {
         let attention_enabled = self.engine.config.ui.attention_indicator;
         let engine = &self.engine;
@@ -203,10 +185,8 @@ impl App {
             .any(|id| self.engine.terminal_is_working(id))
     }
 
-    /// Whether a spinner is painted anywhere. Working rows carry one, and so do
-    /// the two loading states the sidebar knows nothing about: a provider that
-    /// has not produced output yet, and the project browser's own listing. A
-    /// frozen spinner reads as a hung app.
+    /// Whether a spinner is painted anywhere: working rows, a provider with no
+    /// output yet, or the project browser's listing. A frozen spinner reads as hung.
     fn spinner_cue_visible(&self) -> bool {
         if self.any_row_working() {
             return true;
@@ -261,8 +241,8 @@ impl App {
     /// and re-stamps the gate, so it must be called exactly once per iteration.
     pub(crate) fn frame_needed(&mut self, now: Instant) -> bool {
         let phase = self.animation_phase_at(now);
-        // Compared rather than marked: statuses are set from hundreds of call
-        // sites, and this one value is the whole of what the line renders.
+        // Compared rather than marked: statuses are set from many call sites, and
+        // this one value is all the line renders.
         let status_line = self.status.most_recent_tui();
         // Compared rather than marked: a browser claims or releases a pty on the
         // socket thread, so no path on this surface runs at all.
@@ -293,10 +273,8 @@ impl App {
         needed
     }
 
-    /// The draw half of one run-loop iteration: EXACTLY ONE gate decision, and
-    /// neither a skipped draw nor a failed one is a skipped iteration, so the
-    /// passthrough runs and the input half follows. A draw that keeps failing
-    /// must not starve the keys that would quit.
+    /// The draw half of one run-loop iteration: one gate decision, and neither a
+    /// skipped nor a failed draw skips the passthrough.
     pub(crate) fn draw_and_forward(&mut self, now: Instant, draw: impl FnOnce(&mut Self)) {
         if self.frame_needed(now) {
             draw(self);
@@ -305,9 +283,8 @@ impl App {
         self.forward_host_passthrough();
     }
 
-    /// Record a failed draw: the frame is owed again, and the failure is
-    /// reported only when it starts a run of failures. Returns whether to
-    /// report it.
+    /// Record a failed draw: the frame is owed again, and only the failure that
+    /// starts a run is reported.
     pub(crate) fn note_draw_failed(&mut self) -> bool {
         // The gate consumed the mark for a frame that never landed.
         self.mark_frame_dirty();
