@@ -2477,10 +2477,11 @@ async fn put_providers_config_write_failure_returns_500_full_sentence_and_rolls_
 fn assert_busy_refusal(status: StatusCode, body: &Value, what: &str) {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{what}: {body}");
     let msg = body.as_str().unwrap_or_default();
-    assert!(
-        msg.starts_with("dux is busy with another change")
-            && msg.ends_with("try again in a moment."),
-        "{what}: the refusal must be the busy sentence: {msg}"
+    assert_eq!(
+        msg,
+        "dux is in the middle of another change to an agent, a tab or a project, so the provider \
+         settings were not saved. Nothing was lost: save again in a moment.",
+        "{what}: the refusal must be the busy sentence"
     );
 }
 
