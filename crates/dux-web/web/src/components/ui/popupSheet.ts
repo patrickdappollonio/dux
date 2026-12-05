@@ -11,6 +11,8 @@ export const SHEET_POSITIONER_STYLE: React.CSSProperties = {
   transform: "none",
 }
 
+export const MENU_ITEM_TOUCH_HEIGHT_CLASS = "md:pointer-coarse:min-h-10 md:not-pointer-coarse:min-h-0"
+
 // Covers the gap above the 85dvh sheet; base-ui dismisses on outside press without a click handler.
 export const SHEET_BACKDROP_CLASS =
   "fixed inset-0 z-50 bg-black/10 supports-backdrop-filter:backdrop-blur-sm transition-opacity duration-150 data-starting-style:opacity-0 data-ending-style:opacity-0 motion-reduce:transition-none"
