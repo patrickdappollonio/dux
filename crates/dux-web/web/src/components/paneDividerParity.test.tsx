@@ -147,6 +147,7 @@ describe("the two workspace dividers", () => {
   it("both paint a held state a finger can see, from dux's own attribute", () => {
     for (const el of [sidebarDivider(), changesDivider()]) {
       expect(el.className.split(/\s+/)).toContain(DIVIDER_ACTIVE_PAINT)
+      expect(DIVIDER_ACTIVE_PAINT).toContain(DIVIDER_HELD_ATTR.slice("data-".length))
       expect(el.getAttribute(DIVIDER_HELD_ATTR)).toBe(DIVIDER_HELD_OFF)
     }
   })
@@ -199,6 +200,8 @@ describe("the terminal dock's divider", () => {
     // band of its own that lets the page background show between the parts.
     expect(tokens).toContain("bg-border")
     expect(tokens).toContain(DIVIDER_ACTIVE_PAINT)
+    expect(tokens).not.toContain("bg-transparent")
+    expect(tokens).not.toContain("aria-[orientation=horizontal]:h-2")
     const grip = el.querySelector('[data-testid="dock-divider-grip"]')!
     expect(grip.className).toContain("group-data-[dux-held=true]/divider:")
     expect(el.getAttribute(DIVIDER_HELD_ATTR)).toBe(DIVIDER_HELD_OFF)

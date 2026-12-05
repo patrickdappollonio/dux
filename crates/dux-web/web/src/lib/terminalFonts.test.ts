@@ -88,14 +88,6 @@ describe("Dux Mono / Dux Mono Symbols / Dux Mono Fill font wiring", () => {
     )
   })
 
-  it("DUX_TERMINAL_FONT_STACK puts the symbols face before the text face", () => {
-    // The symbols face comes first, so structural glyphs never fall through
-    // to a system font before dux's own verified single-cell-advance face.
-    expect(DUX_TERMINAL_FONT_STACK.indexOf(DUX_MONO_SYMBOLS_FAMILY)).toBeLessThan(
-      DUX_TERMINAL_FONT_STACK.indexOf(`"${DUX_MONO_FAMILY}"`),
-    )
-  })
-
   it("orders the stack symbols, then text, then fill, then the system tail", () => {
     const symbols = DUX_TERMINAL_FONT_STACK.indexOf(`"${DUX_MONO_SYMBOLS_FAMILY}"`)
     const text = DUX_TERMINAL_FONT_STACK.indexOf(`"${DUX_MONO_FAMILY}",`)
