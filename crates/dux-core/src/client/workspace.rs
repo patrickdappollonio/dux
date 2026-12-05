@@ -63,6 +63,9 @@ enum Workspace {
         project_id: String,
         branch_name: String,
         worktree_path: String,
+        /// What recreating the gone worktree would restart; absent while it is there.
+        #[serde(default)]
+        recreate: Option<RecreateOffer>,
     },
     Folder {
         folder_path: String,
@@ -72,6 +75,20 @@ enum Workspace {
         #[serde(default)]
         created_by_dux: bool,
     },
+}
+
+/// What the dux found when it looked at a managed agent's folder.
+#[derive(Deserialize)]
+struct WorkingCopyLook {
+    missing: bool,
+}
+
+/// The recreate confirmation's offer for an agent whose worktree is gone.
+#[derive(Clone, Debug, Default, Deserialize)]
+struct RecreateOffer {
+    /// The providers of the running tabs a recreate would stop and start again.
+    #[serde(default)]
+    restart_offer: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1316,6 +1333,9 @@ pub struct Planned {
     method: Method,
     path: String,
     body: Option<Value>,
+    /// The sentence printed on stderr when the command does not wait and the
+    /// change is still running; stdout then carries only the operation's id.
+    started: Option<String>,
 }
 
 impl Planned {
@@ -1329,6 +1349,7 @@ impl Planned {
             method,
             path,
             body,
+            started: None,
         }
     }
 
@@ -1343,6 +1364,7 @@ impl Planned {
             method: Method::Post,
             path: String::new(),
             body: None,
+            started: None,
         }
     }
 
@@ -1420,7 +1442,8 @@ impl AnsweredChange {
 const CREATE_RETRY_PAUSE: Duration = Duration::from_millis(500);
 
 /// Send a planned change and, unless `wait` is `None`, wait for its outcome. A finished change
-/// prints its sentence, each part, then the ids it created, last; with no wait, the operation's id.
+/// prints its sentence, each part, then the ids it created, last; with no wait, the operation's id,
+/// with a change that says how it started saying so on stderr.
 ///
 /// A create refused only because another create is running waits for that one and is sent again,
 /// all within the one `wait`, saying so on stderr; with no wait it is refused like any other change.
@@ -1453,7 +1476,14 @@ pub fn perform(
         }
     };
     let Some(deadline) = deadline else {
-        return Ok(format!("{}\n", record.id));
+        return match &planned.started {
+            Some(_) if record.state.is_final() => report(&record),
+            Some(started) => {
+                let _ = writeln!(std::io::stderr().lock(), "{started}");
+                Ok(format!("{}\n", record.id))
+            }
+            None => Ok(format!("{}\n", record.id)),
+        };
     };
     let record = client.wait(record, deadline.saturating_duration_since(Instant::now()))?;
     let reported = report(&record)?;
@@ -1560,7 +1590,15 @@ fn report(record: &OperationRecord) -> Result<String, CliError> {
     if !record.message.is_empty() {
         lines.push(record.message.clone());
     }
-    lines.extend(record.parts.iter().map(wait::part_line));
+    // The recreated part exists to settle a warning final as partial; on a plain
+    // success the message already says it.
+    lines.extend(
+        record
+            .parts
+            .iter()
+            .filter(|part| part.outcome != "recreated")
+            .map(wait::part_line),
+    );
     lines.extend(record.created.iter().cloned());
     Ok(lines
         .iter()
@@ -1646,6 +1684,51 @@ pub fn projects_rm(
         planned.notice = (!notes.is_empty()).then(|| notes.join("\n"));
     }
     Ok(planned)
+}
+
+/// `dux projects set-base <p> <branch>`: switch the project's folder to
+/// `branch` and make it the base new agents start from.
+///
+/// # Errors
+///
+/// Fails when the dux cannot be reached or refuses, `query` names no single
+/// project, `branch` is empty, or the project's folder is gone.
+pub fn projects_set_base(
+    client: &Client,
+    query: &str,
+    branch: &str,
+    if_attached: IfAttached,
+) -> Result<Planned, CliError> {
+    let projects = projects(client)?;
+    let project = find_project(&projects, query)?;
+    let branch = branch.trim();
+    if branch.is_empty() {
+        return Err(CliError::new(
+            Exit::Usage,
+            format!("Name the branch to switch project {} to.", project.name),
+        ));
+    }
+    if project.path_missing {
+        return Err(CliError::new(
+            Exit::Failed,
+            format!(
+                "Project {}'s folder {} is gone, so there is no checkout to switch to another \
+                 branch. Put the folder back, or remove the project.",
+                project.name, project.path
+            ),
+        ));
+    }
+    Ok(Planned::new(
+        format!(
+            "Switch project {}'s folder {} to branch {branch}, and make {branch} the branch its \
+             new agents start from",
+            project.name, project.path
+        ),
+        Method::Post,
+        format!("/api/v1/projects/{}/base-branch", segment(&project.id)),
+        Some(json!({ "branch": branch })),
+    )
+    .forced(if_attached))
 }
 
 /// What `dux projects set` changes: `None` leaves a setting alone, `Some(None)`
@@ -2860,6 +2943,17 @@ fn folder_clause(workspace: &Workspace, delete_folder: Option<bool>) -> String {
     }
 }
 
+/// Whether a stop or a start is the usual one or the forced one (`--force`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Force {
+    /// A stop that asks the programs to shut down and waits for them; a start
+    /// that picks the conversation back up.
+    Polite,
+    /// A stop that ends the programs at once; a start that ends a running
+    /// provider and starts fresh, without the conversation.
+    Forced,
+}
+
 /// `dux agents stop <a>`.
 ///
 /// # Errors
@@ -2868,14 +2962,26 @@ fn folder_clause(workspace: &Workspace, delete_folder: Option<bool>) -> String {
 pub fn agents_stop(
     client: &Client,
     query: &str,
+    force: Force,
     if_attached: IfAttached,
 ) -> Result<Planned, CliError> {
     let agent = find_agent(client, query)?;
+    let (question, body) = match force {
+        Force::Polite => (format!("Stop everything agent {} runs", agent.name()), None),
+        Force::Forced => (
+            format!(
+                "Stop everything agent {} runs immediately, without waiting for its programs to \
+                 shut down",
+                agent.name()
+            ),
+            Some(json!({ "force": true })),
+        ),
+    };
     Ok(Planned::new(
-        format!("Stop everything agent {} runs", agent.name()),
+        question,
         Method::Post,
         format!("/api/v1/sessions/{}/kill", segment(&agent.id)),
-        None,
+        body,
     )
     .forced(if_attached))
 }
@@ -2888,16 +2994,362 @@ pub fn agents_stop(
 pub fn agents_start(
     client: &Client,
     query: &str,
+    force: Force,
     if_attached: IfAttached,
 ) -> Result<Planned, CliError> {
     let agent = find_agent(client, query)?;
+    let question = match force {
+        Force::Polite => format!("Start agent {}", agent.name()),
+        Force::Forced => format!(
+            "End the provider agent {} runs and start it fresh, without resuming its \
+             conversation",
+            agent.name()
+        ),
+    };
     Ok(Planned::new(
-        format!("Start agent {}", agent.name()),
+        question,
         Method::Post,
         format!("/api/v1/sessions/{}/reconnect", segment(&agent.id)),
-        Some(json!({ "force": false })),
+        Some(json!({ "force": force == Force::Forced })),
     )
     .forced(if_attached))
+}
+
+/// Whether a recreate also restarts the running tabs that cannot follow the
+/// recreated folder (`--restart-tabs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestartTabs {
+    /// Leave every running tab as it is.
+    Leave,
+    /// Stop those tabs and start them again once the checkout is back.
+    Restart,
+}
+
+/// `dux agents recreate <a>`: check the agent's branch out again where its
+/// working copy was.
+///
+/// # Errors
+///
+/// Fails when the dux cannot be reached or refuses, `query` names no single
+/// agent, the agent is standalone, or its working copy is still there.
+pub fn agents_recreate(
+    client: &Client,
+    query: &str,
+    restart: RestartTabs,
+    if_attached: IfAttached,
+) -> Result<Planned, CliError> {
+    let listed = find_agent(client, query)?;
+    let Workspace::Managed {
+        branch_name,
+        worktree_path,
+        ..
+    } = &listed.workspace
+    else {
+        return Err(CliError::new(
+            Exit::Usage,
+            crate::engine::standalone_agent_refusal(
+                &listed.name(),
+                "recreate a working copy for",
+                "dux recreates only a worktree it manages for a project's agent.",
+            ),
+        ));
+    };
+    // Nothing may have shown the agent since its folder went, so the dux looks
+    // now; the agent is read again for the restart offer that look settles.
+    let look: WorkingCopyLook = client.get_json(&format!(
+        "/api/v1/sessions/{}/working-copy",
+        segment(&listed.id)
+    ))?;
+    let agent = find_agent(client, &listed.id)?;
+    let name = agent.name();
+    if !look.missing {
+        return Err(CliError::new(
+            Exit::Failed,
+            format!(
+                "dux looked, and agent {name}'s working copy at {worktree_path} is there, so \
+                 there is nothing to recreate: dux recreates a working copy only once its folder \
+                 is gone."
+            ),
+        ));
+    }
+    let offer = if let Workspace::Managed {
+        recreate: Some(recreate),
+        ..
+    } = &agent.workspace
+    {
+        recreate.restart_offer.clone()
+    } else {
+        Vec::new()
+    };
+    let mut question = format!(
+        "Recreate agent {name}'s working copy at {worktree_path} by checking its branch \
+         {branch_name} out there again"
+    );
+    let mut notice = None;
+    if restart == RestartTabs::Restart {
+        if offer.is_empty() {
+            notice = Some(format!(
+                "No running tab of agent {name} needs a restart, so --restart-tabs changes \
+                 nothing."
+            ));
+        } else {
+            let _ = write!(
+                question,
+                ", then stop and start again its {} tabs, which cannot follow the folder",
+                and_list(&offer)
+            );
+        }
+    }
+    let mut planned = Planned::new(
+        question,
+        Method::Post,
+        format!(
+            "/api/v1/sessions/{}/recreate-working-copy",
+            segment(&agent.id)
+        ),
+        Some(json!({ "restart_tabs": restart == RestartTabs::Restart })),
+    )
+    .forced(if_attached);
+    planned.notice = notice;
+    Ok(planned)
+}
+
+/// `items` joined as a sentence lists them: "a", "a and b", "a, b and c".
+fn and_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// `dux agents startup rerun <a>`: run the project's startup command again in
+/// the agent's worktree.
+///
+/// # Errors
+///
+/// Fails when the dux cannot be reached or refuses, `query` names no single
+/// agent, the agent is standalone, or its project has no startup command.
+pub fn agents_startup_rerun(
+    client: &Client,
+    query: &str,
+    if_attached: IfAttached,
+) -> Result<Planned, CliError> {
+    let agent = find_agent(client, query)?;
+    let name = agent.name();
+    let Workspace::Managed {
+        project_id,
+        worktree_path,
+        ..
+    } = &agent.workspace
+    else {
+        return Err(CliError::new(
+            Exit::Usage,
+            crate::engine::standalone_agent_refusal(
+                &name,
+                "run a startup command for",
+                "A startup command provisions a new worktree, and this agent runs in a folder \
+                 that already exists. Add its folder as a project if you want dux to provision \
+                 worktrees for it.",
+            ),
+        ));
+    };
+    let projects = projects(client)?;
+    let project = projects
+        .iter()
+        .find(|project| &project.id == project_id)
+        .ok_or_else(|| {
+            CliError::new(
+                Exit::Failed,
+                format!("The project of agent {name} is no longer in dux, so it has no startup command to run."),
+            )
+        })?;
+    if project
+        .startup_command
+        .as_deref()
+        .is_none_or(|command| command.trim().is_empty())
+    {
+        return Err(CliError::new(
+            Exit::Failed,
+            format!(
+                "Project {0} has no startup command, so there is nothing to run again. Set one \
+                 with \"dux projects set {0} --startup-command <command>\".",
+                project.name
+            ),
+        ));
+    }
+    let mut planned = Planned::new(
+        format!(
+            "Run project {}'s startup command again in agent {name}'s worktree {worktree_path}",
+            project.name
+        ),
+        Method::Post,
+        format!(
+            "/api/v1/sessions/{}/rerun-startup-command",
+            segment(&agent.id)
+        ),
+        None,
+    )
+    .forced(if_attached);
+    planned.started = Some(format!(
+        "The startup command of project {} is running in agent {name}'s worktree. Read its log \
+         with \"dux agents startup logs {}\" once it ends.",
+        project.name, agent.id
+    ));
+    Ok(planned)
+}
+
+/// Which startup command log to print.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogPick<'a> {
+    /// The newest log.
+    Newest,
+    /// The log of this name, as the list shows it.
+    Named(&'a str),
+    /// Every log's name and time, newest first, instead of one log.
+    List,
+}
+
+/// The startup command logs of an agent or a project, as the route lists them.
+#[derive(Deserialize)]
+struct StartupLogs {
+    entries: Vec<StartupLogEntry>,
+    selected: Option<StartupLog>,
+}
+
+#[derive(Deserialize)]
+struct StartupLogEntry {
+    name: String,
+    modified_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct StartupLog {
+    content: String,
+}
+
+/// `dux agents startup logs <a>`.
+///
+/// # Errors
+///
+/// Fails when the dux cannot be reached or refuses, `query` names no single
+/// agent, the agent is standalone, or the log asked for is not there.
+pub fn agents_startup_logs(
+    client: &Client,
+    query: &str,
+    pick: LogPick<'_>,
+) -> Result<String, CliError> {
+    let agent = find_agent(client, query)?;
+    match &agent.workspace {
+        Workspace::Managed { .. } => {}
+        Workspace::Folder { .. } => {
+            return Err(CliError::new(
+                Exit::Usage,
+                crate::engine::standalone_agent_refusal(
+                    &agent.name(),
+                    "read startup command logs of",
+                    "A startup command runs only in a worktree dux makes for a project's agent, \
+                     so this agent has no startup command and no logs.",
+                ),
+            ));
+        }
+    }
+    startup_logs(
+        client,
+        &format!("/api/v1/sessions/{}/startup-logs", segment(&agent.id)),
+        &format!("Agent {}", agent.name()),
+        &format!("dux agents startup logs {}", agent.id),
+        pick,
+    )
+}
+
+/// `dux projects startup logs <p>`: the logs of every agent of the project.
+///
+/// # Errors
+///
+/// Fails when the dux cannot be reached or refuses, `query` names no single
+/// project, or the log asked for is not there.
+pub fn projects_startup_logs(
+    client: &Client,
+    query: &str,
+    pick: LogPick<'_>,
+) -> Result<String, CliError> {
+    let projects = projects(client)?;
+    let project = find_project(&projects, query)?;
+    startup_logs(
+        client,
+        &format!("/api/v1/projects/{}/startup-logs", segment(&project.id)),
+        &format!("Project {}", project.name),
+        &format!("dux projects startup logs {}", project.id),
+        pick,
+    )
+}
+
+/// The startup command logs at `route`, `owner` naming whose they are and
+/// `command` the command that lists them.
+fn startup_logs(
+    client: &Client,
+    route: &str,
+    owner: &str,
+    command: &str,
+    pick: LogPick<'_>,
+) -> Result<String, CliError> {
+    let logs: StartupLogs = client.get_json(route)?;
+    let content = match pick {
+        LogPick::List => {
+            let rows = logs
+                .entries
+                .into_iter()
+                .map(|entry| {
+                    let modified = entry.modified_at.unwrap_or_default();
+                    Row {
+                        id: entry.name.clone(),
+                        cells: vec![entry.name.clone(), modified.clone()],
+                        json: json!({ "name": entry.name, "modified_at": modified }),
+                    }
+                })
+                .collect();
+            return Ok(output::render(
+                &Listing {
+                    headers: vec!["NAME", "MODIFIED"],
+                    rows,
+                },
+                Shape::Table,
+            ));
+        }
+        LogPick::Newest => {
+            logs.selected
+                .ok_or_else(|| {
+                    CliError::new(
+                        Exit::Failed,
+                        format!(
+                            "{owner} has no startup command log yet: its startup command has not \
+                             run."
+                        ),
+                    )
+                })?
+                .content
+        }
+        LogPick::Named(name) => {
+            if !logs.entries.iter().any(|entry| entry.name == name) {
+                return Err(CliError::new(
+                    Exit::Failed,
+                    format!(
+                        "{owner} has no startup command log named {name}. List its logs with \
+                         \"{command} --list\"."
+                    ),
+                ));
+            }
+            client
+                .get_json::<StartupLog>(&format!("{route}/content?name={}", segment(name)))?
+                .content
+        }
+    };
+    if content.is_empty() || content.ends_with('\n') {
+        Ok(content)
+    } else {
+        Ok(format!("{content}\n"))
+    }
 }
 
 /// `dux agents rename <a> <name>`, renaming the git branch too when
@@ -3622,6 +4074,7 @@ fn session_model(agent: &Agent) -> AgentSession {
             project_id,
             branch_name,
             worktree_path,
+            ..
         } => AgentWorkspace::Managed(ManagedWorkspace {
             project_id: project_id.clone(),
             project_path: None,
@@ -5146,9 +5599,9 @@ mod agents_rm_tests {
         .unwrap();
         let client = connect(&Target::Local, &lock_path).unwrap();
 
-        let plain = agents_start(&client, "feat", IfAttached::Refuse).unwrap();
+        let plain = agents_start(&client, "feat", Force::Polite, IfAttached::Refuse).unwrap();
         assert_eq!(plain.path, "/api/v1/sessions/a1/reconnect");
-        let forced = agents_start(&client, "feat", IfAttached::GoAhead).unwrap();
+        let forced = agents_start(&client, "feat", Force::Polite, IfAttached::GoAhead).unwrap();
         assert_eq!(
             forced.path,
             "/api/v1/sessions/a1/reconnect?force_connected=true"
@@ -5242,6 +5695,7 @@ mod agents_rm_tests {
             project_id: "p".to_string(),
             branch_name: "b".to_string(),
             worktree_path: "/w".to_string(),
+            recreate: None,
         };
         assert_eq!(folder_clause(&managed, None), "");
     }
@@ -7847,5 +8301,387 @@ mod settings_tests {
         assert!(agent.contains("auto_reopen: on"), "{agent}");
         let folder = agents_show(&dux.client, "folder").unwrap();
         assert!(folder.contains("auto_reopen: off"), "{folder}");
+    }
+}
+
+#[cfg(test)]
+mod repair_tests {
+    use super::*;
+
+    /// A recreate that succeeds outright prints its one sentence and nothing
+    /// naming the folder; a partly done one still prints the part.
+    #[test]
+    fn a_plain_recreate_success_prints_only_its_sentence() {
+        let record = |state: &str| -> OperationRecord {
+            serde_json::from_str(&format!(
+                r#"{{"id":"op-1","kind":"agent.recreate","state":"{state}",
+                "message":"Recreated the working copy for agent web.",
+                "parts":[{{"part":"worktree","subject":"/wt/web","outcome":"recreated"}}]}}"#
+            ))
+            .unwrap()
+        };
+        assert_eq!(
+            report(&record("succeeded")).unwrap(),
+            "Recreated the working copy for agent web.\n"
+        );
+        let partly = report(&record("partial")).unwrap_err();
+        assert!(
+            partly.to_string().contains("worktree: /wt/web recreated"),
+            "{partly}"
+        );
+    }
+    use crate::client::connect::{Target, connect};
+    use crate::client::test_server::{FakeDux, Reply, Seen, private_dir};
+
+    const BUILD: &str = r#"{"version":"v1","process":"p","api":1}"#;
+    const PROJECTS: &str = r#"[
+        {"id":"p1","name":"hello","path":"/src/hello","startup_command":"make setup"},
+        {"id":"p2","name":"bare","path":"/src/bare"},
+        {"id":"p3","name":"gone","path":"/src/gone","path_missing":true}
+    ]"#;
+    const AGENTS: &str = r#"[
+        {"id":"a1","provider":"claude","status":"detached","workspace":{"kind":"managed",
+         "project_id":"p1","branch_name":"feat","worktree_path":"/wt/feat",
+         "worktree_missing":true,"recreate":{"restart_offer":["claude","codex"]}}},
+        {"id":"a2","provider":"claude","status":"running","workspace":{"kind":"managed",
+         "project_id":"p1","branch_name":"here","worktree_path":"/wt/here"}},
+        {"id":"a3","provider":"claude","status":"detached","workspace":{"kind":"managed",
+         "project_id":"p2","branch_name":"plain","worktree_path":"/wt/plain",
+         "worktree_missing":true,"recreate":{"restart_offer":[]}}},
+        {"id":"f1","provider":"claude","status":"detached","workspace":{"kind":"folder",
+         "folder_path":"/home/me/notes","folder_label":"~/notes"}},
+        {"id":"a4","provider":"claude","status":"detached","workspace":{"kind":"managed",
+         "project_id":"p1","branch_name":"fresh","worktree_path":"/wt/fresh"}}
+    ]"#;
+    const LOGS: &str = r#"{"entries":[
+        {"name":"run-2.log","modified_at":"2026-12-05T10:00:00Z"},
+        {"name":"run-1.log","modified_at":null}],
+        "selected":{"name":"run-2.log","content":"ok\n"}}"#;
+
+    struct Dux {
+        fake: FakeDux,
+        client: Client,
+        _lock: crate::lockfile::SingleInstanceLock,
+        _dir: tempfile::TempDir,
+    }
+
+    fn dux(answer: impl Fn(&Seen) -> Reply + Send + Sync + 'static) -> Dux {
+        let dir = private_dir();
+        let socket = dir.path().join("dux.sock");
+        let fake = FakeDux::unix(&socket, move |seen| match seen.path.as_str() {
+            "/api/v1/build" => Reply::json(200, BUILD),
+            "/api/v1/projects" => Reply::json(200, PROJECTS),
+            "/api/v1/sessions" => Reply::json(200, AGENTS),
+            "/api/v1/sessions/a2/startup-logs" => Reply::json(200, LOGS),
+            "/api/v1/sessions/a2/startup-logs/content?name=run-1.log" => {
+                Reply::json(200, r#"{"name":"run-1.log","content":"first"}"#)
+            }
+            "/api/v1/projects/p2/startup-logs" => {
+                Reply::json(200, r#"{"entries":[],"selected":null}"#)
+            }
+            // a4's folder went since the listing was made, which only a look sees.
+            "/api/v1/sessions/a1/working-copy"
+            | "/api/v1/sessions/a3/working-copy"
+            | "/api/v1/sessions/a4/working-copy" => Reply::json(200, r#"{"missing":true}"#),
+            "/api/v1/sessions/a2/working-copy" => Reply::json(200, r#"{"missing":false}"#),
+            _ => answer(seen),
+        });
+        let lock_path = dir.path().join("dux.lock");
+        let lock = crate::lockfile::SingleInstanceLock::acquire(&lock_path).unwrap();
+        std::fs::write(
+            &lock_path,
+            format!(
+                "{}\ncontrol-socket={}\n",
+                std::process::id(),
+                socket.display()
+            ),
+        )
+        .unwrap();
+        let client = connect(&Target::Local, &lock_path).unwrap();
+        Dux {
+            fake,
+            client,
+            _lock: lock,
+            _dir: dir,
+        }
+    }
+
+    fn reads() -> Dux {
+        dux(|_| Reply::json(404, "{}"))
+    }
+
+    fn request(planned: &Planned) -> (Method, &str, Option<Value>) {
+        (planned.method, planned.path.as_str(), planned.body.clone())
+    }
+
+    #[test]
+    fn each_repair_plans_its_request_and_its_question() {
+        let dux = reads();
+        let c = &dux.client;
+
+        let base = projects_set_base(c, "hello", "develop", IfAttached::Refuse).unwrap();
+        assert_eq!(
+            base.question,
+            "Switch project hello's folder /src/hello to branch develop, and make develop the \
+             branch its new agents start from"
+        );
+        assert_eq!(
+            request(&base),
+            (
+                Method::Post,
+                "/api/v1/projects/p1/base-branch",
+                Some(json!({ "branch": "develop" }))
+            )
+        );
+
+        let recreate = agents_recreate(c, "feat", RestartTabs::Leave, IfAttached::GoAhead).unwrap();
+        assert_eq!(
+            recreate.question,
+            "Recreate agent feat's working copy at /wt/feat by checking its branch feat out \
+             there again"
+        );
+        assert_eq!(
+            request(&recreate),
+            (
+                Method::Post,
+                "/api/v1/sessions/a1/recreate-working-copy?force_connected=true",
+                Some(json!({ "restart_tabs": false }))
+            )
+        );
+        let restarting =
+            agents_recreate(c, "feat", RestartTabs::Restart, IfAttached::Refuse).unwrap();
+        assert_eq!(
+            restarting.question,
+            "Recreate agent feat's working copy at /wt/feat by checking its branch feat out \
+             there again, then stop and start again its claude and codex tabs, which cannot \
+             follow the folder"
+        );
+        assert_eq!(restarting.body, Some(json!({ "restart_tabs": true })));
+        assert_eq!(restarting.notice, None);
+        let nothing_to_restart =
+            agents_recreate(c, "plain", RestartTabs::Restart, IfAttached::Refuse).unwrap();
+        assert_eq!(
+            nothing_to_restart.notice.as_deref(),
+            Some(
+                "No running tab of agent plain needs a restart, so --restart-tabs changes nothing."
+            )
+        );
+        let gone_since_listed =
+            agents_recreate(c, "fresh", RestartTabs::Leave, IfAttached::Refuse).unwrap();
+        assert_eq!(
+            request(&gone_since_listed).1,
+            "/api/v1/sessions/a4/recreate-working-copy"
+        );
+
+        let rerun = agents_startup_rerun(c, "here", IfAttached::Refuse).unwrap();
+        assert_eq!(
+            rerun.question,
+            "Run project hello's startup command again in agent here's worktree /wt/here"
+        );
+        assert_eq!(
+            request(&rerun),
+            (
+                Method::Post,
+                "/api/v1/sessions/a2/rerun-startup-command",
+                None
+            )
+        );
+
+        let stop = agents_stop(c, "here", Force::Polite, IfAttached::Refuse).unwrap();
+        let forced_stop = agents_stop(c, "here", Force::Forced, IfAttached::Refuse).unwrap();
+        assert_eq!(stop.question, "Stop everything agent here runs");
+        assert_eq!(stop.body, None);
+        assert_eq!(
+            forced_stop.question,
+            "Stop everything agent here runs immediately, without waiting for its programs to \
+             shut down"
+        );
+        assert_eq!(forced_stop.body, Some(json!({ "force": true })));
+        assert_eq!(forced_stop.path, stop.path);
+
+        let start = agents_start(c, "here", Force::Polite, IfAttached::Refuse).unwrap();
+        let forced_start = agents_start(c, "here", Force::Forced, IfAttached::Refuse).unwrap();
+        assert_eq!(start.question, "Start agent here");
+        assert_eq!(start.body, Some(json!({ "force": false })));
+        assert_eq!(
+            forced_start.question,
+            "End the provider agent here runs and start it fresh, without resuming its \
+             conversation"
+        );
+        assert_eq!(forced_start.body, Some(json!({ "force": true })));
+        assert_eq!(forced_start.path, start.path);
+    }
+
+    #[test]
+    fn a_repair_that_cannot_apply_is_refused_before_anything_is_asked() {
+        let dux = reads();
+        let c = &dux.client;
+        let refusals = [
+            (
+                projects_set_base(c, "hello", "  ", IfAttached::Refuse).unwrap_err(),
+                Exit::Usage,
+                "Name the branch to switch project hello to.".to_string(),
+            ),
+            (
+                projects_set_base(c, "gone", "main", IfAttached::Refuse).unwrap_err(),
+                Exit::Failed,
+                "Project gone's folder /src/gone is gone, so there is no checkout to switch to \
+                 another branch. Put the folder back, or remove the project."
+                    .to_string(),
+            ),
+            (
+                agents_recreate(c, "here", RestartTabs::Leave, IfAttached::Refuse).unwrap_err(),
+                Exit::Failed,
+                "dux looked, and agent here's working copy at /wt/here is there, so there is \
+                 nothing to recreate: dux recreates a working copy only once its folder is gone."
+                    .to_string(),
+            ),
+            (
+                agents_recreate(c, "notes", RestartTabs::Leave, IfAttached::Refuse).unwrap_err(),
+                Exit::Usage,
+                crate::engine::standalone_agent_refusal(
+                    "notes",
+                    "recreate a working copy for",
+                    "dux recreates only a worktree it manages for a project's agent.",
+                ),
+            ),
+            (
+                agents_startup_rerun(c, "notes", IfAttached::Refuse).unwrap_err(),
+                Exit::Usage,
+                crate::engine::standalone_agent_refusal(
+                    "notes",
+                    "run a startup command for",
+                    "A startup command provisions a new worktree, and this agent runs in a \
+                     folder that already exists. Add its folder as a project if you want dux \
+                     to provision worktrees for it.",
+                ),
+            ),
+            (
+                agents_startup_rerun(c, "plain", IfAttached::Refuse).unwrap_err(),
+                Exit::Failed,
+                "Project bare has no startup command, so there is nothing to run again. Set one \
+                 with \"dux projects set bare --startup-command <command>\"."
+                    .to_string(),
+            ),
+            (
+                agents_startup_logs(c, "notes", LogPick::Newest).unwrap_err(),
+                Exit::Usage,
+                crate::engine::standalone_agent_refusal(
+                    "notes",
+                    "read startup command logs of",
+                    "A startup command runs only in a worktree dux makes for a project's agent, \
+                     so this agent has no startup command and no logs.",
+                ),
+            ),
+        ];
+        for (error, exit, message) in refusals {
+            assert_eq!((error.exit, error.message), (exit, message));
+        }
+        assert!(
+            dux.fake.seen().iter().all(|seen| seen.method == "GET"),
+            "nothing was sent: {:?}",
+            dux.fake.seen()
+        );
+    }
+
+    fn record(state: &str, message: &str) -> String {
+        format!(
+            r#"{{"id":"op-7","kind":"agent.startup_rerun","state":"{state}","message":"{message}","created":[],"removed":[],"parts":[]}}"#
+        )
+    }
+
+    /// Not waiting, a rerun still running prints only its id on standard
+    /// output, as every other change does; one that already ended is reported
+    /// as it ended.
+    #[test]
+    fn a_rerun_not_waited_for_prints_only_its_id() {
+        let running = dux(|seen| match seen.path.as_str() {
+            "/api/v1/sessions/a2/rerun-startup-command?operation=1" => {
+                Reply::json(202, &record("running", ""))
+            }
+            "/api/v1/operations/op-7?wait_seconds=10" | "/api/v1/operations/op-7" => {
+                Reply::json(200, &record("succeeded", "Startup command completed."))
+            }
+            _ => Reply::json(404, "{}"),
+        });
+        let planned = agents_startup_rerun(&running.client, "here", IfAttached::Refuse).unwrap();
+        assert_eq!(perform(&running.client, &planned, None).unwrap(), "op-7\n");
+
+        let ended = dux(|seen| match seen.path.as_str() {
+            "/api/v1/sessions/a2/rerun-startup-command?operation=1" => {
+                Reply::json(202, &record("failed", "Could not start the run."))
+            }
+            _ => Reply::json(404, "{}"),
+        });
+        let planned = agents_startup_rerun(&ended.client, "here", IfAttached::Refuse).unwrap();
+        let error = perform(&ended.client, &planned, None).unwrap_err();
+        assert_eq!(error.exit, Exit::Failed);
+        assert!(
+            error.message.contains("Could not start the run."),
+            "{}",
+            error.message
+        );
+    }
+
+    /// While another device drives what a repair changes, the dux refuses it
+    /// with its own sentence and the command exits with the refusal's code.
+    #[test]
+    fn a_repair_of_a_driven_row_is_refused_in_the_duxs_own_sentence() {
+        let driven = dux(|seen| match seen.path.as_str() {
+            "/api/v1/sessions/a2/rerun-startup-command?operation=1" => Reply::json(
+                423,
+                r#"{"message":"Agent here is being driven from another device."}"#,
+            ),
+            _ => Reply::json(404, "{}"),
+        });
+        let planned = agents_startup_rerun(&driven.client, "here", IfAttached::Refuse).unwrap();
+        let error = perform(&driven.client, &planned, Some(Duration::from_secs(5))).unwrap_err();
+        assert_eq!(error.exit, Exit::Refused);
+        assert!(
+            error
+                .message
+                .starts_with("Agent here is being driven from another device.\n"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn startup_logs_print_the_newest_a_named_one_or_the_list() {
+        let dux = reads();
+        let c = &dux.client;
+        assert_eq!(
+            agents_startup_logs(c, "here", LogPick::Newest).unwrap(),
+            "ok\n"
+        );
+        assert_eq!(
+            agents_startup_logs(c, "here", LogPick::List).unwrap(),
+            "NAME        MODIFIED\nrun-2.log   2026-12-05T10:00:00Z\nrun-1.log\n"
+        );
+        assert_eq!(
+            agents_startup_logs(c, "here", LogPick::Named("run-1.log")).unwrap(),
+            "first\n"
+        );
+        let unknown = agents_startup_logs(c, "here", LogPick::Named("nope")).unwrap_err();
+        assert_eq!(
+            (unknown.exit, unknown.message.as_str()),
+            (
+                Exit::Failed,
+                "Agent here has no startup command log named nope. List its logs with \"dux \
+                 agents startup logs a2 --list\"."
+            )
+        );
+        let none = projects_startup_logs(c, "bare", LogPick::Newest).unwrap_err();
+        assert_eq!(
+            (none.exit, none.message.as_str()),
+            (
+                Exit::Failed,
+                "Project bare has no startup command log yet: its startup command has not run."
+            )
+        );
+        assert_eq!(
+            projects_startup_logs(c, "bare", LogPick::List).unwrap(),
+            "NAME   MODIFIED\n"
+        );
     }
 }

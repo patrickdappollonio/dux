@@ -2249,3 +2249,189 @@ async fn a_reloaded_page_is_not_in_its_own_way() {
         );
     }
 }
+
+/// Agent `id` of project `p1` on `branch`, working in `folder`.
+fn managed_agent(
+    id: &str,
+    branch: &str,
+    folder: &std::path::Path,
+) -> dux_core::model::AgentSession {
+    let now = chrono::Utc::now();
+    dux_core::model::AgentSession {
+        id: id.to_string(),
+        slot_tab_id: format!("{id}-slot"),
+        provider: dux_core::model::ProviderKind::new("claude"),
+        title: None,
+        started_providers: Vec::new(),
+        desired_running: true,
+        auto_reopen_enabled: false,
+        status: dux_core::model::SessionStatus::Detached,
+        created_at: now,
+        updated_at: now,
+        last_focused_tab: None,
+        workspace: dux_core::model::AgentWorkspace::Managed(dux_core::model::ManagedWorkspace {
+            project_id: "p1".to_string(),
+            project_path: None,
+            source_branch: "main".to_string(),
+            branch_name: branch.to_string(),
+            initial_branch: branch.to_string(),
+            branch_provenance: dux_core::model::BranchProvenance::CreatedByDux,
+            worktree_path: folder.to_string_lossy().into_owned(),
+        }),
+    }
+}
+
+/// A server with project `p1`, whose checkout is agent `s1`'s folder and has a
+/// startup command, and agent `s2` in a real worktree of it; `s2`'s folder is
+/// handed back.
+async fn boot_for_the_repair_commands() -> (
+    SocketAddr,
+    dux_core::test_scratch::ScratchDir,
+    std::path::PathBuf,
+) {
+    let tmp = dux_core::test_scratch::ScratchDir::new();
+    let root = tmp.path().to_path_buf();
+    let run = |args: &[&str]| {
+        let ok = dux_core::test_git::fixture_git()
+            .args(args)
+            .current_dir(&root)
+            .status()
+            .expect("spawn git")
+            .success();
+        assert!(ok, "git {args:?} failed");
+    };
+    run(&["init", "-q", "-b", "main"]);
+    run(&["config", "user.email", "t@example.com"]);
+    run(&["config", "user.name", "t"]);
+    std::fs::write(root.join("f.txt"), "one\n").expect("write the file");
+    run(&["add", "f.txt"]);
+    run(&["commit", "-q", "-m", "init"]);
+    let worktree = root.join("worktrees").join("p1").join("feat2");
+    std::fs::create_dir_all(worktree.parent().expect("a parent")).expect("make the parent");
+    dux_core::git::add_worktree_new_branch_at(&root, &worktree, "feat2", Some("main"))
+        .expect("s2's working copy");
+
+    let paths = paths_in(&root);
+    {
+        let store = SessionStore::open(&paths.sessions_db_path).expect("open the session store");
+        store
+            .upsert_project(&ProjectConfig {
+                id: "p1".to_string(),
+                path: root.to_string_lossy().into_owned(),
+                name: Some("p1".to_string()),
+                default_provider: None,
+                leading_branch: None,
+                auto_reopen_agents: None,
+                startup_command: Some("true".to_string()),
+                env: BTreeMap::new(),
+            })
+            .expect("save the test project");
+        for (id, branch, folder) in [("s1", "main", &root), ("s2", "feat2", &worktree)] {
+            store
+                .create_session(&managed_agent(id, branch, folder))
+                .expect("save the test agent");
+        }
+    }
+    let mut engine = bootstrap_engine(&paths).expect("bootstrap the test engine");
+    dux_core::test_provider::defuse_config(&mut engine.config);
+    engine.config.providers.commands.insert(
+        "claude".to_string(),
+        ProviderCommandConfig {
+            command: "cat".to_string(),
+            ..Default::default()
+        },
+    );
+    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
+    let app = router(handle);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind a loopback port");
+    let addr = listener.local_addr().expect("read the bound address");
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .expect("serve the test router");
+    });
+    (addr, tmp, worktree)
+}
+
+/// `dux projects set-base`, `dux agents recreate` and `dux agents startup
+/// rerun`, sent by the command line's own client: refused in the server's
+/// sentence while a page drives the agents they change, and made when told to
+/// go ahead.
+#[tokio::test]
+async fn the_repair_commands_are_refused_over_a_driver_and_made_when_told_to_go_ahead() {
+    use dux_core::client::connect::{Target, connect};
+    use dux_core::client::workspace::{
+        IfAttached, RestartTabs, agents_recreate, agents_startup_rerun, perform, projects_set_base,
+    };
+
+    let (addr, tmp, gone) = boot_for_the_repair_commands().await;
+    let mut driver = Page::open(addr, FIREFOX).await;
+    for agent in ["s1", "s2"] {
+        let socket = driver
+            .show(addr, &format!("/ws/sessions/{agent}/pty"))
+            .await;
+        driver.type_into(socket).await;
+    }
+    wait_until_driving(addr, &driver.events, 2).await;
+    std::fs::remove_dir_all(&gone).expect("remove s2's working copy");
+
+    let lock = tmp.path().join("cli").join("dux.lock");
+    let target = Target::Remote {
+        name: "here".to_string(),
+        remote: dux_core::client::remotes::Remote {
+            url: format!("http://{addr}"),
+            insecure: false,
+            token: None,
+            instance: None,
+        },
+    };
+    let (refused, made) = tokio::task::spawn_blocking(move || {
+        let client = connect(&target, &lock).expect("reach the dux");
+        let wait = Some(Duration::from_secs(30));
+        let run = |if_attached| {
+            [
+                projects_set_base(&client, "p1", "main", if_attached)
+                    .and_then(|planned| perform(&client, &planned, wait)),
+                agents_recreate(&client, "s2", RestartTabs::Leave, if_attached)
+                    .and_then(|planned| perform(&client, &planned, wait)),
+                agents_startup_rerun(&client, "s1", if_attached)
+                    .and_then(|planned| perform(&client, &planned, wait)),
+            ]
+        };
+        (run(IfAttached::Refuse), run(IfAttached::GoAhead))
+    })
+    .await
+    .expect("the commands ran");
+
+    let commands = [
+        "projects set-base",
+        "agents recreate",
+        "agents startup rerun",
+    ];
+    for (command, answer) in commands.iter().zip(&refused) {
+        let error = answer
+            .as_ref()
+            .expect_err(&format!("{command} is refused over the driver"));
+        assert_eq!(
+            error.exit,
+            dux_core::client::Exit::Refused,
+            "{command}: {}",
+            error.message
+        );
+        assert!(
+            error.message.contains("Firefox on Linux")
+                && error.message.contains("did not make the change"),
+            "{command} says who drives it: {}",
+            error.message
+        );
+    }
+    for (command, answer) in commands.iter().zip(&made) {
+        assert!(answer.is_ok(), "{command} goes ahead: {answer:?}");
+    }
+    assert!(gone.join("f.txt").exists(), "s2's working copy is back");
+}

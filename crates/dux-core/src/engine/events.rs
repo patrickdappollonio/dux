@@ -5045,6 +5045,26 @@ impl Engine {
             // synthesised completion reaches. There is nothing to answer.
             return EventReaction::Nothing;
         };
+        // The copy being back is done whatever the restart after it does, so a
+        // tab needing attention leaves the record partly done, not failed.
+        if outcome.is_ok()
+            && let Some(worktree) = self
+                .session_by_id(session_id)
+                .and_then(AgentSession::managed_worktree)
+        {
+            self.operations.note(
+                pending.op.id(),
+                &crate::operations::OperationNotes {
+                    parts: vec![crate::operations::OperationPart {
+                        part: crate::operations::PartKind::Worktree,
+                        subject: worktree.to_string(),
+                        outcome: crate::operations::PartOutcome::Recreated,
+                        reason: None,
+                    }],
+                    ..Default::default()
+                },
+            );
+        }
         self.settle_recreate(session_id, pending, outcome)
     }
 

@@ -77,11 +77,11 @@ fn root_after_help() -> String {
 First run writes a full default config to config.toml in that directory, and
 session state is stored beside it in sessions.sqlite3.
 
-Projects, agents, terminals, `dux server connections` and `dux operations`
-need a running dux: the one on this machine, or a saved remote. Macros,
-providers, keys, themes and env read and edit config.toml when dux is stopped,
-and `dux server logs` reads server.log. These commands end with these exit
-codes:",
+Projects, agents, terminals, `dux reload`, `dux server connections` and
+`dux operations` need a running dux: the one on this machine, or a saved
+remote. Macros, providers, keys, themes and env read and edit config.toml when
+dux is stopped, and `dux server logs` reads server.log. These commands end with
+these exit codes:",
     );
     for (code, meaning) in exit_codes() {
         let mut line = format!("  {code} ");
@@ -128,6 +128,11 @@ pub(crate) enum Command {
     // The help of its subcommands lives in crates/dux-tui/src/config_spec.rs.
     #[command(disable_help_flag = true)]
     Config(ConfigCmd),
+    /// Ask the running dux to read its config.toml again and print how it took
+    /// it: applied, partly applied, or refused with its settings kept. It
+    /// changes no setting, so unlike `dux config` it goes to whichever dux
+    /// --remote, `DUX_REMOTE` or the saved default names.
+    Reload(ReloadCmd),
     /// Projects dux knows about.
     Projects(ProjectsCmd),
     /// Agents, their tabs and their worktrees.
@@ -404,6 +409,36 @@ pub(crate) struct GuardedChangeFlags {
     pub dangerously_ignore_connected: bool,
 }
 
+/// How long to wait for a change that asks nothing first.
+#[derive(Args, Debug)]
+pub(crate) struct WaitFlags {
+    /// Print the operation id and return without waiting for the change.
+    #[arg(long)]
+    pub no_wait: bool,
+    /// Wait at most this many seconds for the change to finish (at most a day).
+    /// Not with --no-wait.
+    #[arg(long, value_name = "SECONDS", conflicts_with = "no_wait")]
+    pub wait_timeout: Option<u64>,
+}
+
+/// `dux reload`.
+#[derive(Args, Debug)]
+pub(crate) struct ReloadCmd {
+    #[command(flatten)]
+    pub wait: WaitFlags,
+}
+
+/// Which startup command log to print.
+#[derive(Args, Debug)]
+pub(crate) struct StartupLogFlags {
+    /// List the logs' names and times, newest first, instead of printing one.
+    #[arg(long, conflicts_with = "name")]
+    pub list: bool,
+    /// Print the log of this name, as --list shows it, instead of the newest.
+    #[arg(long, value_name = "LOG")]
+    pub name: Option<String>,
+}
+
 /// A change whose answer already says how it ended, so there is no operation
 /// to follow.
 #[derive(Args, Debug)]
@@ -622,10 +657,29 @@ pub(crate) enum ProjectsSub {
         #[command(flatten)]
         guarded: GuardedChangeFlags,
     },
+    /// Switch a project's folder to another branch and make it the branch new
+    /// agents start from. Asks first, naming the project and the branch, and
+    /// prints how the checkout ended: git refuses a switch that would lose
+    /// uncommitted changes in the folder, and a branch an agent has checked
+    /// out cannot be the base.
+    SetBase {
+        /// A project's id or name; a name two projects share is refused with both ids.
+        project: String,
+        /// The branch to check out: a local branch, or one only origin has,
+        /// which gets a local branch tracking it.
+        branch: String,
+        #[command(flatten)]
+        guarded: GuardedChangeFlags,
+    },
     /// The worktrees of a project.
     Worktrees {
         #[command(subcommand)]
         command: WorktreesSub,
+    },
+    /// The startup command a project runs in each new worktree.
+    Startup {
+        #[command(subcommand)]
+        command: ProjectStartupSub,
     },
     /// Place a project among projects.
     Move {
@@ -636,6 +690,18 @@ pub(crate) enum ProjectsSub {
         to: dux_core::client::workspace::MoveTo,
         #[command(flatten)]
         change: ChangeFlags,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub(crate) enum ProjectStartupSub {
+    /// Print the newest log of the project's startup command, from any of its
+    /// agents' worktrees.
+    Logs {
+        /// A project's id or name; a name two projects share is refused with both ids.
+        project: String,
+        #[command(flatten)]
+        pick: StartupLogFlags,
     },
 }
 
@@ -768,19 +834,21 @@ pub(crate) enum AgentsSub {
         #[command(flatten)]
         guarded: GuardedChangeFlags,
     },
-    /// Stop everything an agent runs.
-    Stop {
-        /// An agent's id or name; a name two agents share is refused with both ids.
-        agent: String,
-        #[command(flatten)]
-        guarded: GuardedChangeFlags,
-    },
-    /// Start an agent.
-    Start {
-        /// An agent's id or name; a name two agents share is refused with both ids.
-        agent: String,
-        #[command(flatten)]
-        guarded: GuardedChangeFlags,
+    /// Stop everything an agent runs. Its programs are asked to shut down and
+    /// given the configured grace to do it, unless --force is given.
+    Stop(StopArgs),
+    /// Start an agent, picking its conversation back up when its provider can.
+    Start(StartArgs),
+    /// Recreate an agent's working copy whose folder is gone, by checking its
+    /// branch out again at the same path. dux looks at the folder first, and a
+    /// folder that is there is refused. Asks first, naming the agent, the
+    /// folder and the branch, and prints how the checkout ended.
+    Recreate(RecreateArgs),
+    /// The startup command of an agent's project, as it runs in the agent's
+    /// worktree.
+    Startup {
+        #[command(subcommand)]
+        command: AgentStartupSub,
     },
     /// An agent's provider tabs.
     Tabs {
@@ -821,6 +889,100 @@ pub(crate) enum AgentsSub {
         mode: AgentSortArg,
         #[command(flatten)]
         change: ChangeFlags,
+    },
+}
+
+/// `dux agents stop`.
+#[derive(Args, Debug)]
+pub(crate) struct StopArgs {
+    /// An agent's id or name; a name two agents share is refused with both ids.
+    pub agent: String,
+    /// End every program the agent runs at once, without waiting for them
+    /// to shut down. Whatever they were doing is cut off.
+    #[arg(long)]
+    pub force: bool,
+    #[command(flatten)]
+    pub guarded: GuardedChangeFlags,
+}
+
+impl StopArgs {
+    /// Whether `--force` asks for the stop that ends everything at once.
+    pub(crate) fn force(&self) -> dux_core::client::workspace::Force {
+        if self.force {
+            dux_core::client::workspace::Force::Forced
+        } else {
+            dux_core::client::workspace::Force::Polite
+        }
+    }
+}
+
+/// `dux agents start`.
+#[derive(Args, Debug)]
+pub(crate) struct StartArgs {
+    /// An agent's id or name; a name two agents share is refused with both ids.
+    pub agent: String,
+    /// End the provider if it is running and start it fresh, without
+    /// resuming its conversation.
+    #[arg(long)]
+    pub force: bool,
+    #[command(flatten)]
+    pub guarded: GuardedChangeFlags,
+}
+
+impl StartArgs {
+    /// Whether `--force` asks for a fresh start without the conversation.
+    pub(crate) fn force(&self) -> dux_core::client::workspace::Force {
+        if self.force {
+            dux_core::client::workspace::Force::Forced
+        } else {
+            dux_core::client::workspace::Force::Polite
+        }
+    }
+}
+
+/// `dux agents recreate`.
+#[derive(Args, Debug)]
+pub(crate) struct RecreateArgs {
+    /// An agent's id or name; a name two agents share is refused with both ids.
+    pub agent: String,
+    /// Also stop the agent's running tabs whose program cannot follow the
+    /// recreated folder, and start them again once it is back.
+    #[arg(long)]
+    pub restart_tabs: bool,
+    #[command(flatten)]
+    pub guarded: GuardedChangeFlags,
+}
+
+impl RecreateArgs {
+    /// Whether `--restart-tabs` asks for the running tabs to be restarted.
+    pub(crate) fn restart(&self) -> dux_core::client::workspace::RestartTabs {
+        if self.restart_tabs {
+            dux_core::client::workspace::RestartTabs::Restart
+        } else {
+            dux_core::client::workspace::RestartTabs::Leave
+        }
+    }
+}
+
+#[derive(Subcommand, Debug)]
+pub(crate) enum AgentStartupSub {
+    /// Run the project's startup command again in an agent's worktree, and
+    /// print how the run ended. Its output goes to the agent's startup command
+    /// logs. With --no-wait it prints the operation id, and says on standard
+    /// error that the run started and how to read its log.
+    Rerun {
+        /// An agent's id or name; a name two agents share is refused with both ids.
+        agent: String,
+        #[command(flatten)]
+        guarded: GuardedChangeFlags,
+    },
+    /// Print the newest log of the startup command in an agent's worktree. A
+    /// standalone agent has no startup command, so it has no logs.
+    Logs {
+        /// An agent's id or name; a name two agents share is refused with both ids.
+        agent: String,
+        #[command(flatten)]
+        pick: StartupLogFlags,
     },
 }
 
@@ -1475,11 +1637,11 @@ Environment variables:
 First run writes a full default config to config.toml in that directory, and
 session state is stored beside it in sessions.sqlite3.
 
-Projects, agents, terminals, `dux server connections` and `dux operations`
-need a running dux: the one on this machine, or a saved remote. Macros,
-providers, keys, themes and env read and edit config.toml when dux is stopped,
-and `dux server logs` reads server.log. These commands end with these exit
-codes:
+Projects, agents, terminals, `dux reload`, `dux server connections` and
+`dux operations` need a running dux: the one on this machine, or a saved
+remote. Macros, providers, keys, themes and env read and edit config.toml when
+dux is stopped, and `dux server logs` reads server.log. These commands end with
+these exit codes:
   0  success
   1  the change failed, or what was named does not exist
   2  the command line is wrong
@@ -1713,6 +1875,37 @@ codes:
         &["agents", "prs", "sort", "a", "auto", "--yes"],
         &["agents", "prs", "move", "a", "418", "2"],
         &["agents", "prs", "move", "a", "#418", "top", "--no-wait"],
+        &["reload"],
+        &["reload", "--wait-timeout", "5"],
+        &["reload", "--no-wait", "--remote", "box"],
+        &["projects", "set-base", "app", "develop"],
+        &[
+            "projects",
+            "set-base",
+            "app",
+            "develop",
+            "--yes",
+            "--no-wait",
+            "--dangerously-ignore-connected",
+        ],
+        &["projects", "startup", "logs", "app"],
+        &["projects", "startup", "logs", "app", "--list"],
+        &["projects", "startup", "logs", "app", "--name", "run.log"],
+        &["agents", "recreate", "a"],
+        &["agents", "recreate", "a", "--restart-tabs", "--yes"],
+        &["agents", "stop", "a", "--force"],
+        &[
+            "agents",
+            "start",
+            "a",
+            "--force",
+            "--dangerously-ignore-connected",
+        ],
+        &["agents", "startup", "rerun", "a", "--no-wait"],
+        &["agents", "startup", "rerun", "a", "--wait-timeout", "60"],
+        &["agents", "startup", "logs", "a"],
+        &["agents", "startup", "logs", "a", "--list"],
+        &["agents", "startup", "logs", "a", "--name", "run.log"],
         &["projects", "move", "p", "top"],
         &["projects", "move", "p", "bottom"],
         &["agents", "move", "a", "up"],
@@ -1838,6 +2031,33 @@ codes:
         &["agents", "prs", "move", "a", "418", "0"],
         &["agents", "prs", "move", "a", "418", "sideways"],
         &["agents", "prs", "sort", "a", "sideways"],
+        &["reload", "--no-wait", "--wait-timeout", "5"],
+        &["reload", "--yes"],
+        &["projects", "set-base", "app"],
+        &[
+            "agents", "startup", "logs", "a", "--list", "--name", "run.log",
+        ],
+        &["agents", "startup", "logs", "a", "--follow"],
+        &[
+            "projects", "startup", "logs", "app", "--list", "--name", "run.log",
+        ],
+        &[
+            "agents",
+            "startup",
+            "rerun",
+            "a",
+            "--no-wait",
+            "--wait-timeout",
+            "5",
+        ],
+        &[
+            "agents",
+            "recreate",
+            "a",
+            "--no-wait",
+            "--wait-timeout",
+            "5",
+        ],
         &["projects", "move", "p", "0"],
         &["projects", "move", "p", "sideways"],
         &["agents", "move", "a"],

@@ -1918,17 +1918,13 @@ impl EngineHandle {
     pub(crate) async fn managed_working_copies(
         &self,
         session_ids: Vec<String>,
-    ) -> Vec<(String, std::path::PathBuf, dux_core::git::FolderRepoStatus)> {
+    ) -> Option<Vec<(String, std::path::PathBuf, dux_core::git::FolderRepoStatus)>> {
         let (tx, rx) = oneshot::channel();
-        if self
-            .req_tx
+        self.req_tx
             .send(EngineRequest::ManagedWorkingCopies(session_ids, tx))
             .await
-            .is_err()
-        {
-            return Vec::new();
-        }
-        rx.await.unwrap_or_default()
+            .ok()?;
+        rx.await.ok()
     }
 
     pub(crate) async fn record_managed_worktree_status(

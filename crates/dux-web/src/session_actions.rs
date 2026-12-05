@@ -40,9 +40,9 @@ use crate::rest_common::{
     Accepted, AwaitedCreate, CREATE_AWAIT_TIMEOUT, FROM_PR_CREATE_AWAIT_TIMEOUT,
     ForceConnectedQuery, OperationQuery, await_new_session, await_session_for_op,
     changed_or_refusal, create_failed, delete_operation_response, delete_wire_response,
-    dispatch_guarded, dispatch_guarded_unrecorded, engine_unavailable, id_within_bound,
-    idempotency_key, operation_accepted, outcome_is_error, refusal, require_configured_provider,
-    scope_from_headers, unknown_session,
+    dispatch_guarded, dispatch_guarded_unrecorded, engine_unavailable, followed_change,
+    id_within_bound, idempotency_key, operation_accepted, outcome_is_error, refusal,
+    require_configured_provider, scope_from_headers, unknown_session,
 };
 use crate::server::AppState;
 
@@ -94,6 +94,10 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/api/v1/sessions/{id}/recreate-working-copy",
             post(recreate_working_copy),
+        )
+        .route(
+            "/api/v1/sessions/{id}/working-copy",
+            axum::routing::get(session_working_copy),
         )
         .route(
             "/api/v1/sessions/{id}/pull-requests",
@@ -1089,17 +1093,18 @@ async fn patch_session(
         && body.auto_reopen.is_none()
         && let Some(title) = body.title.clone()
     {
-        return followed_rename(
+        return followed_change(
             &state,
-            &headers,
-            &operation,
-            &force_connected,
-            &client,
             WireCommand::RenameSession {
                 session_id: id.clone(),
                 title,
                 rename_branch: body.rename_branch,
             },
+            &headers,
+            OperationKind::AgentRename,
+            &operation,
+            &force_connected,
+            &client,
         )
         .await;
     }
@@ -1248,43 +1253,6 @@ fn stopped_at(
     )
 }
 
-/// [`patch_session`] when the rename is followed as an operation: the record
-/// ends when the branch rename does.
-async fn followed_rename(
-    state: &AppState,
-    headers: &HeaderMap,
-    operation: &OperationQuery,
-    force_connected: &ForceConnectedQuery,
-    client: &crate::server::SocketClient,
-    command: WireCommand,
-) -> Response {
-    let result = match dispatch_guarded(
-        state,
-        command,
-        headers,
-        OperationKind::AgentRename,
-        operation,
-        force_connected,
-        client,
-    )
-    .await
-    {
-        Ok(result) => result,
-        Err(refused) => return refused.into_response(),
-    };
-    match result {
-        Ok(guarded) => match guarded.record {
-            Some(record) => operation_accepted(&record),
-            None => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                crate::engine_actor::MISSING_OPERATION_RECORD,
-            )
-                .into_response(),
-        },
-        Err(error) => (StatusCode::BAD_REQUEST, error).into_response(),
-    }
-}
-
 // ── Reconnect ────────────────────────────────────────────────────────────────
 
 #[derive(Deserialize)]
@@ -1346,10 +1314,13 @@ async fn reconnect_session(
 // ── Rerun startup command ────────────────────────────────────────────────────
 
 /// Re-run the agent's project startup command in its worktree; a missing session
-/// or project, or an absent command, is a 400.
+/// or project, or an absent command, is a 400. Followed, the record ends with the run.
 async fn rerun_startup_command(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(operation): Query<OperationQuery>,
+    Query(force_connected): Query<ForceConnectedQuery>,
+    client: crate::server::SocketClient,
     headers: HeaderMap,
 ) -> Response {
     if !id_within_bound(&id) {
@@ -1357,6 +1328,18 @@ async fn rerun_startup_command(
     }
     if let Err(resp) = resolve_worktree(&state, id.clone()).await {
         return resp.into_response();
+    }
+    if operation.asked() {
+        return followed_change(
+            &state,
+            WireCommand::RerunStartupCommand { session_id: id },
+            &headers,
+            OperationKind::StartupRerun,
+            &operation,
+            &force_connected,
+            &client,
+        )
+        .await;
     }
     match state
         .engine
@@ -1449,9 +1432,11 @@ struct RecreateWorkingCopyBody {
 /// Check a managed agent's branch out again at the path its working copy used to
 /// occupy. Like the kill route it calls no `resolve_worktree`: a gone directory is
 /// the case this exists for. A restart stops tabs, so it goes through the guard.
+/// Followed, the record ends with the checkout, or with the restart it asked for.
 async fn recreate_working_copy(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(operation): Query<OperationQuery>,
     Query(force_connected): Query<ForceConnectedQuery>,
     client: crate::server::SocketClient,
     headers: HeaderMap,
@@ -1461,10 +1446,31 @@ async fn recreate_working_copy(
         return unknown_session();
     }
     let restart_tabs = body.is_some_and(|Json(body)| body.restart_tabs);
+    if operation.asked() {
+        // The other followed agent changes answer an unknown id at their
+        // `resolve_worktree`, which this route cannot call.
+        match state.engine.session(id.clone()).await {
+            None => return engine_unavailable(),
+            Some(None) => return unknown_session(),
+            Some(Some(_)) => {}
+        }
+    }
     let command = WireCommand::RecreateWorkingCopy {
         session_id: id,
         restart_tabs,
     };
+    if operation.asked() {
+        return followed_change(
+            &state,
+            command,
+            &headers,
+            OperationKind::AgentRecreate,
+            &operation,
+            &force_connected,
+            &client,
+        )
+        .await;
+    }
     let result =
         match dispatch_guarded_unrecorded(&state, command, &headers, &force_connected, &client)
             .await
@@ -1477,6 +1483,68 @@ async fn recreate_working_copy(
         Err(e) if e.contains("unknown session") => (StatusCode::NOT_FOUND, e).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
     }
+}
+
+/// How long a look at an agent's folder may take before the answer says dux
+/// could not look; a stat on a hung mount can block.
+const WORKING_COPY_LOOK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// What `GET /api/v1/sessions/:id/working-copy` found at a managed agent's folder.
+#[derive(Serialize)]
+struct WorkingCopyLook {
+    /// Whether the folder is gone from disk.
+    missing: bool,
+}
+
+/// Look at a managed agent's folder now, off the reactor, and keep the verdict,
+/// so a client with no browser showing the agent learns whether it is gone. A
+/// standalone agent is an unknown session, as on the other managed-only reads.
+async fn session_working_copy(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    if !id_within_bound(&id) {
+        return unknown_session();
+    }
+    let Some(copies) = state.engine.managed_working_copies(vec![id.clone()]).await else {
+        return engine_unavailable();
+    };
+    let Some((_, worktree, known)) = copies.into_iter().next() else {
+        return unknown_session();
+    };
+    let looked = tokio::time::timeout(
+        WORKING_COPY_LOOK_TIMEOUT,
+        tokio::task::spawn_blocking(move || dux_core::git::managed_worktree_status(&worktree)),
+    )
+    .await;
+    let observed = match looked {
+        Ok(Ok(observed)) => observed,
+        Ok(Err(join)) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("dux could not look at the agent's working copy: {join}"),
+            )
+                .into_response();
+        }
+        Err(_) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "dux could not look at the agent's working copy within 10 seconds. Check that \
+                 its disk answers, then try again.",
+            )
+                .into_response();
+        }
+    };
+    if observed != known {
+        let applied = state
+            .engine
+            .record_managed_worktree_status(id.clone(), observed)
+            .await;
+        if applied && !observed.changes_panel_works() {
+            state.changes.empty_for_missing_folder(&id).await;
+        }
+    }
+    axum::Json(WorkingCopyLook {
+        missing: observed == dux_core::git::FolderRepoStatus::Missing,
+    })
+    .into_response()
 }
 
 // ── Pull requests ────────────────────────────────────────────────────────────
@@ -1980,6 +2048,51 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
         let _ = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    }
+
+    /// Followed, a recreate of an agent dux does not know answers as a followed
+    /// rerun does: the same status and the same body.
+    #[tokio::test]
+    async fn a_followed_recreate_of_an_unknown_agent_answers_as_a_followed_rerun() {
+        let (_tmp, app) = router_no_auth();
+        let mut answers = Vec::new();
+        for action in ["rerun-startup-command", "recreate-working-copy"] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(format!("/api/v1/sessions/ghost/{action}?operation=1"))
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = resp.status();
+            let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            answers.push((status, String::from_utf8_lossy(&body).into_owned()));
+        }
+        assert_eq!(answers[0].0, StatusCode::NOT_FOUND, "{answers:?}");
+        assert_eq!(answers[1], answers[0]);
+    }
+
+    /// With the engine not answering, the look answers as the recreate route does.
+    #[tokio::test]
+    async fn the_look_answers_engine_unavailable_when_the_engine_is_gone() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let handle = crate::test_support::test_engine_handle(tmp.path());
+        let router = crate::server::router(handle.clone());
+        handle.shutdown().await;
+        let resp = router
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/sessions/s1/working-copy")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[tokio::test]

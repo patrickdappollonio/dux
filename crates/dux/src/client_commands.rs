@@ -13,9 +13,10 @@ use std::fmt::Write as _;
 use std::io::Write;
 
 use crate::commands::{
-    AddAgentArgs, AgentsSub, ChangeFlags, ConnectionsSub, EnvSub, Format, GuardedChangeFlags,
-    GuardedConfirmFlags, KeysSub, ListFlags, MacrosSub, OperationsSub, ProjectsSub, ProvidersSub,
-    PrsSub, RemoteSource, RemoteSub, ServerSub, TabsSub, TerminalsSub, ThemesSub, WorktreesSub,
+    AddAgentArgs, AgentStartupSub, AgentsSub, ChangeFlags, ConnectionsSub, EnvSub, Format,
+    GuardedChangeFlags, GuardedConfirmFlags, KeysSub, ListFlags, MacrosSub, OperationsSub,
+    ProjectStartupSub, ProjectsSub, ProvidersSub, PrsSub, ReloadCmd, RemoteSource, RemoteSub,
+    ServerSub, StartupLogFlags, TabsSub, TerminalsSub, ThemesSub, WorktreesSub,
 };
 
 /// What `--remote` and `--local` said, before the variable and the saved
@@ -207,6 +208,15 @@ pub(crate) fn operations(
             Ok((line(&wait::describe(&record)), code))
         }
     }
+}
+
+/// `dux reload`: the selected dux, which must be running, reads its config.toml
+/// again and says how it took it.
+pub(crate) fn reload(command: &ReloadCmd, selection: &Selection) -> Result<String, CliError> {
+    let (paths, client) = running(selection)?;
+    let wait = (!command.wait.no_wait)
+        .then(|| wait::wait_timeout(command.wait.wait_timeout, &paths.config_path));
+    dux_core::client::reload::reload(&client, wait)
 }
 
 /// `dux remote`: the saved remotes, and signing in to and out of one. Sentences that are not the
@@ -797,10 +807,22 @@ pub(crate) fn projects(
             };
             workspace::projects_rm(client, &project, worktrees, force)
         }),
+        ProjectsSub::SetBase {
+            project,
+            branch,
+            guarded,
+        } => guarded_on_dux(selection, err, &guarded, |client, force| {
+            workspace::projects_set_base(client, &project, &branch, force)
+        }),
         ProjectsSub::Worktrees {
             command: WorktreesSub::Ls { project, list },
         } => read_on_dux(selection, |client| {
             workspace::worktrees_ls(client, &project, shape(&list))
+        }),
+        ProjectsSub::Startup {
+            command: ProjectStartupSub::Logs { project, pick },
+        } => read_on_dux(selection, |client| {
+            workspace::projects_startup_logs(client, &project, log_pick(&pick))
         }),
         ProjectsSub::Move {
             project,
@@ -809,6 +831,15 @@ pub(crate) fn projects(
         } => change_on_dux(selection, err, &change, |client, _| {
             workspace::projects_move(client, &project, to)
         }),
+    }
+}
+
+/// The log `--list` and `--name` pick.
+fn log_pick(flags: &StartupLogFlags) -> workspace::LogPick<'_> {
+    match (&flags.name, flags.list) {
+        (Some(name), _) => workspace::LogPick::Named(name),
+        (None, true) => workspace::LogPick::List,
+        (None, false) => workspace::LogPick::Newest,
     }
 }
 
@@ -902,16 +933,18 @@ pub(crate) fn agents(
                 workspace::agents_rm(client, &agent, worktree, branch, others, folder, force)
             })
         }
-        AgentsSub::Stop { agent, guarded } => {
-            guarded_on_dux(selection, err, &guarded, |client, force| {
-                workspace::agents_stop(client, &agent, force)
+        AgentsSub::Stop(args) => guarded_on_dux(selection, err, &args.guarded, |client, force| {
+            workspace::agents_stop(client, &args.agent, args.force(), force)
+        }),
+        AgentsSub::Start(args) => guarded_on_dux(selection, err, &args.guarded, |client, force| {
+            workspace::agents_start(client, &args.agent, args.force(), force)
+        }),
+        AgentsSub::Recreate(args) => {
+            guarded_on_dux(selection, err, &args.guarded, |client, force| {
+                workspace::agents_recreate(client, &args.agent, args.restart(), force)
             })
         }
-        AgentsSub::Start { agent, guarded } => {
-            guarded_on_dux(selection, err, &guarded, |client, force| {
-                workspace::agents_start(client, &agent, force)
-            })
-        }
+        AgentsSub::Startup { command } => startup(command, selection, err),
         AgentsSub::Tabs { command } => tabs(command, selection, err),
         AgentsSub::Prs { command } => prs(command, selection, err),
         AgentsSub::Move { agent, to, change } => {
@@ -921,6 +954,24 @@ pub(crate) fn agents(
         }
         AgentsSub::Sort { mode, change } => change_on_dux(selection, err, &change, |client, _| {
             workspace::agents_sort(client, &mode.name())
+        }),
+    }
+}
+
+/// `dux agents startup`.
+fn startup(
+    command: AgentStartupSub,
+    selection: &Selection,
+    err: &mut impl Write,
+) -> Result<String, CliError> {
+    match command {
+        AgentStartupSub::Rerun { agent, guarded } => {
+            guarded_on_dux(selection, err, &guarded, |client, force| {
+                workspace::agents_startup_rerun(client, &agent, force)
+            })
+        }
+        AgentStartupSub::Logs { agent, pick } => read_on_dux(selection, |client| {
+            workspace::agents_startup_logs(client, &agent, log_pick(&pick))
         }),
     }
 }

@@ -135,6 +135,7 @@ fn top_level_help_lists_the_commands_the_variables_and_the_exit_codes() {
         "terminals",
         "macros",
         "operations",
+        "reload",
         "--remote",
         "--local",
         "DUX_HOME",
@@ -232,16 +233,43 @@ fn resource_commands_answer_with_no_dux_running_and_never_create_the_database() 
             NOT_RUNNING,
         ),
         (&["terminals", "ls", "-q"][..], 4, "", NOT_RUNNING),
-        (&["projects", "move", "p", "top"][..], 4, "", NOT_RUNNING),
-        (&["agents", "move", "a", "top"][..], 4, "", NOT_RUNNING),
-        (&["agents", "sort", "manual"][..], 4, "", NOT_RUNNING),
+        (&["reload"][..], 4, "", NOT_RUNNING),
         (
-            &["agents", "tabs", "move", "a", "t", "top"][..],
+            &["projects", "set-base", "p", "main", "--yes"][..],
             4,
             "",
             NOT_RUNNING,
         ),
-        (&["terminals", "move", "t", "top"][..], 4, "", NOT_RUNNING),
+        (
+            &["projects", "startup", "logs", "p"][..],
+            4,
+            "",
+            NOT_RUNNING,
+        ),
+        (
+            &["agents", "recreate", "a", "--yes"][..],
+            4,
+            "",
+            NOT_RUNNING,
+        ),
+        (
+            &["agents", "stop", "a", "--force", "--yes"][..],
+            4,
+            "",
+            NOT_RUNNING,
+        ),
+        (
+            &["agents", "startup", "rerun", "a", "--yes"][..],
+            4,
+            "",
+            NOT_RUNNING,
+        ),
+        (
+            &["agents", "startup", "logs", "a", "--list"][..],
+            4,
+            "",
+            NOT_RUNNING,
+        ),
         (
             &["macros", "show", "m"][..],
             1,
@@ -257,6 +285,28 @@ fn resource_commands_answer_with_no_dux_running_and_never_create_the_database() 
         assert_eq!(run.code(), code, "{args:?}: {}", run.stderr());
         assert_eq!(run.stderr(), stderr, "{args:?}");
         assert_eq!(run.stdout(), stdout, "{args:?}");
+        assert!(!dir.join("sessions.sqlite3").exists(), "{args:?}");
+    }
+}
+
+#[test]
+fn ordering_commands_answer_with_no_dux_running_and_never_create_the_database() {
+    for args in [
+        &["projects", "move", "p", "top"][..],
+        &["agents", "move", "a", "top"][..],
+        &["agents", "sort", "manual"][..],
+        &["agents", "tabs", "move", "a", "t", "top"][..],
+        &["terminals", "move", "t", "top"][..],
+    ] {
+        let dir = home("no-dux-ordering");
+        let run = dux_in(&dir, args, &[]);
+        assert_eq!(run.code(), 4, "{args:?}: {}", run.stderr());
+        assert_eq!(
+            run.stderr(),
+            "dux isn't running; start it with \"dux\" or \"dux server\"\n",
+            "{args:?}"
+        );
+        assert_eq!(run.stdout(), "", "{args:?}");
         assert!(!dir.join("sessions.sqlite3").exists(), "{args:?}");
     }
 }

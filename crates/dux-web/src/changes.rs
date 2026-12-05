@@ -324,10 +324,9 @@ impl ChangesService {
     }
 
     async fn check_working_copies_exist(self: &Arc<Self>, sessions: Vec<String>) {
-        let targets = self.engine.managed_working_copies(sessions).await;
-        if targets.is_empty() {
+        let Some(targets) = self.engine.managed_working_copies(sessions).await else {
             return;
-        }
+        };
         futures_util::stream::iter(targets)
             .for_each_concurrent(POLL_FANOUT, |(session_id, worktree, known)| {
                 let svc = Arc::clone(self);
@@ -370,17 +369,18 @@ impl ChangesService {
                     if !observed.changes_panel_works()
                         && (observed != known || svc.has_cached_err(&session_id))
                     {
-                        let generation = svc.invalidation_of(&session_id);
-                        svc.store_ok_and_maybe_emit(
-                            &session_id,
-                            generation,
-                            Vec::new(),
-                            Vec::new(),
-                        )
-                        .await;
+                        svc.empty_for_missing_folder(&session_id).await;
                     }
                 }
             })
+            .await;
+    }
+
+    /// Replace the session's cached file lists with empty ones, telling a browser
+    /// that shows them, after a verdict that the agent's folder is gone.
+    pub(crate) async fn empty_for_missing_folder(self: &Arc<Self>, session_id: &str) {
+        let generation = self.invalidation_of(session_id);
+        self.store_ok_and_maybe_emit(session_id, generation, Vec::new(), Vec::new())
             .await;
     }
 

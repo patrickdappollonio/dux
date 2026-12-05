@@ -3558,6 +3558,69 @@ mod recreate_tests {
         assert!(engine.pending_tab_restarts.is_empty());
     }
 
+    /// A followed recreate whose copy came back but whose restarted tab could
+    /// not start ends partly done: the record names the copy as recreated, and
+    /// its sentence names the tab that needs attention.
+    #[test]
+    fn a_followed_recreate_with_a_tab_needing_attention_is_partly_done() {
+        let (mut engine, _tmp, _cwd) = agent_running("codex", &[]);
+        engine
+            .config
+            .providers
+            .commands
+            .get_mut("codex")
+            .expect("codex is configured")
+            .command = "dux-test-no-such-cli".to_string();
+        let crate::engine::EventReaction::Status(busy) = engine
+            .begin_recreate_working_copy("s1", crate::engine::TabsAfterRecreate::Restart)
+            .expect("the dispatch runs")
+        else {
+            panic!("a dispatch owes a busy")
+        };
+        let key = busy.key.expect("keyed");
+        // As a followed change's record is: under the key of the busy it waits on.
+        engine.open_operation(&key, crate::operations::OperationKind::AgentRecreate);
+        checkout_lands(&mut engine);
+        let sweep = restart_completes(&mut engine);
+        let crate::engine::Final::Message { tone, text, .. } = &sweep.finals[0].outcome else {
+            panic!("expected a message")
+        };
+        engine
+            .operations
+            .finish_by_key(&key, *tone, text, None, Instant::now());
+
+        let record = engine
+            .operations
+            .view(&key, Instant::now())
+            .expect("the record");
+        assert_eq!(record.state, crate::operations::OperationState::Partial);
+        assert!(
+            record
+                .message
+                .starts_with("Recreated the working copy for agent"),
+            "{}",
+            record.message
+        );
+        assert!(
+            record
+                .message
+                .contains("dux could not start the Codex tab again"),
+            "{}",
+            record.message
+        );
+        assert_eq!(
+            record
+                .parts
+                .iter()
+                .map(|part| (part.part, part.outcome))
+                .collect::<Vec<_>>(),
+            [(
+                crate::operations::PartKind::Worktree,
+                crate::operations::PartOutcome::Recreated
+            )]
+        );
+    }
+
     /// Force-stopping the agent while its tabs shut down is the newer request:
     /// nothing starts again, and the spinner is still answered, saying so.
     #[test]
