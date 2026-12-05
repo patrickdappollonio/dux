@@ -130,19 +130,28 @@ const VETTED: &[(&str, Vetted, &str)] = &[
         "one provider a server lists, with its uses; it has no code of its own",
     ),
     (
-        "dux_core::viewmodel::ProviderSettingsView",
-        Vetted::Type("crates/dux-core/src/viewmodel.rs", "ProviderSettingsView"),
-        "a provider's settings as listed, read from its config block",
-    ),
-    (
         "dux_core::wire::WireProviderEntry",
         Vetted::Data,
         "one provider as a whole-set save sends it; it has no code of its own",
     ),
     (
         "dux_core::wire::WireProviderSettings",
-        Vetted::Data,
-        "a provider's settings as a save sends them; it has no code of its own",
+        Vetted::Type("crates/dux-core/src/viewmodel.rs", "WireProviderSettings"),
+        "a provider's settings as a save sends them, made from a listing's by copying fields",
+    ),
+    (
+        "dux_core::engine::check_provider_change",
+        Vetted::Function(
+            "crates/dux-core/src/engine/providers_save.rs",
+            "check_provider_change",
+        ),
+        "runs a provider save's rules on a set built in memory from a listing; it reads and \
+         writes no file",
+    ),
+    (
+        "dux_core::engine::DefaultRemoved",
+        Vetted::Type("crates/dux-core/src/engine/providers_save.rs", "DefaultRemoved"),
+        "the refusal of removing the default provider without naming the next; it only formats",
     ),
     (
         "dux_core::pr_reference::parse_typed_reference",
