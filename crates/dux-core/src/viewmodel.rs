@@ -260,6 +260,21 @@ impl ProviderSettingsView {
     }
 }
 
+impl From<&ProviderSettingsView> for crate::wire::WireProviderSettings {
+    /// The settings a whole-set save sends for a provider it leaves as listed.
+    fn from(view: &ProviderSettingsView) -> Self {
+        Self {
+            command: view.command.clone(),
+            args: view.args.clone(),
+            resume_args: view.resume_args.clone(),
+            resume_wait_timeout_ms: view.resume_wait_timeout_ms,
+            install_hint: view.install_hint.clone(),
+            forward_scroll: view.forward_scroll,
+            web_dragdrop_paste: Some(view.web_dragdrop_paste.clone()),
+        }
+    }
+}
+
 /// One project whose explicit default provider names a provider.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct ProviderProjectUseView {

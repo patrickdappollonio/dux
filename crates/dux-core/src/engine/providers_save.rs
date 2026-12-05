@@ -589,6 +589,36 @@ pub(crate) struct FileProviderSave {
     pub(crate) message: StatusText,
 }
 
+/// Put back, as the file has it, each provider `entries` keeps under its name with the
+/// settings a listing of `config` shows, so a value the save would rewrite stays as written.
+fn keep_providers_sent_as_listed(
+    config: &Config,
+    entries: &[WireProviderEntry],
+    candidate: &mut Config,
+) {
+    for entry in entries {
+        let kept_name = !entry.is_new
+            && entry
+                .renamed_from
+                .as_deref()
+                .is_none_or(|old| old == entry.name);
+        if !kept_name {
+            continue;
+        }
+        let Some(existing) = config.providers.commands.get(&entry.name) else {
+            continue;
+        };
+        let listed = WireProviderSettings::from(
+            &crate::viewmodel::ProviderSettingsView::from_config(existing),
+        );
+        if listed == entry.settings
+            && let Some(slot) = candidate.providers.commands.get_mut(&entry.name)
+        {
+            slot.clone_from(existing);
+        }
+    }
+}
+
 /// The save a running dux makes of `entries`, under the same rules and refusals, for a
 /// `config` read from the file: only its projects are moved, as no agent or tab is known.
 pub(crate) fn plan_file_provider_save(
@@ -596,7 +626,8 @@ pub(crate) fn plan_file_provider_save(
     entries: &[WireProviderEntry],
     default_provider: Option<String>,
 ) -> anyhow::Result<FileProviderSave> {
-    let plan = build_provider_save_plan(config, entries, default_provider)?;
+    let mut plan = build_provider_save_plan(config, entries, default_provider)?;
+    keep_providers_sent_as_listed(config, entries, &mut plan.candidate);
     if plan_changes_nothing(config, &plan) {
         return Ok(FileProviderSave {
             candidate: None,

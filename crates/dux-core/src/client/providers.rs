@@ -12,7 +12,7 @@ use super::transport::{Method, Request};
 use super::workspace::{IfAttached, with_force};
 use super::{CliError, Exit};
 use crate::config_resources::{self as resources, StoppedDux};
-use crate::viewmodel::{ProviderEntryView, ProviderSettingsView, ProvidersView};
+use crate::viewmodel::{ProviderEntryView, ProvidersView};
 use crate::wire::{WireProviderEntry, WireProviderSettings};
 
 const PROVIDERS_PATH: &str = "/api/v1/providers";
@@ -137,24 +137,12 @@ pub fn read(place: Place<'_>) -> Result<ProvidersView, CliError> {
     }
 }
 
-fn wire_settings(view: &ProviderSettingsView) -> WireProviderSettings {
-    WireProviderSettings {
-        command: view.command.clone(),
-        args: view.args.clone(),
-        resume_args: view.resume_args.clone(),
-        resume_wait_timeout_ms: view.resume_wait_timeout_ms,
-        install_hint: view.install_hint.clone(),
-        forward_scroll: view.forward_scroll,
-        web_dragdrop_paste: Some(view.web_dragdrop_paste.clone()),
-    }
-}
-
 fn kept(entry: &ProviderEntryView) -> WireProviderEntry {
     WireProviderEntry {
         name: entry.name.clone(),
         renamed_from: None,
         is_new: false,
-        settings: wire_settings(&entry.settings),
+        settings: WireProviderSettings::from(&entry.settings),
     }
 }
 
@@ -358,7 +346,7 @@ pub fn plan(view: &ProvidersView, change: &Change, place: Place<'_>) -> Result<P
             } else {
                 &entry.settings
             };
-            let mut changed = wire_settings(start);
+            let mut changed = WireProviderSettings::from(start);
             settings.apply_to(&mut changed);
             if let Some(slot) = planned.entries.iter_mut().find(|slot| slot.name == *name) {
                 slot.settings = changed;
@@ -757,6 +745,30 @@ mod tests {
             refused.message
         );
         assert_eq!(std::fs::read_to_string(&paths.config_path).unwrap(), body);
+    }
+
+    #[test]
+    fn a_change_to_one_provider_leaves_every_other_section_of_the_file_as_it_was() {
+        let body = "# mine\n[providers.other]\n# padded by hand\ncommand = \" other-cli \"\n\
+                    install_hint = \" see the wiki \"\nweb_dragdrop_paste = \"bogus\" # typo\n\n\
+                    [providers.mine]\ncommand = \"my-cli\"\n";
+        let (_tmp, paths) = stopped_with(body);
+        let stopped = StoppedDux::hold(&paths).unwrap();
+        let place = Place::File(&stopped);
+        let edit = Change::Edit {
+            name: "mine".into(),
+            settings: Settings {
+                command: Some("new-cli".into()),
+                ..Settings::default()
+            },
+            restore_shipped: false,
+        };
+        let planned = plan(&read(place).unwrap(), &edit, place).unwrap();
+        write(&stopped, &planned).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&paths.config_path).unwrap(),
+            body.replace("\"my-cli\"", "\"new-cli\"")
+        );
     }
 
     #[test]
