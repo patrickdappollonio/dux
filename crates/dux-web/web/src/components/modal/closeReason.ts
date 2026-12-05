@@ -1,8 +1,7 @@
 import type { ModalCloseReason } from "./types"
 
-/** The way out a base-ui close request was, or null for one no person took
- * (an imperative close, or none named). A focus leaving the popup is a press
- * elsewhere as far as the caller is concerned. */
+/** Maps a base-ui close reason to a user close reason, or null for
+ * non-user closes (imperative or unspecified). */
 export function closeReasonFrom(reason: string): ModalCloseReason | null {
   switch (reason) {
     case "escape-key":

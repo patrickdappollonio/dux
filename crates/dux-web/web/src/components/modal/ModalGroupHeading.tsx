@@ -2,10 +2,7 @@ import type { ReactNode } from "react"
 
 import { cn } from "@/lib/utils"
 
-/** The caption over a group of rows in a modal's body. It is the heading the
- * app's menus and lists already use (a menu's group label, a command list's
- * group heading, the sidebar's group label): small, medium weight, muted and
- * in the case it was written in. */
+/** Group heading over a set of rows in a modal body, matching menu and list group labels. */
 export function ModalGroupHeading({
   children,
   id,
