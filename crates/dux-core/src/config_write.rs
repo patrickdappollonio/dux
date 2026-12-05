@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use rustix::fs::{FlockOperation, flock};
 use rustix::io::Errno;
-use toml_edit::{Array, Decor, DocumentMut, Formatted, InlineTable, Item, Key, Table, Value};
+use toml_edit::{Array, Decor, DocumentMut, Formatted, InlineTable, Item, Key, Table, TableLike, Value};
 
 /// Permission bits for `config.toml`: owner read/write only (`0600`), since the
 /// file may hold secrets such as tokens under `[env]`.
@@ -1206,7 +1206,7 @@ fn table_like(item: &Item) -> Option<Table> {
 
 /// Write `item` at `key`, keeping the key (and so the comment above it) and the
 /// trailing comment; `Table::insert` would replace the key and drop them.
-fn put_in_place(target: &mut Table, key: &str, mut item: Item) {
+pub(crate) fn put_in_place(target: &mut dyn TableLike, key: &str, mut item: Item) {
     match target.get_mut(key) {
         Some(existing) => {
             match (&*existing, &mut item) {
@@ -2714,23 +2714,13 @@ fn macro_value(entry: &crate::config::MacroEntry) -> Value {
 /// keeping its form and every comment around it.
 pub fn set_macro(doc: &mut DocumentMut, name: &str, entry: &crate::config::MacroEntry) {
     let table = ensure_table(doc, "macros");
-    match table.get_mut(name) {
-        Some(Item::Table(section)) => {
-            section["text"] = toml_edit::value(entry.text.as_str());
-            section["surface"] = toml_edit::value(entry.surface.as_config_str());
-        }
-        // Replaced in place, keeping the comment and spacing around it.
-        Some(item) => {
-            let mut value = macro_value(entry);
-            if let Some(old) = item.as_value() {
-                *value.decor_mut() = old.decor().clone();
-            }
-            *item = Item::Value(value);
-        }
-        None => {
-            table.insert(name, macro_item(entry));
-        }
+    if let Some(Item::Table(section)) = table.get_mut(name) {
+        section["text"] = toml_edit::value(entry.text.as_str());
+        section["surface"] = toml_edit::value(entry.surface.as_config_str());
+        return;
     }
+    // Replaced in place, keeping the comment and spacing around it.
+    put_in_place(table, name, macro_item(entry));
 }
 
 /// The keys [`patch_projects`] writes itself. Everything else in an existing entry

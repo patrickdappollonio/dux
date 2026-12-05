@@ -492,7 +492,7 @@ fn check_alone(key: &Key, value: &Value) -> Result<(), String> {
 
 /// Set `path` to `value` in `doc`, creating the tables on the way and keeping
 /// the comment that trails an existing value.
-pub(crate) fn set_in_doc(doc: &mut DocumentMut, path: &[String], mut value: Value) -> Result<()> {
+pub(crate) fn set_in_doc(doc: &mut DocumentMut, path: &[String], value: Value) -> Result<()> {
     // A path `lookup` validated, printed through the one formatter.
     fn shown<S: AsRef<str>>(path: &[S]) -> String {
         let segments: Vec<String> = path.iter().map(|s| s.as_ref().to_string()).collect();
@@ -530,18 +530,8 @@ pub(crate) fn set_in_doc(doc: &mut DocumentMut, path: &[String], mut value: Valu
     let table = item
         .as_table_like_mut()
         .with_context(|| format!("{} is not a table in config.toml", shown(parents)))?;
-    match table.get_mut(leaf) {
-        // Assigned in place, so the key keeps the comment above it.
-        Some(existing) => {
-            if let Some(old) = existing.as_value() {
-                *value.decor_mut() = old.decor().clone();
-            }
-            *existing = Item::Value(value);
-        }
-        None => {
-            table.insert(leaf, Item::Value(value));
-        }
-    }
+    // Assigned in place, so the key keeps the comment above it.
+    crate::config_write::put_in_place(table, leaf, Item::Value(value));
     Ok(())
 }
 
