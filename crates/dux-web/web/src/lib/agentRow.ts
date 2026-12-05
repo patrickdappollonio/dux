@@ -20,7 +20,6 @@ export function agentRowVisual(
   }
 }
 
-// Kept outside StatusBadge.tsx so that module stays components-only for React Fast Refresh.
 const STATUS_DOT_COLOR: Record<SessionStatus, string> = {
   active: "text-dux-active",
   detached: "text-dux-detached",

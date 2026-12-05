@@ -40,7 +40,6 @@ const STATE_TOKENS: { token: string; uses: Record<string, string> }[] = [
   {
     token: "dux-detached",
     uses: {
-      "components/StatusBadge.tsx": "text-dux-detached",
       "lib/agentRow.ts": "text-dux-detached",
       "lib/flatList.ts": "text-dux-detached",
     },
@@ -63,7 +62,6 @@ const STATE_TOKENS: { token: string; uses: Record<string, string> }[] = [
   {
     token: "dux-active",
     uses: {
-      "components/StatusBadge.tsx": "text-dux-active",
       "lib/agentRow.ts": "text-dux-active",
     },
   },

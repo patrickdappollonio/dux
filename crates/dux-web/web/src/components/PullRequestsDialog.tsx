@@ -776,7 +776,7 @@ function BranchesView({
       </ScrollListRows>
       {loose.map((key) => {
         const shut = hiddenWords(key)
-        const pr = find(key) ?? lookup(hidden, key)
+        const pr = find(key)
         return (
           <p key={keyId(key)} className="mt-1 text-sm text-muted-foreground">
             <InlineCode>{pr ? prName(pr) : `${key.owner_repo}#${key.number}`}</InlineCode>{" "}

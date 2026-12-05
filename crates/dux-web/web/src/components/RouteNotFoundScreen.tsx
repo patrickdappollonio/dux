@@ -32,7 +32,7 @@ export function RouteNotFoundScreen({ missing }: { missing: RouteNotFound }) {
   }
 }
 
-export function TerminalNotFound({
+function TerminalNotFound({
   terminalId,
   owner,
 }: {

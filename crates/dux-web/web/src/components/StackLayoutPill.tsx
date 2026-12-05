@@ -68,7 +68,7 @@ function placementStyle(placement: LayoutPillPlacement): React.CSSProperties {
 }
 
 // Non-bouncing agent activity dot shown in the pill while the terminal is maximized.
-export function AgentStateDot({ session }: { session: SessionView }) {
+function AgentStateDot({ session }: { session: SessionView }) {
   const attention = session.needs_attention
   const working = !attention && session.status === "active" && session.working && !session.typing
   if (!attention && !working) return null
