@@ -1,20 +1,7 @@
-//! The bound on password checks. Each Argon2id run takes about 19 MiB and a few
-//! dozen milliseconds of CPU on purpose, so a flood of logins must not become a
-//! flood of them:
-//!
-//! - `max_concurrent_password_checks` run at once, across every client.
-//! - `password_check_queue` more may wait for one to finish.
-//! - Anything beyond that is answered "too many requests" at once, without
-//!   waiting and without checking anything.
-//!
-//! Both numbers are read from the live config on every entry, so a reload
-//! applies to the next attempt. A waiter that gives up (its request dropped)
-//! leaves the queue on the way out, so an abandoned request never holds a
-//! queue place. A RUNNING check is different (decided, after review): its
-//! permit is owned and moved into the blocking work, so the slot is released
-//! only when Argon2 actually finishes, never when the request that asked for it
-//! goes away. Otherwise a client could start a check, hang up, and start
-//! another, running far more Argon2 work at once than the limit allows.
+//! The bound on password checks: `max_concurrent_password_checks` run at once,
+//! `password_check_queue` more wait, and the rest are answered "too many requests"
+//! at once. A running check owns its permit into the blocking work, so its slot is
+//! freed when Argon2 finishes, not when the request that asked for it goes away.
 
 use tokio::sync::Notify;
 

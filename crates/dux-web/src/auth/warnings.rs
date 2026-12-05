@@ -1,19 +1,7 @@
-//! What the login says about itself, worded once and said the same way in all
-//! three serving modes. Every sentence goes to the same three places: dux.log,
-//! the serve's console (the shared log-line model `dux server` prints and the
-//! start-web-server flip's viewer shows; the background serve has none), and
-//! the engine's keyed status, which the terminal UI's status line and the web's
-//! toasts both read. The web keeps its own banner for the missing password, so
-//! that one status is quiet there.
-//!
-//! - No password while dux is reachable beyond this machine: an alarm (the
-//!   console's red tone), said when it becomes true and withdrawn when a
-//!   password is set or the reach goes.
-//! - The one-time proxy warning, on the first forwarded request dux cannot
-//!   vouch for while `require` is not `"everywhere"`.
-//! - A weak password, said once per password when it signs in below today's
-//!   minimums.
-//! - Every block dux adds, with where to lift it.
+//! What the login says about itself, worded once and said the same way in all three serving
+//! modes: dux.log, the serve's console, and the engine's keyed status the terminal status line
+//! and the web toasts read. The sentences cover the no-password alarm, the proxy warning, a weak
+//! password, and every block dux adds.
 
 use std::net::IpAddr;
 
@@ -251,13 +239,8 @@ fn blocked_sentence(entry: &str, failures: u32, path: &str, kept: &BanKept) -> S
     }
 }
 
-/// An unverified forwarded address at the limit. Decided: it is NOT written,
-/// because the address is only what the request claimed and writing it would
-/// let anyone fill the blocklist with addresses of their choosing.
-/// Why the address a request claimed could not be verified, which the
-/// unverified-limit warning names (decided, after review: the reason it once
-/// gave, "not a confirmed tailscale serve route", was wrong for Funnel
-/// traffic and for a serve route dux could not yet vouch for).
+/// Why a request's claimed address could not be verified, named by the unverified-limit
+/// warning. Such an address is never written to the blocklist.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Unverified {
     /// It came through a Tailscale Funnel: the internet, whose address
@@ -319,12 +302,8 @@ fn unverified_limit_sentence(ip: IpAddr, why: Unverified, failures: u32, path: &
     ]
 }
 
-/// A reason the exposure gate or the provenance check gives, as prose. Those
-/// reasons are dux's own constants, written with their setting and command
-/// names between backticks because the sign-in page renders them through the
-/// browser's inline-code chips (`required_reason`); here each such span is a
-/// name, so a status draws it as a chip too and its plain spelling quotes it.
-/// Only a `&'static str` is read this way, so no text from outside dux is.
+/// A reason from the exposure gate or provenance check, with each backticked setting or
+/// command name turned into a quoted chip; only a `&'static str` is read this way.
 fn marked(reason: &'static str) -> dux_core::prose::Prose {
     let mut prose = dux_core::prose::Prose::new();
     for (n, part) in reason.split('`').enumerate() {
@@ -337,10 +316,8 @@ fn marked(reason: &'static str) -> dux_core::prose::Prose {
     prose
 }
 
-/// The entries of `blocked_addresses` that cover loopback or one of `own`
-/// (this machine's own addresses), each with the address it covers. Config
-/// validation still accepts them (decided, after review): they are not wrong
-/// so much as inert here, and refusing to start over one would be worse.
+/// The entries of `blocked_addresses` that cover loopback or one of `own`, each with
+/// the address it covers; config validation still accepts them.
 pub(crate) fn own_entries(entries: &[String], own: &[IpAddr]) -> Vec<(String, IpAddr)> {
     let mut mine: Vec<IpAddr> = vec![
         IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
@@ -366,9 +343,7 @@ fn own_entry_sentence(entry: &str, ip: IpAddr) -> String {
     )
 }
 
-/// What dux says when a raw TCP forward onto its port appears. The shared
-/// slow-down is the one limit the per-route buckets cannot lift (decided,
-/// after review), so it is said here rather than left for someone to find.
+/// What dux says when a raw TCP forward onto its port appears.
 fn forward_sentence() -> StatusText {
     dux_core::status_text![
         "A tailscale serve TCP forward reaches dux's port. Whoever comes in through it arrives \

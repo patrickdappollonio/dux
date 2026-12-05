@@ -1,59 +1,7 @@
-//! Address admission: which clients dux refuses before anything else, and how
-//! failed password checks are counted. Its own layer, separate from sessions:
-//! `blocked_addresses` applies with or without a password, to every route.
-//!
-//! Every knob is read from the live `[server.auth]` section on each call, so a
-//! reload applies at once, and each behaves exactly as its comment in the
-//! canonical config says:
-//!
-//! - `failed_login_window_seconds`: an address's count starts over once this
-//!   long has passed since its last failure.
-//! - `failed_login_delay_seconds` / `failed_login_max_delay_seconds`: after a
-//!   failure, that address waits before its next attempt is checked; the wait
-//!   doubles with each further failure in the window, up to the maximum. This
-//!   machine waits too, and so does a wrong CURRENT password on the
-//!   password-change route, which is accounted exactly like a failed login
-//!   (decided, after review: exempting it left the tailnet, which has no
-//!   global limit, free to guess as fast as dux hashes). 0 turns the wait off.
-//! - `max_failed_logins_per_minute`: failures from many addresses together in
-//!   the current minute, counted apart for each trust level (see [`Level`])
-//!   and, for unverified requests, for each route they took (see [`Via`]);
-//!   past it, that level is told "too many requests" until the minute is
-//!   over. Tailnet devices and this machine have no such limit, only their
-//!   own per-address wait. 0 turns it off.
-//! - `max_tracked_addresses`: how many addresses are remembered at once; past
-//!   it, the one whose last failure is oldest is forgotten.
-//! - `max_failed_logins`: failures within the window before the address is
-//!   blocked (the caller appends it to `blocked_addresses`). 0 never blocks.
-//!
-//! A check is reserved when it is admitted ([`Reservation`]) and counts as a
-//! failure that may yet land until it is settled, so attempts sent at the
-//! same moment from one address cannot all skip the wait between them.
-//!
-//! WHICH address a failure counts against is decided by what dux can verify
-//! (decided, after review). A verified address (the direct peer on a listener
-//! that is not loopback, or the client of a request proven to come through
-//! `tailscale serve`) is counted and, at the limit, blocked. Every other
-//! request is a forward dux cannot vouch for: the address it claims is only
-//! text the client may have chosen, so writing it to `config.toml` would let
-//! anyone fill the blocklist with addresses of their choosing, or with the
-//! owner's. Its failures are counted twice, in memory only: under the claimed
-//! address, and in ONE bucket shared by all unverified traffic that came the
-//! same way ([`Via`]), so a client rotating the address it claims still meets
-//! the doubling wait and the global limit, while the owner signing in on this
-//! machine is never held by a Funnel visitor's failures. Reaching the limit under a claimed address writes nothing; the
-//! caller logs that it could not be verified and can be added by hand.
-//!
-//! The blocklist itself applies to EVERY address a request names (the peer,
-//! each `X-Forwarded-For` entry, `X-Real-IP`, each `Forwarded: for=`): a
-//! client that lies can only get itself refused, and a proxy's real client is
-//! caught whichever header that proxy uses.
-//!
-//! This machine (a verified loopback client) is never blocked, only slowed.
-//! The blocklist never matches loopback or any of this machine's own
-//! addresses, and a loopback address is never blocked either, even when dux cannot vouch that
-//! the request came from this machine (a forward onto loopback): blocking it
-//! would lock the owner out with whoever was relayed.
+//! Address admission: the blocklist check and the failed-check counter that slow and ban
+//! addresses before anything else, with or without a password. Failures count against a
+//! verified address (and its /64), or an unverified request's claimed address and a bucket
+//! shared by every request that came the same way.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -63,20 +11,15 @@ use dux_core::config::{AddressBlock, ServerAuthConfig};
 
 use super::provenance::{Classification, ClientClass, Via};
 
-/// What failures are counted against. A verified address and a claimed one
-/// are separate key spaces (decided, after review): a request can claim any
-/// address it likes, so if claims shared a counter with the device really at
-/// that address, an outsider could slow that device down and get it banned.
-/// A verified device's wait and ban depend only on failures that came,
-/// verified, from that address.
+/// What failures are counted against. A verified address and a claimed one are separate
+/// key spaces, so an outsider's claim cannot slow or ban the device at that address.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 enum TrackKey {
     /// An address dux verified, always the single address: the only key a
     /// ban is attributed to.
     Verified(IpAddr),
-    /// The /64 of a verified IPv6 address on the network: it governs the
-    /// slow-down, and its combined count reaching `max_failed_logins` bans the
-    /// whole /64 as one range; it never bans one address on its own.
+    /// The /64 of a verified IPv6 address on the network: it governs the slow-down, and
+    /// its combined count bans the whole /64 as one range.
     Prefix(std::net::Ipv6Addr),
     /// An address an unverified request claimed: slowed, never banned.
     Claimed(IpAddr),
@@ -85,10 +28,8 @@ enum TrackKey {
 }
 
 impl TrackKey {
-    /// Every key a client's failures count against: its verified address
-    /// (and, for a network IPv6 one, its /64), or the address it claims (if
-    /// any) and the shared bucket. This is the only place a key is made, so a
-    /// claim can never become a verified key.
+    /// Every key a client's failures count against: its verified address (and, for a
+    /// network IPv6 one, its /64), or the address it claims and the shared bucket.
     fn of(c: &Classification) -> Vec<Self> {
         // This machine's own user over the control socket names no address,
         // so there is nothing to count its failures against.
@@ -122,20 +63,8 @@ fn ipv6_prefix(ip: IpAddr) -> Option<std::net::Ipv6Addr> {
     }
 }
 
-/// The /64 a verified client's failures are also counted under, for the
-/// slow-down (decided, after review): one host owns a whole /64 under SLAAC
-/// and can send from any address in it, so a wait per address alone let it
-/// rotate past every wait. Only for the verified NETWORK: never the tailnet,
-/// and never an address in Tailscale's ranges, because every Tailscale node
-/// shares one /64 and grouping it made one tailnet device's guesses slow, and
-/// ban, another. IPv4 has no prefix.
-/// Never the all-zero /64 either, which holds loopback (`::1`) and is no
-/// host's own network: a range written for it would cover addresses dux never
-/// blocks. And never dux's own network (decided, after review): SLAAC puts
-/// every device on the LAN, dux's machine included, in one /64, so grouping
-/// it let a guest's guesses and one typo from the owner ban the owner's whole
-/// network. Nor link-local (`fe80::/10`), which is every LAN's own. Clients
-/// there are slowed and banned one address at a time, as IPv4 is.
+/// The /64 a verified network client's failures are also counted under, for the slow-down;
+/// never the tailnet, Tailscale's ranges, dux's own network, loopback's all-zero /64 or link-local.
 fn prefix_counted(c: &Classification, ip: IpAddr) -> Option<std::net::Ipv6Addr> {
     let network = Level::of(c) == Level::Network;
     let link_local = matches!(ip, IpAddr::V6(v6) if v6.is_unicast_link_local());
@@ -187,10 +116,8 @@ pub(crate) struct Limited {
     pub(crate) held_by: HeldBy,
 }
 
-/// Whose failures an attempt is waiting out. A refusal says exactly this
-/// (decided, after review): a wait a shared count imposed never says "from
-/// this address", which is false there and sends the owner looking for a
-/// problem with their own device.
+/// Whose failures an attempt is waiting out; a shared count never says "from this
+/// address", which would send the owner looking at their own device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HeldBy {
     /// This address's own failures.
@@ -229,11 +156,8 @@ impl TrackKey {
     }
 }
 
-/// How far dux trusts a client, which decides the global limit it shares
-/// (decided, after review): unverified forwards and the internet share one,
-/// verified network clients another, and verified tailnet clients and this
-/// machine none, so a flood from a less trusted level never slows a more
-/// trusted one.
+/// How far dux trusts a client, which decides the global limit it shares: unverified
+/// forwards and the internet share one, verified network clients another, the rest none.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 enum Level {
     /// No address dux can verify, by the route it took: an unproven forward
@@ -282,9 +206,8 @@ pub(crate) enum Strike {
     /// A verified address reached `max_failed_logins`: block it. Its count is
     /// forgotten, so a lifted block starts over.
     Block(Ban),
-    /// An address dux could not verify reached `max_failed_logins` (this
-    /// failure is the one that reached it, so it is said once per run up). It
-    /// is not written anywhere; it stays slowed.
+    /// An unverified address reached `max_failed_logins`, said once per run up: it
+    /// is not written anywhere and stays slowed.
     UnverifiedLimit(IpAddr),
 }
 
@@ -304,9 +227,8 @@ struct Inner {
     /// Bans that hold for this run only: their write to `config.toml` failed,
     /// or `blocked_addresses` was already at `max_blocked_addresses`.
     runtime_bans: HashMap<String, AddressBlock>,
-    /// Checks admitted and still running, per key and per level: each counts
-    /// as a failure that may yet land when the next attempt's wait and limits
-    /// are worked out.
+    /// Checks admitted and still running, per key and per level: each counts as a
+    /// failure that may yet land in the next attempt's wait and limits.
     pending: HashMap<TrackKey, u32>,
     pending_minutes: HashMap<Level, u32>,
 }
@@ -317,11 +239,8 @@ pub(crate) struct Admission {
     inner: std::sync::Arc<std::sync::Mutex<Inner>>,
 }
 
-/// An admitted check, reserved under its keys until it is settled (dropped,
-/// whether it failed, succeeded or never ran). While it is held the check
-/// counts as a pending failure, so a second attempt sent at the same moment
-/// is the "next attempt" and waits as if this one had failed (decided, after
-/// review: two guesses sent at once must not both skip the wait).
+/// An admitted check, reserved under its keys until dropped; while held it counts as a
+/// pending failure, so an attempt sent at once waits as if this one had failed.
 pub(crate) struct Reservation {
     inner: std::sync::Arc<std::sync::Mutex<Inner>>,
     keys: Vec<TrackKey>,
@@ -369,10 +288,8 @@ impl Admission {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Whether this client is refused outright: any address it names is inside
-    /// a configured `blocked_addresses` entry (`blocks`, parsed once per
-    /// config) or a ban held for this run. This machine never is, and `own`
-    /// (this machine's own addresses) never match.
+    /// Whether any address this client names is inside a configured `blocked_addresses`
+    /// entry or a run-only ban; this machine and its own addresses never match.
     pub(crate) fn is_blocked(
         &self,
         blocks: &[AddressBlock],
@@ -382,13 +299,8 @@ impl Admission {
         if c.verified_this_machine() {
             return false;
         }
-        // Loopback never matches (decided, after review): it is this machine,
-        // and `tailscale serve` relays every tailnet device from it, so an
-        // entry covering it would refuse the owner and the whole tailnet. Only
-        // the other addresses a request names are matched, so a serve request
-        // is judged by its tailnet client's address. This machine's own
-        // addresses never match either, for the same reason (decided, after
-        // review): the owner's browser opening dux's LAN URL connects FROM one.
+        // Loopback and this machine's own addresses never match: `tailscale serve` relays
+        // every tailnet device from loopback, and the owner's browser connects from an own address.
         let named = || {
             c.named
                 .iter()
@@ -403,11 +315,8 @@ impl Admission {
         named().any(|ip| inner.runtime_bans.values().any(|block| block.contains(ip)))
     }
 
-    /// Whether a password check may run for this client now, reserving it
-    /// atomically when it may. `Err` is how long it must wait first, in whole
-    /// seconds (at least one). Every check, a sign-in or a current password,
-    /// is held to the same waits and limits, and a check still running counts
-    /// as a failure that may yet land.
+    /// Whether a password check may run now, reserving it atomically when it may; `Err`
+    /// is the whole seconds it must wait. Every check shares the same waits and limits.
     pub(crate) fn check_attempt(
         &self,
         cfg: &ServerAuthConfig,
@@ -508,20 +417,15 @@ impl Admission {
                 continue;
             }
             match key {
-                // A single address is banned only when it ALONE reached the
-                // limit. Only its own count is forgotten (a lifted block starts
-                // over); the /64's count and wait stand, so a ban never hands
-                // the rest of the /64 a fresh run of quick guesses.
+                // A single address is banned only when it alone reached the limit;
+                // only its own count is forgotten, so the /64's wait still stands.
                 TrackKey::Verified(ip) if blockable(ip) => {
                     inner.tracked.remove(&key);
                     banned_alone = Some((ip, count));
                     strike = Strike::Block(Ban::of(ip));
                 }
-                // The /64's combined count reached the limit with no single
-                // address of it there on its own: one range rather than a long
-                // list of addresses, so the whole /64 is banned as one entry.
-                // One address that did reach it alone was banned just above, as
-                // itself, and that stands.
+                // The /64's combined count reached the limit with no single address
+                // there on its own: one range entry bans the whole /64.
                 TrackKey::Prefix(prefix) if !matches!(strike, Strike::Block(_)) => {
                     if let Some(ip) = c.verified_ip {
                         inner.tracked.remove(&key);
@@ -537,10 +441,8 @@ impl Admission {
                 | TrackKey::Unverified(_) => {}
             }
         }
-        // Each failure counts toward one ban only (decided, after review): an
-        // address banned on its own takes its failures off its /64's combined
-        // count, so the guesses that banned it cannot also ban the range. The
-        // /64's wait from them stands.
+        // Each failure counts toward one ban only: an address banned on its own
+        // takes its failures off its /64's count, so they cannot ban the range too.
         if let Some((ip, count)) = banned_alone
             && let Some(prefix) = prefix_counted(c, ip)
             && let Some(failures) = inner.tracked.get_mut(&TrackKey::Prefix(prefix))
@@ -550,14 +452,11 @@ impl Admission {
         strike
     }
 
-    /// Forget a client's own failures after a successful check. Its /64's and
-    /// its route's are kept: one success there says nothing about whoever
-    /// else is guessing beside it, and they decay only through the window.
+    /// Forget a client's own failures after a successful check; its /64's and its route's
+    /// are kept, since one success says nothing about whoever else is guessing beside it.
     pub(crate) fn record_success(&self, c: &Classification) {
         let mut inner = self.lock();
         for key in TrackKey::of(c) {
-            // Only the client's own count: one success says nothing about
-            // whoever else shares its /64 or its route.
             if matches!(key, TrackKey::Verified(_) | TrackKey::Claimed(_)) {
                 inner.tracked.remove(&key);
             }
@@ -586,9 +485,8 @@ impl Admission {
 const MINUTE: Duration = Duration::from_secs(60);
 
 impl Inner {
-    /// Count one failure under `key` and set its next wait; answers its count
-    /// in the window. Past `max_tracked_addresses`, the address whose last
-    /// failure is oldest is forgotten (never the shared bucket).
+    /// Count one failure under `key`, set its next wait, and answer its count in the
+    /// window; past `max_tracked_addresses` the one whose last failure is oldest is forgotten.
     fn count(
         &mut self,
         cfg: &ServerAuthConfig,

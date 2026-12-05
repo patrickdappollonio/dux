@@ -1,12 +1,7 @@
-//! What a fresh page load from a blocked address gets instead of the JSON the
-//! app reads (decided: it has no app to read it yet).
-//!
-//! One self-contained page, `blocked_page.html`: inline styles in the web UI's
-//! own dark theme colours, no script, and nothing to fetch, because a blocked
-//! address is refused every asset too. The duck therefore rides in the page as
-//! a data URI, encoded at compile time from the same `favicon.png` the app's
-//! other sign-in pages show. The app's own blocked page says the same thing in
-//! the same words, which `LoginPage.test.tsx` checks against this file.
+//! What a fresh page load from a blocked address gets: one self-contained page
+//! with inline styles and no script, since every asset is refused too. Its logo
+//! is inlined as a data URI, and `LoginPage.test.tsx` checks that the app's own
+//! blocked page says the same words.
 
 use std::sync::LazyLock;
 

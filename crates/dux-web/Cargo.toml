@@ -19,12 +19,9 @@ chrono.workspace = true
 # The terminal's width, so the `dux server` console lays its QR codes out side
 # by side only when they fit (console.rs). Already in the tree through dux-core.
 rustix.workspace = true
-# `interpolate-folder-path` is REQUIRED, not a nicety: web_assets.rs embeds
-# `$OUT_DIR/ui`, the staged copy build.rs writes, and rust-embed only expands an
-# environment variable in `folder` when this feature is on (the expansion is
-# feature-gated in rust-embed-impl). Without it the path is taken literally and
-# the crate does not compile. It pulls in `shellexpand`, but only as a
-# proc-macro-time dependency: nothing from it reaches the runtime binary.
+# `interpolate-folder-path` is required: web_assets.rs embeds `$OUT_DIR/ui`, and
+# rust-embed takes that path literally without the feature, so the crate does not
+# compile.
 rust-embed = { version = "8", features = [
     "mime-guess",
     "debug-embed",
@@ -36,25 +33,20 @@ zeroize = "1.9"
 # br (build.rs stores them Brotli-compressed to shrink the binary).
 brotli = "8"
 
-# Brotli-compress the built web assets while staging them into $OUT_DIR/ui, so
-# rust-embed bakes the compressed bytes into the binary (and they're served with
-# Content-Encoding: br). flate2 stays for one job: a checkout whose dist
-# was gzipped IN PLACE by an older build.rs must be inflated before it
-# is recompressed (and the not-built notice detection reads such a dist too).
+# Brotli-compress the staged web assets so rust-embed bakes the compressed bytes
+# into the binary. flate2 inflates a dist gzipped in place by an older build.rs
+# before it is recompressed.
 [build-dependencies]
 brotli = "8"
 flate2.workspace = true
 
 [dev-dependencies]
-# The stand-in `gh` builders live in dux-core behind `test-support`, so the
-# tests here drive the real probe code path against a script whose answer they
-# choose. Dev-only: a normal build of this crate leaves the feature off.
+# The stand-in `gh` builders live in dux-core behind `test-support`, so the tests
+# here drive the real probe code path against a script whose answer they choose.
 dux-core = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
-# `test-util` for the paused clock. The file-drop permit waits up to 30s for a
-# slot; a test that proves the wait EXPIRES has to reach the end of it, and
-# fast-forwarding an idle runtime is the way to do that without a 30-second
-# test or a sleep. Dev-only: the feature is off in a normal build.
+# `test-util` for the paused clock: a test that proves the file-drop permit's
+# 30-second wait expires fast-forwards an idle runtime instead of sleeping.
 tokio = { workspace = true, features = ["test-util"] }
 tokio-tungstenite = { workspace = true }
 tower = { version = "0.5", features = ["util"] }

@@ -1,34 +1,7 @@
-//! The web password login, server side: one optional password for one owner,
-//! the same single workspace as always (no accounts, no per-user isolation).
-//!
-//! The pieces, each in its own module:
-//!
-//! - [`provenance`]: who a request is (this machine, the tailnet, the network,
-//!   the internet), decided from the connection and only the headers the
-//!   nearest hop can vouch for.
-//! - [`admission`]: `blocked_addresses` and the failed-login counting. Applies
-//!   with or without a password.
-//! - [`gate`]: the bound on concurrent password checks and their queue.
-//! - [`sessions`]: signed-in browsers, persisted as digests.
-//! - [`cookie`]: how a session travels.
-//! - [`middleware`]: the ONE layer every request passes, inside the Host guard,
-//!   with the declared public routes. A no-op for authentication when no
-//!   password is set (admission still applies).
-//! - [`routes`]: the routes under `/api/v1/auth/`.
-//! - [`socket`]: what an open WebSocket holds to be closed the moment its
-//!   session ends or its client stops being allowed.
-//! - [`warnings`]: what dux says about it, on every serving mode alike.
-//!
-//! The live `[server.auth]` section is a [`LiveAuth`], held by the engine
-//! handle's live limits so every reload path (the engine actor's for
-//! `dux server` and the flip, the terminal UI's for the background serve)
-//! updates it in the same place, and a write dux makes itself (a password, a
-//! ban, the warning's dismissal) applies to it at once.
-//!
-//! Proving who someone is and holding a session are separate on purpose: a
-//! password is the only provider today, and another (a bearer token, an identity
-//! from somewhere else) would issue sessions through [`sessions`] without the
-//! middleware changing.
+//! The web password login: one optional password for one owner, the same single
+//! workspace as always (no accounts, no per-user isolation). [`provenance`] decides
+//! who a request is, [`admission`] the blocklist and failed-login counting, and
+//! [`middleware`] the one layer every request passes; see each module's own doc.
 
 pub(crate) mod admission;
 pub(crate) mod bearer;
@@ -68,9 +41,8 @@ pub struct AuthSnapshot {
     pub generation: String,
     /// `blocked_addresses`, parsed.
     pub blocks: Vec<AddressBlock>,
-    /// Why this section cannot be used, when it cannot. A config dux loaded
-    /// never has one (a bad section stops the start and is refused by a
-    /// reload); this is the fail-closed answer if one ever arrives anyway.
+    /// Why this section cannot be used; a loaded config never has one, and this is
+    /// the fail-closed answer if one arrives anyway.
     pub broken: Option<String>,
 }
 
@@ -90,21 +62,8 @@ impl AuthSnapshot {
     }
 }
 
-/// The live `[server.auth]` section. Cloning the `Arc` shares it.
-///
-/// Two writers meet here: a reload, which stores what it read from the file,
-/// and dux itself, which writes a password, a ban or the warning's dismissal
-/// to the file and then applies the same change in memory at once. A reload
-/// that READ the file before such a write can arrive after it; storing what it
-/// read would drop the write from memory. So every in-memory write stays
-/// pending and is judged by FILE IDENTITY, never by comparing values (decided,
-/// after review): it remembers the digest of the text its write replaced, and
-/// a reload re-applies it only when the text that reload read has exactly
-/// that digest, which means it read the file before the write. Any other text
-/// (the write's own, or anything written after it, the owner's hand edit
-/// included) retires it for good, so a later accepted reload can never put
-/// back a ban the owner removed. Every read-modify-store happens under one
-/// lock.
+/// The live `[server.auth]` section. An in-memory write stays pending until a reload
+/// reads text other than its write replaced, judged by file identity, under one lock.
 pub struct LiveAuth {
     inner: std::sync::RwLock<Live>,
     changes: tokio::sync::watch::Sender<u64>,
@@ -178,9 +137,8 @@ impl LiveAuth {
         self.snapshot().has_password()
     }
 
-    /// Adopt a section a reload read from `source` (the file's text, when
-    /// there was one), with every change dux wrote after that text was read
-    /// applied over it. Answers whether anything changed.
+    /// Adopt a section a reload read from `source`, with every change dux wrote after
+    /// that text was read applied over it; answers whether anything changed.
     pub fn store(&self, config: &ServerAuthConfig, source: Option<&str>) -> bool {
         let read = source.map(|text| dux_core::config_write::read_token(Some(text)));
         self.store_read(config, read.as_deref())
@@ -191,12 +149,8 @@ impl LiveAuth {
         let changed = {
             let mut live = self.write();
             let mut config = config.clone();
-            // The first change whose write replaced exactly the text this
-            // reload read came after that read, and so did every change after
-            // it: they are applied over it, in order. Every change before it
-            // is in the text already. A read matching none of them read the
-            // file after them all, or after somebody else changed it: all of
-            // them retire.
+            // The first pending change whose write replaced exactly the text this reload read
+            // came after that read, so it and the changes after apply over it; a match of none retires all.
             match read.and_then(|read| {
                 live.pending
                     .iter()
@@ -218,11 +172,8 @@ impl LiveAuth {
         changed
     }
 
-    /// Change the section in memory after dux wrote the same change to
-    /// `config.toml` itself (`written` is that write's file identity), so it
-    /// applies before the reload that follows. The read, the change and the
-    /// store happen under one lock, and the change stays pending until a
-    /// reload reads a text other than the one the write replaced.
+    /// Change the section in memory after dux wrote the same change to `config.toml`;
+    /// it stays pending until a reload reads other text, all under one lock.
     pub(crate) fn update(
         &self,
         change: impl Fn(&mut ServerAuthConfig) + Send + Sync + 'static,
@@ -437,9 +388,8 @@ pub(crate) enum Issued {
 }
 
 impl AuthState {
-    /// Build the state and start its background work: loading the stored
-    /// sessions, writing their last use, following config changes, and the
-    /// no-password warning. Needs a tokio runtime context.
+    /// Build the state and start its background work: loading sessions, writing their last
+    /// use, following config changes and the no-password warning. Needs a tokio runtime.
     pub(crate) fn start(setup: AuthSetup) -> Arc<Self> {
         let clock = sessions::system_clock();
         Self::start_with_clock(setup, clock)
@@ -682,9 +632,8 @@ impl AuthState {
             required_here: a.required,
             signed_in,
             client_class: class.as_str(),
-            // `cookie_secure = "always"` is the owner saying browsers reach dux
-            // over HTTPS through something dux cannot see into, so the
-            // plain-HTTP warning would be false there.
+            // `cookie_secure = "always"` means browsers reach dux over HTTPS through
+            // something dux cannot see into, so the plain-HTTP warning would be false.
             transport_encrypted: a.classification.transport_encrypted
                 || config.cookie_secure == dux_core::config::CookieSecure::Always,
             no_auth_warning: !password_set
@@ -708,10 +657,8 @@ impl AuthState {
             }),
             minimum_password_length: config.minimum_password_length,
             minimum_password_score: config.minimum_password_score,
-            // Set whenever this device reached dux over loopback and dux could
-            // not take it for this machine: the browser shows it where it says
-            // why this device signs in, or why the first password cannot be set
-            // from here. Setting names are in backticks for the browser's chips.
+            // Set when this device reached dux over loopback but dux could not take it
+            // for this machine; setting names stay in backticks for the browser's chips.
             required_reason: a.classification.loopback_distrusted.map(|cause| {
                 format!(
                     "{}, so dux treats this device as the network.",
@@ -723,24 +670,15 @@ impl AuthState {
         }
     }
 
-    /// Check `password` against the configured hash, through the client's
-    /// slow-down, the global limit and the check gate, counting a wrong one
-    /// (and blocking the address when it reaches the limit). Also measures a
-    /// right one against today's minimums.
-    ///
-    /// Once a check slot is taken, the check and its accounting run in a task
-    /// of their own that outlives the request (decided, after review): the
-    /// slot is held by the blocking work until Argon2 finishes, and a wrong
-    /// guess is counted (and may block) even when the client hung up first, so
-    /// hanging up neither frees a slot early nor makes a guess free.
+    /// Check `password` through the slow-down, the global limit and the check gate,
+    /// counting and blocking a wrong one; a check outlives a hang-up, so it still counts.
     pub(crate) async fn verify(self: &Arc<Self>, c: &Classification, password: Password) -> Verify {
         let snapshot = self.snapshot();
         let Some(hash) = snapshot.config.password_hash().map(str::to_string) else {
             return Verify::NoPassword;
         };
-        // Reserved at once, so an attempt sent beside this one waits as if
-        // this one had failed; settled when the check is accounted for (or
-        // dropped with the request, if it never got a slot).
+        // Reserved at once, so an attempt sent beside this one waits as if it failed;
+        // settled when the check is accounted for, or dropped if it never got a slot.
         let reservation = match self
             .admission
             .check_attempt(&snapshot.config, c, Instant::now())
@@ -788,9 +726,8 @@ impl AuthState {
         }
     }
 
-    /// Account for one finished check: count a wrong guess (blocking or
-    /// reporting at the limit) and forget the client's failures after a right
-    /// one.
+    /// Account for one finished check: count a wrong guess, blocking or reporting at
+    /// the limit, and forget the client's failures after a right one.
     async fn settle(
         &self,
         snapshot: &AuthSnapshot,
@@ -871,9 +808,8 @@ impl AuthState {
         }
     }
 
-    /// Block `ban`: append its entry to `blocked_addresses` through the locked
-    /// config mutation, apply it at once, and say where to lift it. A write
-    /// that cannot happen holds the ban in memory for this run and says that.
+    /// Block `ban`: append its entry to `blocked_addresses`, apply it at once, and say
+    /// where to lift it; a failed write holds the ban in memory for this run.
     pub(crate) async fn block(&self, ban: admission::Ban) {
         let snapshot = self.snapshot();
         let max = snapshot.config.max_blocked_addresses;
@@ -902,10 +838,8 @@ impl AuthState {
                 | dux_core::config_keys::BanWrite::AlreadyBlocked,
                 written,
             )) => {
-                // The file holds it now, so the file is where it lives: the
-                // owner lifting it there (and reloading) lifts it here too.
-                // The same change the file got: the entry, with the single
-                // addresses a range covers folded into it.
+                // The file holds it now, so the owner lifts it there and a reload lifts it
+                // here; any range is written with its covered addresses folded into it.
                 let entry = ban.entry.clone();
                 self.live.update(
                     move |config| {
@@ -964,11 +898,8 @@ impl AuthState {
         )
     }
 
-    /// Start a session for a sign-in whose password was right under
-    /// `generation`, unless admission changed while its check ran (decided,
-    /// after review): the address was blocked meanwhile, or the password
-    /// changed. Judged when the session is issued and again once it exists,
-    /// so a block landing in between still takes the session back.
+    /// Start a session for a right password under `generation`, unless the address was
+    /// blocked meanwhile or the password changed; judged again once the session exists.
     pub(crate) async fn issue_session(
         &self,
         facts: &RequestFacts,
@@ -984,9 +915,8 @@ impl AuthState {
                 None
             }
         };
-        // The stored sessions are loaded first, as `assess` waits for them, so
-        // the new session is written to the table rather than issued before
-        // it is open.
+        // The stored sessions are loaded first, as `assess` waits for them, so the
+        // new session is written to the table rather than issued before it opens.
         self.sessions.ready().await;
         if let Some(refused) = refused(self) {
             return Ok(refused);
@@ -1049,9 +979,8 @@ fn flush_period(config: &ServerAuthConfig) -> std::time::Duration {
     )
 }
 
-/// How often the reach behind the no-password alarm is looked at.
-/// Every address of this machine's own: its interfaces', the Tailscale
-/// addresses the current look reported, and the one a connection reached.
+/// Every address of this machine's own: its interfaces', the Tailscale addresses
+/// the current look reported, and the one a connection reached.
 fn own_addresses(
     exposure: &Exposure,
     interfaces: &[IpAddr],
@@ -1086,6 +1015,7 @@ fn own_interfaces() -> Vec<IpAddr> {
     addrs
 }
 
+/// How often the reach behind the no-password alarm is looked at.
 const REACH_LOOK: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The auth layer's background work, for the life of the serve's runtime.
@@ -1124,9 +1054,8 @@ async fn maintain(state: Arc<AuthState>) {
     // the reach behind the no-password alarm is looked at on a short clock.
     let mut reach = tokio::time::interval(REACH_LOOK);
     reach.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    // Its own clock rather than a sleep made afresh each turn: the other arms
-    // fire every couple of seconds, and a fresh sleep would never finish. A
-    // config change that moves the period starts it again.
+    // Its own clock rather than a fresh sleep each turn, since the other arms fire
+    // every couple of seconds; a config change that moves the period restarts it.
     let mut period = flush_period(&state.snapshot().config);
     let mut flush = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
     flush.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

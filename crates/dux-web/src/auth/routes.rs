@@ -1,10 +1,7 @@
-//! `/api/v1/auth/*`: the status read and the login (public), and the sign-out,
-//! the password change and the no-password warning's dismissal (protected like
-//! any other route). Every one sits under the same-origin check for mutations.
-//!
-//! The answers follow the contract the browser reads (`lib/authApi.ts`,
-//! `lib/authActions.ts`, `lib/authErrors.ts`): a refusal is JSON with an
-//! `error` code and, where the browser shows one, a `message` in words.
+//! `/api/v1/auth/*`: the status read and the login (public), and the sign-out, the
+//! password change and the no-password warning's dismissal (protected). Every
+//! mutation sits under the same-origin check. The answers follow the browser's
+//! contract (`lib/authApi.ts`, `lib/authActions.ts`, `lib/authErrors.ts`).
 
 use axum::body::Body;
 use axum::extract::{Request, State};
@@ -36,9 +33,8 @@ pub(crate) fn routes() -> Router<AppState> {
         )
 }
 
-/// What the status says about a `[server.auth]` that cannot be used: the
-/// reason, to this machine and the tailnet, or only `true` to anyone else,
-/// whose page then shows no detail of its own (decided).
+/// What the status says about a `[server.auth]` that cannot be used: the reason,
+/// or only `true` to anyone else.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(untagged)]
 pub(crate) enum BrokenDoc {
@@ -64,15 +60,11 @@ pub(crate) struct StatusDoc {
     pub(crate) auth_broken: Option<BrokenDoc>,
     pub(crate) minimum_password_length: u32,
     pub(crate) minimum_password_score: u8,
-    /// Why this device, which reached dux over loopback, is treated as the
-    /// network (so it signs in, and cannot set the first password): dux could
-    /// not rule out that the request was relayed from elsewhere. One line, with
-    /// setting names in backticks. `null` otherwise. Shown, never decided on.
+    /// Why this device, which reached dux over loopback, is treated as the network, in
+    /// one line with setting names in backticks; `null` otherwise, shown but never acted on.
     pub(crate) required_reason: Option<String>,
-    /// This dux's instance id, which a restart keeps, so a page or the command
-    /// line can tell a different dux at the same address from a restart of
-    /// its own. Public on purpose: it is random and says nothing. A
-    /// consistency check only, never an auth, trust, ownership or ban input.
+    /// This dux's instance id, which survives a restart, so a page or the command line
+    /// can tell a different dux from a restart; a consistency check, never an auth input.
     pub(crate) instance: Option<String>,
 }
 
@@ -199,9 +191,8 @@ fn byte_cap(max_bytes: u32) -> usize {
     usize::try_from(max_bytes).unwrap_or(usize::MAX)
 }
 
-/// The most a body carrying `fields` passwords of at most `max_bytes` each can
-/// need: JSON may escape every byte of a password as six (`\u00XX`), plus room
-/// for the keys and punctuation. Applied before anything is parsed or hashed.
+/// The most a body with `fields` passwords of at most `max_bytes` each can need:
+/// JSON may escape every byte as six, plus room for the keys and punctuation.
 fn body_limit(max_bytes: u32, fields: usize) -> usize {
     byte_cap(max_bytes).saturating_mul(6).saturating_mul(fields) + 1024
 }
@@ -366,16 +357,15 @@ fn password_changed_meanwhile() -> Response {
     )
 }
 
-/// `POST /api/v1/auth/logout`: end this browser's session and clear its
-/// cookie. Answers 204 even when there was no session, because the browser
-/// asked for exactly that outcome.
+/// `POST /api/v1/auth/logout`: end every session the request presented and clear
+/// its cookie; `204` even when there was no session, which is the outcome asked for.
 async fn logout(
     State(state): State<AppState>,
     Extension(auth): Extension<RequestAuth>,
 ) -> Response {
     let a = &auth.0;
-    // Every session the browser presented, not just the one that let it in:
-    // signing out must leave nothing behind (decided, after review).
+    // Every session the browser presented, not just the one that let it in, so
+    // signing out leaves nothing behind.
     for digest in &a.presented {
         state.auth.end_session(*digest).await;
     }
@@ -458,9 +448,8 @@ enum WriteOver {
     Refused(Response),
 }
 
-/// The hash a password write may replace: none for a first password (refused
-/// from anywhere but this machine and the tailnet), else the one `current`
-/// was checked against.
+/// The hash a password write may replace: none for a first password, else the one
+/// `current` was checked against.
 async fn expected_hash(
     state: &AppState,
     a: &super::Assessment,
@@ -572,10 +561,8 @@ fn write_password(
             Err(refused) => return PasswordWrite::Refused(refused),
         };
     let file_write = dux_core::config_write::take_last_write();
-    // Not in force only when the reload of THIS run refuses the file: the
-    // problems that stop the surface whose reload applies it, judged the
-    // way `start_refusal` judges them, never "any problem remains" (a file
-    // only the other surface refuses still loads here).
+    // Not in force only when this run's reload refuses the file, judged the way
+    // `start_refusal` judges it: a file only the other surface refuses still loads here.
     let stopping: Vec<String> = set
         .remaining_problems
         .into_iter()
@@ -596,14 +583,8 @@ fn write_password(
     }
 }
 
-/// `POST /api/v1/auth/password` with `{current?, new}`: set the first password
-/// (only from this machine or the tailnet; anywhere else it is `dux config set`'s
-/// job), or change the password, which needs the current one. Every browser is
-/// signed out by the change, this one included.
-///
-/// This guards against a change made by accident or through the API, not
-/// against someone who already has a terminal through dux: they can edit the
-/// config file itself.
+/// `POST /api/v1/auth/password`: set the first password (only from this machine or the
+/// tailnet) or change it with the current one; every browser is signed out, this included.
 async fn change_password(
     State(state): State<AppState>,
     Extension(auth): Extension<RequestAuth>,
@@ -633,8 +614,6 @@ async fn change_password(
         return server_error("This server has no config file to write the password to.");
     };
 
-    // Which hash the write may replace: none for a first password, else the
-    // one the current password was checked against.
     let expected = match expected_hash(&state, a, config, current).await {
         WriteOver::Hash(expected) => expected,
         WriteOver::Refused(refused) => return refused,
@@ -651,9 +630,8 @@ async fn change_password(
     })
     .await;
     match written {
-        // Stored, but the file has problems that stop dux starting with it (they
-        // were there before; the write added none), so the reload that would
-        // put it in force is refused and the old password stays the one.
+        // Stored, but the file has problems that stop dux starting with it, so the
+        // reload is refused and the old password stays in force.
         Ok(PasswordWrite::NotInForce(problems)) => refusal(
             StatusCode::CONFLICT,
             json!({
@@ -717,14 +695,8 @@ async fn change_password(
     }
 }
 
-/// `POST /api/v1/auth/dismiss-no-auth-warning`: the red banner's "don't show
-/// again", which writes `disable_no_auth_warning = true`.
-///
-/// With no password set this is reachable by anyone who can reach dux, and that
-/// is decided: the warning exists only while there is no password, so whoever
-/// can press it can already drive every terminal and edit the config itself.
-/// The single-owner trust model has nothing more to protect here, and the
-/// terminal's own warnings are not silenced by it.
+/// `POST /api/v1/auth/dismiss-no-auth-warning` writes `disable_no_auth_warning = true`;
+/// with no password set anyone reaching dux can press it, which grants nothing new.
 async fn dismiss_no_auth_warning(State(state): State<AppState>) -> Response {
     let Some(path) = state.auth.config_path().cloned() else {
         return server_error("This server has no config file to save that choice to.");
@@ -750,9 +722,8 @@ async fn dismiss_no_auth_warning(State(state): State<AppState>) -> Response {
     }
 }
 
-/// Whether `problem` makes the reload of `surface` refuse the file: exactly
-/// the rule [`dux_core::config::start_refusal`] applies, under which a
-/// `dux server` problem its command line takes the place of is not one.
+/// Whether `problem` makes the reload of `surface` refuse the file, by the rule
+/// [`dux_core::config::start_refusal`] applies: a `dux server` override is not one.
 fn stops_reload(
     problem: &dux_core::config::StartProblem,
     surface: dux_core::config::Surface,
@@ -762,10 +733,8 @@ fn stops_reload(
             && problem.dux_server_override.is_some())
 }
 
-/// Why a device that might have been this machine or the tailnet was not,
-/// named by the route it really took (decided, after review: the sentence
-/// once said "over loopback" for connections that never touched it). An
-/// exhaustive match, so a new route cannot inherit another's words.
+/// Why a device that might have been this machine or the tailnet was not, named by the
+/// route it really took; the exhaustive match keeps a new route from another's words.
 fn route_refusal(via: super::provenance::Via, cause: &str) -> String {
     use super::provenance::Via;
     match via {
