@@ -1,9 +1,5 @@
-// Pure helpers for mobile terminal viewport geometry: soft-keyboard detection and turning a
-// touch drag into terminal scroll lines.
-
-// The soft keyboard shrinks the visual viewport but not the layout viewport, so a large gap
-// between the two means it is up. The threshold sits above the iOS URL-bar collapse delta
-// (~60-90px, which must not read as a keyboard) and below the smallest real keyboard (~120px).
+/** Visual-vs-layout viewport delta (px) indicating the soft keyboard is open:
+ * above iOS URL-bar collapse (~60-90px) and below the smallest keyboard (~120px). */
 export const KEYBOARD_OPEN_THRESHOLD_PX = 100
 
 export function keyboardLikelyOpen(
@@ -13,11 +9,8 @@ export function keyboardLikelyOpen(
   return innerHeight - viewportHeight > KEYBOARD_OPEN_THRESHOLD_PX
 }
 
-// Convert an accumulated one-finger vertical drag (px, positive downward) into arguments for
-// xterm's `scrollLines()`, plus the leftover sub-row pixels to carry into the next move so a
-// slow drag scrolls smoothly. Natural scrolling: dragging down reveals older output, so the
-// sign flips. `rowHeight` falls back to a non-zero value, so a transient zero-height
-// measurement can neither divide by zero nor scroll infinitely.
+/** Converts accumulated vertical drag (px, positive down) to xterm `scrollLines()`
+ * with natural scrolling and sub-row remainder; invalid `rowHeight` falls back to 16px. */
 export function dragScrollLines(
   accumPx: number,
   rowHeight: number,
@@ -31,18 +24,12 @@ export function dragScrollLines(
   }
 }
 
-// Convert an accumulated drag into a single wheel notch to forward to a mouse-tracking
-// alt-screen app, rather than scrolling locally. The notch is capped at magnitude one per
-// touch-move, reproducing a physical wheel's one-report-per-tick cadence: forwarding the raw
-// magnitude emits a dense burst of reports in one frame, which corrupts an alt-screen pager's
-// repaint. The whole rows the finger travelled are still consumed, so the accumulator never
-// grows and successive moves keep tracking the finger.
+/** Caps a forwarded alt-screen wheel drag to ±1 notch per touchmove (preventing
+ * multi-report bursts that glitch pagers) while still draining whole-row pixels. */
 export function dragWheelReport(
   accumPx: number,
   rowHeight: number,
 ): { notch: number; remainderPx: number } {
   const { scrollLines, remainderPx } = dragScrollLines(accumPx, rowHeight)
-  // `Math.sign` collapses any multi-row magnitude to -1, 0, or +1 while keeping
-  // the drag direction the local path uses.
   return { notch: Math.sign(scrollLines), remainderPx }
 }

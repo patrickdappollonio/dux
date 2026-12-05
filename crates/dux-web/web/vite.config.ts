@@ -13,10 +13,8 @@ export default defineConfig({
     outDir: "dist",
     rolldownOptions: {
       output: {
-        // `codeSplitting.groups` is rolldown's current (non-deprecated)
-        // manual-chunking API. Pulling the React runtime out of the entry keeps
-        // the eagerly-loaded app chunk under the 500KB warning limit; `[\\/]`
-        // matches the path separator portably, as rolldown recommends.
+        // Split React out of the entry chunk to stay under Vite's 500KB warning;
+        // `[\\/]` matches path separators portably per rolldown's `codeSplitting.groups`.
         codeSplitting: {
           groups: [
             {

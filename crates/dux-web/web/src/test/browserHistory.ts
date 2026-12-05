@@ -1,21 +1,5 @@
-// Test helper: a browser history with the Navigation API, for jsdom suites that
-// render a dialog over the real store and press the browser's Back.
-//
-// jsdom has no Navigation API, and its own history runs traversals as later
-// tasks with no entry keys, so the store's dialog entries cannot be exercised on
-// it. This replaces `history` and `window.navigation` with a model of the real
-// thing: one key per entry slot, a push drops everything ahead, and Back or
-// Forward moves the cursor and THEN fires popstate on the window, which is where
-// the store listens. The address is left to jsdom's own `location`: a dialog's
-// entry never changes it.
-//
-// Install it before the store is imported, so the store's first look at the
-// history is this one.
-//
-// `{ traversal: "later" }` runs every traversal, the browser's own Back
-// included, as a later task, as a browser does: `navigation.transition` is set
-// from the call until the traversal has finished, popstate fires while it is
-// still set, and `committed` and `finished` settle after the landing.
+// Navigation API + History stub for jsdom modal-Back tests; install before importing the store.
+// `{ traversal: "later" }` defers traversals to a task with `navigation.transition` active during popstate.
 
 interface Entry {
   url: string
@@ -24,17 +8,11 @@ interface Entry {
 }
 
 export interface BrowserHistory {
-  /** The browser's Back button. */
   back(): void
-  /** The browser's Forward button. */
   forward(): void
-  /** A jump of `delta` entries, as a long press on Back offers. */
   go(delta: number): void
-  /** How many entries there are, as `history.length` reports it. */
   readonly length: number
-  /** Where the cursor is. */
   readonly index: number
-  /** The `history.state` of every entry. */
   states(): unknown[]
 }
 
@@ -56,7 +34,6 @@ export function installBrowserHistory(
     popstate()
   }
 
-  // Runs `move` now, or as a later task with the transition up meanwhile.
   const traverse = (move: () => void): Promise<void> => {
     if (!later) {
       move()

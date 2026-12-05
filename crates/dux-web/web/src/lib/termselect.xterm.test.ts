@@ -155,7 +155,6 @@ function layOut(opened: OpenTerminal): void {
   })
 }
 
-/** A single-row word range pinned to one absolute row. */
 const anchorOn = (
   word: { startCol: number; endColExclusive: number },
   row: number,
@@ -387,7 +386,6 @@ describe("a programmatic selection and the mouse afterwards", () => {
 // viewport and trims its scrollback, which a stub would only answer with what
 // we already believed.
 describe("a touch selection while output streams", () => {
-  // A terminal laid out by `layOut`, 20x4 cells, filled with numbered lines.
   async function openTouchable(lines: number, scrollback: number) {
     let text = ""
     for (let i = 0; i < lines; i++) text += `line ${i}\r\n`

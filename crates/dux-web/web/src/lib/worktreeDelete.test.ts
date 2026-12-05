@@ -58,7 +58,6 @@ describe("worktreeDeleteReport", () => {
     expect(text(r.message)).toContain("git gave no reason.")
   })
 
-  // A future outcome word must not silently read as success.
   it("treats an unknown outcome as a refusal rather than a success", () => {
     const r = worktreeDeleteReport("/wt/free", {
       branch: { name: "free", outcome: "something-new" },
@@ -98,8 +97,6 @@ describe("worktreeDeleteReport", () => {
 })
 
 describe("leftoverDeleteReport", () => {
-  // No toast from a left-over folder delete stays on screen until closed, a
-  // warning included.
   it.each([true, false])("never pins the toast (warning: %s)", (warning) => {
     const r = leftoverDeleteReport({
       removed: !warning,

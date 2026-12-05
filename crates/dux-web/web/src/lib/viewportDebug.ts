@@ -19,8 +19,7 @@ export interface ClipCandidate {
   clips: boolean
 }
 
-// Rounding in the browser's own layout leaves boxes a fraction of a pixel past
-// their container; that is not a cut anyone can see.
+// Sub-pixel tolerance for browser layout rounding.
 const CUT_SLACK_PX = 0.5
 
 /** The nearest clipping ancestor (ancestors ordered nearest first) that hides part of the box's bottom. */

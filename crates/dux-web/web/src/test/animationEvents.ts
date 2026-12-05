@@ -1,13 +1,8 @@
 import { act } from "@testing-library/react"
 import { expect, vi } from "vitest"
 
-// jsdom ships no `AnimationEvent`, which changes two things Testing Library's
-// `fireEvent.animation*` gets wrong for a React handler: the event falls back
-// to a plain `Event` with no `animationName`, the one field a handler keys on,
-// and React, seeing no `AnimationEvent`, listens for the WebKit-prefixed event
-// names instead of the standard ones. These fire what React is listening for,
-// with the name attached, playing the part of the browser reporting a CSS
-// animation's start and cycle boundaries.
+// jsdom lacks `AnimationEvent`, so React listens for `webkitAnimation*` and
+// Testing Library omits `animationName`; these helpers dispatch what React expects.
 const STANDARD = {
   start: "animationstart",
   iteration: "animationiteration",
@@ -45,10 +40,8 @@ export function fireAnimationCancel(el: Element, animationName: string) {
   })
 }
 
-// The landed look's timing, read off the frame's classes because jsdom has no
-// stylesheet: the color eases in over 200ms, and the blink is delayed by those
-// same 200ms, with `!` so the blink's own `animation` shorthand cannot reset
-// the delay to zero.
+// Reads transition/delay classes directly because jsdom has no stylesheet;
+// `!` prevents the blink `animation` shorthand from resetting `animation-delay`.
 export function expectLookEasesIn(className: string, message: string) {
   const colorMs = Number(/(?:^|\s)duration-(\d+)(?=\s|$)/.exec(className)?.[1])
   const blinkDelayMs = Number(/(?:^|\s)\[animation-delay:(\d+)ms\]!(?=\s|$)/.exec(className)?.[1])
@@ -57,11 +50,8 @@ export function expectLookEasesIn(className: string, message: string) {
   expect(blinkDelayMs, message).toBe(200)
 }
 
-// Plays the browser's part in a stopped glyph easing back to full opacity:
-// jsdom has neither `getAnimations` nor `animate`, so this glyph reports a
-// running pulse and records the ease it is asked for. `eased` resolves that
-// ease, the moment the glyph is back at full opacity, and a cancel rejects it,
-// as the browser's does.
+// Stubs `getAnimations` and `animate` (absent in jsdom) for a stopped glyph
+// easing back to full opacity; `eased()` resolves `finished`, `cancel()` rejects.
 export function stubGlyphEase(glyph: Element) {
   let finish!: () => void
   let abort!: () => void
