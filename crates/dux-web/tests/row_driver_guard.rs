@@ -2098,6 +2098,37 @@ async fn a_reloaded_page_is_not_in_its_own_way() {
     }
 }
 
+/// Agent `id` of project `p1` on `branch`, working in `folder`.
+fn managed_agent(
+    id: &str,
+    branch: &str,
+    folder: &std::path::Path,
+) -> dux_core::model::AgentSession {
+    let now = chrono::Utc::now();
+    dux_core::model::AgentSession {
+        id: id.to_string(),
+        slot_tab_id: format!("{id}-slot"),
+        provider: dux_core::model::ProviderKind::new("claude"),
+        title: None,
+        started_providers: Vec::new(),
+        desired_running: true,
+        auto_reopen_enabled: false,
+        status: dux_core::model::SessionStatus::Detached,
+        created_at: now,
+        updated_at: now,
+        last_focused_tab: None,
+        workspace: dux_core::model::AgentWorkspace::Managed(dux_core::model::ManagedWorkspace {
+            project_id: "p1".to_string(),
+            project_path: None,
+            source_branch: "main".to_string(),
+            branch_name: branch.to_string(),
+            initial_branch: branch.to_string(),
+            branch_provenance: dux_core::model::BranchProvenance::CreatedByDux,
+            worktree_path: folder.to_string_lossy().into_owned(),
+        }),
+    }
+}
+
 /// A server with project `p1`, whose checkout is agent `s1`'s folder and has a
 /// startup command, and agent `s2` in a real worktree of it; `s2`'s folder is
 /// handed back.
@@ -2150,34 +2181,9 @@ async fn boot_for_the_repair_commands() -> (
                 env: BTreeMap::new(),
             })
             .expect("save the test project");
-        let now = chrono::Utc::now();
-        for (id, branch, folder) in [("s1", "main", root.clone()), ("s2", "feat2", worktree.clone())]
-        {
+        for (id, branch, folder) in [("s1", "main", &root), ("s2", "feat2", &worktree)] {
             store
-                .create_session(&dux_core::model::AgentSession {
-                    id: id.to_string(),
-                    slot_tab_id: format!("{id}-slot"),
-                    provider: dux_core::model::ProviderKind::new("claude"),
-                    title: None,
-                    started_providers: Vec::new(),
-                    desired_running: true,
-                    auto_reopen_enabled: false,
-                    status: dux_core::model::SessionStatus::Detached,
-                    created_at: now,
-                    updated_at: now,
-                    last_focused_tab: None,
-                    workspace: dux_core::model::AgentWorkspace::Managed(
-                        dux_core::model::ManagedWorkspace {
-                            project_id: "p1".to_string(),
-                            project_path: None,
-                            source_branch: "main".to_string(),
-                            branch_name: branch.to_string(),
-                            initial_branch: branch.to_string(),
-                            branch_provenance: dux_core::model::BranchProvenance::CreatedByDux,
-                            worktree_path: folder.to_string_lossy().into_owned(),
-                        },
-                    ),
-                })
+                .create_session(&managed_agent(id, branch, folder))
                 .expect("save the test agent");
         }
     }
@@ -2257,7 +2263,11 @@ async fn the_repair_commands_are_refused_over_a_driver_and_made_when_told_to_go_
     .await
     .expect("the commands ran");
 
-    let commands = ["projects set-base", "agents recreate", "agents startup rerun"];
+    let commands = [
+        "projects set-base",
+        "agents recreate",
+        "agents startup rerun",
+    ];
     for (command, answer) in commands.iter().zip(&refused) {
         let error = answer
             .as_ref()

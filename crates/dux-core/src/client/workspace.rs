@@ -2918,7 +2918,9 @@ pub fn agents_recreate(
     else {
         return Err(CliError::new(
             Exit::Failed,
-            format!("Agent {name} changed while dux looked at its working copy. Run the command again."),
+            format!(
+                "Agent {name} changed while dux looked at its working copy. Run the command again."
+            ),
         ));
     };
     if !look.missing {
