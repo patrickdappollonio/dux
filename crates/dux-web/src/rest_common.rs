@@ -231,6 +231,11 @@ pub fn engine_unavailable() -> Response {
         .into_response()
 }
 
+/// 404 for an unknown or over-length project id.
+pub fn unknown_project() -> Response {
+    (StatusCode::NOT_FOUND, "unknown project").into_response()
+}
+
 /// Whether a wire outcome is a soft refusal returned through an error status.
 pub(crate) fn outcome_is_error(outcome: &WireCommandOutcome) -> bool {
     outcome

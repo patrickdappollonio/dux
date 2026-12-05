@@ -30,7 +30,7 @@ use crate::engine_actor::OperationTicket;
 use crate::git_routes::resolve_worktree;
 use crate::rest_common::{
     ForceConnectedQuery, OperationQuery, dispatch_guarded, id_within_bound, operation_accepted,
-    refusal, scope_from_headers, ticket_accepted, unknown_session,
+    refusal, scope_from_headers, ticket_accepted, unknown_project, unknown_session,
 };
 use crate::server::AppState;
 use std::sync::{Arc, OnceLock};
@@ -484,8 +484,4 @@ fn unknown_terminal() -> Response {
 
 fn unknown_terminal_row() -> Response {
     (StatusCode::NOT_FOUND, "unknown terminal").into_response()
-}
-
-fn unknown_project() -> Response {
-    (StatusCode::NOT_FOUND, "unknown project").into_response()
 }

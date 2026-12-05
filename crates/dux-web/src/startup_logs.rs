@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use dux_core::config::DuxPaths;
 use dux_core::startup::StartupCommandLogScope;
 
-use crate::rest_common::{id_within_bound, unknown_session};
+use crate::rest_common::{id_within_bound, unknown_project, unknown_session};
 use crate::server::AppState;
 
 /// The startup-command-log read routes.
@@ -42,11 +42,6 @@ pub fn routes() -> Router<AppState> {
             "/api/v1/projects/{id}/startup-logs/content",
             get(read_project_startup_log),
         )
-}
-
-/// 404 for an unknown or over-length project id.
-fn unknown_project() -> Response {
-    (StatusCode::NOT_FOUND, "unknown project").into_response()
 }
 
 /// One log file in the listing: its file name and last-modified time (RFC 3339).

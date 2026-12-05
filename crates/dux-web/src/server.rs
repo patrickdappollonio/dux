@@ -1463,7 +1463,7 @@ async fn ws_project_terminal_pty_upgrade(
         return (StatusCode::NOT_FOUND, "unknown terminal").into_response();
     }
     if state.engine.project_path(id.clone()).await.is_none() {
-        return (StatusCode::NOT_FOUND, "unknown project").into_response();
+        return crate::rest_common::unknown_project();
     }
     // An unknown terminal, a session-owned one, or another project's is a 404.
     match state.engine.terminal_owner_of(tid.clone()).await {

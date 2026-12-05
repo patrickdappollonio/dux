@@ -22,7 +22,7 @@ use crate::rest_common::{
     Accepted, AwaitedCreate, CREATE_AWAIT_TIMEOUT, ForceConnectedQuery, OperationQuery,
     await_new_project, create_failed, delete_operation_response, delete_wire_response,
     dispatch_guarded, engine_unavailable, id_within_bound, idempotency_key, operation_accepted,
-    require_configured_provider, scope_from_headers,
+    require_configured_provider, scope_from_headers, unknown_project,
 };
 use crate::server::AppState;
 
@@ -710,10 +710,6 @@ async fn project_exists(state: &AppState, id: &str) -> bool {
         .spine()
         .await
         .is_some_and(|spine| spine.projects.iter().any(|p| p.id == id))
-}
-
-fn unknown_project() -> Response {
-    (StatusCode::NOT_FOUND, "unknown project").into_response()
 }
 
 
