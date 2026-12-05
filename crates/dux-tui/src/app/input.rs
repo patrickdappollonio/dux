@@ -24596,6 +24596,16 @@ not_a_real_action = ["x"]
         }
     }
 
+    /// A test app whose agent terminal is loading: the state the loading-phase
+    /// scans start from.
+    fn loading_phase_app() -> App {
+        let mut app = test_app(default_bindings());
+        app.input_target = InputTarget::Agent;
+        app.fullscreen_overlay = FullscreenOverlay::Agent;
+        app.session_surface = SessionSurface::Agent;
+        app
+    }
+
     /// Insert a shell terminal named "shell" as "term-1", owned by session
     /// `s1`, optionally carrying `foreground_cmd`.
     fn add_shell_terminal(app: &mut App, foreground_cmd: Option<&str>) {
@@ -35867,10 +35877,7 @@ cyan = "#00ffff"
 
     #[test]
     fn loading_phase_exit_interactive_single_byte_binding() {
-        let mut app = test_app(default_bindings());
-        app.input_target = InputTarget::Agent;
-        app.fullscreen_overlay = FullscreenOverlay::Agent;
-        app.session_surface = SessionSurface::Agent;
+        let mut app = loading_phase_app();
 
         // Default ToggleFullscreen is Ctrl-g (0x07).
         assert!(
@@ -35951,10 +35958,7 @@ cyan = "#00ffff"
 
     #[test]
     fn loading_phase_ignores_non_exit_input() {
-        let mut app = test_app(default_bindings());
-        app.input_target = InputTarget::Agent;
-        app.fullscreen_overlay = FullscreenOverlay::Agent;
-        app.session_surface = SessionSurface::Agent;
+        let mut app = loading_phase_app();
 
         assert!(
             !app.scan_loading_phase(b"hello"),
@@ -35966,10 +35970,7 @@ cyan = "#00ffff"
 
     #[test]
     fn loading_phase_toggle_after_a_long_read_still_exits() {
-        let mut app = test_app(default_bindings());
-        app.input_target = InputTarget::Agent;
-        app.fullscreen_overlay = FullscreenOverlay::Agent;
-        app.session_surface = SessionSurface::Agent;
+        let mut app = loading_phase_app();
 
         let mut filler: Vec<u8> = vec![b'x'; 4095];
         filler.push(0x07);
@@ -35985,10 +35986,7 @@ cyan = "#00ffff"
 
     #[test]
     fn loading_phase_click_outside_overlay_exits_interactive_mode() {
-        let mut app = test_app(default_bindings());
-        app.input_target = InputTarget::Agent;
-        app.fullscreen_overlay = FullscreenOverlay::Agent;
-        app.session_surface = SessionSurface::Agent;
+        let mut app = loading_phase_app();
         install_mouse_layout(&mut app);
 
         // Click at (1,1) which is inside the left pane, outside focused_term
@@ -36003,10 +36001,7 @@ cyan = "#00ffff"
 
     #[test]
     fn loading_phase_click_inside_overlay_stays_in_interactive_mode() {
-        let mut app = test_app(default_bindings());
-        app.input_target = InputTarget::Agent;
-        app.fullscreen_overlay = FullscreenOverlay::Agent;
-        app.session_surface = SessionSurface::Agent;
+        let mut app = loading_phase_app();
         install_mouse_layout(&mut app);
 
         // Click at (30, 5) which is inside focused_term (x=21..76, y=1..17).
@@ -36021,10 +36016,7 @@ cyan = "#00ffff"
 
     #[test]
     fn loading_phase_right_click_outside_overlay_does_not_exit() {
-        let mut app = test_app(default_bindings());
-        app.input_target = InputTarget::Agent;
-        app.fullscreen_overlay = FullscreenOverlay::Agent;
-        app.session_surface = SessionSurface::Agent;
+        let mut app = loading_phase_app();
         install_mouse_layout(&mut app);
 
         // Right-click outside the overlay. SGR button 2 = right button.
@@ -36039,10 +36031,7 @@ cyan = "#00ffff"
 
     #[test]
     fn loading_phase_scroll_outside_overlay_does_not_exit() {
-        let mut app = test_app(default_bindings());
-        app.input_target = InputTarget::Agent;
-        app.fullscreen_overlay = FullscreenOverlay::Agent;
-        app.session_surface = SessionSurface::Agent;
+        let mut app = loading_phase_app();
         install_mouse_layout(&mut app);
 
         // Scroll-up outside the overlay. SGR button 64 = scroll up.
@@ -36057,10 +36046,7 @@ cyan = "#00ffff"
 
     #[test]
     fn loading_phase_click_outside_without_mouse_layout_exits() {
-        let mut app = test_app(default_bindings());
-        app.input_target = InputTarget::Agent;
-        app.fullscreen_overlay = FullscreenOverlay::Agent;
-        app.session_surface = SessionSurface::Agent;
+        let mut app = loading_phase_app();
         // No mouse layout installed, so focused_term is None.
         assert!(
             app.scan_loading_phase(&sgr_mouse_down(50, 10)),
@@ -36662,10 +36648,7 @@ cyan = "#00ffff"
 
     #[test]
     fn loading_phase_scan_observes_focus_before_exit_early_return() {
-        let mut app = test_app(default_bindings());
-        app.input_target = InputTarget::Agent;
-        app.fullscreen_overlay = FullscreenOverlay::Agent;
-        app.session_surface = SessionSurface::Agent;
+        let mut app = loading_phase_app();
         app.terminal_focus.on_focus_lost();
 
         // A single read bundles a focus-in report together with the
