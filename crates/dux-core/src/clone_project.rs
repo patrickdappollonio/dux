@@ -680,11 +680,6 @@ pub struct ClonedFor {
 }
 
 impl ClonedFor {
-    /// The refusal for a missing agent, after what the clone did.
-    pub(crate) fn agent_missing(&self, reason: StatusText) -> StatusText {
-        self.agent_missing_named(None, reason)
-    }
-
     /// What was done to the folder and the project, worded by the mode, up to
     /// where the sentence goes on about the agent.
     fn done_so_far(&self) -> StatusText {
@@ -706,8 +701,9 @@ impl ClonedFor {
         }
     }
 
-    /// [`Self::agent_missing`] naming the agent the create actually tried to
-    /// make, which a review copy can make different from the one asked for.
+    /// The refusal for a missing agent, after what the clone did, naming the
+    /// agent the create actually tried to make (a review copy can make it
+    /// different from the one asked for); `None` names the one asked for.
     pub(crate) fn agent_missing_named(
         &self,
         attempted: Option<&str>,

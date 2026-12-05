@@ -2084,7 +2084,7 @@ impl Engine {
                 version.as_deref(),
             )?;
         }
-        self.admit_wire_row_change(&command)?;
+        self.admit_row_change(&crate::engine::row_guard::row_change(&command))?;
         self.admit_wire(&command)?;
         // The changes this dispatches to an engine method directly; the ones
         // it turns into a `Command` are guarded in `Engine::apply`.
@@ -14611,7 +14611,7 @@ mod tests {
                 } => {
                     assert_eq!(project.id, "p1");
                     assert_eq!(source_session.id, "s1");
-                    // session_label precedence: title-or-branch.
+                    // display_label precedence: title-or-branch.
                     assert_eq!(source_label, "s1-title");
                     assert_eq!(custom_name.as_deref(), Some("feature-y"));
                     // Busy copy mirrors the TUI fork message.

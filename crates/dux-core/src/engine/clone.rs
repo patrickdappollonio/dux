@@ -598,7 +598,8 @@ impl Engine {
                 .as_ref()
                 .map(|pull_request| pull_request.target.clone()),
         };
-        let not_created = |reason: StatusText| CloneOutcome::Kept(cloned.agent_missing(reason));
+        let not_created =
+            |reason: StatusText| CloneOutcome::Kept(cloned.agent_missing_named(None, reason));
         if done.cloned.name_taken {
             let kept = not_created(
                 "a branch with that name already exists in the clone. Pick another name, or \
@@ -646,7 +647,8 @@ impl Engine {
         dispatched: anyhow::Result<EventReaction>,
         cloned: &crate::clone_project::ClonedFor,
     ) -> EventReaction {
-        let not_created = |reason: StatusText| CloneOutcome::Kept(cloned.agent_missing(reason));
+        let not_created =
+            |reason: StatusText| CloneOutcome::Kept(cloned.agent_missing_named(None, reason));
         match (created, dispatched) {
             (Some(create), Ok(reaction)) => {
                 // The record following the clone follows the create from here,

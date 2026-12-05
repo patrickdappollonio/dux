@@ -386,7 +386,7 @@ fn unwritable(bytes: &[u8], t: &DecodedText) -> Option<Unwritable> {
 
 fn decode_auto(bytes: &[u8]) -> Decoded {
     if let Some((encoding, bom_len)) = Encoding::for_bom(bytes)
-        && let Some(text) = strict_decode(&bytes[bom_len..], encoding)
+        && let Some(text) = decode_reporting(&bytes[bom_len..], encoding).ok()
         && !text.contains('\0')
     {
         return Decoded::Text(DecodedText {
@@ -412,7 +412,7 @@ fn decode_auto(bytes: &[u8]) -> Decoded {
     {
         return Decoded::Binary;
     }
-    match strict_decode(bytes, WINDOWS_1252) {
+    match decode_reporting(bytes, WINDOWS_1252).ok() {
         Some(text) => Decoded::Text(DecodedText {
             text,
             encoding: WINDOWS_1252,
@@ -442,10 +442,6 @@ fn decode_exactly(bytes: &[u8], encoding: &'static Encoding) -> Result<DecodedTe
         fallback: false,
         unwritable: None,
     })
-}
-
-fn strict_decode(bytes: &[u8], encoding: &'static Encoding) -> Option<String> {
-    decode_reporting(bytes, encoding).ok()
 }
 
 /// Decode without replacement and without BOM handling, answering the byte

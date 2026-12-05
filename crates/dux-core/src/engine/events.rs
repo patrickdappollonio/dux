@@ -1702,11 +1702,6 @@ pub struct DeleteTerminalView {
     pub label: Option<String>,
 }
 
-/// Display name for a session: its title, else its branch name.
-fn session_label(session: &AgentSession) -> String {
-    session.display_label()
-}
-
 /// Ends, when dropped, the reservations a launch holds against attaching to the
 /// agents it stops: its report has come back by then.
 struct LaunchReservations {
@@ -1756,7 +1751,7 @@ impl Engine {
             })
             .cloned()?;
 
-        let label = session_label(&conflicting);
+        let label = conflicting.display_label();
         let provider = conflicting.provider.as_str().to_string();
         // Tear down every tab of the conflicting agent: one left running would
         // keep holding the contested worktree. Keep its `agent_tabs` rows, since

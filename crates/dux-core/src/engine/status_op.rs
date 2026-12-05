@@ -178,11 +178,7 @@ impl ResolvedFinal {
     /// Panic fallback used by `spawn_status_op` when the work closure unwinds:
     /// the success/failure closures never ran, so synthesise a keyed error.
     pub fn error(key: impl Into<String>, text: impl Into<StatusText>) -> Self {
-        Self {
-            key: key.into(),
-            outcome: Final::error(text),
-            scope: StatusScope::All,
-        }
+        Self::new(key, Final::error(text))
     }
 
     /// Attach a delivery [`StatusScope`] (builder form). Used by the deferred-op

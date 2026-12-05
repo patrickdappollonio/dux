@@ -141,7 +141,7 @@ fn ensure_config_with(paths: &DuxPaths, purpose: ConfigRead) -> Result<Config> {
     // Load corrections run in memory so each warning is said once, and a
     // correction is never written over what the file says.
     let source_text = config.source_text.clone();
-    let mut config = dux_core::config::correct_loaded(config);
+    let mut config = dux_core::config::apply_load_corrections(config);
     config.source_text = source_text;
     Ok(config)
 }
@@ -2161,9 +2161,7 @@ fn keys_start_problems(raw: &str) -> Vec<String> {
         let hidden: Vec<String> = keys
             .iter()
             .map(|(name, _)| name.to_string())
-            .filter(|name| {
-                dux_core::config::name_is_hidden(raw, &["keys".to_string(), name.clone()])
-            })
+            .filter(|name| dux_core::config::name_is_hidden(&["keys".to_string(), name.clone()]))
             .collect();
         for name in hidden {
             let shown = dux_core::config::shown_path(raw, &["keys".to_string(), name.clone()]);

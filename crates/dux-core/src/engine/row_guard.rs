@@ -340,11 +340,6 @@ impl Engine {
         ))
     }
 
-    /// [`Self::admit_row_change`] for a wire command.
-    pub(crate) fn admit_wire_row_change(&self, command: &WireCommand) -> Result<(), RowDriven> {
-        self.admit_row_change(&row_change(command))
-    }
-
     /// [`Self::admit_row_change`] for a command a surface sends itself, such as a
     /// project removal; any other command is gated at its gesture.
     pub(crate) fn admit_command_row_change(

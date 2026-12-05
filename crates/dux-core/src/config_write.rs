@@ -946,7 +946,7 @@ fn merge_section_missing_from_file(
             return true;
         }
         (ours_item, Some(base_item))
-            if is_inline_table(ours_item) && table_like(base_item).is_some() =>
+            if ours_item.is_inline_table() && table_like(base_item).is_some() =>
         {
             let (Some(ours_table), Some(base_table)) =
                 (table_like(ours_item), table_like(base_item))
@@ -1193,11 +1193,6 @@ fn take_ours_order(
             }
         }
     }
-}
-
-/// Whether `item` is a table written inline (`env = { A = "1" }`).
-fn is_inline_table(item: &Item) -> bool {
-    matches!(item, Item::Value(Value::InlineTable(_)))
 }
 
 /// `item` as a table, whether it is written as one or inline.
@@ -1829,7 +1824,7 @@ fn apply_patches(doc: &mut DocumentMut, config: &Config) {
 fn inline_sections(doc: &DocumentMut) -> Vec<Vec<String>> {
     let mut paths = Vec::new();
     for (key, item) in doc.iter() {
-        if is_inline_table(item) {
+        if item.is_inline_table() {
             paths.push(vec![key.to_string()]);
         }
     }
@@ -1837,7 +1832,7 @@ fn inline_sections(doc: &DocumentMut) -> Vec<Vec<String>> {
         Some(Item::Table(table)) => Some(
             table
                 .iter()
-                .filter(|(_, item)| is_inline_table(item))
+                .filter(|(_, item)| item.is_inline_table())
                 .map(|(key, _)| key.to_string())
                 .collect(),
         ),

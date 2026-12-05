@@ -144,12 +144,6 @@ fn decode_kept_branches(
         .collect()
 }
 
-/// A `u64` (a device or inode number) as SQLite's signed integer, bit for bit,
-/// so the whole range round-trips.
-fn stored_u64(value: u64) -> i64 {
-    i64::from_ne_bytes(value.to_ne_bytes())
-}
-
 /// A folder dux created for a standalone agent, to delete once its processes are
 /// gone: written when the agent's record is deleted, cleared when removal ends.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1825,8 +1819,8 @@ impl SessionStore {
                     record.project_id,
                     branches,
                     record.provenance.map(|p| p.as_str()),
-                    stored_u64(identity.dev),
-                    stored_u64(identity.ino),
+                    identity.dev.cast_signed(),
+                    identity.ino.cast_signed(),
                     identity.birth_ns,
                     Utc::now().to_rfc3339(),
                 ],
@@ -1894,8 +1888,8 @@ impl SessionStore {
                     .as_deref()
                     .map(crate::model::BranchProvenance::from_str),
                 identity: crate::leftover_folders::FolderIdentity {
-                    dev: u64::from_ne_bytes(dev.to_ne_bytes()),
-                    ino: u64::from_ne_bytes(ino.to_ne_bytes()),
+                    dev: dev.cast_unsigned(),
+                    ino: ino.cast_unsigned(),
                     birth_ns,
                 },
             })
@@ -1922,8 +1916,8 @@ impl SessionStore {
                  where path = ?1 and dev = ?2 and ino = ?3 and birth_ns is ?4",
                 params![
                     path,
-                    stored_u64(identity.dev),
-                    stored_u64(identity.ino),
+                    identity.dev.cast_signed(),
+                    identity.ino.cast_signed(),
                     identity.birth_ns,
                     encode_kept_branches(branches),
                 ],
@@ -1949,8 +1943,8 @@ impl SessionStore {
                  where path = ?1 and dev = ?2 and ino = ?3 and birth_ns is ?4",
                 params![
                     path,
-                    stored_u64(identity.dev),
-                    stored_u64(identity.ino),
+                    identity.dev.cast_signed(),
+                    identity.ino.cast_signed(),
                     identity.birth_ns
                 ],
             )

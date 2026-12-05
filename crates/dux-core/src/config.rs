@@ -4625,7 +4625,7 @@ pub fn path_is_hidden(segments: &[String]) -> bool {
 }
 
 /// Whether the last segment of `segments` is one the formatter never prints.
-pub fn name_is_hidden(_raw: &str, segments: &[String]) -> bool {
+pub fn name_is_hidden(segments: &[String]) -> bool {
     first_hidden(segments).is_some_and(|(index, _)| index + 1 == segments.len())
 }
 
@@ -5434,13 +5434,6 @@ pub fn config_from_text_as_loaded(raw: &str) -> std::result::Result<Config, Conf
     config_from_text(raw, Report::Quiet).map(|config| load_corrections(config).0)
 }
 
-/// The load's in-memory corrections applied to a config a surface read
-/// itself (the terminal UI's own start), each warned about once, so every
-/// surface starts from the same config [`config_from_text_as_loaded`] reads.
-pub fn correct_loaded(config: Config) -> Config {
-    apply_load_corrections(config)
-}
-
 /// A config's text read as written: migrated in memory, recovered, with
 /// provider defaults, without the load corrections, and carrying the text
 /// itself as its [`Config::source_text`].
@@ -5474,8 +5467,11 @@ fn config_from_text(raw: &str, report: Report) -> std::result::Result<Config, Co
     Ok(config)
 }
 
-/// The corrections [`load_config`] makes in memory, each warned about once.
-fn apply_load_corrections(config: Config) -> Config {
+/// The corrections [`load_config`] makes in memory, each warned about once;
+/// also applied to a config a surface read itself (the terminal UI's own
+/// start), so every surface starts from the same config
+/// [`config_from_text_as_loaded`] reads.
+pub fn apply_load_corrections(config: Config) -> Config {
     let (config, corrections) = load_corrections(config);
     for (_, warning) in corrections {
         crate::logger::warn(&warning);

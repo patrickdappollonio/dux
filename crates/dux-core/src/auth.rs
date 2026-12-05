@@ -138,62 +138,69 @@ pub(crate) fn validate_password_hash(phc: &str) -> Result<(), AuthError> {
 }
 
 fn parse_checked(phc: &str) -> Result<PasswordHash, AuthError> {
-    let invalid = |reason: String| AuthError::InvalidHash(reason);
     let parsed = PasswordHash::new(phc).map_err(|e| {
-        invalid(format!(
+        AuthError::InvalidHash(format!(
             "password_hash is not a PHC password hash string ({e}); expected one that starts \
              with $argon2id$v=19$"
         ))
     })?;
     if parsed.algorithm.as_str() != "argon2id" {
         // The identifier the file names is not repeated: it is the user's text.
-        return Err(invalid("password_hash is not an Argon2id hash".to_string()));
+        return Err(AuthError::InvalidHash(
+            "password_hash is not an Argon2id hash".to_string(),
+        ));
     }
     if parsed.version != Some(0x13) {
-        return Err(invalid(
+        return Err(AuthError::InvalidHash(
             "password_hash must name Argon2 version 19 (v=19)".to_string(),
         ));
     }
     let params = Params::try_from(&parsed).map_err(|e| {
-        invalid(format!(
+        AuthError::InvalidHash(format!(
             "password_hash has Argon2 parameters dux cannot read ({e})"
         ))
     })?;
     let (m, t, p) = (params.m_cost(), params.t_cost(), params.p_cost());
     if !(MIN_M_COST_KIB..=MAX_M_COST_KIB).contains(&m) {
-        return Err(invalid(format!(
+        return Err(AuthError::InvalidHash(format!(
             "password_hash asks for m={m} KiB of memory per check; dux accepts \
              {MIN_M_COST_KIB} to {MAX_M_COST_KIB}"
         )));
     }
     if t > MAX_T_COST {
-        return Err(invalid(format!(
+        return Err(AuthError::InvalidHash(format!(
             "password_hash asks for t={t} passes; dux accepts at most {MAX_T_COST}"
         )));
     }
     if p > MAX_P_COST {
-        return Err(invalid(format!(
+        return Err(AuthError::InvalidHash(format!(
             "password_hash asks for p={p} lanes; dux accepts at most {MAX_P_COST}"
         )));
     }
     if u64::from(m) * u64::from(t) < MIN_WORK_KIB_PASSES {
-        return Err(invalid(format!(
+        return Err(AuthError::InvalidHash(format!(
             "password_hash is too cheap to guess offline (m={m} KiB with t={t}); use at least \
              m=19456 with t=2, which is what dux config set server.auth.password writes"
         )));
     }
     if parsed.salt.is_none() {
-        return Err(invalid("password_hash has no salt".to_string()));
+        return Err(AuthError::InvalidHash(
+            "password_hash has no salt".to_string(),
+        ));
     }
     match &parsed.hash {
         Some(output) if OUTPUT_LEN_RANGE.contains(&output.len()) => {}
         Some(output) => {
-            return Err(invalid(format!(
+            return Err(AuthError::InvalidHash(format!(
                 "password_hash has a {}-byte digest; dux accepts 16 to 64",
                 output.len()
             )));
         }
-        None => return Err(invalid("password_hash has no digest".to_string())),
+        None => {
+            return Err(AuthError::InvalidHash(
+                "password_hash has no digest".to_string(),
+            ));
+        }
     }
     Ok(parsed)
 }

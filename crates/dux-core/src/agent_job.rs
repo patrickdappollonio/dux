@@ -2015,32 +2015,26 @@ impl CreatePlanContext<'_> {
             number,
         } = fetch;
         if attach == BranchAttach::AttachExisting {
-            let _ = self.worker_tx.send(WorkerEvent::CreateAgentProgress {
-                status_op_id: self.create_key.to_string(),
-                message: crate::status_text![
-                    "Attaching to existing branch ",
-                    q(resolved_name),
-                    " for PR ",
-                    n(format!("#{}", number)),
-                    " in project ",
-                    q(project_name),
-                    "..."
-                ],
-            });
+            self.send_progress(crate::status_text![
+                "Attaching to existing branch ",
+                q(resolved_name),
+                " for PR ",
+                n(format!("#{}", number)),
+                " in project ",
+                q(project_name),
+                "..."
+            ]);
             return true;
         }
-        let _ = self.worker_tx.send(WorkerEvent::CreateAgentProgress {
-            status_op_id: self.create_key.to_string(),
-            message: crate::status_text![
-                "Fetching PR ",
-                n(format!("#{}", number)),
-                " from ",
-                n(owner_repo),
-                " into branch ",
-                q(resolved_name),
-                "..."
-            ],
-        });
+        self.send_progress(crate::status_text![
+            "Fetching PR ",
+            n(format!("#{}", number)),
+            " from ",
+            n(owner_repo),
+            " into branch ",
+            q(resolved_name),
+            "..."
+        ]);
         if let Err(err) = git::fetch_pull_request_head(
             repo_path,
             number,
@@ -2340,14 +2334,11 @@ impl CreatePlanContext<'_> {
                                  Add its folder as a project if you want several agents working on it, and fork one of those instead."]);
                 return None;
             };
-            let _ = self.worker_tx.send(WorkerEvent::CreateAgentProgress {
-                status_op_id: self.create_key.to_string(),
-                message: crate::status_text![
-                    "Creating a forked worktree from agent ",
-                    q(source_label),
-                    "..."
-                ],
-            });
+            self.send_progress(crate::status_text![
+                "Creating a forked worktree from agent ",
+                q(source_label),
+                "..."
+            ]);
             let source_head = match git::head_commit(&source_worktree) {
                 Ok(head) => head,
                 Err(err) => {
@@ -2440,16 +2431,13 @@ impl CreatePlanContext<'_> {
         let agent_name = custom_name.clone().unwrap_or_else(|| branch_name.clone());
         let resolved_provider =
             crate::config::resolve_provider(self.config, &project.default_provider);
-        let _ = self.worker_tx.send(WorkerEvent::CreateAgentProgress {
-            status_op_id: self.create_key.to_string(),
-            message: crate::status_text![
-                "Launching ",
-                n(resolved_provider.provider.as_str()),
-                " in existing worktree ",
-                q(worktree_path.display()),
-                "..."
-            ],
-        });
+        self.send_progress(crate::status_text![
+            "Launching ",
+            n(resolved_provider.provider.as_str()),
+            " in existing worktree ",
+            q(worktree_path.display()),
+            "..."
+        ]);
         let status_message = crate::status_text![
             "Imported ",
             n(resolved_provider.provider.as_str()),
@@ -2490,14 +2478,11 @@ impl CreatePlanContext<'_> {
         custom_name: Option<String>,
     ) -> Option<ManagedCreatePlan> {
         Some({
-            let _ = self.worker_tx.send(WorkerEvent::CreateAgentProgress {
-                status_op_id: self.create_key.to_string(),
-                message: crate::status_text![
-                    "Creating a managed worktree from external worktree ",
-                    q(source_label),
-                    "..."
-                ],
-            });
+            self.send_progress(crate::status_text![
+                "Creating a managed worktree from external worktree ",
+                q(source_label),
+                "..."
+            ]);
             let source_head = match git::head_commit(&source_worktree_path) {
                 Ok(head) => head,
                 Err(err) => {
@@ -2505,15 +2490,11 @@ impl CreatePlanContext<'_> {
                         "failed to resolve HEAD for {}: {err}",
                         source_worktree_path.display()
                     ));
-                    let _ = self.worker_tx.send(WorkerEvent::CreateAgentFailed {
-                        status_op_id: self.create_key.to_string(),
-                        attempted_name: None,
-                        message: crate::status_text![
-                            "Failed to inspect external worktree ",
-                            q(source_label),
-                            format!(": {}", err)
-                        ],
-                    });
+                    self.send_unnamed_failure(crate::status_text![
+                        "Failed to inspect external worktree ",
+                        q(source_label),
+                        format!(": {}", err)
+                    ]);
                     return None;
                 }
             };
@@ -2538,15 +2519,11 @@ impl CreatePlanContext<'_> {
                         "external worktree fork creation failed for {}: {err}",
                         project.path
                     ));
-                    let _ = self.worker_tx.send(WorkerEvent::CreateAgentFailed {
-                        status_op_id: self.create_key.to_string(),
-                        attempted_name: None,
-                        message: crate::status_text![
-                            "Failed to create a managed worktree from external worktree ",
-                            q(source_label),
-                            format!(": {}", err)
-                        ],
-                    });
+                    self.send_unnamed_failure(crate::status_text![
+                        "Failed to create a managed worktree from external worktree ",
+                        q(source_label),
+                        format!(": {}", err)
+                    ]);
                     return None;
                 }
             };

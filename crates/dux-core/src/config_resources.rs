@@ -60,7 +60,7 @@ pub fn read(config_path: &Path) -> Result<ConfigFile, String> {
 /// whether it is hidden; `raw` is the file it came from, empty for a running dux.
 pub(crate) fn shown_name(raw: &str, table: &str, name: &str) -> (String, bool) {
     let segments = [table.to_string(), name.to_string()];
-    if crate::config::name_is_hidden(raw, &segments) {
+    if crate::config::name_is_hidden(&segments) {
         (crate::config::shown_path(raw, &segments), true)
     } else {
         (name.to_string(), false)

@@ -1495,14 +1495,9 @@ fn keep_discovered(
 /// Whether a fresh answer differs from what the badge already said: number and
 /// state are the whole badge, so a title or url edit is not a change worth logging.
 pub(crate) fn pr_badge_changed(previous: Option<&PrInfo>, fresh: Option<&PrInfo>) -> bool {
-    let old = previous.map(|p| (p.number, pr_state_word(&p.state)));
-    let new = fresh.map(|p| (p.number, pr_state_word(&p.state)));
+    let old = previous.map(|p| (p.number, p.state.word()));
+    let new = fresh.map(|p| (p.number, p.state.word()));
     old != new
-}
-
-/// One PR state as it reads in a log line.
-fn pr_state_word(state: &PrState) -> &'static str {
-    state.word()
 }
 
 /// The per-cycle debug summary: agents, questions, answers and GraphQL points.
@@ -1539,7 +1534,7 @@ pub(crate) fn format_pr_change(
 fn describe_pr_badge(pr: Option<&PrInfo>) -> String {
     pr.map_or_else(
         || "none".to_string(),
-        |p| format!("#{} {}", p.number, pr_state_word(&p.state)),
+        |p| format!("#{} {}", p.number, p.state.word()),
     )
 }
 
@@ -1638,10 +1633,6 @@ fn parse_rate_limit(data: &serde_json::Value) -> Option<RateLimitInfo> {
 /// Reconstruct a live [`PrInfo`] from a stored PR row, or `None` when its state
 /// string is unrecognized. The one place the stored state strings are decoded.
 pub(crate) fn reconstruct_pr_from_stored(stored: &StoredPr) -> Option<PrInfo> {
-    reconstruct_from_stored(stored)
-}
-
-fn reconstruct_from_stored(stored: &StoredPr) -> Option<PrInfo> {
     let state = match stored.state.as_str() {
         "MERGED" => PrState::Merged,
         "CLOSED" => PrState::Closed,
