@@ -370,9 +370,9 @@ and say so when no dux is running. A change asks first (`--yes` answers for you,
 needed without a terminal), waits until it has really finished and prints how it went,
 ending with the id of anything it created. The ordering commands (`dux projects move`,
 `dux agents move`, `dux terminals move`, `dux agents sort` and `dux agents tabs move`)
-apply at once without asking, and print the order they set. A change that would cut off
-somebody using a terminal is refused, naming them, unless you add
-`--dangerously-ignore-connected`.
+ask the same way; each prints one sentence saying what it did, and a move that changes
+nothing says so and asks nothing. A change that would cut off somebody using a terminal
+is refused, naming them, unless you add `--dangerously-ignore-connected`.
 
 ```bash
 dux projects ls                     # Also: show <p>, add <path> [--name] [--checkout-default] [--init], rm <p> [--delete-worktrees]

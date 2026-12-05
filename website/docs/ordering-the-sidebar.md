@@ -147,6 +147,14 @@ commands move a project or standalone terminal's row and refuse, saying so, when
 selected row is not one. The terminal commands appear only when you have a terminal to
 move; the agent ones are always there.
 
+**From the command line**, `dux agents move <agent> <to>` and
+`dux terminals move <terminal> <to>` place a row of the sidebar, and
+`dux agents sort <mode>` picks the sort. `dux projects move <project> <to>` places a
+project among projects. A move switches the sort to **manual**, as dragging does; one
+that changes nothing says so and leaves the sort alone. Positions count every row the
+sidebar shows, with the agents that are not running counted in the Inactive group at
+the bottom.
+
 > [!IMPORTANT]
 > Dragging or moving a row switches the sort to **manual**, for the whole list, agents
 > and terminals together, whichever surface you did it on. Otherwise a computed sort would snap your row straight back.
