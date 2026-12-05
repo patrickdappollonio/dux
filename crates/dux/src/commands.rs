@@ -876,15 +876,12 @@ pub(crate) enum AgentSortArg {
 }
 
 impl AgentSortArg {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Active => "active",
-            Self::Updated => "updated",
-            Self::Created => "created",
-            Self::Name => "name",
-            Self::NameDesc => "name_desc",
-            Self::Manual => "manual",
-        }
+    /// The name the parser accepts for this mode, which is what the dux is sent.
+    pub(crate) fn name(self) -> String {
+        self.to_possible_value()
+            .expect("no sort mode is skipped")
+            .get_name()
+            .to_string()
     }
 }
 
@@ -1696,9 +1693,10 @@ codes:
             .iter()
             .map(|(name, _)| *name)
             .collect();
-        let parser: Vec<&str> = AgentSortArg::value_variants()
+        let parser: Vec<String> = AgentSortArg::value_variants()
             .iter()
-            .map(|mode| mode.as_str())
+            .filter_map(ValueEnum::to_possible_value)
+            .map(|accepted| accepted.get_name().to_string())
             .collect();
         assert_eq!(parser, engine);
     }

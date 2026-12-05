@@ -825,7 +825,7 @@ pub(crate) fn agents(
             })
         }
         AgentsSub::Sort { mode, change } => change_on_dux(selection, err, &change, |client, _| {
-            workspace::agents_sort(client, mode.as_str())
+            workspace::agents_sort(client, &mode.name())
         }),
     }
 }
