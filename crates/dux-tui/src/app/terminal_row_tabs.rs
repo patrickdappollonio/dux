@@ -307,6 +307,7 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::layout::Rect;
+    use ratatui::style::{Color, Modifier};
     use std::time::{Duration, Instant};
 
     /// A standalone terminal row of `tabs` shells running `cat`, selected,
@@ -702,6 +703,62 @@ mod tests {
         app.handle_mouse(at(MouseEventKind::Up(MouseButton::Left), to));
         assert_eq!(tabs(&app, &row), vec![ids[1].clone(), ids[0].clone()]);
         assert_eq!(terminal_items(&app).len(), 1, "the row stays one row");
+    }
+
+    fn draw_terminal(app: &mut App) -> Terminal<TestBackend> {
+        let mut terminal = Terminal::new(TestBackend::new(140, 44)).expect("terminal");
+        terminal.draw(|frame| app.render(frame)).expect("render");
+        terminal
+    }
+
+    /// One rendered cell: its symbol, its foreground colour and its modifiers.
+    type StripCell = (String, Color, Modifier);
+
+    fn row_cells(terminal: &Terminal<TestBackend>, y: u16, width: u16) -> Vec<StripCell> {
+        let buf = terminal.backend().buffer();
+        (0..width)
+            .map(|x| {
+                let cell = &buf[(x, y)];
+                (cell.symbol().to_string(), cell.fg, cell.modifier)
+            })
+            .collect()
+    }
+
+    /// A drag toward either end bars the blank column where the tab will land
+    /// and changes no other cell of the row's strip.
+    #[test]
+    fn a_terminal_row_tab_drag_bars_the_landing_column() {
+        for (source_idx, hover_idx, right) in [(0usize, 2usize, true), (2, 0, false)] {
+            let (mut app, row) = app_with_a_terminal_row(3);
+            let ids = tabs(&app, &row);
+            draw_terminal(&mut app);
+            let from = pill(&app, &ids[source_idx]);
+            let to = pill(&app, &ids[hover_idx]);
+            let y = from.y;
+
+            app.handle_mouse(at(MouseEventKind::Down(MouseButton::Left), from));
+            let terminal = draw_terminal(&mut app);
+            let before = row_cells(&terminal, y, 140);
+
+            app.handle_mouse(at(MouseEventKind::Drag(MouseButton::Left), to));
+            let terminal = draw_terminal(&mut app);
+            let after = row_cells(&terminal, y, 140);
+            let hovered = pill(&app, &ids[hover_idx]);
+            let bar_x = if right {
+                hovered.x + hovered.width
+            } else {
+                hovered.x - 1
+            };
+
+            assert_eq!(after[usize::from(bar_x)].0, "│");
+            assert_eq!(after[usize::from(bar_x)].1, app.theme.border_focused);
+            let changed: Vec<usize> = (0..140).filter(|x| before[*x] != after[*x]).collect();
+            assert_eq!(
+                changed,
+                vec![usize::from(bar_x)],
+                "only the landing bar may change"
+            );
+        }
     }
 
     #[test]

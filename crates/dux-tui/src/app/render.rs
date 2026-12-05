@@ -314,7 +314,8 @@ const FOLDER_TAB_CHROME: u16 = 8;
 /// The columns from the pane's left border to a first tab's left edge.
 const FOLDER_TAB_INSET: u16 = 2;
 
-/// One column kept free at the strip's right end.
+/// One column at the strip's right end kept free of tabs, which a trailing
+/// `…` may use.
 const FOLDER_TAB_RIGHT_MARGIN: u16 = 1;
 
 /// The narrowest pane that can show a tab: the inset, a leading mark, the
@@ -4543,6 +4544,8 @@ impl App {
 
         let start = tab_strip_start_index(&seg_w, avail, focused_idx);
 
+        let drag_bar = self.tab_drag_landing(strip, items);
+
         let buf = frame.buffer_mut();
 
         let corners = border::ROUNDED;
@@ -4574,10 +4577,10 @@ impl App {
             } else {
                 FocusState::Unfocused
             });
-            let edge_style = self.tab_edge_style(&items[i], strip, focused);
+            let edge_style = self.theme.border_style(focused);
             let ord_w = seg_ord_w[i];
             let right_edge = x + seg_w[i] - 2;
-            if is_active || self.tab_is_drop_target(&items[i], strip) {
+            if is_active {
                 buf[(x, y)]
                     .set_symbol(corners.vertical_left)
                     .set_style(edge_style);
@@ -4603,6 +4606,18 @@ impl App {
                     right: right_edge,
                 });
             }
+            if let Some((source, hover)) = drag_bar
+                && i == hover
+            {
+                let bar_x = if source < hover {
+                    x + seg_w[i] - 1
+                } else {
+                    x.saturating_sub(1)
+                };
+                buf[(bar_x, y)]
+                    .set_symbol(corners.vertical_left)
+                    .set_style(self.theme.border_style(FocusState::Focused));
+            }
             // The label row from edge column to edge column is clickable; the
             // blank column between two tabs is not.
             regions.push((
@@ -4613,6 +4628,18 @@ impl App {
         }
 
         (regions, opening)
+    }
+
+    /// The full-order source and hovered indexes of a drag on `strip`, when a
+    /// drop there would move the tab; a scrolled strip still knows the direction.
+    fn tab_drag_landing(&self, strip: PillStrip, items: &[TabStripItem]) -> Option<(usize, usize)> {
+        let drag = self.tab_drag.as_ref().filter(|drag| drag.strip == strip)?;
+        let source = items.iter().position(|item| item.id == drag.source_id)?;
+        let hover = drag
+            .hover_id
+            .as_deref()
+            .and_then(|id| items.iter().position(|item| item.id == id))?;
+        (source != hover).then_some((source, hover))
     }
 
     /// One pill's worth of state per tab, snapshotted under the engine's
@@ -4660,30 +4687,8 @@ impl App {
             .collect()
     }
 
-    /// Whether the pointer is dragging another tab over this one, where the drop
-    /// would land.
-    fn tab_is_drop_target(&self, item: &TabStripItem, strip: PillStrip) -> bool {
-        self.tab_drag
-            .as_ref()
-            .filter(|drag| drag.strip == strip)
-            .and_then(|drag| drag.hover_id.as_deref())
-            == Some(item.id.as_str())
-    }
-
-    /// A tab's edge style: the pane's own border, except that the tab under a
-    /// dragged one takes the focused border because it is where the drop would
-    /// land.
-    fn tab_edge_style(&self, item: &TabStripItem, strip: PillStrip, focused: FocusState) -> Style {
-        if self.tab_is_drop_target(item, strip) {
-            self.theme.border_style(FocusState::Focused)
-        } else {
-            self.theme.border_style(focused)
-        }
-    }
-
     /// Paint the pin into the tab's trailing slot, mirroring the activity
-    /// glyph's leading one, so wearing it never changes a tab's width. A
-    /// squeezed label has no slot left to spare, which the caller checks.
+    /// glyph's leading one, so wearing it never changes a tab's width.
     fn paint_tab_pin(&self, buf: &mut ratatui::buffer::Buffer, at: Option<(u16, u16)>) {
         if let Some(at) = at {
             buf[at]
@@ -21626,10 +21631,10 @@ mod tests {
         );
     }
 
-    /// The title shows while three blank columns separate the opening from it
-    /// and is gone at two, so the boundary is pinned on both sides.
+    /// The title shows while two top-border cells separate the opening's right
+    /// edge from it and is gone at one, so the boundary is pinned on both sides.
     #[test]
-    fn the_title_shows_only_with_two_blank_columns_before_it() {
+    fn the_title_shows_only_with_two_border_cells_before_it() {
         let mut app = test_app(default_bindings());
         let session_id = app.engine.sessions[0].id.clone();
         app.engine.sessions[0].provider = crate::model::ProviderKind::new("claude");
@@ -21749,6 +21754,74 @@ mod tests {
         assert_eq!(
             label[33].0, "…",
             "the third tab is hidden to the right, so the strip must say so: {row:?}"
+        );
+    }
+
+    /// A drag bars the blank column beside the first visible tab and beside the
+    /// last visible tab, even when an ellipsis hides tabs beyond either end.
+    #[test]
+    fn a_drag_bars_before_the_first_visible_tab_and_after_the_last_visible_tab() {
+        use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+        let mouse = |kind, column, row| MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        // Focus the last tab so the strip starts with a leading `…`.
+        let mut app = five_folder_tabs();
+        let session_id = app.engine.sessions[0].id.clone();
+        app.set_focused_tab(&session_id, "tab-grok");
+        let (label, _) = folder_strip_focus_cells(&mut app, 68, FocusState::Focused);
+        assert_eq!(label[1].0, "…", "test premise: earlier tabs are hidden");
+        let first = app.agent_tab_regions[0].1;
+        app.arm_tab_drag("tab-grok");
+        app.continue_tab_drag(mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            first.x + first.width / 2,
+            first.y,
+        ));
+        let (label, _) = folder_strip_focus_cells(&mut app, 68, FocusState::Focused);
+        let bar_x = usize::from(first.x - 1);
+        assert_eq!(label[bar_x].0, "│");
+        assert_eq!(label[bar_x].1, app.theme.border_focused);
+        assert_eq!(
+            label[bar_x - 1].0,
+            "…",
+            "the bar sits between the leading mark and the first visible tab"
+        );
+
+        // Focus the first tab so the strip ends at a trailing `…`.
+        let mut app = five_folder_tabs();
+        let session_id = app.engine.sessions[0].id.clone();
+        let slot = app.engine.sessions[0].slot_tab_id().to_string();
+        app.set_focused_tab(&session_id, &slot);
+        let (label, _) = folder_strip_focus_cells(&mut app, 68, FocusState::Focused);
+        assert!(
+            label.iter().any(|cell| cell.0 == "…"),
+            "test premise: later tabs are hidden"
+        );
+        let target = app
+            .agent_tab_regions
+            .last()
+            .map(|(_, rect)| *rect)
+            .expect("the strip drew a tab");
+        app.arm_tab_drag(&slot);
+        app.continue_tab_drag(mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            target.x + target.width / 2,
+            target.y,
+        ));
+        let (label, _) = folder_strip_focus_cells(&mut app, 68, FocusState::Focused);
+        let bar_x = usize::from(target.x + target.width);
+        assert_eq!(label[bar_x].0, "│");
+        assert_eq!(label[bar_x].1, app.theme.border_focused);
+        assert_eq!(
+            label[bar_x + 1].0,
+            "…",
+            "the bar sits between the last visible tab and the trailing mark"
         );
     }
 

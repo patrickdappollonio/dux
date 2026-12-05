@@ -215,6 +215,7 @@ mod tests {
     use dux_core::ids::TabId;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use ratatui::layout::Rect;
 
     /// An app whose one agent has three provider tabs, all stored: the slot tab
     /// `session-1-slot` first, then `tab-2` and `tab-3`.
@@ -349,10 +350,79 @@ mod tests {
         );
     }
 
-    /// A tab under a dragged one shows the focused edge columns, and the pane
-    /// border opens under the active tab alone.
+    /// One rendered cell: its symbol, its foreground colour and its modifiers.
+    type LabelCell = (String, ratatui::style::Color, ratatui::style::Modifier);
+
+    fn row_cells(terminal: &Terminal<TestBackend>, y: u16) -> Vec<LabelCell> {
+        let buf = terminal.backend().buffer();
+        (0..buf.area.width)
+            .map(|x| {
+                let cell = &buf[(x, y)];
+                (cell.symbol().to_string(), cell.fg, cell.modifier)
+            })
+            .collect()
+    }
+
+    fn tab_rect(app: &App, tab: &str) -> Rect {
+        app.agent_tab_regions
+            .iter()
+            .find(|(id, _)| id == tab)
+            .map_or_else(
+                || panic!("the strip drew {tab}: {:?}", app.agent_tab_regions),
+                |(_, rect)| *rect,
+            )
+    }
+
+    fn differing_cells(before: &[LabelCell], after: &[LabelCell]) -> Vec<usize> {
+        (0..before.len())
+            .filter(|i| before[*i] != after[*i])
+            .collect()
+    }
+
+    /// A drag toward the start lands the picked-up tab in the blank column just
+    /// left of the tab under the pointer, and changes nothing else.
     #[test]
-    fn a_dragged_over_tab_shows_focused_edges_and_no_opening() {
+    fn a_drag_toward_the_start_bars_the_hovered_tab_on_its_left() {
+        let mut app = app_with_three_tabs();
+        let mut terminal = Terminal::new(TestBackend::new(170, 30)).unwrap();
+        draw(&mut app, &mut terminal);
+        let (from_x, y) = middle_of(&app, "tab-3");
+        let (to_x, _) = middle_of(&app, "tab-2");
+
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), from_x, y));
+        draw(&mut app, &mut terminal);
+        let before = row_cells(&terminal, y);
+        let border_before = row_cells(&terminal, y + 1);
+
+        app.handle_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), to_x, y));
+        draw(&mut app, &mut terminal);
+        let after = row_cells(&terminal, y);
+        let border_after = row_cells(&terminal, y + 1);
+        let hovered = tab_rect(&app, "tab-2");
+        let bar_x = usize::from(hovered.x - 1);
+
+        assert_eq!(after[bar_x].0, "│");
+        assert_eq!(after[bar_x].1, app.theme.border_focused);
+        assert_eq!(
+            differing_cells(&before, &after),
+            vec![bar_x],
+            "only the landing bar may change"
+        );
+        assert_eq!(
+            border_before, border_after,
+            "the active tab's opening does not move"
+        );
+        assert_eq!(
+            strip(&app),
+            vec!["session-1-slot", "tab-2", "tab-3"],
+            "the drag has not moved anything yet"
+        );
+    }
+
+    /// A drag toward the end lands the picked-up tab in the blank column just
+    /// right of the tab under the pointer, and changes nothing else.
+    #[test]
+    fn a_drag_toward_the_end_bars_the_hovered_tab_on_its_right() {
         let mut app = app_with_three_tabs();
         let mut terminal = Terminal::new(TestBackend::new(170, 30)).unwrap();
         draw(&mut app, &mut terminal);
@@ -360,73 +430,62 @@ mod tests {
         let (to_x, _) = middle_of(&app, "tab-2");
 
         app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), from_x, y));
+        draw(&mut app, &mut terminal);
+        let before = row_cells(&terminal, y);
+        let border_before = row_cells(&terminal, y + 1);
+
         app.handle_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), to_x, y));
         draw(&mut app, &mut terminal);
+        let after = row_cells(&terminal, y);
+        let border_after = row_cells(&terminal, y + 1);
+        let hovered = tab_rect(&app, "tab-2");
+        let bar_x = usize::from(hovered.x + hovered.width);
 
-        let rect = |app: &App, tab: &str| {
-            app.agent_tab_regions
-                .iter()
-                .find(|(id, _)| id == tab)
-                .map_or_else(|| panic!("the strip drew {tab}"), |(_, rect)| *rect)
-        };
-        let slot = rect(&app, "session-1-slot");
-        let hovered = rect(&app, "tab-2");
-        let buf = terminal.backend().buffer();
-        for x in [hovered.x, hovered.x + hovered.width - 1] {
-            assert_eq!(buf[(x, hovered.y)].symbol(), "│");
-            assert_eq!(buf[(x, hovered.y)].fg, app.theme.border_focused);
-        }
-        assert_ne!(buf[(hovered.x, hovered.y + 1)].symbol(), "╯");
-        assert_ne!(
-            buf[(hovered.x + hovered.width - 1, hovered.y + 1)].symbol(),
-            "╰"
+        assert_eq!(after[bar_x].0, "│");
+        assert_eq!(after[bar_x].1, app.theme.border_focused);
+        assert_eq!(
+            differing_cells(&before, &after),
+            vec![bar_x],
+            "only the landing bar may change"
         );
         assert_eq!(
-            buf[(slot.x, slot.y + 1)].symbol(),
-            "╯",
-            "the active tab still opens the pane"
+            border_before, border_after,
+            "the active tab's opening does not move"
         );
     }
 
-    /// The tab under a dragged one wears the focused edge columns even while
-    /// the pane itself is unfocused, so the drop target stands out from the
-    /// muted border around it.
+    /// The bar appears only while the pointer is over a different tab: it goes
+    /// when the pointer returns to the picked-up tab or leaves the strip.
     #[test]
-    fn a_dragged_over_tab_shows_focused_edges_in_an_unfocused_pane() {
+    fn a_drag_bars_only_while_the_pointer_is_over_another_tab() {
         let mut app = app_with_three_tabs();
         let mut terminal = Terminal::new(TestBackend::new(170, 30)).unwrap();
         draw(&mut app, &mut terminal);
-        app.set_focused_tab("session-1", "session-1-slot");
-        let (_, y) = middle_of(&app, "session-1-slot");
+        let (from_x, y) = middle_of(&app, "session-1-slot");
         let (to_x, _) = middle_of(&app, "tab-2");
 
-        app.focus = FocusPane::Left;
-        app.arm_tab_drag("session-1-slot");
-        app.continue_tab_drag(mouse(MouseEventKind::Drag(MouseButton::Left), to_x, y));
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), from_x, y));
         draw(&mut app, &mut terminal);
+        let before = row_cells(&terminal, y);
 
-        let rect = |app: &App, tab: &str| {
-            app.agent_tab_regions
-                .iter()
-                .find(|(id, _)| id == tab)
-                .map_or_else(|| panic!("the strip drew {tab}"), |(_, rect)| *rect)
-        };
-        let slot = rect(&app, "session-1-slot");
-        let hovered = rect(&app, "tab-2");
-        let buf = terminal.backend().buffer();
-        for x in [hovered.x, hovered.x + hovered.width - 1] {
-            assert_eq!(buf[(x, hovered.y)].symbol(), "│");
-            assert_eq!(
-                buf[(x, hovered.y)].fg,
-                app.theme.border_focused,
-                "the drop target keeps its focused edges without pane focus"
-            );
-        }
-        assert_eq!(buf[(slot.x, slot.y + 1)].symbol(), "╯");
+        app.handle_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), from_x, y));
+        draw(&mut app, &mut terminal);
         assert_eq!(
-            buf[(slot.x, slot.y + 1)].fg,
-            app.theme.border_normal,
-            "the unfocused pane's opening stays muted"
+            row_cells(&terminal, y),
+            before,
+            "a drag over its own tab draws no bar"
+        );
+
+        app.handle_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), to_x, y));
+        draw(&mut app, &mut terminal);
+        assert_ne!(row_cells(&terminal, y), before, "another tab draws the bar");
+
+        app.handle_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), to_x, y + 10));
+        draw(&mut app, &mut terminal);
+        assert_eq!(
+            row_cells(&terminal, y),
+            before,
+            "leaving the tabs removes the bar"
         );
     }
 
