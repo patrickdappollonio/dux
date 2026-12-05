@@ -1,7 +1,7 @@
 //! Names with dots, key migrations in `get`, a `[server]` that is not a
 //! table, and providers already without a command.
+use super::test_support::NoSecrets;
 use super::*;
-use super::test_support::{NoSecrets};
 
 fn temp_paths(dir: &std::path::Path) -> DuxPaths {
     DuxPaths {

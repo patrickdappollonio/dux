@@ -1,7 +1,7 @@
 //! `get` of a table marks what comes from defaults; a secret setting never
 //! repeats an argument it was not meant to take.
+use super::test_support::NoSecrets;
 use super::*;
-use super::test_support::{NoSecrets};
 
 fn paths_with(body: &str) -> (tempfile::TempDir, DuxPaths) {
     let tmp = tempfile::tempdir().expect("tempdir");

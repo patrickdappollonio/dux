@@ -1,6 +1,6 @@
 //! `get` and `set` never print a value below a key dux does not name.
+use super::test_support::NoSecrets;
 use super::*;
-use super::test_support::{NoSecrets};
 
 const SECRET: &str = "sk-live-VALUE0123456789";
 

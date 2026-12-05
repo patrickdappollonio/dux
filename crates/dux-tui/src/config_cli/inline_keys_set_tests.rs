@@ -1,6 +1,6 @@
 //! `dux config set` on a file whose `[keys]` is written inline.
+use super::test_support::NoSecrets;
 use super::*;
-use super::test_support::{NoSecrets};
 
 /// The terminal UI will not start with this file (its start refuses it), so
 /// `set` must say so, not only that the change applies at the next start.

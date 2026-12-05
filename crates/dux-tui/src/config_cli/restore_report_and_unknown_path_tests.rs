@@ -1,7 +1,7 @@
 //! The restore report and an unknown setting never repeat a name or value
 //! the file or the command line holds where a setting name goes.
-use super::*;
 use super::test_support::{NoSecrets, paths_in};
+use super::*;
 
 #[test]
 fn restore_docs_never_prints_a_token_pasted_as_a_key_under_an_array_of_tables() {

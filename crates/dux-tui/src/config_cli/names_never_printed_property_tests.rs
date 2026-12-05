@@ -5,8 +5,8 @@
 //! every structural position: each fixed table, each map of user-chosen
 //! names, under values that are not tables, and under misplaced password
 //! hashes.
-use super::*;
 use super::test_support::{NoSecrets, paths_in};
+use super::*;
 use dux_core::start_check_fixtures::{
     BINDING_VALUE_POSITIONS, BROKEN_PLAINTEXT_PASSWORD_FILES, NAME_POSITIONS as POSITIONS,
     PLAINTEXT_PASSWORD_POSITIONS, PROJECT_VALUE_POSITIONS, VALUE_POSITIONS, name_tokens as tokens,

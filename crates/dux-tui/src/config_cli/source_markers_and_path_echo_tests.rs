@@ -1,7 +1,7 @@
 //! A table names where each entry the file leaves out came from, and a path
 //! that holds anything a setting name cannot is never repeated.
+use super::test_support::NoSecrets;
 use super::*;
-use super::test_support::{NoSecrets};
 
 fn paths_with(body: &str) -> (tempfile::TempDir, DuxPaths) {
     let tmp = tempfile::tempdir().expect("tempdir");

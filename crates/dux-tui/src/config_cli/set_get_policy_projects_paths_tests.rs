@@ -1,7 +1,7 @@
 //! `set` and `get` on files holding a misspelled minimum, projects, a
 //! provider that would turn into a retired stock block, and malformed paths.
-use super::*;
 use super::test_support::{NoSecrets, paths_in};
+use super::*;
 use dux_core::config::ServerCliOverrides;
 
 /// Whether the terminal UI starts with `text`, as its start runs.

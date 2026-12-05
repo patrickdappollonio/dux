@@ -1,6 +1,6 @@
 //! `--stdin` refuses what is too large in words that fit what was being read.
-use super::*;
 use super::test_support::paths_in;
+use super::*;
 use crate::numeric::u64_to_usize;
 
 /// A pipe holding more than the largest value `--stdin` reads.

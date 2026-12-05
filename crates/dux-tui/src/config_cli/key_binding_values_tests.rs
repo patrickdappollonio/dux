@@ -1,6 +1,6 @@
 //! A value written as a `[keys]` binding is never printed.
+use super::test_support::NoSecrets;
 use super::*;
-use super::test_support::{NoSecrets};
 use std::fmt::Write as _;
 
 fn paths(dir: &std::path::Path) -> DuxPaths {

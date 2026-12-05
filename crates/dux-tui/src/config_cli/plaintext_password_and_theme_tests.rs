@@ -1,7 +1,7 @@
 //! A plaintext password in the file is never printed, and `set` refuses a
 //! theme the terminal UI would replace with its default.
-use super::*;
 use super::test_support::{NoSecrets, paths_in};
+use super::*;
 
 const S: &str = "PLAINSECRETzz9q";
 

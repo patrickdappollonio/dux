@@ -1,5 +1,5 @@
-use super::*;
 use super::test_support::paths_in;
+use super::*;
 
 const S: &str = "PLAINSECRETzz9q";
 

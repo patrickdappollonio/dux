@@ -1,6 +1,6 @@
 //! A password no browser password field can type is never stored.
-use super::*;
 use super::test_support::paths_in;
+use super::*;
 
 struct Stdin(String);
 impl SecretSource for Stdin {

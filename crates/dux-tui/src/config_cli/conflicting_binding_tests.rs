@@ -1,6 +1,6 @@
 //! A binding that conflicts with another is never repeated in an error.
+use super::test_support::NoSecrets;
 use super::*;
-use super::test_support::{NoSecrets};
 
 fn paths(dir: &std::path::Path) -> DuxPaths {
     DuxPaths {

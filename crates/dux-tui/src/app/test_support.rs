@@ -945,8 +945,8 @@ pub(crate) fn changed_file(
 
 /// Draw the whole app once at `width` by `height` and return the painted cells.
 pub(crate) fn render_at(app: &mut App, width: u16, height: u16) -> ratatui::buffer::Buffer {
-    let mut terminal =
-        ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).expect("terminal");
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height))
+        .expect("terminal");
     terminal.draw(|frame| app.render(frame)).expect("render");
     terminal.backend().buffer().clone()
 }

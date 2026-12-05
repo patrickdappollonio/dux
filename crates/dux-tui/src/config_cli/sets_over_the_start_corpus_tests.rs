@@ -3,8 +3,8 @@
 //! surface that started with the file refuse it, what the set says about
 //! each surface matches that surface's start, and a set is never refused on
 //! a file when it is accepted on a clean one.
-use super::*;
 use super::test_support::{NoSecrets, paths_in};
+use super::*;
 use dux_core::config::ServerCliOverrides;
 
 /// Sets of plain settings across sections, providers included.

@@ -13468,8 +13468,8 @@ mod tests {
     use crate::editor::{DetectedEditor, EditorKind};
     use crate::keybindings::{Action, BINDING_DEFS, BindingScope, RuntimeBindings};
     use crate::model::{
-        AgentSession, CompanionTerminalStatus, PrInfo, PrState, Project,
-        ProjectBranchStatus, ProviderKind, SessionStatus, SessionSurface,
+        AgentSession, CompanionTerminalStatus, PrInfo, PrState, Project, ProjectBranchStatus,
+        ProviderKind, SessionStatus, SessionSurface,
     };
     use crate::pty::PtyClient;
     use crate::theme::Theme;
@@ -14658,8 +14658,12 @@ mod tests {
         app.mouse_layout.commit_text_area = Some(overlap);
         app.mouse_layout.right = overlap;
         app.mouse_layout.center = overlap;
-        app.engine.unstaged_files.push(changed_file("unstaged.txt", "M", 1, 0));
-        app.engine.staged_files.push(changed_file("staged.txt", "M", 1, 0));
+        app.engine
+            .unstaged_files
+            .push(changed_file("unstaged.txt", "M", 1, 0));
+        app.engine
+            .staged_files
+            .push(changed_file("staged.txt", "M", 1, 0));
         assert_eq!(
             app.mouse_target(overlap.x, overlap.y),
             Some(MouseTarget::UnstagedFile(Some(0)))
@@ -17380,7 +17384,8 @@ not_a_real_action = ["x"]
         use ratatui::backend::TestBackend;
 
         let mut app = test_app(default_bindings());
-        app.prompt = kill_running_prompt(KillRunningFocus::Footer(KillRunningFooterAction::Visible));
+        app.prompt =
+            kill_running_prompt(KillRunningFocus::Footer(KillRunningFooterAction::Visible));
         let mut terminal = Terminal::new(TestBackend::new(40, 24)).expect("terminal");
         terminal.draw(|frame| app.render(frame)).expect("render");
         let OverlayMouseLayout::KillRunning { visible_button, .. } = app.overlay_layout.active
@@ -17432,7 +17437,8 @@ not_a_real_action = ["x"]
     #[test]
     fn kill_running_footer_skips_kill_selected_when_nothing_is_marked() {
         let mut app = test_app(default_bindings());
-        app.prompt = kill_running_prompt(KillRunningFocus::Footer(KillRunningFooterAction::Hovered));
+        app.prompt =
+            kill_running_prompt(KillRunningFocus::Footer(KillRunningFooterAction::Hovered));
 
         app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
             .unwrap();
