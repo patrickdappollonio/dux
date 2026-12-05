@@ -1,21 +1,14 @@
 //! The one place that decides what permissions dux's own files and directories
-//! get. Every file dux keeps for itself lives in the config directory, and the
-//! rule is the same for all of them: the owner, and nobody else.
+//! get: the owner, and nobody else.
 //!
-//! The directory's own mode is what enforces that, which is why the rule lives
-//! here rather than at each call site: SQLite creates its `-wal`/`-shm` sidecars
-//! itself, at runtime, with no API to set their mode, and a directory another
-//! local user cannot traverse closes that whatever mode the files carry. The
-//! per-file modes below are defence in depth for a file copied out of the
-//! directory, or a directory whose mode is later loosened by hand.
+//! The config directory's own mode is the enforcement, because SQLite creates
+//! its sidecars itself and a directory another local user cannot traverse closes
+//! them whatever mode the files carry. The per-file modes are defence in depth.
 //!
-//! Two rules hold everywhere in here. Tightening is best effort: a mode dux
-//! cannot set is a warning, never a reason to stop logging, stop opening the
-//! database, or refuse to start. And dux never chmods through a symlink, because
-//! the mode it would change belongs to somebody else's file.
-//!
-//! Unix-only: dux targets macOS and Linux, so there is no
-//! `cfg(windows)` branch here.
+//! Tightening is best effort: a mode dux cannot set is a warning, never a reason
+//! to stop logging, stop opening the database, or refuse to start. Dux never
+//! chmods through a symlink, because the mode would belong to somebody else's
+//! file.
 
 use std::fs;
 use std::io;
@@ -26,34 +19,17 @@ use std::path::Path;
 pub(crate) const PRIVATE_FILE_MODE: u32 = 0o600;
 
 /// A directory dux owns: owner read/write/search, `0700`. Search permission is
-/// the load-bearing bit, since it is what another user needs to reach anything
-/// inside.
+/// the bit another user would need to reach anything inside.
 pub const PRIVATE_DIR_MODE: u32 = 0o700;
 
 /// The group and other bits, the ones dux always clears from its own files.
 const GROUP_AND_OTHER: u32 = 0o077;
 
 /// Strip every group and other permission bit from an existing path, leaving the
-/// owner bits exactly as they are.
-///
-/// Tightens and never loosens, so it is safe on every startup and idempotent: a
-/// `0755` directory becomes `0700` and a `0644` file `0600`, while a config
-/// deliberately left read-only at `0400` keeps its mode.
-///
-/// A missing path is not an error: callers list every file dux might keep, and
-/// the sqlite sidecars exist only sometimes. Any other error is returned.
-///
-/// A symlink is skipped, with a warning. Both `fs::metadata` and
-/// `fs::set_permissions` follow links, so tightening a symlinked path would
-/// change the mode of whatever it points at, which for a `config.toml` linked
-/// into a dotfiles repository is a file inside somebody else's repository; the
-/// same reasoning [`create_private_dir_all`] gives for parents. The config
-/// directory's own mode is dux's enforcement either way.
-///
-/// The check and the chmod are two syscalls, so a path swapped for a symlink
-/// between them is still followed. Undefended: dux is single-tenant and this is
-/// the user's own config directory, so the case needs an attacker who already
-/// has the access the mode protects.
+/// owner bits exactly as they are. A missing path is not an error, and a symlink
+/// is skipped with a warning because chmod would change the link's target. The
+/// check and the chmod are separate syscalls, so a path swapped for a symlink
+/// between them is still followed.
 pub(crate) fn restrict_to_owner(path: &Path) -> io::Result<()> {
     // `symlink_metadata` does NOT follow, which is the whole point; for a
     // non-symlink it answers exactly what `metadata` would.
@@ -85,14 +61,8 @@ pub(crate) fn make_socket_private(path: &Path) -> io::Result<()> {
 }
 
 /// Tighten `path` if it can be tightened, and warn rather than fail if it
-/// cannot.
-///
-/// Permissions are a hardening measure, never a precondition for dux working. A
-/// path dux can write to but cannot `chmod` is reachable through ordinary
-/// configuration (a `logging.path` under `/var/log` owned by an admin, a
-/// Windows-mounted path under WSL2, a FAT or NFS volume), and a slightly loose
-/// mode beats not logging at all or refusing to start. `what` names the thing
-/// for the warning.
+/// cannot. Permissions are hardening, never a precondition for dux working;
+/// `what` names the thing for the warning.
 pub fn restrict_to_owner_best_effort(path: &Path, what: &str) {
     if let Err(err) = restrict_to_owner(path) {
         crate::logger::warn(&format!(
@@ -104,21 +74,12 @@ pub fn restrict_to_owner_best_effort(path: &Path, what: &str) {
 }
 
 /// Create `path` and any missing parents, then tighten `path` itself to
-/// owner-only. The create honours the process umask, which on a typical `0022`
-/// leaves `0755`, so the tightening is not optional.
-///
-/// Only the final component is tightened. Parents may be directories dux does
-/// not own (a `~/.config` shared with every other tool), and quietly making one
-/// of those owner-only would be a surprising thing for dux to do to somebody
-/// else's directory.
-///
-/// Creation is fatal; the tightening is not. A directory that already exists
-/// and works must not become a startup failure because its mode could not be
-/// changed.
+/// owner-only. Only the final component is tightened; creation is fatal but the
+/// tightening is not.
 ///
 /// # Errors
 ///
-/// Fails when the directory cannot be created; a mode that cannot be tightened is only a warning.
+/// Fails when the directory cannot be created.
 pub fn create_private_dir_all(path: &Path) -> io::Result<()> {
     fs::create_dir_all(path)?;
     restrict_to_owner_best_effort(path, "directory");
