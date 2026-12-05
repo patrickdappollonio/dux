@@ -4762,7 +4762,7 @@ impl App {
         let signals = register_signal_handles()?;
 
         let session_store = SessionStore::open(&paths.sessions_db_path)?;
-        sync_config_projects_with_store(&mut config, &paths, &bindings, &session_store)?;
+        sync_config_projects_with_store(&mut config, &paths, &session_store)?;
         let projects = load_projects(
             &session_store.load_projects()?,
             &session_store.load_project_created_ats()?,
@@ -4772,7 +4772,6 @@ impl App {
             &projects,
             &mut config,
             &paths,
-            &bindings,
             &session_store,
         )?;
         let sessions = session_store.load_sessions()?;
@@ -7056,7 +7055,6 @@ impl App {
                 &self.engine.projects,
                 &mut config,
                 &self.engine.paths,
-                &self.bindings,
                 &self.engine.session_store,
             )?;
         }
@@ -8905,7 +8903,6 @@ pub(crate) fn persist_runtime_projects_to_config_and_store(
     projects: &[Project],
     config: &mut Config,
     paths: &DuxPaths,
-    _bindings: &RuntimeBindings,
     session_store: &SessionStore,
 ) -> Result<()> {
     let existing_projects = config.projects.clone();
@@ -8955,7 +8952,6 @@ pub(crate) fn persist_runtime_projects_to_config_and_store(
 pub(crate) fn sync_config_projects_with_store(
     config: &mut Config,
     paths: &DuxPaths,
-    _bindings: &RuntimeBindings,
     session_store: &SessionStore,
 ) -> Result<()> {
     // The reconciliation decision is the core's `reconcile_config_projects`, shared with the web
@@ -10837,10 +10833,9 @@ leading_branch = "main"
         .expect("write config");
 
         let mut config = ensure_config(&paths).expect("load config");
-        let bindings = RuntimeBindings::from_keys_config(&config.keys);
         let store = SessionStore::open(&paths.sessions_db_path).expect("store");
 
-        sync_config_projects_with_store(&mut config, &paths, &bindings, &store)
+        sync_config_projects_with_store(&mut config, &paths, &store)
             .expect("sync projects");
 
         assert_eq!(config.projects.len(), 1);
@@ -10873,7 +10868,6 @@ leading_branch = "main"
         paths.ensure_dirs().expect("dirs");
         std::fs::write(&paths.config_path, "[defaults]\nprovider = \"codex\"\n").expect("config");
         let mut config = ensure_config(&paths).expect("load config");
-        let bindings = RuntimeBindings::from_keys_config(&config.keys);
         let store = SessionStore::open(&paths.sessions_db_path).expect("store");
         store
             .upsert_project(&crate::config::ProjectConfig {
@@ -10888,7 +10882,7 @@ leading_branch = "main"
             })
             .expect("seed project");
 
-        sync_config_projects_with_store(&mut config, &paths, &bindings, &store)
+        sync_config_projects_with_store(&mut config, &paths, &store)
             .expect("sync projects");
 
         assert_eq!(config.projects.len(), 1);
@@ -10922,7 +10916,6 @@ leading_branch = "main"
         )
         .expect("config");
         let mut config = ensure_config(&paths).expect("load config");
-        let bindings = RuntimeBindings::from_keys_config(&config.keys);
         let store = SessionStore::open(&paths.sessions_db_path).expect("store");
         store
             .upsert_project(&crate::config::ProjectConfig {
@@ -10937,7 +10930,7 @@ leading_branch = "main"
             })
             .expect("seed project");
 
-        sync_config_projects_with_store(&mut config, &paths, &bindings, &store)
+        sync_config_projects_with_store(&mut config, &paths, &store)
             .expect("sync projects");
 
         let projects = store.load_projects().expect("load projects");
@@ -10983,7 +10976,6 @@ leading_branch = "main"
         )
         .expect("config");
         let mut config = ensure_config(&paths).expect("load config");
-        let bindings = RuntimeBindings::from_keys_config(&config.keys);
         let store = SessionStore::open(&paths.sessions_db_path).expect("store");
         store
             .upsert_project(&crate::config::ProjectConfig {
@@ -10998,7 +10990,7 @@ leading_branch = "main"
             })
             .expect("seed project");
 
-        sync_config_projects_with_store(&mut config, &paths, &bindings, &store)
+        sync_config_projects_with_store(&mut config, &paths, &store)
             .expect("sync projects");
         let projects = load_projects(
             &store.load_projects().expect("load projects"),
@@ -11013,7 +11005,6 @@ leading_branch = "main"
             &projects,
             &mut config,
             &paths,
-            &bindings,
             &store,
         )
         .expect("persist derived projects");
@@ -11042,7 +11033,6 @@ leading_branch = "main"
         paths.ensure_dirs().expect("dirs");
         std::fs::write(&paths.config_path, "[server]\nport = 3890\n").expect("config");
         let mut config = ensure_config(&paths).expect("load config");
-        let bindings = RuntimeBindings::from_keys_config(&config.keys);
         let store = SessionStore::open(&paths.sessions_db_path).expect("store");
         let repo = root.join("repo");
         std::fs::create_dir_all(&repo).expect("repo");
@@ -11062,7 +11052,7 @@ leading_branch = "main"
         let key = dux_core::config_keys::lookup("server.port").unwrap();
         dux_core::config_keys::set_plain(&paths.config_path, &key, "4444").unwrap();
 
-        sync_config_projects_with_store(&mut config, &paths, &bindings, &store)
+        sync_config_projects_with_store(&mut config, &paths, &store)
             .expect("sync projects");
         let saved = std::fs::read_to_string(&paths.config_path).expect("read config");
         assert!(
@@ -11090,7 +11080,6 @@ leading_branch = "main"
         paths.ensure_dirs().expect("dirs");
         std::fs::write(&paths.config_path, "[ui]\nleft_width_pct = 20\n").expect("config");
         let mut config = ensure_config(&paths).expect("load config");
-        let bindings = RuntimeBindings::from_keys_config(&config.keys);
         let store = SessionStore::open(&paths.sessions_db_path).expect("store");
         let repo = root.join("repo");
         std::fs::create_dir_all(&repo).expect("repo");
@@ -11108,7 +11097,7 @@ leading_branch = "main"
             .expect("seed project");
         let key = dux_core::config_keys::lookup("ui.left_width_pct").unwrap();
         dux_core::config_keys::set_plain(&paths.config_path, &key, "40").unwrap();
-        sync_config_projects_with_store(&mut config, &paths, &bindings, &store).expect("sync");
+        sync_config_projects_with_store(&mut config, &paths, &store).expect("sync");
         // The writer dux builds from that config, and a save from memory.
         let writer =
             dux_core::config_queue::ConfigWriteQueue::with_base(paths.config_path.clone(), &config);
@@ -11149,7 +11138,6 @@ leading_branch = "main"
             config.ui.github_probe_interval_secs, 1,
             "corrected in memory"
         );
-        let bindings = RuntimeBindings::from_keys_config(&config.keys);
         let store = SessionStore::open(&paths.sessions_db_path).expect("store");
         let repo = root.join("repo");
         std::fs::create_dir_all(&repo).expect("repo");
@@ -11172,7 +11160,7 @@ leading_branch = "main"
             text.replace("left_width_pct = 25\n", ""),
         )
         .unwrap();
-        sync_config_projects_with_store(&mut config, &paths, &bindings, &store).expect("sync");
+        sync_config_projects_with_store(&mut config, &paths, &store).expect("sync");
         let writer =
             dux_core::config_queue::ConfigWriteQueue::with_base(paths.config_path.clone(), &config);
         for round in 0..2 {
@@ -11215,7 +11203,6 @@ leading_branch = "main"
         )
         .expect("config");
         let mut config = ensure_config(&paths).expect("load config");
-        let bindings = RuntimeBindings::from_keys_config(&config.keys);
         let store = SessionStore::open(&paths.sessions_db_path).expect("store");
         store
             .upsert_project(&crate::config::ProjectConfig {
@@ -11230,7 +11217,7 @@ leading_branch = "main"
             })
             .expect("seed project");
 
-        sync_config_projects_with_store(&mut config, &paths, &bindings, &store)
+        sync_config_projects_with_store(&mut config, &paths, &store)
             .expect("sync projects");
 
         let projects = store.load_projects().expect("load projects");

@@ -36,13 +36,11 @@ impl ConfigSurface for TuiConfigSurface {
                 .and_then(
                     |mut config| match crate::config::validate_keys(&config.keys) {
                         Ok(()) => {
-                            let bindings = RuntimeBindings::from_keys_config(&config.keys);
                             let store = SessionStore::open_live(&paths.sessions_db_path)
                                 .map_err(|err| format!("{err:#}"))?;
                             crate::app::sync_config_projects_with_store(
                                 &mut config,
                                 &paths,
-                                &bindings,
                                 &store,
                             )
                             .map_err(|err| format!("{err:#}"))?;
@@ -55,7 +53,7 @@ impl ConfigSurface for TuiConfigSurface {
                             .and_then(|projects| {
                                 let mut saved = config.clone();
                                 match crate::app::persist_runtime_projects_to_config_and_store(
-                                    &projects, &mut saved, &paths, &bindings, &store,
+                                    &projects, &mut saved, &paths, &store,
                                 ) {
                                     Ok(()) => {
                                         config = saved;

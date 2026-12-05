@@ -23048,7 +23048,6 @@ not_a_real_action = ["x"]
     /// The same fixture with an explicit scrollback capacity, so a test can
     /// SATURATE the history ring without feeding ten thousand lines.
     fn install_feedable_pty_with_scrollback(app: &mut App, scrollback: usize) {
-        app.engine.config.ui.agent_scrollback_lines = scrollback;
         let slot_tab = app.engine.sessions[0].slot_tab_id().to_string();
         let args = vec![
             "-c".to_string(),
