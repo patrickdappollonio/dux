@@ -2914,8 +2914,7 @@ pub fn agents_recreate(
     }
     let offer = recreate
         .as_ref()
-        .map(|offer| offer.restart_offer.clone())
-        .unwrap_or_default();
+        .map_or_else(Vec::new, |offer| offer.restart_offer.clone());
     let mut question = format!(
         "Recreate agent {name}'s working copy at {worktree_path} by checking its branch \
          {branch_name} out there again"

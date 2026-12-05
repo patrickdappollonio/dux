@@ -556,11 +556,35 @@ fn poke(port: u16, path: &str) {
     stream.read_to_end(&mut reply).expect("read the reply");
 }
 
-/// A reload, of this dux and of a saved remote naming it; the base branch
-/// switched, refused and switched back; the startup command rerun and its
-/// logs read; a forced stop and start; and a working copy recreated once its
-/// folder is gone. Each prints how the work ended, not that it was asked for.
+/// The repairs, each printing how its work ended rather than that it was
+/// asked for.
 fn repairs_through_the_command_line(root: &Path, port: u16, repo: &Path, agent: &str) {
+    a_reload_here_and_through_a_remote(root, port);
+    the_base_branch_switched_and_back(root, repo);
+    the_startup_command_rerun_and_its_logs(root, agent);
+    let run = ok(dux(
+        root,
+        &["agents", "stop", agent, "--force", "--yes"],
+        "",
+    ));
+    assert!(
+        !run.stdout().trim().is_empty(),
+        "the stop says how it ended"
+    );
+    let run = ok(dux(
+        root,
+        &["agents", "start", agent, "--force", "--yes"],
+        "",
+    ));
+    assert!(
+        !run.stdout().trim().is_empty(),
+        "the start says how it ended"
+    );
+    a_working_copy_recreated_once_its_folder_is_gone(root, port);
+}
+
+/// A reload of this dux, then of a saved remote that names it.
+fn a_reload_here_and_through_a_remote(root: &Path, port: u16) {
     let run = ok(dux(root, &["reload"], ""));
     assert!(
         run.stdout().starts_with("Configuration reloaded."),
@@ -579,7 +603,11 @@ fn repairs_through_the_command_line(root: &Path, port: u16, repo: &Path, agent: 
         run.stdout()
     );
     ok(dux(root, &["remote", "rm", "here"], ""));
+}
 
+/// The base branch switched, refused for a branch that is not there, and
+/// switched back.
+fn the_base_branch_switched_and_back(root: &Path, repo: &Path) {
     git(repo, &["branch", "develop"]);
     let run = ok(dux(
         root,
@@ -605,7 +633,11 @@ fn repairs_through_the_command_line(root: &Path, port: u16, repo: &Path, agent: 
         "",
     ));
     assert_eq!(git(repo, &["symbolic-ref", "--short", "HEAD"]), "main");
+}
 
+/// The startup command run again in `agent`'s worktree, then its logs read
+/// for the agent and for the project.
+fn the_startup_command_rerun_and_its_logs(root: &Path, agent: &str) {
     ok(dux(
         root,
         &[
@@ -656,26 +688,11 @@ fn repairs_through_the_command_line(root: &Path, port: u16, repo: &Path, agent: 
         &["projects", "set", "hello", "--no-startup-command", "--yes"],
         "",
     ));
+}
 
-    let run = ok(dux(
-        root,
-        &["agents", "stop", agent, "--force", "--yes"],
-        "",
-    ));
-    assert!(
-        !run.stdout().trim().is_empty(),
-        "the stop says how it ended"
-    );
-    let run = ok(dux(
-        root,
-        &["agents", "start", agent, "--force", "--yes"],
-        "",
-    ));
-    assert!(
-        !run.stdout().trim().is_empty(),
-        "the start says how it ended"
-    );
-
+/// A recreate refused while the working copy is there, then made once dux
+/// has seen its folder go.
+fn a_working_copy_recreated_once_its_folder_is_gone(root: &Path, port: u16) {
     let run = ok(dux(
         root,
         &[

@@ -131,7 +131,7 @@ pub(crate) enum Command {
     /// Ask the running dux to read its config.toml again and print how it took
     /// it: applied, partly applied, or refused with its settings kept. It
     /// changes no setting, so unlike `dux config` it goes to whichever dux
-    /// --remote, DUX_REMOTE or the saved default names.
+    /// --remote, `DUX_REMOTE` or the saved default names.
     Reload(ReloadCmd),
     /// Projects dux knows about.
     Projects(ProjectsCmd),
@@ -826,40 +826,13 @@ pub(crate) enum AgentsSub {
     },
     /// Stop everything an agent runs. Its programs are asked to shut down and
     /// given the configured grace to do it, unless --force is given.
-    Stop {
-        /// An agent's id or name; a name two agents share is refused with both ids.
-        agent: String,
-        /// End every program the agent runs at once, without waiting for them
-        /// to shut down. Whatever they were doing is cut off.
-        #[arg(long)]
-        force: bool,
-        #[command(flatten)]
-        guarded: GuardedChangeFlags,
-    },
+    Stop(StopArgs),
     /// Start an agent, picking its conversation back up when its provider can.
-    Start {
-        /// An agent's id or name; a name two agents share is refused with both ids.
-        agent: String,
-        /// End the provider if it is running and start it fresh, without
-        /// resuming its conversation.
-        #[arg(long)]
-        force: bool,
-        #[command(flatten)]
-        guarded: GuardedChangeFlags,
-    },
+    Start(StartArgs),
     /// Recreate an agent's working copy whose folder is gone, by checking its
     /// branch out again at the same path. Asks first, naming the agent, the
     /// folder and the branch, and prints how the checkout ended.
-    Recreate {
-        /// An agent's id or name; a name two agents share is refused with both ids.
-        agent: String,
-        /// Also stop the agent's running tabs whose program cannot follow the
-        /// recreated folder, and start them again once it is back.
-        #[arg(long)]
-        restart_tabs: bool,
-        #[command(flatten)]
-        guarded: GuardedChangeFlags,
-    },
+    Recreate(RecreateArgs),
     /// The startup command of an agent's project, as it runs in the agent's
     /// worktree.
     Startup {
@@ -877,6 +850,78 @@ pub(crate) enum AgentsSub {
         #[command(subcommand)]
         command: PrsSub,
     },
+}
+
+/// `dux agents stop`.
+#[derive(Args, Debug)]
+pub(crate) struct StopArgs {
+    /// An agent's id or name; a name two agents share is refused with both ids.
+    pub agent: String,
+    /// End every program the agent runs at once, without waiting for them
+    /// to shut down. Whatever they were doing is cut off.
+    #[arg(long)]
+    pub force: bool,
+    #[command(flatten)]
+    pub guarded: GuardedChangeFlags,
+}
+
+impl StopArgs {
+    /// Whether `--force` asks for the stop that ends everything at once.
+    pub(crate) fn force(&self) -> dux_core::client::workspace::Force {
+        if self.force {
+            dux_core::client::workspace::Force::Forced
+        } else {
+            dux_core::client::workspace::Force::Polite
+        }
+    }
+}
+
+/// `dux agents start`.
+#[derive(Args, Debug)]
+pub(crate) struct StartArgs {
+    /// An agent's id or name; a name two agents share is refused with both ids.
+    pub agent: String,
+    /// End the provider if it is running and start it fresh, without
+    /// resuming its conversation.
+    #[arg(long)]
+    pub force: bool,
+    #[command(flatten)]
+    pub guarded: GuardedChangeFlags,
+}
+
+impl StartArgs {
+    /// Whether `--force` asks for a fresh start without the conversation.
+    pub(crate) fn force(&self) -> dux_core::client::workspace::Force {
+        if self.force {
+            dux_core::client::workspace::Force::Forced
+        } else {
+            dux_core::client::workspace::Force::Polite
+        }
+    }
+}
+
+/// `dux agents recreate`.
+#[derive(Args, Debug)]
+pub(crate) struct RecreateArgs {
+    /// An agent's id or name; a name two agents share is refused with both ids.
+    pub agent: String,
+    /// Also stop the agent's running tabs whose program cannot follow the
+    /// recreated folder, and start them again once it is back.
+    #[arg(long)]
+    pub restart_tabs: bool,
+    #[command(flatten)]
+    pub guarded: GuardedChangeFlags,
+}
+
+impl RecreateArgs {
+    /// Whether `--restart-tabs` asks for the running tabs to be restarted.
+    pub(crate) fn restart(&self) -> dux_core::client::workspace::RestartTabs {
+        if self.restart_tabs {
+            dux_core::client::workspace::RestartTabs::Restart
+        } else {
+            dux_core::client::workspace::RestartTabs::Leave
+        }
+    }
 }
 
 #[derive(Subcommand, Debug)]

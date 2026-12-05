@@ -833,15 +833,6 @@ fn log_pick(flags: &StartupLogFlags) -> workspace::LogPick<'_> {
     }
 }
 
-/// `--force` on a stop or a start.
-fn force_of(force: bool) -> workspace::Force {
-    if force {
-        workspace::Force::Forced
-    } else {
-        workspace::Force::Polite
-    }
-}
-
 pub(crate) fn agents(
     command: AgentsSub,
     selection: &Selection,
@@ -931,46 +922,38 @@ pub(crate) fn agents(
                 workspace::agents_rm(client, &agent, worktree, branch, others, folder, force)
             })
         }
-        AgentsSub::Stop {
-            agent,
-            force,
-            guarded,
-        } => guarded_on_dux(selection, err, &guarded, |client, if_attached| {
-            workspace::agents_stop(client, &agent, force_of(force), if_attached)
+        AgentsSub::Stop(args) => guarded_on_dux(selection, err, &args.guarded, |client, force| {
+            workspace::agents_stop(client, &args.agent, args.force(), force)
         }),
-        AgentsSub::Start {
-            agent,
-            force,
-            guarded,
-        } => guarded_on_dux(selection, err, &guarded, |client, if_attached| {
-            workspace::agents_start(client, &agent, force_of(force), if_attached)
+        AgentsSub::Start(args) => guarded_on_dux(selection, err, &args.guarded, |client, force| {
+            workspace::agents_start(client, &args.agent, args.force(), force)
         }),
-        AgentsSub::Recreate {
-            agent,
-            restart_tabs,
-            guarded,
-        } => {
-            let restart = if restart_tabs {
-                workspace::RestartTabs::Restart
-            } else {
-                workspace::RestartTabs::Leave
-            };
-            guarded_on_dux(selection, err, &guarded, |client, force| {
-                workspace::agents_recreate(client, &agent, restart, force)
+        AgentsSub::Recreate(args) => {
+            guarded_on_dux(selection, err, &args.guarded, |client, force| {
+                workspace::agents_recreate(client, &args.agent, args.restart(), force)
             })
         }
-        AgentsSub::Startup {
-            command: AgentStartupSub::Rerun { agent, guarded },
-        } => guarded_on_dux(selection, err, &guarded, |client, force| {
-            workspace::agents_startup_rerun(client, &agent, force)
-        }),
-        AgentsSub::Startup {
-            command: AgentStartupSub::Logs { agent, pick },
-        } => read_on_dux(selection, |client| {
-            workspace::agents_startup_logs(client, &agent, log_pick(&pick))
-        }),
+        AgentsSub::Startup { command } => startup(command, selection, err),
         AgentsSub::Tabs { command } => tabs(command, selection, err),
         AgentsSub::Prs { command } => prs(command, selection, err),
+    }
+}
+
+/// `dux agents startup`.
+fn startup(
+    command: AgentStartupSub,
+    selection: &Selection,
+    err: &mut impl Write,
+) -> Result<String, CliError> {
+    match command {
+        AgentStartupSub::Rerun { agent, guarded } => {
+            guarded_on_dux(selection, err, &guarded, |client, force| {
+                workspace::agents_startup_rerun(client, &agent, force)
+            })
+        }
+        AgentStartupSub::Logs { agent, pick } => read_on_dux(selection, |client| {
+            workspace::agents_startup_logs(client, &agent, log_pick(&pick))
+        }),
     }
 }
 

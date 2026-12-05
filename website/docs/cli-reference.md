@@ -51,7 +51,7 @@ dux [OPTIONS] [COMMAND]
 
 - [`dux server`](#dux-server): Serve the web UI without the terminal UI, or inspect a running server.
 - [`dux config`](#dux-config): Manage the configuration file on this machine.
-- [`dux reload`](#dux-reload): Ask the running dux to read its config.toml again and print how it took it: applied, partly applied, or refused with its settings kept. It changes no setting, so unlike `dux config` it goes to whichever dux `--remote`, DUX_REMOTE or the saved default names.
+- [`dux reload`](#dux-reload): Ask the running dux to read its config.toml again and print how it took it: applied, partly applied, or refused with its settings kept. It changes no setting, so unlike `dux config` it goes to whichever dux `--remote`, `DUX_REMOTE` or the saved default names.
 - [`dux projects`](#dux-projects): Projects dux knows about.
 - [`dux agents`](#dux-agents): Agents, their tabs and their worktrees.
 - [`dux terminals`](#dux-terminals): Terminals, project-owned, agent-owned and standalone.
@@ -236,7 +236,7 @@ dux config restore-docs [OPTIONS]
 
 ## `dux reload`
 
-Ask the running dux to read its config.toml again and print how it took it: applied, partly applied, or refused with its settings kept. It changes no setting, so unlike `dux config` it goes to whichever dux `--remote`, DUX_REMOTE or the saved default names.
+Ask the running dux to read its config.toml again and print how it took it: applied, partly applied, or refused with its settings kept. It changes no setting, so unlike `dux config` it goes to whichever dux `--remote`, `DUX_REMOTE` or the saved default names.
 
 ```text
 dux reload [OPTIONS]
