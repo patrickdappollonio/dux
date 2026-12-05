@@ -20,9 +20,8 @@ use crate::worker::{
     PullOutcome, PullTarget, WorkerEvent,
 };
 
-/// What the Engine should do. Variants carry their payload: the caller computes
-/// the context and supplies it, the Engine does the domain work and returns an
-/// `EventReaction` describing any view follow-up.
+/// What the Engine should do. Variants carry their payload; the Engine does the
+/// domain work and returns an `EventReaction` for any view follow-up.
 #[derive(Debug)]
 pub enum Command {
     /// Complete a deletion that's already past its git step: the async
@@ -52,38 +51,21 @@ pub enum Command {
         /// did not create is refused. `None` leaves it to who made the folder.
         delete_folder: Option<bool>,
     },
-    /// Persist a project mutation. `Add` is handled inline: the handler writes
-    /// SQLite and config.toml in `apply` and returns
-    /// `EventReaction::ProjectPersistenceOutcome(Added)`, or an error-toned
-    /// `EventReaction::Status` once the add has rolled back. Every other action
-    /// goes through the background worker, whose
-    /// `WorkerEvent::ProjectPersistenceCompleted` surfaces as
-    /// `EventReaction::ProjectPersistenceOutcome` on a later drain.
-    ///
-    /// Boxed to keep the enum size within the clippy `large_enum_variant`
-    /// threshold.
-    ///
-    /// `status_op_id` correlates a [`crate::engine::HandlerStatusOp`] whose final
-    /// is decided in the completion handler, because the post-worker config
-    /// write is fallible and produces a third outcome the worker never sees. It
-    /// rides from the dispatch site through the worker and back on
-    /// `ProjectPersistenceOutcome`. `None` for callers that drive no
-    /// handler-resolved status.
+    /// Persist a project mutation. `Add` is handled inline in `apply`; every
+    /// other action runs on the background worker and reports back on a later
+    /// drain.
     PersistProject {
         /// The change to save.
         action: Box<ProjectPersistenceAction>,
-        /// The op whose final the completion handler resolves, if any.
+        /// The op whose final the completion handler resolves, if any. The
+        /// post-worker config write is fallible and can produce a third outcome
+        /// the worker never sees.
         status_op_id: Option<String>,
     },
 
-    /// Clone `url` into `path` as a new project on the remote's default branch,
-    /// then start an agent named `agent_name` there (a random name when it is
-    /// blank; `random_name` is the New agent dialog's checkbox). Returns the clone's busy, or an error
-    /// status saying which check refused it; see [`crate::clone_project`].
-    /// With `pull_request` the agent is created from that pull request, the
-    /// address is built by the engine and `url` is ignored. With
-    /// `add_existing` too, `path` is a folder that already holds a checkout of
-    /// the repository, which becomes the project instead of a clone.
+    /// Clone `url` into `path` as a new project and start an agent there; see
+    /// [`crate::clone_project`]. `pull_request` chooses the PR, `add_existing`
+    /// adopts the checkout already at `path`.
     CloneProject {
         /// The address to clone from.
         url: String,
@@ -103,10 +85,8 @@ pub enum Command {
     },
 
     /// Remove a project and cascade-delete its agents' records and runtime,
-    /// keeping their worktrees on disk. Tolerates a ghost project id that exists
-    /// only through orphaned sessions: those are cleared and the project-record
-    /// delete is a no-op. The record and config removal run synchronously on
-    /// the engine thread, before the status is returned.
+    /// keeping their worktrees on disk. A ghost project id that exists only
+    /// through orphaned sessions clears those and deletes no project record.
     RemoveProject {
         /// The project to remove.
         project_id: String,
@@ -114,13 +94,9 @@ pub enum Command {
         project_name: String,
     },
 
-    /// Delete a project and cascade-delete its agents' records and runtime,
-    /// removing their worktrees from disk. The destructive counterpart to
-    /// `RemoveProject`, which keeps them. Each session goes through the shared
-    /// `begin_delete_session` pipeline with `delete_worktree == true`, so the kill,
-    /// worktree removal and record cleanup stay single-source. Guards the whole
-    /// project up front against an in-flight worktree removal or a launching
-    /// tab, so a partial delete cannot report success while stranding a session.
+    /// Delete a project, cascading to its agents' records, runtime and
+    /// worktrees: the destructive counterpart to `RemoveProject`. Each session
+    /// goes through `begin_delete_session`, refused while a removal or launch runs.
     DeleteProject {
         /// The project to delete.
         project_id: String,
@@ -128,13 +104,9 @@ pub enum Command {
         project_name: String,
     },
 
-    /// Spawn the create-agent worker. Returns an error status if another create
-    /// is already in flight; otherwise marks `InFlightKey::CreateAgent`, spawns
-    /// the worker and returns the busy status. `term_size` comes from the caller
-    /// because `crossterm::terminal::size()` is binary-only.
-    ///
-    /// Boxed to keep the enum size within the clippy `large_enum_variant`
-    /// threshold.
+    /// Spawn the create-agent worker, or return an error status when another
+    /// create is already in flight; `term_size` comes from the caller because
+    /// `crossterm::terminal::size()` is binary-only.
     DispatchCreateAgentRequest {
         /// What to create.
         request: Box<CreateAgentRequest>,
@@ -145,19 +117,14 @@ pub enum Command {
     },
 
     /// Spawn the agent-launch worker. Returns a typed view carrying
-    /// `launched: bool` so callers can do their per-site post-action; an
-    /// already-in-flight launch carries `launched: false` and an info status.
-    ///
-    /// Boxed to keep the enum size within the clippy `large_enum_variant`
-    /// threshold.
+    /// `launched: bool`; an already-in-flight launch carries `false`.
     DispatchAgentLaunch {
         /// The launch to run.
         request: Box<AgentLaunchRequest>,
     },
 
-    /// Stage a single file. A synchronous git call on the calling thread.
-    /// Returns `EventReaction::Nothing` on success; an `Err` propagates to the
-    /// App caller which surfaces it.
+    /// Stage a single file with a synchronous git call on the calling thread.
+    /// Returns `EventReaction::Nothing` on success; an `Err` propagates.
     StageFile {
         /// The worktree the file is in.
         worktree_path: PathBuf,
@@ -174,12 +141,9 @@ pub enum Command {
         path: String,
     },
 
-    /// Discard a single unstaged file's changes, on a worker, with a keyed
-    /// busy and a final; `is_untracked` selects `git checkout -- <path>` or
-    /// `rm`. Destructive: it permanently throws away working-tree changes, or
-    /// deletes an untracked file outright. A refusal the engine can give at
-    /// once (the folder being removed, something living at the path) is an
-    /// `Err`.
+    /// Discard a single unstaged file's changes on a worker, with a keyed busy
+    /// and a final; `is_untracked` selects `git checkout -- <path>` or `rm`.
+    /// Destructive, and refused when the path is no longer what was confirmed.
     DiscardFile {
         /// The worktree the file is in.
         worktree_path: PathBuf,
@@ -193,9 +157,8 @@ pub enum Command {
         confirmed: crate::git::ConfirmedEntry,
     },
 
-    /// [`Command::DiscardFile`] for a file, classified as tracked or untracked
-    /// against LIVE git status on the worker, right before the discard,
-    /// rather than by the caller: the surface's thread never runs git for it.
+    /// [`Command::DiscardFile`] for a file classified against LIVE git status
+    /// on the worker, right before the discard, rather than by the caller.
     DiscardFileLive {
         /// The worktree the file is in.
         worktree_path: PathBuf,
@@ -203,12 +166,9 @@ pub enum Command {
         path: String,
     },
 
-    /// Commit the staged changes with `message`, on a worker: a keyed busy
-    /// now, then the final. The worker first asks the shared preflight
-    /// against live git status, so an empty message or nothing staged is the
-    /// final's refusal ([`COMMIT_EMPTY_MESSAGE`], [`COMMIT_NOTHING_STAGED`])
-    /// and nothing is committed. The caller pre-formats `success_message`
-    /// because it depends on view-side bindings the engine cannot resolve.
+    /// Commit the staged changes with `message` on a worker, which first runs
+    /// the shared preflight against live git status. The caller pre-formats
+    /// `success_message` because it depends on view-side bindings.
     CommitChanges {
         /// The worktree to commit in.
         worktree_path: PathBuf,
@@ -218,18 +178,15 @@ pub enum Command {
         success_message: String,
     },
 
-    /// Spawn a `git push` worker. Returns `EventReaction::Status(Busy("Pushing
-    /// to remote\u{2026}"))` immediately; the worker's keyed final replaces it
-    /// when the push ends.
+    /// Spawn a `git push` worker and return its busy immediately; the worker's
+    /// keyed final replaces it when the push ends.
     Push {
         /// The worktree whose branch is pushed.
         worktree_path: PathBuf,
     },
 
-    /// Spawn a `git pull` worker for either a project's leading branch or the
-    /// current session's branch. Returns the busy status when the in-flight
-    /// guard accepts, or a warning when another pull is already running for the
-    /// same repo path. Completion arrives as `WorkerEvent::PullCompleted`.
+    /// Spawn a `git pull` worker for a project's leading branch or the current
+    /// session's branch. Completion arrives as `WorkerEvent::PullCompleted`.
     Pull {
         /// The repository to pull.
         repo_path: PathBuf,
@@ -237,11 +194,9 @@ pub enum Command {
         target: PullTarget,
         /// The busy shown while the pull runs.
         busy_message: crate::status_text::StatusText,
-        /// The refusal while a pull of the same worktree runs. A SESSION pull's
-        /// only: a project pull shares the project folder's lock with "Check
-        /// out default branch" and "Change base branch", and its refusal is
-        /// [`crate::engine::project_folder_busy_message`], naming whichever of
-        /// the three is running.
+        /// The refusal while a pull of the same worktree runs. A session pull's
+        /// only; a project pull uses
+        /// [`crate::engine::project_folder_busy_message`] instead.
         already_running_message: crate::status_text::StatusText,
     },
 
@@ -255,10 +210,8 @@ pub enum Command {
         target: String,
     },
 
-    /// Toggle a session's `auto_reopen_enabled` flag. The caller passes the new
-    /// value and the branch name, captured before the mutation. The engine
-    /// upserts in place, falling back to `session_store.set_auto_reopen_enabled`
-    /// when the session was removed in flight.
+    /// Toggle a session's `auto_reopen_enabled` flag, persisting first so a
+    /// failed write leaves the in-memory value unchanged.
     ToggleAgentAutoReopen {
         /// The agent changed.
         session_id: String,
@@ -270,66 +223,52 @@ pub enum Command {
 
     /// Remove a companion terminal from the engine: its child is sent SIGTERM
     /// and moved to the terminating set, which force-kills it after the grace.
-    /// Returns a typed view carrying the terminal's label so the App can format
-    /// status + reconcile `active_terminal_id` (view field).
     DeleteTerminal {
         /// The terminal to close.
         terminal_id: String,
     },
 
-    /// Close a row of project or standalone terminals: every tab of it is
-    /// closed as [`Command::DeleteTerminal`] closes one, and the row ends with
-    /// them. Refused for a row that is not open.
+    /// Close a row of project or standalone terminals, every tab closed as
+    /// [`Command::DeleteTerminal`] closes one. Refused for a row that is not open.
     DeleteTerminalRow {
         /// The row to close.
         row_id: String,
     },
 
-    /// Persist the global `env` block to the user config file. The engine
-    /// eager-saves through `Engine::config_writer` and reports the result
-    /// synchronously, rolling the in-memory env back if the write fails.
+    /// Persist the global `env` block to the user config file, rolling the
+    /// in-memory env back if the synchronous write fails.
     PersistGlobalEnv {
         /// The new global environment.
         env: std::collections::BTreeMap<String, String>,
     },
 
     /// Reload the user config from disk, validate it, and resync project
-    /// records against the session store. Opens a reload barrier, quiescing the
-    /// config writer and deferring config-mutating commands, and starts the
-    /// surface's reload worker; `WorkerEvent::ConfigReloadReady` closes it.
+    /// records against the session store, opening a barrier that closes when
+    /// the surface's reload worker posts `WorkerEvent::ConfigReloadReady`.
     ReloadConfig,
 
     /// Write a canonical, fully-templated config to disk, overwriting the
-    /// existing file, to restore a known-good config after a failed reload.
-    /// Renders through `Engine::surface` and writes synchronously through
-    /// `config_write::replace_config_file`.
+    /// existing file to restore a known-good config after a failed reload.
     RecoverConfig,
 
     /// Persist a global custom order for every agent. `session_ids` must be
-    /// exactly the full set of all session ids, with no omissions, extras or
-    /// duplicates, or the engine returns an actionable error and touches
-    /// nothing. On success it writes one global
-    /// `sort_order` permutation and re-sorts `self.sessions` to match. Silent:
-    /// the refreshed view is the feedback.
+    /// exactly the full set of session ids, or the engine returns an actionable
+    /// error and touches nothing.
     ReorderAgents {
         /// Every agent, in the new order.
         session_ids: Vec<String>,
     },
 
-    /// Persist a custom display order for the workspace's projects.
-    /// `project_ids` must be exactly the full set of known project ids, under
-    /// the same strict validation as [`Command::ReorderAgents`]. On success it
-    /// writes the order to storage and reorders `self.projects` to match.
+    /// Persist a custom display order for the workspace's projects, under the
+    /// same strict validation as [`Command::ReorderAgents`].
     ReorderProjects {
         /// Every project, in the new order.
         project_ids: Vec<String>,
     },
 
-    /// Persist a global runtime order for every companion terminal, whatever its
-    /// owner. `terminal_ids` must be exactly the full set of current terminal
-    /// ids; each terminal's runtime `sort_order` is stamped to match, with no
-    /// storage write, because terminals are runtime-only. Silent success: the
-    /// refreshed view is the feedback.
+    /// Persist a global runtime order for every companion terminal, whatever
+    /// its owner. `terminal_ids` must be exactly the full set of current ids;
+    /// terminals are runtime-only, so nothing is written to storage.
     ReorderTerminals {
         /// Every terminal, in the new order.
         terminal_ids: Vec<String>,
@@ -337,9 +276,7 @@ pub enum Command {
 
     /// Put a project or standalone terminal's row right after `after_agent` in
     /// the agents list's manual order, or first when `None`. Refused for an
-    /// unknown terminal and for an agent's own terminal, which is not a list
-    /// row. Runtime only, like the terminal. Silent success: the list moving is
-    /// the feedback.
+    /// unknown terminal and for an agent's own terminal, which is not a row.
     PlaceTerminalInList {
         /// The terminal whose row moves.
         terminal_id: String,
@@ -348,10 +285,8 @@ pub enum Command {
     },
 
     /// Put the tabs of one row of project or standalone terminals in a new
-    /// order. `terminal_ids` must be exactly the row's tabs, under the same
-    /// strict validation as [`Command::ReorderTerminals`]. The row keeps its
-    /// place in the list. Runtime only. Silent success: the strip moving is
-    /// the feedback.
+    /// order. `terminal_ids` must be exactly the row's tabs; the row keeps its
+    /// place in the list. Runtime only.
     ReorderTerminalRowTabs {
         /// The row whose tabs move.
         row_id: String,
@@ -360,10 +295,8 @@ pub enum Command {
     },
 
     /// Persist a new left-to-right order for ONE agent's provider tabs, the slot
-    /// tab included. `tab_ids` must be exactly the agent's current tabs; every
-    /// tab's position is rewritten in one transaction. Which tab holds the slot
-    /// does not change, and nothing about starting or resuming reads the order.
-    /// Silent success: the moved pill is the feedback.
+    /// tab included. `tab_ids` must be exactly the agent's current tabs; which
+    /// tab holds the slot does not change, and nothing reads the order.
     ReorderAgentTabs {
         /// The agent whose strip reorders.
         session_id: String,
@@ -371,16 +304,8 @@ pub enum Command {
         tab_ids: Vec<String>,
     },
 
-    /// Wholesale-replace the `[macros]` config and persist it. Adopts `macros`
-    /// into the running `config.macros` immediately, so the `ViewModel` refreshes
-    /// without a reload, then eager-saves through `Engine::config_writer` and
-    /// reports the result synchronously. Keep and report: a failed write leaves
-    /// the new macros active for the session.
-    ///
-    /// Last write wins. The replacement is the editor's whole set, seeded from a
-    /// pre-edit snapshot, so a save clobbers any hand-edit to the `[macros]`
-    /// block made on disk in between. Acceptable under the single-operator
-    /// model; a multi-writer setup would need read-modify-merge.
+    /// Wholesale-replace the `[macros]` config and persist it, last write wins.
+    /// A failed write leaves the new macros active for the session.
     UpdateMacros {
         /// The whole new macro list.
         macros: crate::config::MacrosConfig,
@@ -391,12 +316,8 @@ pub enum Command {
     ChangeConfigSet(ConfigSetChange),
 
     /// Point the changed-files watch at a session's worktree, or clear it with
-    /// `None`. Keeps git off the engine actor thread: resolving the session,
-    /// setting `watched_worktree` and `watched_session_id` and emptying the
-    /// lists are synchronous, then a one-shot worker computes the staged and
-    /// unstaged lists and its `ChangedFilesReady` populates the pane on a later
-    /// drain. Returns `EventReaction::Nothing`, because the refreshed `ViewModel`
-    /// broadcast is the feedback rather than a toast on every selection.
+    /// `None`. The lists are computed on a one-shot worker, keeping git off the
+    /// engine thread, and the refreshed view is the feedback.
     WatchChangedFiles {
         /// The agent whose worktree is watched, or `None` to stop watching.
         session_id: Option<String>,
@@ -411,8 +332,7 @@ pub const COMMIT_NOTHING_STAGED: &str = "No staged changes to commit.";
 
 impl Engine {
     /// One discard of a changes-pane row, on a worker. `untracked` is the
-    /// caller's classification, or `None` to classify the row against live
-    /// git status on the worker, right before acting.
+    /// caller's classification, or `None` to classify against live git status.
     fn discard(
         &mut self,
         worktree_path: PathBuf,
@@ -440,14 +360,9 @@ impl Engine {
                 })
             }
         };
-        // A folder, a nested repository or an untracked link is removed
-        // whole, so the discard follows the one destructive protocol: claim
-        // it here (in memory, never waiting: a claim already held refuses it
-        // at once), ask the occupancy question under the claim, and clear it
-        // and delete on a worker. The engine thread never opens the session
-        // database, reads the process table, or runs git for it.
-        // A link at the path is removed whether it is untracked or stands
-        // where a tracked file was (the restore replaces it).
+        // A folder, nested repository or untracked link is removed whole through the
+        // destructive protocol: claim in memory, ask occupancy under the claim, then
+        // clear and delete on a worker; the engine thread never touches the session DB.
         let destructive = !matches!(confirmed, crate::git::ConfirmedEntry::File)
             || crate::engine::is_symlink(&target);
         if !destructive {
@@ -503,9 +418,8 @@ impl Engine {
         Ok(self.spawn_changes_op(&worktree_path.clone(), op, move || {
             let _hold = hold;
             let tracking = classify()?;
-            // The discard refuses anything that is no longer what was
-            // confirmed, so a success is the kind the user confirmed; the
-            // number of files is what actually went.
+            // The discard refuses anything no longer what was confirmed, so a
+            // success is the kind the user confirmed.
             let went = crate::git::discard_confirmed(
                 &worktree_path,
                 &path,
@@ -608,20 +522,16 @@ enum ConfigSetSave {
 }
 
 impl Engine {
-    /// Single dispatch point for every engine-affecting operation, whether the
-    /// `Command` came from a key event or off the wire. Returns an
-    /// `EventReaction` the caller routes through its view-applier.
+    /// Single dispatch point for every engine-affecting operation, whether it
+    /// came from a key event or off the wire.
     ///
     /// # Errors
     ///
-    /// Returns an error when the command is refused, because an open change
-    /// holds what it would change or somebody else is attached to what it would
-    /// end, or when carrying it out fails; the error is the sentence the
-    /// surfaces show.
+    /// When the command is refused, or when carrying it out fails; the error is
+    /// the sentence the surfaces show.
     pub fn apply(&mut self, command: Command) -> anyhow::Result<EventReaction> {
-        // Count every command taken, deferred ones included: the counter's
-        // reader only asks whether anything happened this iteration. Counted at
-        // the top so an early return cannot skip it.
+        // Count every command taken, deferred ones included: the reader only
+        // asks whether anything happened this iteration.
         self.command_applies = self.command_applies.wrapping_add(1);
         // Refused while a change another surface follows holds what this one
         // would change. Checked only: a command has no record to hold with.
@@ -877,9 +787,8 @@ impl Engine {
 
             Command::WatchChangedFiles { session_id } => {
                 // Resolving and setting the watch runs no git, so it is cheap on
-                // the actor thread; the changed files are computed off-thread.
-                // `ChangedFilesReady` path-checks the worktree, so a watch that
-                // moved meanwhile drops the stale result.
+                // the actor thread; `ChangedFilesReady` path-checks the worktree
+                // and drops a stale result.
                 if let Some(worktree) = self.set_watched_session(session_id.as_deref()) {
                     self.spawn_changed_files_refresh(worktree);
                 }
@@ -888,9 +797,8 @@ impl Engine {
         }
     }
 
-    /// [`Command::ToggleAgentAutoReopen`]: persist the agent's auto-reopen
-    /// choice first, so a failed write leaves memory showing the still-true
-    /// value, then mirror it in memory.
+    /// [`Command::ToggleAgentAutoReopen`]: persist the choice first, so a
+    /// failed write leaves memory showing the still-true value.
     fn apply_toggle_agent_auto_reopen(
         &mut self,
         session_id: &str,
@@ -923,9 +831,7 @@ impl Engine {
     }
 
     /// [`Command::StageFile`]: stage one file off the engine thread, holding
-    /// the worktree while git runs. A stage that left repositories out of the
-    /// index says so; one that staged just the file leaves its row moving to
-    /// the staged section to say it.
+    /// the worktree while git runs.
     fn apply_stage_file(
         &mut self,
         worktree_path: PathBuf,
@@ -978,11 +884,8 @@ impl Engine {
         }))
     }
 
-    /// [`Command::DeleteTerminal`]: close a terminal gracefully. It is sent
-    /// SIGTERM and moved to the terminating set, so the reaper force-kills it
-    /// after the grace rather than it being dropped here for an immediate
-    /// SIGKILL; the terminal leaves the UI now and the child winds down behind
-    /// it.
+    /// [`Command::DeleteTerminal`]: close a terminal gracefully, sending it
+    /// SIGTERM and leaving the reaper to force-kill it after the grace.
     fn apply_delete_terminal(&mut self, terminal_id: String) -> EventReaction {
         let label = self.begin_close_companion_terminal(&terminal_id);
         EventReaction::DeleteTerminalView(Box::new(DeleteTerminalView { terminal_id, label }))
@@ -1016,11 +919,8 @@ impl Engine {
     /// Why a create may not start, before anything of it is minted: another
     /// create is running, or its project is being deleted.
     fn create_agent_refusal(&self, request: &CreateAgentRequest) -> Option<StatusUpdate> {
-        // Pre-check the in-flight guard before minting the op, so a
-        // rejected dispatch cannot leak an unresolved op into
-        // `pending_create_ops`. `spawn_command_worker` applies the same
-        // guard only after consuming the spec, by which point the op
-        // would already exist.
+        // Pre-check the in-flight guard before minting the op, so a rejected
+        // dispatch cannot leak an unresolved op into `pending_create_ops`.
         if self.is_in_flight(&InFlightKey::CreateAgent) {
             return Some(StatusUpdate::error(
                 crate::operations::CREATE_IN_FLIGHT_REFUSAL,
@@ -1045,9 +945,8 @@ impl Engine {
     }
 
     /// The request's project, and a fork's source agent, as they are now: a
-    /// request built before a provider save, a reload or a project setting
-    /// changed them (a prompt left open, a pull request looked up) creates
-    /// what is in force. One no longer there keeps its snapshot.
+    /// request built before a provider save, reload or project change creates
+    /// what is in force.
     fn refresh_create_request(&self, request: &mut CreateAgentRequest) {
         use crate::worker::CreateAgentRequest as Request;
         match request {
@@ -1109,15 +1008,9 @@ impl Engine {
         if let Some(refusal) = self.create_agent_refusal(&request) {
             return EventReaction::Status(refusal);
         }
-        // An agent created on a folder that already exists (an
-        // existing worktree it adopts, or the user's own folder for a
-        // standalone agent) holds it from now until its launch lands,
-        // so a removal of that folder waits for it (or keeps it), and a
-        // folder already being removed is refused rather than adopted:
-        // dux never removes a folder a standalone agent runs in. A
-        // create that makes a NEW worktree holds its path from inside
-        // the job, the moment the path is known and before
-        // `git worktree add` runs.
+        // An agent created on an existing folder (an adopted worktree or the
+        // user's own folder) holds it until its launch lands, so a removal
+        // waits or keeps it; a new worktree is held from inside the job.
         let existing_worktree = match request.as_ref() {
             crate::worker::CreateAgentRequest::ExistingManagedWorktree {
                 worktree_path, ..
@@ -1127,17 +1020,13 @@ impl Engine {
             // creates it and refuses one that is already there.
             _ => None,
         };
-        // A pull request create tells a branch an agent holds from one
-        // anything else holds, so it needs the project's agents as they
-        // are now. Every pull request create passes through here.
+        // A pull request create tells a branch an agent holds from one anything
+        // else holds, so it needs the project's agents as they are now.
         self.refresh_create_request(&mut request);
         self.fill_pull_request_agents(&mut request);
         // Mint the shared create-agent `HandlerStatusOp`: its opaque id
-        // correlates the dispatch busy, every progress re-emit and the
-        // final the launch-ready and launch-failed handlers resolve from
-        // a `CreateLaunchOutcome`, so both surfaces word it identically.
-        // A clone's first agent: a create that fails says what the
-        // clone already did, which is on disk and in the workspace.
+        // correlates the dispatch busy, every progress re-emit and the final.
+        // A clone's first agent: a failure also says what the clone did.
         let cloned = match request.as_ref() {
             crate::worker::CreateAgentRequest::NewProject { cloned, .. }
             | crate::worker::CreateAgentRequest::PullRequest { cloned, .. } => cloned.clone(),
@@ -1147,14 +1036,12 @@ impl Engine {
             .resolve_in_handler(move |o: &crate::engine::CreateLaunchOutcome| {
                 create_launch_final(o, cloned.as_ref())
             })
-            // Stamp the originating connection so the busy, every progress
-            // re-emit, and the eventual final reach only it (the followups
-            // resolve in later ticks, after `current_origin` was reset).
+            // Stamp the originating connection so the busy, progress and final
+            // reach only it.
             .with_scope(self.current_origin.clone());
         let op_id = op.id().to_string();
-        // Checked and held in one step, under the registry's lock: a
-        // folder being removed, deleted or moved refuses the create,
-        // out loud, and nothing of it has started yet.
+        // Checked and held in one step, under the registry's lock: a folder
+        // being removed, deleted or moved refuses the create.
         if let Some(path) = &existing_worktree
             && let Err(refused) = self.worktree_ops().hold_as(
                 crate::worktree_ops::HoldOwner::CreateOp(op_id.clone()),
@@ -1166,11 +1053,8 @@ impl Engine {
                 refused.sentence("create an agent there"),
             ));
         }
-        // Surface this create's op id to a synchronous `apply_wire`
-        // caller, which reads `WireCommandOutcome.created_op_id` to
-        // correlate its own new session through `created_session_for_op`.
-        // Cleared at the top of every `apply_wire`, so it cannot leak
-        // into an unrelated command's outcome.
+        // Surface this create's op id to a synchronous `apply_wire` caller,
+        // which reads `WireCommandOutcome.created_op_id`; cleared every time.
         self.last_created_op_id = Some(op_id.clone());
         let op_id_for_job = op_id.clone();
         let op_id_panic = op_id.clone();
@@ -1222,24 +1106,19 @@ impl Engine {
         reaction
     }
 
-    /// Why a tab's launch may not start, logged where dux.log should show it:
-    /// the agent is being deleted, its folder is being removed, a working-copy
-    /// recreate is restarting the tab, or the tab is already launching or
-    /// running.
+    /// Why a tab's launch may not start: the agent is being deleted, its folder
+    /// is being removed, a working-copy recreate is restarting the tab, or the
+    /// tab is already launching or running.
     fn launch_refusal(&self, request: &AgentLaunchRequest) -> Option<StatusUpdate> {
         let branch_name = request.session.display_label();
         let session_id = request.session.id.as_str();
         let tab_id = &request.tab_id;
-        // Guard the shared launch chokepoint against a session whose
-        // worktree is mid-removal. Every launch path funnels through
-        // this command, so checking once here covers them all, the
-        // residual window included where a transient
-        // `finish_delete_session` DB failure leaves the record in
-        // `closing_sessions` past the synchronous delete.
+        // Every launch path funnels through this command, so one check here
+        // covers them all, including a transient DB failure that leaves the
+        // session in `closing_sessions`.
         if self.closing_sessions.contains(session_id) {
-            // Log the refusal so it shows up in dux.log even when a
-            // caller ignores the returned view's `launched` flag, as
-            // dux-web's `launch_agent` does.
+            // Log the refusal even when a caller ignores the returned view's
+            // `launched` flag.
             crate::logger::warn(&format!(
                 "refused to launch tab \"{tab_id}\" for agent \"{branch_name}\": session \"{session_id}\" is being deleted"
             ));
@@ -1249,9 +1128,8 @@ impl Engine {
                 " is being deleted and cannot be launched."
             ]));
         }
-        // Nothing new may start in a folder a removal has claimed,
-        // whoever's it is: another agent sharing it, a standalone agent
-        // in it. The removal's last look relies on this.
+        // Nothing new may start in a folder a removal has claimed: another
+        // agent sharing it, a standalone agent in it.
         if let Some(refused) = self
             .worktree_ops()
             .removal_refusal(request.session.directory())
@@ -1263,8 +1141,7 @@ impl Engine {
             return Some(StatusUpdate::error(refusal));
         }
         // A tab a working-copy recreate is about to start again is the
-        // restart's to start: its old process is still shutting down,
-        // and a launch now would race the restart for the conversation.
+        // restart's to start; a launch now would race it.
         if let Some(refusal) = self.restart_launch_refusal(tab_id) {
             crate::logger::info(&format!(
                 "refused to launch tab \"{tab_id}\" for agent \"{branch_name}\": a working-copy recreate is restarting it"
@@ -1281,16 +1158,9 @@ impl Engine {
                 " is already launching."
             ]));
         }
-        // A live process already holds this tab, and launching over it
-        // would replace the entry in `providers`, whose displaced client
-        // SIGKILLs the child it names on drop. Every legitimate relaunch
-        // path tears the runtime down before it dispatches, so reaching
-        // here with a live provider means the launch is redundant.
-        //
-        // `PtyClient::is_live` is the right question because it excludes
-        // both a child at end of input and one already reaped: each is
-        // waiting to be pruned, and refusing for either would refuse the
-        // relaunch of a tab that just died.
+        // A live process already holds this tab, and launching over it would
+        // displace the entry in `providers`, whose drop SIGKILLs the child. A
+        // non-live client is at end of input or reaped, so a dead tab relaunches.
         if let Some(client) = self.providers.get(tab_id)
             && client.is_live()
         {
@@ -1314,9 +1184,8 @@ impl Engine {
     /// an agent that is being deleted.
     fn apply_dispatch_agent_launch(&mut self, request: Box<AgentLaunchRequest>) -> EventReaction {
         let session_id = request.session.id.clone();
-        // The in-flight launch lock is keyed by tab id, one per tab, so
-        // two tabs of one session can launch concurrently. The View
-        // keeps `session_id` for UI correlation.
+        // The in-flight launch lock is keyed by tab id, one per tab, so two
+        // tabs of one session can launch concurrently.
         let tab_id = request.tab_id.clone();
         // The View is a surface payload, so it carries the id as a plain
         // string; the engine-side decisions above keep the typed form.
@@ -1329,19 +1198,14 @@ impl Engine {
                 status: Some(status),
             }));
         }
-        // The same provider of the same agent still shutting down (a
-        // tab closed or detached a moment ago, a restart): the new CLI
-        // waits for it rather than sharing the worktree and the
-        // conversation with it. Read from what each terminating entry
-        // recorded when it started, never from the tab table.
+        // The same provider of the same agent still shutting down: the new CLI
+        // waits rather than sharing the worktree and conversation with it.
         let predecessors = self.terminating_predecessors(&session_id, &request.provider);
         // An environment that cannot be resolved fails the launch the way a
-        // spawn that cannot start does, so the tab keeps its card with the
-        // reason rather than starting with no variables.
+        // spawn that cannot start does, so the tab keeps its reason.
         let env_refusal = self.launch_env_refusal(&request.session);
-        // Clone for the panic event closure before the job closure
-        // consumes `request`, so panic recovery can take the same path
-        // as `process_agent_launch_failed`.
+        // Clone for the panic event closure before the job closure consumes
+        // `request`.
         let panic_request = (*request).clone();
         let gate = self.spawn_gate();
         let reaction = self.spawn_command_worker(
@@ -1383,11 +1247,8 @@ impl Engine {
         // callers keep a single pattern-match shape.
         match reaction {
             EventReaction::Nothing => {
-                // A launch is on its way, so the previous run's verdict
-                // stops counting. Clearing it at the one chokepoint
-                // every launch funnels through is what gets an explicit
-                // start past the diagnosis card with no surface asking.
-                // A refusal leaves the verdict standing: nothing ran.
+                // A launch is on its way, so the previous run's verdict stops
+                // counting. A refusal leaves the verdict standing: nothing ran.
                 self.clear_tab_run_failure(&tab_id);
                 EventReaction::DispatchAgentLaunchView(Box::new(DispatchAgentLaunchView {
                     session_id,
@@ -1416,9 +1277,8 @@ impl Engine {
         message: String,
         success_message: String,
     ) -> EventReaction {
-        // Held for the commit's own duration, so a removal of this
-        // worktree that is already waiting sees it, and refused once a
-        // removal has begun.
+        // Held for the commit's own duration, so a removal already waiting sees
+        // it and a removal that has begun refuses it.
         let hold = match self
             .worktree_ops()
             .hold(&worktree_path, crate::worktree_ops::WorktreeOpKind::Commit)
@@ -1433,8 +1293,7 @@ impl Engine {
         let op = crate::engine::status_op("Committing the staged changes\u{2026}")
             .on_success(move |(): &()| crate::engine::Final::info(success_message.clone()))
             // Commit failures leave the index and typed message intact, so
-            // recovery stays inside the UI and does not require a sticky
-            // status.
+            // recovery stays inside the UI.
             .on_failure(|error: &String| crate::engine::Final::error(error.clone()));
         self.spawn_changes_op(&worktree_path.clone(), op, move || {
             let _hold = hold;
@@ -1464,9 +1323,8 @@ impl Engine {
             .on_failure(|e: &String| {
                 crate::engine::Final::error(format!("Push to remote failed: {e}"))
             });
-        // The push holds its worktree until git is done with it, so a
-        // removal that begins meanwhile waits for it, and a worktree
-        // already being removed takes no push.
+        // The push holds its worktree until git is done with it, so a removal
+        // that begins meanwhile waits, and one already begun takes no push.
         let hold = match self
             .worktree_ops()
             .hold(worktree_path, crate::worktree_ops::WorktreeOpKind::Push)
@@ -1513,9 +1371,8 @@ impl Engine {
         &mut self,
         env: std::collections::BTreeMap<String, String>,
     ) -> EventReaction {
-        // Eager save through the queue, with rollback: swap the new env
-        // in, persist synchronously, and restore the previous env if the
-        // write fails so in-memory state never diverges from disk.
+        // Eager save through the queue, with rollback: persist synchronously and
+        // restore the previous env if the write fails.
         let previous = std::mem::replace(&mut self.config.env, env);
         if let Err(e) = self.config_writer.save_eager(self.config.clone()) {
             self.config.env = previous;
@@ -1534,15 +1391,9 @@ impl Engine {
     /// [`Command::ReloadConfig`]: start a config reload, or queue one behind the
     /// reload already running.
     fn apply_reload_config(&mut self) -> EventReaction {
-        // Reject a reentrant reload: a second one would drop the live
-        // `reload_guard`, resuming the writer mid-reload, and spawn a
-        // worker whose completion closes a barrier it never opened.
-        // A reload asked for DURING one (a second `dux config set`'s
-        // SIGUSR1, a second press) may be about a file that changed
-        // after the running reload read it, so it is never dropped:
-        // it joins the deferred commands and runs as soon as the
-        // current reload closes its barrier. Any number of them
-        // collapse into one follow-up, which reads the latest file.
+        // Reject a reentrant reload: a second would drop the live guard and
+        // resume the writer mid-reload. A reload asked for during one joins the
+        // deferred commands, and any number collapse into one follow-up.
         self.reload_origin.reload_asked(if self.reloading {
             crate::engine::reload_origin::ReloadSlot::AfterTheRunningOne
         } else {
@@ -1569,18 +1420,13 @@ impl Engine {
                  the latest config.toml is the one that applies.",
             ));
         }
-        // Open the reload barrier: quiesce the writer so no queued save
-        // races the reload, mark `reloading` so config-mutating commands
-        // defer, and start the surface's reload worker. The barrier
-        // closes when `ConfigReloadReady` lands.
-        //
-        // An unacknowledged pause means no barrier: a still-running
-        // writer could clobber the reload's config write, so abort and
-        // let the caller retry.
+        // Open the reload barrier: quiesce the writer so no queued save races
+        // the reload, mark `reloading`, and start the surface's worker. An
+        // unacknowledged pause means no barrier, so abort and let the caller retry.
         let guard = self.config_writer.quiesce();
         if !guard.is_acknowledged() {
-            // The reload that was to start never will, so the clients
-            // waiting on it are told so.
+            // The reload that was to start never will, so the waiting clients
+            // are told so.
             self.operations.fail_reload(
                 "Config writer is busy; please retry.",
                 std::time::Instant::now(),
@@ -1616,23 +1462,17 @@ impl Engine {
             ));
         }
         // Overwrite a corrupt on-disk config with a fresh render of the
-        // in-memory config. Quiesce the writer for the duration of the
-        // direct write so a queued save can't clobber the recovery.
+        // in-memory config, quiescing the writer so a queued save cannot clobber it.
         let guard = self.config_writer.quiesce();
         if !guard.is_acknowledged() {
-            // The writer never confirmed the pause (timeout or dead). Performing
-            // the direct write would race a still-running writer. Abort and let
-            // the caller retry once the writer is responsive.
+            // The writer never confirmed the pause, so a direct write would race
+            // it. Abort and let the caller retry.
             return EventReaction::Status(StatusUpdate::error(
                 "Config writer is busy; please retry.",
             ));
         }
-        // The running config may be older than the file's [server.auth]
-        // (a `dux config set`, a ban since dux started), so the file's
-        // own section is kept whenever it reads. Only when it cannot be
-        // read is the running one written back, and the status says so.
-        // Read inside the config write lock, so a `dux config set` that
-        // lands meanwhile is part of what is kept.
+        // The running config may be older than the file's [server.auth], so the
+        // file's own section is kept whenever it reads, inside the write lock.
         let running = self.config.clone();
         let surface = &self.surface;
         let outcome =
@@ -1642,10 +1482,8 @@ impl Engine {
                 // running one: nothing to explain.
                 let auth_note = match current.map(crate::config::auth_section_of) {
                     None => None,
-                    // The file has no password but the running dux has
-                    // one: recovering must not quietly turn the login
-                    // off, so the running password stays, beside the
-                    // file's other auth settings, and the status says so.
+                    // The file has no password but the running dux has one:
+                    // keep it, so recovering does not quietly turn the login off.
                     Some(Ok(mut auth))
                         if !auth.has_password() && running.server.auth.has_password() =>
                     {
@@ -1688,9 +1526,8 @@ impl Engine {
     /// [`Command::UpdateMacros`]: put the new macros live and save them, keeping
     /// them even when the write fails.
     fn apply_update_macros(&mut self, macros: crate::config::MacrosConfig) -> EventReaction {
-        // Keep and report, never roll back: the new macros go live so
-        // the ViewModel reflects them, and a failed write is reported as
-        // a possibly stale file rather than reverting the user's change.
+        // A failed write is reported as a possibly stale file rather than
+        // reverting the user's change.
         self.config.macros = macros;
         let count = self.config.macros.entries.len();
         if let Err(e) = self.config_writer.save_eager(self.config.clone()) {
@@ -1805,10 +1642,9 @@ impl Engine {
         // The pull's check of what git would remove runs on its worker.
         let _engine_thread = crate::engine::destructive_guard::engine_thread();
         let repo_key = repo_path.to_string_lossy().into_owned();
-        // A project pull switches the folder to its base first, so it shares
-        // the folder's lock with the other two operations that switch it, and
-        // a refusal names whichever is running (`already_running_message` is a
-        // session pull's). A session pull keeps its own per-worktree key.
+        // A project pull switches the folder to its base first, so it shares the
+        // folder's lock with the other operators that switch it; a session pull
+        // keeps its own per-worktree key.
         let in_flight_key = match &target {
             PullTarget::Project { project_name, .. } => {
                 if let Some(running) = self.project_folder_action(&repo_key) {
@@ -1826,9 +1662,7 @@ impl Engine {
             PullTarget::Session => InFlightKey::Pull(repo_key.clone()),
         };
         // A session pull holds its worktree until its completion lands, so a
-        // removal that begins meanwhile waits for it; a worktree already being
-        // removed takes no pull. A pull already running is left to the worker
-        // primitive's own "already running" answer.
+        // removal that begins meanwhile waits; one already begun takes no pull.
         if matches!(target, PullTarget::Session)
             && !self.is_in_flight(&in_flight_key)
             && let Err(refused) = self.hold_path_for_in_flight(
@@ -2058,9 +1892,8 @@ impl Engine {
             return Ok(project_added_reaction(project, project_id, message));
         }
 
-        // Held while the project is written: a removal of a folder around
-        // the repository waits for the add and then sees the project, and an
-        // add into a folder already being removed is refused.
+        // Held while the project is written: a folder removal waits for the add
+        // and then sees the project; an add into a removal is refused.
         let _hold = match self.worktree_ops().hold(
             std::path::Path::new(&project.path),
             crate::worktree_ops::WorktreeOpKind::AddProject,
@@ -2121,9 +1954,7 @@ impl Engine {
     }
 
     /// Validate and apply a new global agent order. `session_ids` must be the
-    /// complete set of all sessions and the whole Vec is re-sorted to match,
-    /// because agents are one list and a dragged agent can land anywhere. The
-    /// store is written first, then the in-memory Vec.
+    /// complete set of sessions; the store is written first, then memory.
     fn reorder_agents(&mut self, session_ids: &[String]) -> anyhow::Result<()> {
         let current: Vec<String> = self.sessions.iter().map(|s| s.id.clone()).collect();
         validate_reorder(&current, session_ids, "agent")?;
@@ -2140,12 +1971,8 @@ impl Engine {
     }
 
     /// Validate and apply a new global order for every companion terminal.
-    /// `terminal_ids` must be exactly the full set of current terminal ids; each
-    /// terminal's runtime `sort_order` is stamped to its index. Like
-    /// [`reorder_agents`] but with no storage call, because terminals are
-    /// runtime-only, so the order resets to creation order on restart. A pure
-    /// permutation of `sort_order`: reordering is not activity, so it leaves
-    /// `pty_activity` and `updated_at` alone.
+    /// `terminal_ids` must be exactly the full set; each terminal's runtime
+    /// `sort_order` is stamped to its index, with no storage write.
     fn reorder_terminals(&mut self, terminal_ids: &[String]) -> anyhow::Result<()> {
         let current: Vec<String> = self.companion_terminals.keys().cloned().collect();
         validate_reorder(&current, terminal_ids, "terminal")?;
@@ -2221,8 +2048,7 @@ impl Engine {
     }
 
     /// Validate and apply a new tab order for one agent. See
-    /// [`Command::ReorderAgentTabs`]. Persist first: memory moves only once the
-    /// one transaction has landed.
+    /// [`Command::ReorderAgentTabs`]. Memory moves only after the store write.
     fn reorder_agent_tabs(&mut self, session_id: &str, tab_ids: &[String]) -> anyhow::Result<()> {
         if !self.sessions.iter().any(|s| s.id == session_id) {
             anyhow::bail!("unknown agent {session_id}: its tabs cannot be reordered");
@@ -2275,14 +2101,12 @@ impl Engine {
         Ok(())
     }
 
-    /// Persist the current in-memory session order to storage, per project, so a
-    /// sort action's chosen order survives a reload and matches every surface by
-    /// construction. Does not re-sort the Vec, which is already in the desired
-    /// order; it only writes each project's ordered id list.
+    /// Persist the current in-memory session order to storage, so a sort
+    /// action's chosen order survives a reload.
     ///
     /// # Errors
     ///
-    /// Returns an error when the session database cannot store the order.
+    /// When the session database cannot store the order.
     pub fn persist_session_order(&self) -> anyhow::Result<()> {
         // Agents are one global list, so the in-memory Vec order is persisted
         // as a single global `sort_order` permutation rather than per project.
@@ -2326,9 +2150,8 @@ fn saved_macros_message(count: usize) -> String {
     format!("Saved {}.", count_of(count, "macro"))
 }
 
-/// Strict reorder validation: `requested` must be a permutation of `current`
-/// (same elements, no missing, no extras, no duplicates). `noun` names the
-/// entity for the error message (e.g. "agent", "project").
+/// Strict reorder validation: `requested` must be a permutation of `current`,
+/// with no missing, extra or duplicate elements. `noun` names the entity.
 fn validate_reorder(current: &[String], requested: &[String], noun: &str) -> anyhow::Result<()> {
     use std::collections::HashSet;
     let current_set: HashSet<&str> = current.iter().map(String::as_str).collect();
@@ -2347,16 +2170,12 @@ fn validate_reorder(current: &[String], requested: &[String], noun: &str) -> any
     Ok(())
 }
 
-/// Re-sort `items` so elements for which `position` returns `Some(p)` are
-/// ordered by `p` among themselves, while elements returning `None` keep their
-/// original relative order. Only each group's internal relative order is
-/// guaranteed: interleaving between the two groups may change, because
-/// positioned items can compact toward the front of the range they sort into.
+/// Re-sort `items` so elements with a position are ordered by it among
+/// themselves, while unpositioned elements keep their relative order.
 fn reorder_in_place<T>(items: &mut Vec<T>, position: impl Fn(&T) -> Option<usize>) {
     // A stable sort of the original indices by (key, original_index), where the
     // key is the new position for positioned items and the original index for
-    // the rest. The reordered elements are written back into the same slot
-    // sequence, which is what preserves the relative order of the None items.
+    // the rest; writing back into the same slot sequence preserves the rest.
     let mut indices: Vec<usize> = (0..items.len()).collect();
     indices.sort_by(|&a, &b| {
         let ka = position(&items[a]).unwrap_or(a);
@@ -2390,8 +2209,7 @@ fn git_change_failed(
 }
 
 /// The tri-state status op for a `PullTarget::Project` refresh. A failure is a
-/// warning rather than an error: the refresh is best-effort and the project
-/// keeps working from local branch state.
+/// warning: the refresh is best-effort and the project keeps working locally.
 fn project_refresh_status_op(
     busy_message: crate::status_text::StatusText,
     project_name: &str,
@@ -2428,7 +2246,7 @@ fn project_refresh_status_op(
 }
 
 /// Body of the `PullTarget::Project` refresh worker. A dirty checkout never
-/// gates the refresh: git itself refuses a fast-forward only when it would clobber a
+/// gates the refresh: git refuses a fast-forward only when it would clobber a
 /// locally edited file, which surfaces through the error path.
 fn run_project_refresh(
     repo_path: &std::path::Path,
@@ -2512,13 +2330,8 @@ impl Engine {
 }
 
 /// Hold a launch until every previous run of its provider in the same agent
-/// has gone, saying so while it waits.
-///
-/// Bounded: each predecessor is force-killed at its own deadline (the close
-/// grace) by the reaper, and the wait allows that kill
-/// [`crate::process_sessions::KILL_SETTLE`] more to land. A predecessor still
-/// there after that refuses this launch, because two CLIs of one provider in
-/// one worktree is the thing being prevented.
+/// has gone. Each predecessor is force-killed at its own deadline plus
+/// [`crate::process_sessions::KILL_SETTLE`]; one still there refuses this launch.
 fn wait_for_predecessors(
     predecessors: &[LaunchPredecessor],
     request: &crate::worker::AgentLaunchRequest,
@@ -2555,8 +2368,8 @@ fn wait_for_predecessors(
 }
 
 /// The final a create-agent op ends on, worded once for both surfaces.
-/// `cloned` is set for a clone's first agent, so a create that fails also says
-/// what the clone already did, which is on disk and in the workspace.
+/// `cloned` is set for a clone's first agent, so a failure also says what the
+/// clone already did.
 pub(super) fn create_launch_final(
     outcome: &crate::engine::CreateLaunchOutcome,
     cloned: Option<&crate::clone_project::ClonedFor>,
@@ -2585,12 +2398,9 @@ pub(super) fn create_launch_final(
             error,
             notes,
         } => {
-            // Sticky: provisioning stopped part-way, so the
-            // worktree is in an unknown state and the
-            // message sends the user to the startup command
-            // logs, an action outside the toast. The
-            // failure leads; what the create's notes said
-            // is still true and follows it.
+            // Sticky: provisioning stopped part-way, so the message sends the
+            // user to the startup command logs, an action outside the toast; the
+            // create's notes follow the failure.
             let failure = if let Some(cloned) = cloned {
                 cloned.startup_failed(branch_name, error)
             } else {
@@ -2618,9 +2428,8 @@ pub(super) fn create_launch_final(
             left_folder,
             left_branch,
         } => {
-            // Sticky: the worktree exists but its session row
-            // does not, so dux forgets it on restart and the
-            // user is left the directory to clean up.
+            // Sticky: the worktree exists but its session row does not, so dux
+            // forgets it on restart and leaves the directory for the user.
             let failed = format!("Could not save the new agent: {error}.");
             let message = match (left_folder, left_branch) {
                 (Some(folder), Some(branch)) => crate::status_text![
@@ -4051,7 +3860,7 @@ mod tests {
         assert!(!untracked.exists(), "untracked file should be deleted");
     }
 
-    // ── Command::ReorderTerminals ───────────────────────────────────────────
+    // Terminal reorder and placement tests.
 
     use crate::config::{MacroEntry, MacroSurface};
     use crate::pty::PtyClient;
@@ -4178,7 +3987,7 @@ mod tests {
         assert!(err.to_string().contains("no longer running"), "err: {err}");
     }
 
-    // ── Command::UpdateMacros ───────────────────────────────────────────────
+    // Macro update tests.
 
     #[test]
     fn update_macros_adopts_into_engine_config_and_writes_through_queue() {
@@ -4273,8 +4082,7 @@ mod tests {
         );
     }
 
-    // ── Engine::set_watched_session + spawn_changed_files_refresh +
-    //    Command::WatchChangedFiles ─────────────────────────────────────────
+    // Changed-files watch tests.
 
     /// A temp git repo with one STAGED change (`staged.txt` added to the index)
     /// and one UNSTAGED change (`unstaged.txt` is a new, untracked file) so a
@@ -4499,7 +4307,7 @@ mod tests {
         );
     }
 
-    // ── run_project_refresh / project_refresh_status_op ──────────────────
+    // Project refresh tests.
 
     fn refresh_test_repo() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();

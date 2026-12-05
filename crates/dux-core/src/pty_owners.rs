@@ -1,21 +1,9 @@
-//! The input-ownership registry: who currently holds the right to type into a
-//! PTY and to decide its grid.
-//!
-//! The unit of ownership is a ROW of the agents list, never a single pty: an
-//! agent with all its provider tabs and all its companion terminals, or one
-//! project or standalone terminal. One device drives a whole row or none of
-//! it, so a device never drives an agent while another drives its dev server.
-//! Grids, resize sequences and applied geometry stay per pty, because each pty
-//! has its own child.
-//!
-//! It lives in core because both surfaces arbitrate through it: while the
-//! background server serves behind the terminal UI, that terminal UI is a
-//! registered participant too. `dux-web` re-exports it.
+//! The input-ownership registry: who may type into a PTY and decide its grid.
+//! The unit is a row of the agents list, never a single pty: one device drives a
+//! whole row or none of it, though grids and resize sequences stay per pty.
 
-/// One recorded owner: the connection id that drives the pty, plus the raw
-/// `User-Agent` it presented. The device rides in the same map entry as the id
-/// so [`PtySizeOwners::current_owner`] can hand the handshake a device label
-/// under one lock acquisition.
+/// One recorded owner: the connection id that drives the pty and the raw
+/// `User-Agent` it presented.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnerRecord {
     /// The owning connection's id.
@@ -25,25 +13,21 @@ pub struct OwnerRecord {
     pub device: Option<String>,
 }
 
-/// A row of the agents list, the unit a device drives.
-///
-/// Agent ids and terminal ids come from different counters, so the two kinds
-/// are separate variants rather than one namespace of strings.
+/// A row of the agents list, the unit a device drives. Agent and terminal ids come
+/// from different counters, so they are separate variants, not one string namespace.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum RowKey {
     /// An agent's row: its provider tabs and its companion terminals, keyed by
     /// the agent's session id.
     Agent(String),
-    /// A row of project or standalone terminals, every tab of it, keyed by
-    /// the row's id ([`crate::model::TerminalRows`]). A pty no row is known
-    /// for stands alone under its own id.
+    /// A row of project or standalone terminals, keyed by the row's id; a pty no row
+    /// is known for stands alone under its own id.
     Terminal(String),
 }
 
 impl RowKey {
-    /// The row a pty belongs to: its agent's when it has one (a tab, or a
-    /// terminal the agent owns), else its terminal row's, otherwise a row of
-    /// its own.
+    /// The row a pty belongs to: its agent's when it has one, else its terminal
+    /// row's, else a row of its own.
     pub fn of(pty_id: &str, agent: Option<&str>, terminal_row: Option<&str>) -> Self {
         match (agent, terminal_row) {
             (Some(agent), _) => Self::Agent(agent.to_string()),
@@ -53,45 +37,36 @@ impl RowKey {
     }
 }
 
-/// The owner map plus the monotonic ownership epoch, guarded by ONE mutex so an
-/// epoch is assigned in the same critical section that records a new owner:
-/// epochs then follow true claim order even when two connections claim at once.
+/// The owner map plus the monotonic epoch, under one mutex so an epoch is
+/// assigned in the same critical section that records an owner.
 #[derive(Default, Debug)]
 pub struct OwnersState {
     /// row -> the connection that currently owns sizing+input for every pty of
     /// the row.
     pub map: std::collections::HashMap<RowKey, OwnerRecord>,
-    /// pty id -> the row it belongs to, as the surfaces placed it
-    /// ([`PtySizeOwners::join_row`]). A pty no surface has placed stands alone,
-    /// in a row of its own keyed by its id, which is exactly what a project or
-    /// standalone terminal is.
+    /// pty id -> the row a surface placed it in; a pty no surface placed stands alone
+    /// in a row keyed by its own id.
     pub row_of: std::collections::HashMap<String, RowKey>,
-    /// row -> every pty known to be in it: whose `pty.owner` an ownership
-    /// change of the row announces. Never shrinks, like the per-pty sequences
-    /// below, because a pty never changes rows.
+    /// row -> every pty known to be in it, whose `pty.owner` an ownership change of
+    /// the row announces.
     pub members: std::collections::HashMap<RowKey, std::collections::BTreeSet<String>>,
-    /// row -> the connection that held it when it was last released. A free
-    /// row may be claimed by a self-succession only when this names the ghost
-    /// the succession expects, so a row another device held since stays lost.
+    /// row -> the connection that held it when it was last released, which a
+    /// self-succession must name to claim the free row.
     pub last_holder: std::collections::HashMap<RowKey, u64>,
-    /// Bumped on every ownership change, a release included, and stamped onto
-    /// the emitted `pty.owner` so clients order arrivals by it. Never decreases.
+    /// Bumped on every ownership change, a release included, and stamped onto the
+    /// emitted `pty.owner` so clients order arrivals.
     pub epoch: u64,
-    /// Bumped on every mutation of `map`. Feeds the spine check's cheap "did
-    /// ownership change" gate ([`PtySizeOwners::ownership_generation`]), while
-    /// `epoch` travels on the wire to order client-side arrivals.
+    /// Bumped on every mutation of `map`, feeding the spine check's cheap
+    /// "did ownership change" gate; `epoch` is the wire's order instead.
     pub generation: u64,
-    /// Per-pty resize sequence, stamped under this lock on every applying resize
-    /// so receivers can drop a grid broadcast the runtime published out of order
-    /// after the lock released. Never decreases within a process.
+    /// Per-pty resize sequence, stamped under this lock so receivers can drop a grid
+    /// broadcast published out of order after the lock released.
     pub grid_seq: std::collections::HashMap<String, u64>,
     /// (page, row) -> the driver id that page's sockets on that row share, and
     /// how many of them are open. See [`PtySizeOwners::take_seat`].
     pub seats: std::collections::HashMap<(PageId, RowKey), SeatEntry>,
-    /// Per-pty high-water mark of the resize that actually REACHED the child,
-    /// with the geometry it carried. The accept and the `TIOCSWINSZ` are not one
-    /// critical section (see [`PtySizeOwners::accept_grid_apply`]), so an
-    /// overtaken apply site re-applies the winner's geometry from here.
+    /// Per-pty high-water mark of the resize that reached the child, with its
+    /// geometry, which an overtaken apply site re-applies from.
     pub applied: std::collections::HashMap<String, AppliedGrid>,
 }
 
@@ -190,16 +165,9 @@ pub struct AppliedGrid {
     pub cols: u16,
 }
 
-/// One browser page, as its terminal sockets name it when they open.
-///
-/// A page is ONE driver of a row however many of its terminals are mounted:
-/// an agent and the terminal docked under it are two sockets, and without a
-/// shared driver the second would be refused as another device. The id is
-/// minted once per page load, so a reload, a second tab or a second window is
-/// another driver, and it is never the events id, which changes whenever the
-/// events socket reconnects. It decides who may drive, so it is a capability
-/// rather than a label: only a long random token is taken, and the server
-/// never repeats it to anybody.
+/// One browser page, as its terminal sockets name it when they open. A page is
+/// one driver of a row however many terminals it mounts, and the id is a
+/// capability minted per page load, never the events-socket id.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PageId(String);
 
@@ -223,9 +191,8 @@ pub struct SeatEntry {
     sockets: usize,
 }
 
-/// One terminal socket's place at its page's seat. Its [`Seat::id`] is the
-/// driver id the socket claims, resizes and writes as, and the id its
-/// handshake hands the browser.
+/// One terminal socket's place at its page's seat: the driver id the socket
+/// claims, resizes and writes as.
 #[derive(Debug)]
 pub struct Seat {
     id: u64,
@@ -253,9 +220,8 @@ pub enum GridApplyOutcome<T> {
     /// A newer grid already reached the child, so the supplied apply callback
     /// was not called.
     Dropped,
-    /// This grid was accepted and applied. `superseding_grid` names the newer
-    /// geometry that was re-applied when this call was overtaken while its
-    /// callback was touching the child.
+    /// This grid was accepted and applied; `superseding_grid` names a newer geometry
+    /// re-applied after this call was overtaken.
     Applied {
         /// What the apply callback returned.
         result: T,
@@ -265,21 +231,8 @@ pub enum GridApplyOutcome<T> {
 }
 
 /// Tracks which connection owns sizing and input for each row, and through it
-/// for each PTY, named by pty id: the tab id for an agent PTY
-/// (`AgentSession::slot_tab_id` for its first tab), the terminal id for a
-/// terminal. Built once per serve.
-///
-/// Every question about a pty is answered by its row, so every pty of a row
-/// reports the same owner, a claim through any of them takes all of them with
-/// one epoch, and a terminal that joins a driven row is that driver's from the
-/// moment it joins. A surface places each pty in its row with
-/// [`Self::join_row`] before it asks anything about it.
-///
-/// Attaching never steals. A plain resize claims only an UNOWNED row; against
-/// one another connection holds it is refused whole, resize included (see
-/// [`Self::claim_for_resize`]). Only a resize carrying the take-over flag
-/// transfers ownership, and a non-owner's stdin is dropped by
-/// [`Self::write_if_owner`] and [`Self::may_write`].
+/// for each PTY. Attaching never steals: a plain resize claims only an unowned
+/// row, and only a take-over transfers ownership.
 #[derive(Default, Debug)]
 pub struct PtySizeOwners {
     /// The owner map and its counters, under one lock.
@@ -304,17 +257,12 @@ pub struct RowOwner {
     pub generation: u64,
 }
 
-/// The source of every connection id in the process.
-///
-/// Process-global, not per-registry: the background-server toggle can build
-/// several registries in one run, and the ghost self-succession rule compares
-/// raw ids, so an id must never repeat while the process lives.
+/// The source of every connection id in the process: process-global, since the
+/// ghost self-succession rule compares raw ids and no id may repeat.
 static NEXT_CONN_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Outcome of [`PtySizeOwners::may_write`]: whether the stdin may be forwarded,
-/// whether the check itself newly claimed an unowned PTY (so the caller emits
-/// one `pty.owner` handover), and the epoch for that claim (`Some` iff
-/// `claimed_new`).
+/// whether the check newly claimed an unowned pty, and the claim's epoch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WriteClaim {
     /// Whether the stdin may be forwarded.
@@ -325,13 +273,9 @@ pub struct WriteClaim {
     pub epoch: Option<u64>,
 }
 
-/// The outcome of [`PtySizeOwners::claim_for_resize`], decided in ONE critical
-/// section.
-///
-/// `apply` and `epoch` are independent: an owner resizing its own PTY applies
-/// with no handover, a non-owner's plain resize is refused whole, and an unowned
-/// pty or an explicit take-over both applies and hands over. `seq` is `Some`
-/// exactly when `apply` is (see [`OwnersState::grid_seq`]).
+/// The outcome of [`PtySizeOwners::claim_for_resize`], decided in one critical
+/// section. `apply` and `epoch` are independent: an owner's own resize applies
+/// with no handover. `seq` is `Some` exactly when `apply` is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResizeClaim {
     /// Whether the resize is applied.
@@ -379,10 +323,8 @@ impl PtySizeOwners {
         NEXT_CONN_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Seat the terminal UI on this record and answer its connection id: a
-    /// fresh one the first time, the same one after. Recorded here so a
-    /// question about who drives a row can tell the terminal UI by the id its
-    /// claims carry.
+    /// Seat the terminal UI on this record and answer its connection id, the same one
+    /// on every call, so a row question can tell its claims by that id.
     pub fn seat_terminal_ui(&self) -> u64 {
         *self.terminal_ui.get_or_init(|| self.next_conn_id())
     }
@@ -393,16 +335,9 @@ impl PtySizeOwners {
         self.terminal_ui.get().copied()
     }
 
-    /// Seat a freshly attached terminal socket for `pty_id`, which must already
-    /// have joined its row.
-    ///
-    /// A socket naming a page shares the driver id of that page's other open
-    /// sockets on the same row, so the page drives the row as one: an agent
-    /// and its docked terminal never refuse each other, and a take-over
-    /// through either brings both. With none open the page gets a fresh id,
-    /// which keeps the ghost rule meaningful: a page that let go of a row
-    /// comes back as a new connection that may succeed its own ghost. A
-    /// socket naming no page drives on its own, as every socket once did.
+    /// Seat a terminal socket for `pty_id`, which must already have joined its row.
+    /// Sockets naming one page share a driver id per row, so a page drives as one;
+    /// with none open the page gets a fresh id, which keeps the ghost rule meaningful.
     ///
     /// # Panics
     ///
@@ -432,14 +367,9 @@ impl PtySizeOwners {
         }
     }
 
-    /// The socket behind `seat` has ended. Once per seat however often it is
-    /// asked, because the quiet watchdog and the socket's own guard both ask.
-    ///
-    /// The row is let go of only when this was the page's last open socket on
-    /// it, in the same critical section that counts the socket out, so a
-    /// sibling opening at that moment either shares the seat and keeps the row
-    /// or arrives after the release on a fresh one. `Some(epoch)` means an
-    /// owner really was cleared, exactly as [`Self::release`] reports it.
+    /// The socket behind `seat` has ended, counted once however often it is asked.
+    /// The row is let go of only when this was the page's last open socket on it,
+    /// in the same critical section that counts the socket out.
     ///
     /// # Panics
     ///
@@ -463,15 +393,9 @@ impl PtySizeOwners {
         owners.release_row(row, seat.id)
     }
 
-    /// Place `pty_id` in `row`. Idempotent, and first placement wins, because
-    /// a pty never changes rows.
-    ///
-    /// Called before any question about the pty, which is what makes every
-    /// answer a row answer: the pty is that row's from the moment it joins, so
-    /// a terminal opened in a row another device drives joins that device's row
-    /// and its creator watches it. Should a pty have been claimed while it
-    /// still stood alone, that claim moves to the row when the row is unowned
-    /// and is dropped otherwise, so a row never ends up with two drivers.
+    /// Place `pty_id` in `row`, before any question about it; idempotent, and first
+    /// placement wins because a pty never changes rows. A claim made while the pty
+    /// stood alone moves to the row when it is unowned and is dropped otherwise.
     ///
     /// # Panics
     ///
@@ -489,9 +413,8 @@ impl PtySizeOwners {
         self.lock().row_of.get(pty_id).cloned()
     }
 
-    /// Who drives `row` right now, with `pty_id` placed in the row first:
-    /// what [`Self::join_row`] followed by [`Self::current_owner`] answers, in
-    /// one lock acquisition, for a surface that asks on every frame.
+    /// Who drives `row` right now, with `pty_id` placed in it first: `join_row` then
+    /// `current_owner` in one lock acquisition, for a question asked every frame.
     ///
     /// # Panics
     ///
@@ -507,9 +430,8 @@ impl PtySizeOwners {
         }
     }
 
-    /// Who drives `row` right now, `None` when nobody does, and whether that
-    /// driver is the seat one of `pages` has open sockets at. A read that
-    /// places nothing, for a question asked about a row rather than through a pty.
+    /// Who drives `row` right now, and whether that driver is a seat one of `pages`
+    /// holds there; a read that places nothing.
     ///
     /// # Panics
     ///
@@ -526,10 +448,8 @@ impl PtySizeOwners {
         Some((owner, seated))
     }
 
-    /// Whether `conn_id` drives `pty_id`'s row, or was the last to let go of it
-    /// and nobody has driven it since. A socket's seat can let go of the row
-    /// before the socket's other guards run, so this is how they ask whether
-    /// the socket was driving when it ended.
+    /// Whether `conn_id` drives `pty_id`'s row, or was the last to let go of it and
+    /// nobody has driven it since.
     ///
     /// # Panics
     ///
@@ -590,14 +510,9 @@ impl PtySizeOwners {
         owners.members_of(&row)
     }
 
-    /// Who owns `pty_id` right now, if anyone, plus the ownership epoch and the
-    /// owner's device label, all read under one lock acquisition.
-    ///
-    /// The PTY handshake is the only way a client that merely attached learns it
-    /// is a watcher and which device is driving, because a refused claim emits
-    /// nothing. The epoch lets a client that already applied a higher-stamped
-    /// `pty.owner` keep the newer verdict, since the handshake and the
-    /// broadcasts ride different connections with no ordering between them.
+    /// Who owns `pty_id` right now, if anyone, with the ownership epoch and the
+    /// owner's device label, read under one lock acquisition: the handshake's
+    /// answer, since a refused claim emits nothing.
     ///
     /// # Panics
     ///
@@ -612,37 +527,9 @@ impl PtySizeOwners {
         )
     }
 
-    /// May `conn_id` resize `pty_id`, and does doing so hand it ownership of
-    /// the pty's whole row?
-    ///
-    /// Every case below is about the ROW: a claim takes every pty of it under
-    /// one epoch, and a take-over moves all of them at once.
-    ///
-    ///   - unowned              -> claims it, resize applies
-    ///   - owned by `conn_id`   -> resize applies, no handover
-    ///   - owned by another AND a take-over -> ownership transfers, resize applies
-    ///   - owned by another, plain resize  -> REFUSED: nothing applied, nothing
-    ///     broadcast
-    ///   - a take-over whose `expected_owner` names anyone but the current
-    ///     owner -> REFUSED exactly as a plain resize is; against an unowned
-    ///     row it claims, as a plain resize does, only when the named owner
-    ///     was the last to hold the row, and is REFUSED otherwise
-    ///
-    /// `expected_owner` is a compare-and-swap on a flagged claim, which only a
-    /// take-over carries. `None` takes from whoever holds it,
-    /// which is what a pressed Take over sends; `Some(id)` narrows the claim to
-    /// one predecessor, for the press-less re-claim of a returning owner
-    /// succeeding its own ghost. The comparison runs in the same critical
-    /// section as the claim, so a frame delayed on a mobile radio cannot steal a
-    /// pty somebody legitimately claimed in the gap.
-    ///
-    /// `apply_resize` runs under the owners lock, exactly when the answer is
-    /// "apply", so the recorded owner and the geometry the child was last told
-    /// cannot serialize in opposite orders. It is handed the seq stamped for this
-    /// resize, to offer to [`Self::accept_grid_apply`] at the apply site.
-    ///
-    /// `device` is the claiming connection's captured `User-Agent`, recorded on
-    /// a claim and ignored on every other outcome.
+    /// May `conn_id` resize `pty_id`, and does that hand it ownership of the pty's
+    /// whole row? `apply_resize` runs under the owners lock exactly when the answer
+    /// is apply, so the recorded owner and the child's geometry cannot invert.
     ///
     /// # Panics
     ///
@@ -669,9 +556,6 @@ impl PtySizeOwners {
                 seq: None,
             },
             Some(_) if intent == ResizeIntent::Plain => refused,
-            // A flagged claim naming a predecessor must find exactly that
-            // predecessor recorded when anybody holds the row: anyone else
-            // means the client's premise was already overtaken.
             Some(record)
                 if matches!(
                     intent,
@@ -682,10 +566,8 @@ impl PtySizeOwners {
             {
                 refused
             }
-            // A free row is claimed for it, as a plain resize claims one, only
-            // when the predecessor itself was the last to hold it: it let go
-            // before the frame landed and nobody is displaced. A row somebody
-            // else held since was lost to them, and losing is sticky.
+            // A free row is claimed only when the expected predecessor was its last
+            // holder; a row another device held since is lost to it.
             None if matches!(
                 intent,
                 ResizeIntent::TakeOver {
@@ -702,8 +584,8 @@ impl PtySizeOwners {
             },
         };
         if outcome.apply {
-            // Stamp the seq in the SAME critical section that enqueues the
-            // resize, so seq order is apply order.
+            // Stamp the seq in the same critical section that enqueues the resize,
+            // so seq order is apply order.
             let seq = owners.grid_seq.entry(pty_id.to_string()).or_insert(0);
             *seq += 1;
             let seq = *seq;
@@ -713,11 +595,8 @@ impl PtySizeOwners {
         outcome
     }
 
-    /// Hand `pty_id` to `conn_id` unconditionally and report the handover epoch
-    /// (`None` when it already owned it). A thin spelling of
-    /// [`Self::claim_for_resize`] with a take-over and nothing to resize, so
-    /// there is one implementation of "record a new owner". Deliberately not
-    /// `#[cfg(test)]`: its callers live in more than one crate.
+    /// Hand `pty_id` to `conn_id` unconditionally and report the handover epoch;
+    /// `claim_for_resize` with a take-over and nothing to resize.
     pub fn claim(&self, pty_id: &str, conn_id: u64) -> Option<u64> {
         self.claim_for_resize(
             pty_id,
@@ -732,10 +611,8 @@ impl PtySizeOwners {
     }
 
     /// Whether `conn_id` is the current owner of `pty_id`'s row; an unowned row is
-    /// false. Read-only, unlike [`Self::claim`]. Never use it to gate a write or
-    /// a resize: those go through [`Self::write_if_owner`], [`Self::may_write`]
-    /// and [`Self::claim_for_resize`], which decide and act under one lock, and a
-    /// check here followed by an action leaves a TOCTOU window open.
+    /// false. A read only: callers must not gate a write or a resize on it, since
+    /// check-then-act reopens the TOCTOU window that the acting methods close.
     ///
     /// # Panics
     ///
@@ -748,10 +625,8 @@ impl PtySizeOwners {
             .is_some_and(|record| record.conn_id == conn_id)
     }
 
-    /// Whether a connection other than `conn_id` drives `pty_id`'s row. An
-    /// unowned row is not held by anybody, so a first writer is not told off.
-    /// A read for courtesy checks only, with the same TOCTOU caveat as
-    /// [`Self::is_owner`].
+    /// Whether a connection other than `conn_id` drives `pty_id`'s row; an unowned
+    /// row is not held, so a first writer is not told off. A courtesy check only.
     ///
     /// # Panics
     ///
@@ -764,26 +639,9 @@ impl PtySizeOwners {
             .is_some_and(|record| record.conn_id != conn_id)
     }
 
-    /// May `conn_id` write stdin to `pty_id`, and does writing claim it?
-    ///
-    /// `enqueue` runs under the owners lock, exactly when the answer is
-    /// "allowed", so a take-over cannot land between the verdict and the bytes
-    /// the way it can when a caller writes after this returns. It carries the
-    /// same contract [`Self::write_if_owner`] states: a cheap enqueue that never
-    /// blocks and never panics. A caller with nothing to enqueue here (a launch
-    /// claiming its own child, a test) passes an empty closure and this is the
-    /// decision alone.
-    ///
-    ///   - no current owner -> `conn_id` claims the pty's whole row, as an
-    ///     uncontested first writer, reported via `claimed_new` so the caller
-    ///     announces the handover for every pty of the row
-    ///   - owner == `conn_id` -> allowed, no handover
-    ///   - a different owner -> denied, the stdin is dropped
-    ///
-    /// Writing never steals from another owner, and neither does a plain resize:
-    /// the one frame that transfers ownership is a resize flagged as a take-over
-    /// (see [`Self::claim_for_resize`]). `device` is the writing connection's
-    /// captured `User-Agent`, recorded only on the claim.
+    /// May `conn_id` write stdin to `pty_id`, and does writing claim an unowned pty?
+    /// `enqueue` runs under the owners lock exactly when allowed, so a take-over
+    /// cannot land between the verdict and the bytes; it must not block or panic.
     ///
     /// # Panics
     ///
@@ -820,19 +678,9 @@ impl PtySizeOwners {
         claim
     }
 
-    /// Write into `pty_id` as `conn_id`, deciding and enqueuing in ONE critical
-    /// section, and report whether the bytes were handed over.
-    ///
-    /// It is allowed only for the connection that already owns the pty: it never
-    /// claims and never transfers, so an unowned pty is refused here and claimed
-    /// only through [`Self::may_write`] or [`Self::claim_for_resize`].
-    ///
-    /// `write` runs with the owners lock held, so it must be the cheap enqueue a
-    /// keystroke already is (a channel send), never blocking I/O, and it must not
-    /// panic: this mutex guards every pty in the process, and a panic through it
-    /// poisons ownership for all of them. That is what closes the window a
-    /// separate check leaves open, in which a take-over lands between the verdict
-    /// and the write and one keystroke reaches a pty the writer no longer owns.
+    /// Write into `pty_id` as `conn_id`, deciding and enqueuing in one critical
+    /// section. Allowed only for the connection that already owns the pty: it never
+    /// claims or transfers, and `write` must be a cheap enqueue that cannot panic.
     ///
     /// # Panics
     ///
@@ -849,16 +697,9 @@ impl PtySizeOwners {
         allowed
     }
 
-    /// Release ownership of `pty_id`'s whole row if `conn_id` still holds it
-    /// (called when the connection disconnects). A no-op if another connection
-    /// has since claimed it, so a later attach is never clobbered. The caller
-    /// announces the release for every pty of the row ([`Self::row_members`]).
-    ///
-    /// `Some(epoch)` means an owner really was cleared and the caller must
-    /// broadcast an owner-cleared `pty.owner`: it is a viewer's only way to
-    /// learn the driving device has gone, so without it the take-over card is a
-    /// permanent lie. The release takes an epoch because a client discards a
-    /// `pty.owner` that is not newer than what it has applied.
+    /// Release `pty_id`'s whole row if `conn_id` still holds it, and answer the
+    /// release's epoch; `Some` means an owner really was cleared and the caller must
+    /// broadcast it. A no-op once another connection has claimed the row.
     ///
     /// # Panics
     ///
@@ -869,14 +710,9 @@ impl PtySizeOwners {
         owners.release_row(row, conn_id)
     }
 
-    /// Release every row `conn_id` still owns, each of its ptys paired with the
-    /// epoch its row's release was stamped with, in the order the announcements
-    /// must be published in. The ptys of one row share one epoch.
-    ///
-    /// The terminal UI can be driving several ptys at once and lets go of all of
-    /// them at one moment. One critical section rather than a loop of
-    /// [`Self::release`] calls keeps the epochs consecutive and stops a browser
-    /// claiming one mid-sweep only to have that claim released underneath it.
+    /// Release every row `conn_id` still owns, each pty paired with its row's release
+    /// epoch, in publication order. One critical section keeps the epochs
+    /// consecutive and stops a browser claiming a row mid-sweep.
     ///
     /// # Panics
     ///
@@ -907,21 +743,9 @@ impl PtySizeOwners {
         released
     }
 
-    /// May a resize stamped with `seq` still reach the child of `pty_id`?
-    ///
-    /// Every surface stamps under this lock in claim order, but they do not apply
-    /// at the same moment: a browser's resize is enqueued to the engine actor
-    /// while the terminal UI applies at once, so a resize stamped first can reach
-    /// the child last and nothing afterwards would correct the geometry. A seq
-    /// not strictly newer than the last one that landed is therefore dropped,
-    /// which loses nothing: it is superseded by definition, and the handshake and
-    /// grid broadcast both report what the child was actually told.
-    ///
-    /// The accept and the child's resize are deliberately two critical sections:
-    /// `PtyClient::resize` takes the terminal lock, which a replay build can hold
-    /// for tens of milliseconds, so holding this lock behind it would stall every
-    /// keystroke gate. [`Self::superseding_grid`] closes the window that leaves,
-    /// which is why `rows` and `cols` are recorded here.
+    /// May a resize stamped with `seq` still reach the child of `pty_id`? A seq not
+    /// strictly newer than the last one that landed is dropped as superseded. The
+    /// accept and the child's resize are deliberately separate critical sections.
     ///
     /// # Panics
     ///
@@ -936,24 +760,16 @@ impl PtySizeOwners {
         true
     }
 
-    /// The geometry of an apply that overtook `seq`, or `None` when `seq` is
-    /// still the newest one accepted for `pty_id`.
-    ///
-    /// Asked immediately AFTER resizing the child: `Some` means another surface's
-    /// grid was accepted mid-`TIOCSWINSZ` and the child is sized for the loser,
-    /// so re-applying the returned geometry is the fix. It terminates, because
-    /// the winner's own check returns `None`.
+    /// The geometry of an apply that overtook `seq`, or `None` when `seq` is still
+    /// the newest; asked after resizing the child, so a loser can converge on the winner.
     pub(crate) fn superseding_grid(&self, pty_id: &str, seq: u64) -> Option<(u16, u16)> {
         let owners = self.lock();
         let landed = owners.applied.get(pty_id)?;
         (landed.seq > seq).then_some((landed.rows, landed.cols))
     }
 
-    /// Apply a stamped grid in the one order shared by every surface.
-    ///
-    /// The callback runs without the ownership lock held. If a newer grid is
-    /// accepted meanwhile, `before_heal` runs and the callback is invoked once
-    /// more with the winner's geometry so the child converges on it.
+    /// Apply a stamped grid in the one order shared by every surface; if a newer grid
+    /// is accepted meanwhile, `before_heal` runs and the callback re-applies it.
     pub fn apply_grid_in_order<T>(
         &self,
         pty_id: &str,
@@ -963,8 +779,7 @@ impl PtySizeOwners {
         mut apply: impl FnMut(u16, u16) -> T,
         mut before_heal: impl FnMut(u16, u16),
     ) -> GridApplyOutcome<T> {
-        // Recorded as the child will really have it, so a later heal and every
-        // handshake carry the applied grid rather than the request.
+        // Recorded as the child will really have it, not as requested.
         let (rows, cols) = crate::pty::bounded_grid(rows, cols);
         if !self.accept_grid_apply(pty_id, seq, rows, cols) {
             return GridApplyOutcome::Dropped;
@@ -983,11 +798,8 @@ impl PtySizeOwners {
         }
     }
 
-    /// The per-pty STAMPED grid sequence: the seq of the last granted claim, or
-    /// 0 before any. Deliberately not the last applied seq
-    /// ([`Self::applied_grid_seq`]): the two differ while a stamped resize is
-    /// still queued, and seeding a handshake's drop filter from this one drops
-    /// the not-yet-published broadcast forever.
+    /// The per-pty stamped grid sequence: the last granted claim's seq, or 0. Not
+    /// the last applied seq, which a queued resize leaves behind.
     ///
     /// # Panics
     ///
@@ -996,13 +808,8 @@ impl PtySizeOwners {
         self.lock().grid_seq.get(pty_id).copied().unwrap_or(0)
     }
 
-    /// The seq of the last resize that actually REACHED the child, or 0 before
-    /// any.
-    ///
-    /// The valid seed for a PTY-socket handshake's grid-drop filter, and a valid
-    /// lower bound for the grid that handshake carries. The stamped seq is not:
-    /// a resize that has not reached the child yet would make the client drop
-    /// the very broadcast announcing its apply, permanently.
+    /// The seq of the last resize that reached the child, or 0: the seed a PTY-socket
+    /// handshake may use for its grid-drop filter, unlike the stamped seq.
     ///
     /// # Panics
     ///
@@ -1014,9 +821,8 @@ impl PtySizeOwners {
             .map_or(0, |landed| landed.seq)
     }
 
-    /// The owner-map mutation counter, read by the engine actor's spine check as
-    /// its cheap "ownership might have changed" gate. See
-    /// [`OwnersState::generation`] for why this is not `epoch`.
+    /// The owner-map mutation counter: the spine check's cheap "ownership might have
+    /// changed" gate, which is why it is not the epoch.
     ///
     /// # Panics
     ///
@@ -1025,14 +831,8 @@ impl PtySizeOwners {
         self.lock().generation
     }
 
-    /// A point-in-time copy of the owner map (row -> owning connection id), so
-    /// the overlay stamps a consistent set of owners onto one spine build.
-    /// Keyed by row so every tab and terminal of a driven row is stamped, the
-    /// ones no surface has placed yet included. Cloned because the lock must
-    /// not be held across the spine projection.
-    ///
-    /// Paired with the ownership epoch read under the same lock, as of which
-    /// the copy is true, so a browser can order it against a handshake or `pty.owner`.
+    /// A point-in-time copy of the owner map (row to connection id) and the epoch it
+    /// is true as of, taken together so the overlay stamps one consistent spine.
     ///
     /// # Panics
     ///

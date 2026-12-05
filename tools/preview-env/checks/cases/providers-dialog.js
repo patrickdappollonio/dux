@@ -127,7 +127,7 @@ module.exports = {
     })
     H.lib.containerSh(`test -e ${BACKUP} || cp ${CONFIG} ${BACKUP}`)
 
-    // 1. Computer: open from Configuration, add a provider, save, and see it in a provider menu.
+    // Computer: open from Configuration, add a provider, save, and see it in a provider menu.
     const desk = await H.device(ctx, "computer")
     await H.goto(desk, H.agentHash(await H.agentId("refactor-cache")))
     await H.drive(desk)
@@ -165,7 +165,7 @@ module.exports = {
     await desk.page.keyboard.press("Escape")
     await H.frames(desk.page)
 
-    // 2. Rename the provider while an agent uses it and verify the agent follows.
+    // Rename the provider while an agent uses it and verify the agent follows.
     await H.lib.api("POST", "/api/v1/sessions", {
       kind: "standalone_new_folder",
       name: AGENT_NAME,
@@ -212,7 +212,7 @@ module.exports = {
       `${AGENT_NAME}'s pane header should show "${RENAMED_NAME}"; header reads "${headerText}"`,
     )
 
-    // 3. Delete the in-use provider: confirm lists the agent as a chip, and Save moves it to the default.
+    // Delete the in-use provider: confirm lists the agent as a chip, and Save moves it to the default.
     await openProvidersFromMenu(H, desk)
     await selectProviderRow(H, desk, RENAMED_NAME)
     await H.press(desk, { name: `^Actions for ${RENAMED_NAME}$`, selector: "button", within: H.DIALOG })
@@ -256,7 +256,7 @@ module.exports = {
     await H.lib.api("DELETE", `/api/v1/sessions/${tempAgentId}?force_connected=true`)
     tempAgentId = null
 
-    // 4. Phone: list step first, then edit step with Back to all providers.
+    // Phone: list step first, then edit step with Back to all providers.
     const phone = await H.device(ctx, "phone")
     await H.goto(phone, "")
     await openProvidersFromMenu(H, phone)

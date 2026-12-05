@@ -17,18 +17,15 @@ use crate::model::{
 use crate::storage::SessionStore;
 
 /// Construct a minimally-wired `Engine` for tests, alongside the scratch
-/// directory that backs its on-disk state (sqlite, lockfile, config writes).
-/// Keep it alive for the test; it is removed with retries on drop, because the
-/// engine's workers may still be writing into it when the test ends.
+/// directory that backs its on-disk state, removed with retries on drop.
 pub(crate) fn test_engine() -> (Engine, ScratchDir) {
     let tmp = ScratchDir::new();
     let engine = test_engine_at(tmp.path());
     (engine, tmp)
 }
 
-/// An engine over the state under `root`, as [`test_engine`] builds one: a
-/// second call on the same root, once the first engine is dropped, is the
-/// next start of dux on the same config directory.
+/// An engine over the state under `root`; a second call on the same root, once
+/// the first is dropped, is the next start of dux on that config directory.
 #[expect(
     clippy::too_many_lines,
     reason = "one field initializer per Engine field, the test twin of the production constructor"
@@ -102,9 +99,8 @@ pub(crate) fn test_engine_at(root: &std::path::Path) -> Engine {
         gh_status: GhStatus::Unknown,
         force_worker_spawn_failure: false,
         force_loop_worker_spawn_failure: AtomicBool::new(false),
-        // Reloading the default config turns the GitHub integration on and
-        // launches the host probe; a test that wants an answer from `gh`
-        // points this at a stand-in, and none ever runs the developer's own.
+        // Reloading the default config launches the host probe; point it at a
+        // stand-in so no test runs the developer's own `gh`.
         gh_probe: crate::engine::GhProbeState {
             program: root.join("gh-is-not-installed").into_os_string(),
             ..Default::default()
@@ -182,10 +178,8 @@ pub(crate) fn test_engine_at(root: &std::path::Path) -> Engine {
         created_session_by_op: HashMap::new(),
         removal_coordination: crate::engine::RemovalCoordination::default(),
     };
-    // As the real start does: the process registry saved in this database.
-    // Its prune is waited for, so a test registering sessions nothing runs in
-    // (made-up sids) never has them dropped by a prune that read the process
-    // table after they were registered.
+    // As the real start does: the process registry saved in this database, its
+    // prune waited for so a test's made-up sessions are not dropped.
     if let Some(prune) = engine
         .process_registry
         .attach_store(&engine.paths.sessions_db_path)
@@ -229,8 +223,7 @@ pub(crate) fn sample_session(id: &str, project_id: &str, branch: &str) -> AgentS
     AgentSession {
         id: id.to_string(),
         // Deliberately NOT the session id: the slot tab is a stored pointer at a
-        // generated id, and a fixture that reused the session id would hide
-        // every place still assuming the two are the same string.
+        // generated id, and reusing the session id would hide places assuming both.
         slot_tab_id: format!("{id}-slot"),
         provider: ProviderKind::new("claude"),
         workspace: crate::model::AgentWorkspace::Managed(crate::model::ManagedWorkspace {
@@ -260,8 +253,7 @@ pub(crate) fn sample_standalone_session(id: &str, folder: &str) -> AgentSession 
     AgentSession {
         id: id.to_string(),
         // Deliberately NOT the session id: the slot tab is a stored pointer at a
-        // generated id, and a fixture that reused the session id would hide
-        // every place still assuming the two are the same string.
+        // generated id, and reusing the session id would hide places assuming both.
         slot_tab_id: format!("{id}-slot"),
         provider: ProviderKind::new("claude"),
         workspace: crate::model::AgentWorkspace::Folder(crate::model::FolderWorkspace::chosen(
@@ -278,13 +270,8 @@ pub(crate) fn sample_standalone_session(id: &str, folder: &str) -> AgentSession 
     }
 }
 
-/// Pump worker events until the `gh` host probe's result has been applied.
-///
-/// Shared by the engine's own probe tests and the wire toggle's lifecycle
-/// tests, because both need to distinguish "the probe was launched" from "the
-/// probe's answer has landed", which is the whole point of the off-to-on rule:
-/// an enable site launches the probe and does nothing else, and the completion
-/// is what arms the pull-request work.
+/// Pump worker events until the `gh` host probe's result has been applied: an
+/// enable site launches it, and the completion arms the pull-request work.
 pub(crate) fn settle_gh_probe(engine: &mut Engine) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while std::time::Instant::now() < deadline {
@@ -303,12 +290,8 @@ pub(crate) fn settle_gh_probe(engine: &mut Engine) {
     panic!("host probe never reported");
 }
 
-/// Take the next `ChangedFilesReady` off the worker lane, applying whatever
-/// else arrives first.
-///
-/// Arming a watch also launches the directory probe, so a bare `recv_timeout`
-/// races the two events. Every drainer in production handles both; a test that
-/// wants one of them says which.
+/// Take the next `ChangedFilesReady` off the worker lane, applying whatever else
+/// arrives first: arming a watch also launches the directory probe.
 pub(crate) fn recv_changed_files_ready(engine: &mut Engine) -> crate::worker::WorkerEvent {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while std::time::Instant::now() < deadline {
@@ -333,11 +316,8 @@ pub(crate) struct PipelineDelete {
     pub finish: crate::engine::FinishDeleteSessionOutcome,
 }
 
-/// Delete an agent the way both surfaces do, through the one pipeline:
-/// `begin_delete_session`, the record vanished at once, and for a
-/// worktree-removing delete the reaper and the removal worker driven until it
-/// reports. `Ok(None)` for an unknown agent; a refusal or a removal failure
-/// is an `Err` carrying the sentence the surfaces would show.
+/// Delete an agent as both surfaces do, through the pipeline, driving the reaper
+/// and removal worker until they report; `Ok(None)` means the agent is unknown.
 #[expect(
     clippy::panic_in_result_fn,
     reason = "test helper: the Err is the refusal or removal failure under test, while a vanished agent or a removal that never reports fails the test by panicking"

@@ -1,19 +1,8 @@
-/* Docs screenshot lightbox. Imported once, by src/components/ImageZoom.astro,
-   which is the only thing that renders this markup; every color comes from the
-   site tokens declared in global.css, so the file adds no palette of its own.
+/* Docs screenshot lightbox, imported once by `src/components/ImageZoom.astro`: the
+   trigger a shrunken screenshot is wrapped in, and the native `<dialog>` viewer. */
 
-   Two surfaces live here: the trigger a shrunken screenshot is wrapped in
-   (.izoom-trigger) and the native <dialog> viewer (.izoom). */
-
-/* ── Trigger ──────────────────────────────────────────────────────────────
-   The script wraps a shrunken <picture> in a real <button>, and copies the
-   image's alignment class onto that button so the wrapper takes over the box
-   the image used to occupy. That means the float/width rules from the prose
-   image styles are restated here for the button; the inner <img> is then
-   neutralised to simply fill it. Keeping the pair in sync is the cost of
-   wrapping, and the alternative (an absolutely positioned overlay) needs a
-   positioned wrapper with the same duplication plus a focus target that is not
-   the thing you click. */
+/* Trigger: the script wraps a shrunken `<picture>` in a real `<button>` and copies
+   the image's alignment class onto it, so the float/width rules below mirror the prose ones. */
 .prose-docs .izoom-trigger {
   display: block;
   padding: 0;
@@ -69,9 +58,8 @@
   outline-offset: 3px;
 }
 
-/* The corner affordance. Hidden until the pointer or the keyboard arrives, so
-   a screenshot that is only being read carries no chrome. On a coarse pointer
-   there is no hover, so it is simply always visible. */
+/* The corner affordance, hidden until hover or focus so a screenshot being read
+   carries no chrome; always visible on a coarse pointer, which has no hover. */
 .izoom-hint {
   position: absolute;
   right: 0.5rem;
@@ -110,8 +98,7 @@
   }
 }
 
-/* ── Viewer ───────────────────────────────────────────────────────────────
-   One <dialog> for the whole page, opened with showModal() so the browser
+/* Viewer: one `<dialog>` for the whole page, opened with `showModal()` so the browser
    supplies the backdrop, the focus trap, and Esc. */
 .izoom {
   width: 100vw;
@@ -133,8 +120,7 @@
   display: flex;
 }
 
-/* The pan surface. It fills the dialog, so a click on it that missed the image
-   is a backdrop click and closes the viewer. */
+/* Fills the dialog, so a click that missed the image is a backdrop click and closes. */
 .izoom-stage {
   position: relative;
   flex: 1;
@@ -178,7 +164,6 @@
   }
 }
 
-/* ── Toolbar ─────────────────────────────────────────────────────────────── */
 .izoom-bar {
   position: absolute;
   top: max(0.75rem, env(safe-area-inset-top));
@@ -231,8 +216,7 @@
   cursor: not-allowed;
 }
 
-/* The toolbar buttons sit right next to each other, so on a finger they get a
-   40px target rather than the tighter pointer size. */
+/* Adjacent toolbar buttons get a 40px finger target. */
 @media (pointer: coarse) {
   .izoom-btn {
     width: 2.5rem;
@@ -255,8 +239,7 @@
   background: var(--color-border-soft);
 }
 
-/* The caption sits under the toolbar rather than over the image, so it never
-   covers the pixels the reader opened the viewer to see. */
+/* The caption sits below the image so it never covers what the reader opened. */
 .izoom-caption {
   position: absolute;
   left: 50%;

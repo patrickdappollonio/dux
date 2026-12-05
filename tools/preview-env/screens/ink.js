@@ -133,11 +133,9 @@ function inkRatio(image) {
 // The reading, off any PNG.
 const measureInk = (png) => inkRatio(decodePng(png))
 
-// The floor a WHOLE capture has to clear, which is a far weaker claim than any
-// guard makes: it only says the picture is not empty. A pure black frame was
-// written and reported as a success with every guard passing twice, because
-// nothing looked at the artifact; a cropped sidebar with three rows of text in
-// it reads a couple of percent, and an empty frame reads zero.
+// The floor a WHOLE capture has to clear is a far weaker claim than any guard
+// makes: it only says the picture is not empty. A cropped sidebar with three rows
+// of text in it reads a couple of percent, and an empty frame reads zero.
 const CAPTURE_INK_FLOOR = 0.001
 
 // What is wrong with this capture, or null. Takes the PNG bytes, so it works the

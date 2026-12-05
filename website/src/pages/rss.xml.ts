@@ -3,9 +3,7 @@ import type { APIContext } from "astro";
 import { getPublishedPosts } from "../lib/blog";
 import { BLOG_DESCRIPTION } from "../lib/site";
 
-// RSS feed for the blog, served at /rss.xml. Sources the same published (non-
-// draft), newest-first posts as the blog index. @astrojs/rss handles XML
-// escaping, CDATA, and RFC-822 pubDate formatting.
+// Sources the same published, newest-first posts as the blog index.
 export async function GET(context: APIContext) {
   const posts = await getPublishedPosts();
   const site = context.site ?? new URL("https://getdux.app");

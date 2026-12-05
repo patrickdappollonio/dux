@@ -74,7 +74,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use unicode_segmentation::UnicodeSegmentation;
 
-/// The empty state of the three provider pickers. Unreachable while the config
+/// The empty state of the provider pickers. Unreachable while the config
 /// defines a provider, which it always does, but a list is never a silent blank.
 const NO_PROVIDERS: &str = "No providers are configured.";
 
@@ -85,29 +85,15 @@ const DIFF_WRAP_INLINE_LINES: usize = 5_000;
 /// The agent list's frame title, the same words the web sidebar uses.
 const AGENT_SIDEBAR_TITLE: &str = "Agents & Terminals";
 
-/// The width a pane card's button paints at. One rule, read by the planner (to
-/// refuse a layout too narrow for it) and by the painter (to place it), so the
-/// two can never disagree about whether the label fits.
-///
-/// Sized to the label rather than `button_width_for`'s dialog minimum: one column
-/// of padding each side plus the borders leaves an odd inner width around an
-/// odd-length label, so it centres exactly instead of leaning one cell left.
-///
-/// Measured in display columns, like every other measurement on the card: a
-/// width that counted characters would hand the planner a number the painter
-/// cannot honour for a label holding a wide glyph.
+/// The width a pane card's button paints at, measured in display columns so the
+/// planner's fit test and the painter agree for a label holding a wide glyph.
 fn pane_card_button_width(label: &str) -> u16 {
     let columns: usize = label.chars().map(char_display_width).sum();
     u16::try_from(columns).unwrap_or(u16::MAX).saturating_add(6)
 }
 
-/// A pane card block's lines, cut to the rows it was given, marking the cut when
-/// the planner says the block did not fit whole.
-///
-/// The mark replaces the end of the last surviving row rather than being appended
-/// to it, because that row is usually already full. The cut is by display column,
-/// through the same measurement the wrapper uses: counting characters against a
-/// column budget lets a row of CJK come back twice as wide as the card.
+/// A pane card block's lines cut to `rows`, marking the last surviving row when the
+/// planner says the block did not fit; the cut is by display column, not character.
 fn cut_card_lines(
     lines: &[Line<'static>],
     rows: u16,
@@ -131,27 +117,16 @@ fn cut_card_lines(
     cut
 }
 
-/// What an error dialog's shared message pane laid out: the pane itself, the
-/// rows left below it inside the border ring, and the message's total wrapped
-/// row count (the number the scroll keys clamp against).
+/// What an error dialog's message pane laid out: the pane, the rows left below it
+/// inside the ring, and the message's wrapped row count the scroll keys clamp against.
 struct ErrorDialogLayout {
     body: Rect,
     rest: Rect,
     total_rows: u16,
 }
 
-/// The index of the first tab the strip draws, chosen so the focused tab is
-/// visible within `avail` display columns.
-///
-/// Pure, so the renderer can ask it twice: once at the full strip width to learn
-/// whether anything ends up hidden to the left, then again at the narrowed width.
-/// Narrowing `avail` can only move the answer later in the list, never back to 0,
-/// which is what makes that two-pass reservation stable.
-///
-/// `seg_w` holds each tab's total width, its edge columns and the gap that
-/// separates it from the next tab included.
-/// The answer is 0 whenever the focused tab is already reachable from the left
-/// edge.
+/// The index of the first tab the strip draws, chosen so the focused tab is visible
+/// within `avail` display columns; 0 whenever it is already reachable from the left.
 fn tab_strip_start_index(seg_w: &[u16], avail: u16, focused_idx: usize) -> usize {
     let mut start = 0usize;
     loop {
@@ -175,31 +150,19 @@ fn tab_strip_start_index(seg_w: &[u16], avail: u16, focused_idx: usize) -> usize
             break;
         }
     }
-    // Safety net: guarantee the focused tab is visible even if the walk above
-    // couldn't include it (e.g. it stepped past `focused_idx` because that
-    // segment alone is wider than the strip).
+    // Safety net: keep the focused tab visible even when the walk alone steps past
+    // it, as one segment wider than the strip does.
     start.min(focused_idx)
 }
 
-/// The ordinal cell a folder tab carries between its left edge and its activity
-/// slot: one space, the tab's 1-based strip position, one space, so the cell's
-/// width follows the number's.
-///
-/// The ordinal is the tab's switch-key address, so it follows strip order and
-/// renumbers when a tab closes: a position, never a stable id. Every pill is
-/// numbered, positions past 9 included, because a mixed strip reads like two
-/// kinds of tab and the disambiguation suffix would make an un-numbered pill
-/// ambiguous beside a numbered one.
+/// The ordinal cell a folder tab carries: its 1-based strip position between spaces, a
+/// switch-key address that renumbers on close; every pill is numbered, past 9 too.
 fn tab_pill_ordinal_cell(position: usize) -> String {
     format!(" {position} ")
 }
 
-/// What one tab pill's leading glyph slot says about that tab right now.
-///
-/// The slot is exactly one display column wide and its width never varies, so
-/// the strip's segment widths, truncation and scroll position are the same
-/// whatever a tab is doing (`every_tab_activity_glyph_is_one_display_column`
-/// pins every glyph that can land in it).
+/// What one tab pill's leading glyph slot says about that tab right now; the slot is
+/// one display column wide whatever it holds, so segment widths never change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TabActivityGlyph {
     /// Nothing to report: an idle tab, a dormant one with no PTY behind it, or
@@ -247,21 +210,15 @@ pub(super) struct DrawnStrip {
     pub(super) opening: Option<StripOpening>,
 }
 
-/// The take-over card's title and sentence for `card`, about the pane's
-/// `target` ("agent" or "terminal"), with the title fitted to `inner_w`.
-///
-/// The kind sits inside a different sentence in each arm, so each arm carries
-/// its whole prose rather than an opening a shared tail is glued to: the free
-/// card's sentence names what happened to the pty, and the word `agent` or
-/// `terminal` belongs inside that first clause.
+/// The take-over card's title and sentence for `card`, about `target` ("agent" or
+/// "terminal"), with the title fitted to `inner_w`.
 fn takeover_card_wording(
     card: &crate::app::pty_ownership::PtyTakeoverCard,
     target: &str,
     inner_w: u16,
 ) -> (String, String) {
-    // `Active on {device}` is ten characters of chrome plus the two padding
-    // spaces, so a pane with no room for a name falls back to the title that
-    // needs none rather than printing an ellipsis where the device goes.
+    // `Active on {device}` plus padding is 12 cells; a narrower pane falls back to the
+    // title that needs no name rather than an ellipsis where the device goes.
     const NAMED_TITLE_CHROME: u16 = 12;
     match card {
         crate::app::pty_ownership::PtyTakeoverCard::Elsewhere { device } => {
@@ -306,9 +263,8 @@ struct ChangesEntryLook<'a> {
     content_width: usize,
 }
 
-/// Cells a tab spends besides its ordinal cell and label: two edges, the
-/// activity and pin slots, the spaces around the label and slots, and the
-/// column that separates it from the next tab.
+/// Cells a tab spends besides its ordinal cell and label: two edges, the activity
+/// and pin slots, the spaces around them, and the column to the next tab.
 const FOLDER_TAB_CHROME: u16 = 8;
 
 /// The columns from the pane's left border to a first tab's left edge.
@@ -322,14 +278,8 @@ const FOLDER_TAB_RIGHT_MARGIN: u16 = 1;
 /// shortest tab's chrome and the right margin.
 pub(super) const MIN_FOLDER_STRIP_WIDTH: u16 = 15;
 
-/// Each tab's label, ordinal-cell width and whole width.
-///
-/// A tab is one edge column, the ordinal cell, the activity slot, the label,
-/// the pin slot, the other edge, and the blank column that separates it from
-/// the next tab. Measured in real display columns (unicode-width via
-/// `CellWidth`), not `chars().count()`: a char-count measure undercounts
-/// double-width CJK/emoji glyphs in custom provider labels, which would
-/// overflow the segment's recorded region.
+/// Each tab's label, ordinal-cell width and whole width, measured in real display
+/// columns (`CellWidth`) so wide CJK and emoji glyphs cannot overflow the segment.
 fn tab_strip_segments(
     items: &[TabStripItem],
     seg_ordinal: &[String],
@@ -347,11 +297,8 @@ fn tab_strip_segments(
     (seg_content, seg_ord_w, seg_w)
 }
 
-/// Truncate the focused tab's label to fit `avail` when it alone is wider than
-/// the strip, returning its index when it was squeezed.
-///
-/// Truncation applies to the label only: the ordinal always renders whole (it
-/// is the switch-key address), as do the edges, slots and separating column.
+/// Truncate the focused tab's label to fit `avail` when it alone is wider than the
+/// strip, returning its index when squeezed; the ordinal and chrome stay whole.
 fn squeeze_focused_segment(
     (seg_content, seg_w): (&mut [String], &mut [u16]),
     seg_ord_w: &[u16],
@@ -399,7 +346,7 @@ struct PrCloneLayout {
     rows: [u16; 17],
 }
 
-/// The plain clone form's rows inside its frame: three labelled fields, a
+/// The plain clone form's rows inside its frame: the labelled fields, a
 /// gap, the checkbox `checkbox_height` rows tall, a gap, and the hints.
 fn clone_form_areas(inner: Rect, checkbox_height: u16) -> [Rect; 10] {
     Layout::default()
@@ -476,9 +423,8 @@ fn render_macro_body_lines(frame: &mut Frame<'_>, text_inner: Rect, input: &Text
     }
 }
 
-/// Paint the fullscreen startup log's visible rows into `term_area`, cell by
-/// cell, from `scroll` down: a row matching the search `query` in the
-/// selection style, and the cells inside a live `selection` likewise.
+/// Paint the fullscreen startup log's visible rows from `scroll` down, in the search
+/// style where the row matches `query` and inside a live selection.
 fn paint_startup_log_rows(
     frame: &mut Frame<'_>,
     term_area: Rect,
@@ -530,11 +476,8 @@ fn resource_parent_row(
     use ratatui::widgets::{Cell, Row};
     let name_w = usize::from(columns.name_w);
     let pid_str = stat.pid.map_or_default(|p| p.to_string());
-    // `~` marks a sample the collector had to re-establish its CPU
-    // baseline for, so the reading spans only sysinfo's short
-    // `MINIMUM_CPU_UPDATE_INTERVAL` window rather than the
-    // monitor's poll interval: real numbers, noisier because they
-    // cover less wall-clock time. See `ResourceCollector::sample`.
+    // `~` marks a CPU reading whose baseline was just re-established, so it covers
+    // only sysinfo's short interval and is noisier than a normal poll sample.
     let cpu_str = if cpu_window == CpuWindow::Short {
         format!("~{}", format_cpu_percent(stat.cpu_percent))
     } else {
@@ -543,10 +486,8 @@ fn resource_parent_row(
     let rss_str = format_bytes(stat.rss_bytes);
     let procs_str = stat.process_count.to_string();
 
-    // Classify by `kind`, never by matching the label string:
-    // an agent or terminal literally titled "TOTAL" is a
-    // real, distinct row and must not render as the totals
-    // row just because its name happens to match.
+    // The label is free text: an agent literally titled "TOTAL" is a distinct row,
+    // so the totals row is found by `kind`, not by matching the label string.
     let is_total = stat.kind == ResourceKind::Total;
     let style = if is_total {
         Style::default().add_modifier(Modifier::BOLD)
@@ -582,10 +523,8 @@ fn resource_child_row(
     let child = &parent.children[child_idx];
     let is_last = child_idx == parent.children.len().saturating_sub(1);
     let connector = if is_last { "└" } else { "├" };
-    // The root is part of its own breakdown on purpose (that is
-    // what makes the rows sum to the parent's total), so say so
-    // instead of letting it read as a phantom duplicate of the
-    // row above.
+    // The root is part of its own breakdown on purpose, so it is labelled rather than
+    // read as a phantom duplicate of the row above.
     let name = if child.is_root {
         format!("{} (this process)", child.name)
     } else {
@@ -659,17 +598,12 @@ enum ConfigureKind {
     GlobalEnv,
 }
 
-/// Resolve a tab pill's glyph slot from that tab's snapshot.
-///
-/// The precedence copies `render_agent_row`: attention beats the working spinner,
+/// Resolve a tab pill's glyph from its cue: attention beats the working spinner,
 /// because a flagged tab may still be streaming the prompt it wants answered.
-/// Typing is deliberately absent, matching the web strip. Pure and allocation
-/// free, so it can run once per pill per frame.
 fn tab_activity_glyph(cue: TabCue, blink: BlinkPhase, spinner_idx: usize) -> TabActivityGlyph {
     if cue == TabCue::NeedsAttention {
-        // The hidden half of the blink is a BLANK rather than a fall-through to
-        // the spinner: a slot that alternated dot and spinner would read as two
-        // competing cues instead of one blinking one.
+        // The hidden half of the blink is blank rather than a fall-through to the
+        // spinner: dot and spinner alternating would read as two cues, not one blink.
         return if blink == BlinkPhase::Lit {
             TabActivityGlyph::Attention
         } else {
@@ -683,31 +617,23 @@ fn tab_activity_glyph(cue: TabCue, blink: BlinkPhase, spinner_idx: usize) -> Tab
     TabActivityGlyph::Blank
 }
 
-/// One pill's worth of tab state, snapshotted under the engine's immutable
-/// borrow before the renderer takes the frame's buffer mutably.
-///
-/// One struct per pill rather than parallel vectors: the label and the two
-/// activity flags describe the same tab, and keeping them together means an
-/// index can never pair one tab's label with another's spinner.
+/// One pill's worth of tab state, snapshotted before the frame buffer is borrowed;
+/// one struct per pill keeps a label from pairing with another tab's spinner.
 pub(super) struct TabStripItem {
     pub(super) id: String,
     pub(super) label: String,
     pub(super) working: bool,
     pub(super) needs_attention: bool,
-    /// The lifecycle tone the spinner is drawn in: the agent row's own glyph
-    /// color for this tab's session status (`Theme::session_dot`). NOT the
-    /// pill's title style, which on a focused pill is the same accent as
-    /// `session_attention`, so a focused working pill and a flagged one would
-    /// render the same color and the attention dot would lose its exclusivity.
+    /// The spinner's lifecycle tone: the session status glyph color, not the pill's
+    /// title style, or a focused working pill and a flagged one would share a color.
     pub(super) glyph_tone: Color,
     /// The agent's first tab while it has two or more: the pill wears the pin.
     pub(super) pinned: bool,
 }
 
 impl TabStripItem {
-    /// The one cue this pill's slot carries: attention beats working, as it
-    /// does on the agent row, because a flagged tab may still be streaming
-    /// the prompt it wants answered.
+    /// The one cue this pill carries: attention beats working, as on the agent row,
+    /// because a flagged tab may still be streaming the prompt it wants answered.
     fn cue(&self) -> TabCue {
         if self.needs_attention {
             TabCue::NeedsAttention
@@ -719,9 +645,8 @@ impl TabStripItem {
     }
 }
 
-/// How an agent row's project tag should be rendered. Decided purely from the
-/// project the session points at, so both the full-width row's inline tag and
-/// the collapsed icon rail agree on when to surface a warning marker.
+/// How an agent row's project tag renders, decided from the project alone so the
+/// full-width row and the collapsed rail agree on the warning marker.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProjectTagKind {
     /// The project record exists and its path is present: render its name plainly.
@@ -734,9 +659,8 @@ pub(crate) enum ProjectTagKind {
     Orphan,
 }
 
-/// Decide the [`ProjectTagKind`] for a session from its resolved project
-/// (`None` when the project record no longer exists). Pure and unit-tested so
-/// the two render paths cannot drift.
+/// Decide the [`ProjectTagKind`] for a session from its resolved project (`None` when
+/// the record is gone); pure, so every render path shares it.
 pub(crate) fn project_tag_kind(project: Option<&Project>) -> ProjectTagKind {
     match project {
         None => ProjectTagKind::Orphan,
@@ -745,19 +669,13 @@ pub(crate) fn project_tag_kind(project: Option<&Project>) -> ProjectTagKind {
     }
 }
 
-/// What an agent row's second line says about where the agent lives: its
-/// project, or (for a standalone agent) the folder it runs in.
-///
-/// A standalone agent takes the [`AgentRowOwnerTag::Folder`] arm and never a
-/// project arm, which matters most for `Orphan`: that arm means the agent's
-/// project record is gone, and a standalone agent never had one, so rendering it
-/// there would warn about nothing.
+/// What an agent row's second line names: its project, or a standalone agent's
+/// folder. A standalone agent has no project record, so it never takes `Orphan`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AgentRowOwnerTag {
     Project(ProjectTagKind, String),
-    /// A managed agent whose working copy is gone from disk. It OUTRANKS the
-    /// project tag: the project is fine and the agent is not, so a row naming a
-    /// healthy project would say nothing about why the agent cannot run.
+    /// A managed agent whose working copy is gone; it outranks the project tag, because
+    /// the project can be healthy while the agent cannot run.
     WorkingCopyMissing,
     /// A standalone agent's folder, already shortened against the server's home
     /// directory for display.
@@ -766,8 +684,8 @@ pub(crate) enum AgentRowOwnerTag {
     },
 }
 
-/// Decide what an agent row's second line names. Pure and unit-tested so the
-/// row and any future consumer cannot drift.
+/// Decide what an agent row's second line names; pure and unit-tested, so the row and
+/// its consumers agree.
 pub(crate) fn agent_row_owner_tag(
     session: &AgentSession,
     project: Option<&Project>,
@@ -787,12 +705,8 @@ pub(crate) fn agent_row_owner_tag(
     }
 }
 
-/// The branch an agent row's second line shows, or `None` when it shows none.
-///
-/// Two reasons to show none, and they are different: the agent has no branch at
-/// all (a standalone agent), or its branch is already the row's name (no title
-/// is set, so repeating it would be noise). Returning `None` rather than an
-/// empty string keeps the separator logic from drawing a stray divider.
+/// The branch an agent row's second line shows, or `None` when it has none or the
+/// branch is already the row's name; `None` keeps a stray separator from being drawn.
 pub(crate) fn agent_row_branch_segment(session: &AgentSession) -> Option<String> {
     let branch = session.branch_name()?;
     let title = session.title.as_deref()?;
@@ -807,8 +721,8 @@ pub(crate) const AGENT_WORKING_WORD: &str = "Working";
 /// at one.
 pub(crate) const TERMINAL_WORKING_WORD: &str = "Running";
 
-/// The confirm button of the check-out-default-branch dialog. The browser's
-/// dialog carries the same label; keep them in step.
+/// The confirm button of the check-out-default-branch dialog; the browser's dialog
+/// carries the same label.
 const CHECKOUT_DEFAULT_BRANCH_LABEL: &str = "Check out default branch";
 
 /// The act button on the "Change base branch?" confirmation.
@@ -830,21 +744,14 @@ struct ProjectConfirmDialog<'a> {
     confirm_target: ButtonPressedTarget,
 }
 
-/// The colored state word on an agent row's second line, read off the same flags
-/// that drive the working spinner and the attention pulse so the word cannot
-/// disagree with the motion cue. Mirrors the web's `stateWord`
-/// (`crates/dux-web/web/src/lib/flatList.ts`), which must stay in lockstep.
-///
-/// Priority for an Active session: `needs_attention`, else `typing`, else
-/// `working`, else "Idle". Typing and working never apply to a non-Active
-/// session, so Detached and Exited win outright.
+/// The colored state word on an agent row's second line, read off the same flags as
+/// the working spinner and attention pulse, matching the web's `stateWord`.
 pub(crate) fn agent_state_word(
     status: crate::model::SessionStatus,
     facts: dux_core::row_state::AgentRowFacts,
 ) -> &'static str {
-    // The priority ladder is the core-owned `row_state::agent_row_state`
-    // (cross-language twin of the web's `stateWord`); this surface only maps the
-    // typed state to the TUI's word. The busy state is "Working" for an agent.
+    // The priority ladder is core's `row_state::agent_row_state`; this surface only
+    // maps the typed state to the TUI's word, working being "Working" for an agent.
     use dux_core::row_state::RowState;
     match dux_core::row_state::agent_row_state(status, facts) {
         RowState::NeedsAttention => "Needs you",
@@ -856,13 +763,8 @@ pub(crate) fn agent_state_word(
     }
 }
 
-/// Build a screen-row -> item-index map for a `List` of variable-height items,
-/// so mouse hit-testing survives the flat list's two-line agent rows (and any
-/// scroll). `offset` is the `ListState` item offset AFTER rendering, `heights`
-/// the rendered height of every item (in lines), and `area_height` the visible
-/// list height. The returned vector has one entry per visible screen row (from
-/// the list's top), each holding the item index that occupies that row. Pure and
-/// unit-tested; ratatui scrolls whole items, so the top item is never clipped.
+/// A screen-row-to-item map for a `List` of variable-height items, so mouse
+/// hit-testing survives the flat list's multi-line rows and any scroll.
 pub(crate) fn left_row_to_item(offset: usize, heights: &[u16], area_height: u16) -> Vec<usize> {
     let cap = usize::from(area_height);
     let mut map = Vec::with_capacity(cap);
@@ -879,14 +781,8 @@ pub(crate) fn left_row_to_item(offset: usize, heights: &[u16], area_height: u16)
     map
 }
 
-/// Cut a row's search line to `max_w` display columns without losing the match:
-/// the window slides so as much of the lit range as fits stays, and every side
-/// it hides ends in `…`. A line that fits is returned unchanged. When even one
-/// lit glyph cannot sit between two marks, a single `…` says the line is cut.
-///
-/// Measured in grapheme clusters (the unit the buffer draws), so a wide glyph or
-/// an emoji sequence is never split or overcounted. The returned range is a
-/// CHAR range into the returned text, as `MatchLine`'s highlight is.
+/// Cut a row's search line to `max_w` display columns around the match, marking each
+/// hidden side with `…`; measured in grapheme clusters, and a char range is returned.
 fn cut_search_match_line(
     text: &str,
     highlight: (usize, usize),
@@ -923,10 +819,8 @@ fn cut_search_match_line(
         .find(|&index| char_start[index] >= he)
         .unwrap_or(clusters.len());
 
-    // For each start no later than the match, take the furthest end that fits
-    // with a mark for each side it hides, and keep the window that shows the
-    // most of the match, then the most text. Starts are visited in order, so a
-    // tie keeps the earliest (the line's own beginning) window.
+    // For each start no later than the match, take the furthest end that fits with a
+    // mark per hidden side, and keep the window showing the most match, then text.
     let cluster_count = clusters.len();
     let mut best: Option<(usize, usize, usize, usize)> = None;
     let mut end = h_start;
@@ -999,12 +893,8 @@ fn cut_search_match_line(
     )
 }
 
-/// Split `label` into up to three spans around a matched CHAR range
-/// (`dux_core::agent_search::match_char_range` semantics: start inclusive, end
-/// exclusive, char indices): the text before the hit in `base`, the hit in
-/// `matched`, the rest back in `base`. Empty side segments are omitted. All
-/// slicing is char-based, never byte offsets: labels carry emoji and CJK, and a
-/// byte slice can panic mid-character.
+/// Split `label` into spans around a matched char range (start inclusive, end
+/// exclusive), slicing by chars so emoji and CJK cannot split mid-character.
 fn search_highlight_spans(
     label: &str,
     base: Style,
@@ -1030,11 +920,8 @@ fn search_highlight_spans(
     spans
 }
 
-/// Wrap the content lines into the standard left-pane row item: the two lines,
-/// the agent row's search line when it has one, and a trailing blank spacer.
-/// Both agent rows and terminal rows funnel through here so their shape (and
-/// thus the framed-selection geometry `paint_framed_row_selection` relies on)
-/// can never drift apart.
+/// The left-pane row item: two lines, an optional agent search line, and a trailing
+/// blank spacer, shared by agent and terminal rows so their shape cannot drift apart.
 fn framed_row_item(
     line1: Line<'static>,
     line2: Line<'static>,
@@ -1046,9 +933,8 @@ fn framed_row_item(
     ListItem::new(rows)
 }
 
-/// ASCII art logo displayed in the agent pane when no content is active.
-/// Shared with the server status screen (`crate::server_screen`) so the flip's
-/// "server running" view reuses the same wordmark instead of duplicating it.
+/// ASCII art logo displayed in the agent pane when no content is active, shared with
+/// the server status screen so the flip's view reuses the same wordmark.
 pub(crate) const ASCII_LOGO: &[&str] = &[
     "       ░██                       ",
     "       ░██                       ",
@@ -1093,7 +979,6 @@ const TIP_GAP: u16 = 2;
 /// Maximum number of wrapped lines a tip may occupy.
 const TIP_MAX_LINES: u16 = 3;
 
-/// Capitalize the first character of a string.
 fn capitalize(s: &str) -> String {
     let mut c = s.chars();
     match c.next() {
@@ -1102,17 +987,12 @@ fn capitalize(s: &str) -> String {
     }
 }
 
-/// A one-column pad on each side of the left-pane row text: the left gutter
-/// also hosts the selection frame, and the right gets an equal pad so the text
-/// (and the Inactive rule) sit evenly between two matching margins.
+/// A one-column pad on each side of the left-pane row text; the left gutter also
+/// hosts the selection frame.
 const LEFT_PANE_GUTTER: u16 = 1;
 
-/// Lay a line out with `left` packed to the left and `right` flush to the right
-/// edge of `total_w`, separated by at least `min_gap` blank cells. The left
-/// group is ellipsized to whatever space remains after the right group and the
-/// gap, so a long name yields `long-na…   PR#12`: the badge stays pinned to the
-/// right and the name loses characters instead. Falls back to a single
-/// ellipsized run when there is not even room for the right group plus the gap.
+/// Lay `left` packed left and `right` flush right in `total_w`, at least `min_gap`
+/// apart, ellipsizing the left group so the badge stays pinned to the right edge.
 pub(super) fn right_align_line(
     left: Vec<Span<'static>>,
     right: Vec<Span<'static>>,
@@ -1145,10 +1025,8 @@ pub(super) fn right_align_line(
     out
 }
 
-/// Styling knobs for `fit_agent_meta_line`, bundled so the field spans stay
-/// positional without pushing the signature past clippy's argument-count lint:
-/// the `" · "` separator style, and the optional search-hit highlight (the raw
-/// query plus the match style).
+/// Styling for `fit_agent_meta_line`, bundled to keep the field spans positional
+/// without tripping the argument-count lint: separator style and search highlight.
 struct MetaLineStyle<'q> {
     sep: Style,
     highlight: Option<(&'q str, Style)>,
@@ -1157,12 +1035,11 @@ struct MetaLineStyle<'q> {
 /// Which end of a meta-line field a cut takes text from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FieldCut {
-    /// A name (a project, an owner, a branch): the head is what names it, so
-    /// the cut is at the end, `demo-…`.
+    /// A name (a project, an owner, a branch): its head names it, so the cut is at the
+    /// end, `demo-…`.
     End,
-    /// A path (a standalone folder, a terminal's spawn directory): the tail
-    /// names the folder, so the cut is at the start, `…/demo`, and a trailing
-    /// slash is not kept in place of it (see [`path_tail`]).
+    /// A path (a standalone folder, a terminal's spawn directory): its tail names the
+    /// folder, so the cut is at the start, `…/demo`.
     Start,
 }
 
@@ -1177,16 +1054,8 @@ impl FieldCut {
     }
 }
 
-/// Fit one flexible meta-line field into `alloc` cells, cut at the end `cut`
-/// names, and, when a live search query is supplied, overlay the match emphasis
-/// on the exact text that will render.
-///
-/// The plain fit runs first, so characters and widths match the unhighlighted
-/// path, and the highlight is a pure styling split on top. `match_char_range` is
-/// recomputed against the fitted text rather than clamped from the full field,
-/// so a match the ellipsis swallowed highlights nothing. The `…` is its own span
-/// in the field's base style, never part of a match. All splitting is
-/// char-based, never byte offsets.
+/// Fit one flexible meta-line field into `alloc` cells with `cut`'s end cut, then
+/// overlay the live search match on the exact text that will render.
 fn ellipsize_field_highlighted(
     field: Span<'static>,
     alloc: u16,
@@ -1232,13 +1101,8 @@ fn ellipsize_field_highlighted(
     out
 }
 
-/// The line-two segment naming how many browsers have an agent open, or `None`
-/// when none do.
-///
-/// "Browsers" rather than "viewers" or "watching": one of them may be the device
-/// driving it, which "watching" would deny, and every tab of one browser profile
-/// counts once, the same word and the same count as the header's serving chip.
-/// Absent at zero rather than "0 browsers".
+/// The line-two segment naming how many browsers have an agent open, or `None` when
+/// none do; absent at zero rather than "0 browsers".
 pub(super) fn remote_viewers_segment(count: usize) -> Option<String> {
     if count == 0 {
         return None;
@@ -1246,12 +1110,8 @@ pub(super) fn remote_viewers_segment(count: usize) -> Option<String> {
     Some(count_of(count, "browser"))
 }
 
-/// A line-two marker (leading indent included) and how the field after it is
-/// cut. Every marker stays when that field does not fit, because each says
-/// something on its own: the folder glyph "a project", the star "your folder",
-/// the warning "its path is missing", and the arrow "owned by", which keeps an
-/// owned terminal's row reading as owned and its word in the column the name
-/// would have started in.
+/// A line-two marker (indent included) and how the field after it is cut; every
+/// marker stays when its field does not fit, because each says something on its own.
 struct MetaMarker {
     span: Span<'static>,
     cut: FieldCut,
@@ -1275,9 +1135,8 @@ impl MetaMarker {
     }
 }
 
-/// The counts at the end of an agent row's second line, each `None` when the row
-/// has none to show. Named fields rather than two adjacent `Option<Span>`
-/// parameters, which would be a swap the compiler cannot catch.
+/// The counts at the end of an agent row's second line, each `None` when absent;
+/// named fields so adjacent `Option<Span>` parameters cannot be swapped.
 #[derive(Default)]
 struct MetaCounts {
     /// "3 tabs", present only for an agent with more than one tab.
@@ -1286,67 +1145,8 @@ struct MetaCounts {
     remote: Option<Span<'static>>,
 }
 
-/// Assemble the agent row's second line (`<marker> project · State [· branch]
-/// [· N tabs] [· N remote]`). Terminal rows use it too, with the owner's name
-/// (or a standalone terminal's directory) in the project name's place and no
-/// branch or counts. `style.sep` styles the `" · "` separators.
-///
-/// When everything fits it is shown whole. When it does not, this is the
-/// order things give way in, first to last:
-///
-/// 1. The branch shrinks, down to one whole grapheme cluster and the `…`.
-/// 2. The branch goes, whole, with its separator, rather than leaving a
-///    dangling divider or a lone `…`.
-/// 3. The tab count goes, whole, with its separator; a count cut mid-word
-///    says nothing.
-/// 4. The name shrinks, down to one whole cluster and the `…`. A name is cut
-///    at its end (`demo-api` reads `d…`); a path is cut at its start, keeping
-///    the tail that names the folder (`…/demo`, down to `…o`). A wide or emoji
-///    cluster keeps its full width (see [`FieldCut`]).
-/// 5. The name goes, with its separator, because a lone `…` names nothing.
-///    The marker stays in front of the word (see [`MetaMarker`]).
-///
-/// So the tab count goes before the name drops below its minimum, and while
-/// there is room for the whole count and at least that minimum, both stay
-/// and the name is what shrinks.
-///
-/// The marker glyph, the state word and the remote count's NUMBER are never
-/// given up: the word is the row's live state, and the remote count is the
-/// row's standing "someone elsewhere has this open" signal while dux serves.
-/// The remote count's word can be cut. When the glyph, the word and the whole
-/// count do not fit, the count is cut from its end and keeps its number,
-/// `1 …`. At the default 120-column layout, whose rows have 20 columns of
-/// text, that is every WORKING agent with a remote count (glyph 4, "Working"
-/// and its dot slot 10, separator 3, leaving 3 for "1 browser"), while an idle
-/// one shows the count whole. The number stays at any width that holds the
-/// glyph, the word, the separator, the digits and the mark; narrower than
-/// that the count shows the bare `…`, never part of a number, and the
-/// whole-line safety net at the end cuts whatever still overflows.
-///
-/// The web sidebar keeps its tab count (`shrink-0`) and truncates its project
-/// tag instead. The terminal UI gives the tab count up first at narrow widths,
-/// because the tab strip above the terminal already shows the tabs. The web
-/// also has no branch on line two, and lets its project name truncate all the
-/// way to nothing where this drops a name below its narrowest useful cut along
-/// with its separator.
-///
-/// A state change moves the word's width (Working and its dot slot are six
-/// cells wider than Idle). The remote count keeps its place; only its word is
-/// cut, as above. The tab count can come and go: it is kept only while the
-/// name's minimum fits beside it, so it changes across a band exactly as wide
-/// as the word grows, six columns, and no wider, because only the word changed.
-///
-/// `name` is `None` when the marker is the whole label already (a removed
-/// project, a missing working copy), and the separator before the word then
-/// stays.
-///
-/// `style.highlight` is the live search query plus the match style: the project
-/// name and the branch are searched fields, so a hit inside either gets the
-/// emphasis through `ellipsize_field_highlighted`, computed on the final fitted
-/// text. `None` means no filter, or a terminal row, whose fields the TUI search
-/// does not filter. An accepted gap: a row the filter kept because its project
-/// name matched shows no emphasis at all once that name has been dropped, or
-/// cut past the match, for want of room.
+/// Assemble the agent row's second line and fit it to `total_w`: branch, then tab
+/// count, then name give way, while the marker, state word and remote number stay.
 fn fit_agent_meta_line(
     total_w: u16,
     marker: MetaMarker,
@@ -1394,9 +1194,8 @@ fn fit_agent_meta_line(
             out.push(sep());
             out.push(remote);
         }
-        // Safety net: when even the marker and the word overflow a very narrow
-        // pane, ellipsize the whole line so nothing hard-clips mid-glyph at the
-        // right edge.
+        // Safety net: a very narrow pane gets the whole line ellipsized rather than a
+        // hard clip mid-glyph at the right edge.
         return ellipsize_spans(out, total_w);
     }
     let mut avail = total_w - core - remote_w;
@@ -1455,10 +1254,8 @@ fn fit_agent_meta_line(
     ellipsize_spans(out, total_w)
 }
 
-/// The remote count cut to `room` columns, or `None` when there is no room at
-/// all. The count's word is cut from its end and its number is kept whole
-/// (`1 …`, `12…`); with less room than the digits and the mark, it is the bare
-/// `…`, because part of a number reads as a different number.
+/// The remote count cut to `room` columns, keeping its digits whole; below the room
+/// for digits and the mark it is the bare `…`, because part of a number reads wrong.
 fn cut_remote_count(count: Span<'static>, room: u16) -> Option<Span<'static>> {
     let text = count.content.as_ref();
     let room = usize::from(room);
@@ -1478,16 +1275,8 @@ fn cut_remote_count(count: Span<'static>, room: u16) -> Option<Span<'static>> {
     Some(Span::styled(kept, count.style))
 }
 
-/// Column budget for the resource monitor table, computed from the inner content
-/// width rather than from per-column `Constraint`s.
-///
-/// ratatui's `Table` solver lets a `Min` column grow greedily while `Length`
-/// columns compress far below their stated size once the total no longer fits,
-/// which crushes exactly the numbers this monitor exists to show. So the plan is
-/// computed here: CPU and RSS always keep their full width and are never dropped,
-/// PID is dropped first when space runs out, then Procs, and Name keeps at least
-/// `RESOURCE_MONITOR_NAME_MIN_WIDTH` columns, with the caller truncating a longer
-/// name by character rather than letting the table hard-chop it.
+/// Column budget computed from the inner width: CPU and RSS keep full width, PID drops
+/// first, then Procs, and Name keeps `RESOURCE_MONITOR_NAME_MIN_WIDTH` columns.
 struct ResourceMonitorColumns {
     show_pid: bool,
     show_procs: bool,
@@ -1515,13 +1304,8 @@ const RESOURCE_MONITOR_NAME_MIN_WIDTH: u16 = 16;
 /// ratatui's `Table` default `column_spacing` between adjacent columns.
 const RESOURCE_MONITOR_COLUMN_SPACING: u16 = 1;
 
-/// The expand affordance a resource-monitor row carries: the set's expanded
-/// marker while expanded, its collapsed one while collapsed, and blank where
-/// there is nothing to reveal.
-///
-/// Gated on `has_breakdown()`, core's rule, NOT on `children` being non-empty:
-/// `children` always contains the root itself, so an is-empty test marks every
-/// row expandable and expanding a leaf reveals a duplicate of the row above.
+/// The expand affordance a resource row carries, gated on whether the process has a
+/// breakdown: the children always include the root, so an empty test marks every row.
 fn resource_row_expand_indicator(
     stat: &ResourceStats,
     expanded: &std::collections::HashSet<u32>,
@@ -1552,9 +1336,8 @@ fn resource_monitor_columns(inner_width: u16) -> ResourceMonitorColumns {
         let gaps = RESOURCE_MONITOR_COLUMN_SPACING * visible_cols.saturating_sub(1);
         let used = fixed + gaps;
         let name_w = inner_width.checked_sub(used)?;
-        // Only enforce the readability floor when dropping a column is still
-        // an option; the last-resort plan (no PID, no Procs) takes whatever
-        // is left, even below the floor, rather than rendering nothing.
+        // Enforce the readability floor only while a column can still be dropped; the
+        // last-resort plan takes what is left rather than rendering nothing.
         if name_w < RESOURCE_MONITOR_NAME_MIN_WIDTH && (show_pid || show_procs) {
             return None;
         }
@@ -1585,12 +1368,8 @@ fn resource_monitor_columns(inner_width: u16) -> ResourceMonitorColumns {
         })
 }
 
-/// The delete-agent worktree checkbox label.
-///
-/// It does not mention the branch: the branch is its own decision and its own box
-/// right underneath. One constant because the label is used twice, in the
-/// measurement pass that sizes the dialog and in the render pass, and two copies
-/// would drift until the height stopped matching the contents.
+/// The delete-agent worktree checkbox label, which names no branch: the branch is its
+/// own decision and its own box below.
 pub(super) const DELETE_AGENT_WORKTREE_LABEL: &str = "Also delete the worktree";
 
 /// How far a delete-agent branch box's warning is indented: the body margin
@@ -1606,12 +1385,8 @@ fn checkout_default_label(default_branch: &str) -> Prose {
         .text(" before adding")
 }
 
-/// The delete-agent branch checkbox label, naming every branch it would delete.
-/// One function for the same measure-then-render reason.
-///
-/// A drifted agent gives up two branches, so the label names two: a box that
-/// promised one deletion and performed two would be taking consent it was never
-/// given.
+/// The delete-agent branch checkbox label, naming every branch it would delete; a
+/// drifted agent gives up two branches, so the label names two.
 pub(super) fn delete_agent_branch_checkbox_prose(branches: &[&str]) -> Prose {
     let mut label = Prose::new();
     match branches {
@@ -1633,11 +1408,8 @@ pub(super) fn delete_agent_branch_checkbox_prose(branches: &[&str]) -> Prose {
     label
 }
 
-/// The sentence saying the branch was never dux's to delete, `None` for one
-/// dux created. Mirrors `BranchProvenance::kept_reason`, in the dialog's own
-/// voice. `branches` lists the current branch first and the birth one second,
-/// and the provenance is recorded about the BIRTH branch, so with two on screen
-/// the sentence names it rather than saying "this".
+/// The sentence saying the branch was never dux's to delete, `None` for one dux
+/// created; with two branches it names the birth one, which the provenance records.
 pub(super) fn branch_not_duxs_prose(
     provenance: dux_core::model::BranchProvenance,
     branches: &[&str],
@@ -1659,12 +1431,8 @@ pub(super) fn branch_not_duxs_prose(
     Some(text)
 }
 
-/// The status line confirming a project's environment save, counting the
-/// variables it wrote.
-///
-/// One function because the same sentence is produced by two paths, the
-/// eager save in `sessions.rs` and this worker's completion, and two copies
-/// would let them drift.
+/// The status line confirming a project's environment save, counting the variables it
+/// wrote; one function because the eager save and the worker produce the same sentence.
 pub(super) fn project_env_saved_message(env_count: usize, project_name: &str) -> String {
     if env_count == 0 {
         return format!("Environment variables cleared for project \"{project_name}\".");
@@ -1676,13 +1444,8 @@ pub(super) fn project_env_saved_message(env_count: usize, project_name: &str) ->
     )
 }
 
-/// The worktree-manager checkbox label, naming the branch it would delete.
-///
-/// ONE function for the same reason [`delete_agent_checkbox_label`] is one: the
-/// label is rendered twice, once in the measurement pass that sizes the dialog
-/// and once in the render pass, and two copies would drift the dialog's height
-/// away from its contents. `None` means a detached worktree, which has no
-/// branch and therefore no checkbox; the caller must not render one.
+/// The worktree-manager checkbox label naming the branch it would delete; `None` means
+/// a detached worktree, which has no branch and no checkbox to render.
 #[cfg(test)]
 pub(super) fn delete_worktree_checkbox_label(branch: Option<&str>) -> String {
     delete_worktree_checkbox_prose(branch).plain()
@@ -1696,14 +1459,11 @@ pub(super) fn delete_worktree_checkbox_prose(branch: Option<&str>) -> Prose {
     }
 }
 
-// The worktree-removal confirmation's copy, sentence for sentence the web
-// dialog's (`WorktreesDialog.tsx`). Named constants rather than inline in the
-// render, because that is what makes the parity checkable: each suite pins its
-// own half against these strings.
+// The worktree-removal confirmation's copy, sentence for sentence the web dialog's
+// (`WorktreesDialog.tsx`); each suite pins its own half against these strings.
 
-/// The question, naming the worktree by its ROW LABEL (the branch when there
-/// is one, the "detached <sha>" stand-in when there is not), so the sentence
-/// reads for a detached worktree too.
+/// The question, naming the worktree by its row label (the branch, or the "detached
+/// <sha>" stand-in), so it reads for a detached worktree too.
 #[cfg(test)]
 pub(super) fn delete_worktree_title(label: &str) -> String {
     delete_worktree_title_prose(label).plain()
@@ -1720,13 +1480,12 @@ pub(super) fn delete_worktree_title_prose(label: &str) -> Prose {
 pub(super) const DELETE_WORKTREE_FORCED: &str =
     "This action cannot be undone: dux has no trash and removes the directory forcibly.";
 
-/// The follow-up sentence matters as much as the first half: "they go with it"
-/// alone reads like work that is committed somewhere and merely inconvenient
-/// to get back.
+/// The follow-up sentence matters as much as the first half: "they go with it" alone
+/// reads like work committed somewhere and merely inconvenient to retrieve.
 pub(super) const DELETE_WORKTREE_DIRTY: &str = "This worktree has uncommitted changes, and they go with it. Nothing in there that \
      is not committed exists anywhere else.";
 
-/// Detached: say there is no CHOICE here, not merely what happens. The absent
+/// Detached: say there is no choice here, not merely what happens. The absent
 /// checkbox is otherwise unexplained.
 pub(super) const DELETE_WORKTREE_DETACHED: &str = "This worktree is not on a branch, so there is no branch to keep or delete. Only \
      the working directory is removed.";
@@ -1755,9 +1514,8 @@ pub(super) fn delete_worktree_branch_prose(
     }
 }
 
-/// The longest prefix of `word` that fits `width` display columns, for the hard
-/// break a word too wide for a whole row needs. At least one character, so a
-/// glyph wider than the row still makes progress instead of looping.
+/// The longest prefix of `word` that fits `width` display columns, at least one
+/// character, so a glyph wider than the row still makes progress instead of looping.
 fn head_within_width(word: &str, width: usize) -> String {
     let mut head = String::new();
     let mut used = 0usize;
@@ -1772,21 +1530,8 @@ fn head_within_width(word: &str, width: usize) -> String {
     head
 }
 
-/// A paragraph of dialog body text as one string per rendered row, each
-/// carrying the body's one-space indent.
-///
-/// The dialog bodies hand-split their fixed sentences into lines each starting
-/// with a space; a sentence assembled at runtime has no fixed length, so it is
-/// wrapped here instead of by the `Paragraph`, which would indent the first row
-/// and leave every continuation flush against the frame.
-///
-/// A line that already fits comes back verbatim, because re-flowing it would
-/// collapse the runs of spaces that align an info panel's columns and a
-/// compiler's gutter and caret. Only an overflowing line is re-flowed, and a
-/// word too long for the line is hard-broken rather than pushed past the frame.
-///
-/// Widths are display columns, the measure the widgets render by, so a line of
-/// CJK is not handed to the paragraph under-measured and re-wrapped there.
+/// A paragraph of dialog body text as rows each carrying the body's one-space indent;
+/// a line that already fits stays verbatim, and a word too long for a row hard-breaks.
 pub(super) fn indented_body_lines(text: &str, inner_width: u16) -> Vec<String> {
     let width = usize::from(inner_width).saturating_sub(1);
     if width == 0 || display_width(text) <= width {
@@ -1824,43 +1569,32 @@ pub(super) fn indented_body_lines(text: &str, inner_width: u16) -> Vec<String> {
     lines.into_iter().map(|line| format!(" {line}")).collect()
 }
 
-/// Paint a dialog body into `area`, wrapped by the shared wrapper rather than
-/// by the `Paragraph`, so a name chip in it stays whole on one row with both
-/// pads. A body that already fits is painted exactly as it was built.
+/// Paint a dialog body into `area`, wrapped by the shared wrapper rather than the
+/// `Paragraph`, so a name chip stays whole on one row with both pads.
 fn render_wrapped_body(lines: &[Line<'_>], area: Rect, buf: &mut ratatui::buffer::Buffer) {
     Paragraph::new(wrap_indented_lines(lines, usize::from(area.width))).render(area, buf);
 }
 
-/// A dialog body pre-wrapped to `inner_width`, with its row count.
-///
-/// The bodies that carry name chips are wrapped here rather than by the
-/// `Paragraph`, because a chip changes where a word ends and a character-count
-/// estimate disagrees with where whole words and whole chips end: a height that
-/// is one row short clips the last line of a body that does not scroll.
+/// A dialog body pre-wrapped to `inner_width`, with its row count, through the same
+/// wrapper that paints it so a height cannot come up one row short.
 fn exact_body(lines: &[Line<'_>], inner_width: u16) -> (Vec<Line<'static>>, u16) {
     let wrapped = wrap_indented_lines(lines, usize::from(inner_width));
     let height = u16::try_from(wrapped.len()).unwrap_or(u16::MAX);
     (wrapped, height)
 }
 
-/// How many rows `lines` take once the shared wrapper has wrapped them to
-/// `width`: the height a dialog sized to its body must use, because that
-/// wrapper is what paints the body.
+/// How many rows `lines` take once the shared wrapper wraps them to `width`: the
+/// height a dialog sized to its body must use.
 fn wrapped_rows(lines: &[Line<'_>], width: u16) -> u16 {
     exact_body(lines, width).1
 }
 
-/// The macro editor's popup size. Tall enough that the body still gets a
-/// usable field once the name field, the selector, the misclick-safe spacer,
-/// the buttons, and the hint row have taken their rows.
+/// The macro editor's popup size: tall enough for a usable body field once the name
+/// field, selector, spacer, buttons and hint row have taken their rows.
 pub(crate) const MACRO_EDIT_POPUP: (u16, u16) = (66, 24);
 
-/// The macro editor's vertical layout, as a single source of truth: the
-/// renderer draws through it and `macro_edit_text_inner_area` measures through
-/// it, so the text input's wrap width can never drift from what is painted.
-///
-/// Order: name label, name field, body label, body field, blank, selector,
-/// misclick-safe spacer, buttons, hints.
+/// The macro editor's vertical layout, the one source of truth for the renderer and
+/// `macro_edit_text_inner_area`, so the text wrap width cannot drift.
 fn macro_edit_rows(popup: Rect) -> [Rect; 9] {
     let outer_inner = Block::bordered().inner(popup);
     Layout::default()
@@ -1932,7 +1666,7 @@ fn guarded_confirm_label(verb: &str, attached: &[dux_core::attachments::Blocker]
 }
 
 /// The Cancel / act pair most Confirm dialogs carry: a `ConfirmFocus` decides
-/// which of the two has focus.
+/// which button has focus.
 fn confirm_focus_buttons(
     focus: ConfirmFocus,
     cancel_target: ButtonPressedTarget,
@@ -1985,15 +1719,12 @@ enum CardCover {
 /// Whether a card's text was cut to fit, which marks its last row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Truncation {
-    /// It was cut.
     Cut,
-    /// It fits.
     Whole,
 }
 
-/// The delete dialog's two branch boxes, read off git's answer: each box's
-/// label, whether it shows ticked, and the warning under it. A box whose label
-/// is `None` is not painted, which is every box until git has answered.
+/// The delete dialog's branch boxes read off git's answer: each label, tick and
+/// warning; a `None` label is not painted, which is every box until git answers.
 pub(super) struct DeleteAgentBranchBoxes {
     pub(super) current_label: Option<Prose>,
     pub(super) current_ticked: bool,
@@ -2013,7 +1744,7 @@ pub(super) struct DeleteAgentBranchBoxes {
 
 impl DeleteAgentBranchBoxes {
     /// The boxes for `offer` (`None` while there is nothing to offer) under
-    /// the dialog's two answers, each `None` while untouched.
+    /// the dialog's answers, each `None` while untouched.
     pub(super) fn of(
         offer: Option<&dux_core::branch_history::BranchOffer>,
         delete_branch: Option<bool>,
@@ -2120,27 +1851,21 @@ fn delete_agent_box_state(
 /// Whether the agent list starts with active agents, which earns a top margin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ActiveSection {
-    /// It does.
     Present,
-    /// Only the inactive tail is listed.
     Absent,
 }
 
 /// Whether the agent list shows its filter row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FilterRow {
-    /// A filter is open.
     Shown,
-    /// No filter is open.
     Hidden,
 }
 
 /// Whether a file list draws its hint row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HintRow {
-    /// It does.
     Shown,
-    /// It does not.
     Hidden,
 }
 
@@ -2191,27 +1916,21 @@ enum ListSearch {
 /// Whether an agent row's delete is still running.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RowDeletion {
-    /// It is.
     Deleting,
-    /// It is not.
     Settled,
 }
 
 /// Whether a picker row is the current choice, which a check marks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CurrentMark {
-    /// It is the current choice.
     Current,
-    /// It is not.
     Other,
 }
 
 /// Whether the tab being closed is running.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TabLiveness {
-    /// Its process is running.
     Live,
-    /// It is not running.
     Dormant,
 }
 
@@ -2236,13 +1955,8 @@ enum BrowseMode {
 }
 
 impl App {
-    /// Render the Delete Agent modal's chrome and its Cancel/Delete pair for a
-    /// dialog with NO checkbox: the standalone case, where there is no removal
-    /// to offer.
-    ///
-    /// Its own path rather than a flag through the managed layout, because the
-    /// managed one sizes itself around a checkbox row that does not exist here
-    /// and would leave a blank band the user reads as a missing control.
+    /// Render the Delete Agent modal's chrome and its Cancel/Delete pair for the
+    /// standalone case, which has no checkbox to offer.
     fn render_delete_agent_frame(
         &mut self,
         frame: &mut Frame<'_>,
@@ -2283,9 +1997,8 @@ impl App {
         self.render_overlay_checkbox_widget(frame, area, Checkbox::new(label), mark, state, hint)
     }
 
-    /// A prose dialog's body: a blank row, then `prose` with the one-cell body
-    /// margin and every name as a chip. Unwrapped: the Confirm frame wraps it
-    /// to its own width.
+    /// A prose dialog's body: a blank row, then `prose` with a one-cell margin and
+    /// every name as a chip, unwrapped for the Confirm frame to wrap.
     fn prose_body(&self, prose: &Prose) -> Vec<Line<'static>> {
         let mut lines = vec![Line::from("")];
         lines.extend(prose_lines(prose, " ", Style::default(), &self.theme));
@@ -2335,9 +2048,8 @@ impl App {
         lines
     }
 
-    /// [`indented_body_lines`] for a sentence that names something: every row
-    /// keeps the body's one-cell margin, continuation rows included, and every
-    /// name is a chip.
+    /// Like [`indented_body_lines`], for a sentence that names things: every row keeps
+    /// the body's one-cell margin and every name is a chip.
     fn indented_prose_lines(
         &self,
         prose: &Prose,
@@ -2412,9 +2124,8 @@ impl App {
         let hint_height = u16::from(hint.is_some());
         let total_height = checkbox_height.saturating_add(hint_height);
 
-        // Everything is clipped to the area it was given and to the screen: a
-        // checkbox taller than the rows left for it on a short screen draws
-        // the part that fits, never past the buffer, and publishes only that.
+        // Everything is clipped to the given area and the screen: a checkbox taller than
+        // the rows left draws what fits and publishes only that.
         let bounds = area.intersection(frame.area());
         let checkbox_rect = clip_to(
             Rect {
@@ -2488,11 +2199,8 @@ impl App {
             viewer.render(frame, &self.theme, &self.bindings);
             return;
         }
-        // Pre-fill the whole frame with the theme's app background, so cells no
-        // widget paints over inherit it and a light theme looks light end to end.
-        // A widget that sets `Color::Reset` still overrides this and passes
-        // through to the terminal default, which is what lets a PTY cell emitting
-        // a reset-background SGR keep the CLI's own colors.
+        // Pre-fill the frame with the theme's app background, so unpainted cells inherit
+        // it and a light theme looks light; a `Color::Reset` cell still overrides it.
         let frame_area = frame.area();
         frame
             .buffer_mut()
@@ -2556,9 +2264,8 @@ impl App {
         self.render_files(frame, right);
         self.render_footer(frame, footer);
         self.render_overlay(frame);
-        // Last, with this frame's rects recorded: the startup-log surfaces keep
-        // indices into text wrapped at one width, so a width change has to retire
-        // them before any key or click can act on them.
+        // Last, with this frame's rects recorded: startup-log surfaces index text
+        // wrapped at one width, so a width change retires them before a key can act.
         self.reconcile_startup_log_wrap_width();
     }
 
@@ -2572,17 +2279,11 @@ impl App {
                 Style::default().fg(self.theme.branch_fg).bg(bg),
             ),
         ];
-        // First, and outside the two selection arms below: a listener is a fact
-        // about the process rather than about the selected row, so it must be
-        // said with nothing selected. First because this header clips its tail
-        // rather than ellipsizing, and a running network listener is not visible
-        // anywhere else, while its siblings are recoverable from the panes.
+        // First, and outside the selection arms: a running listener is a fact about the
+        // process, not the selected row, and this header clips its tail rather than ellipsizing.
         self.push_live_header_chip(&mut spans, self.serving_chip());
-        // A standalone agent has no project and no branch, so it gets the folder
-        // it runs in, home-collapsed, in the slot the project crumb occupies.
-        // Its own arm rather than a hole in the project arm: gating the bar's
-        // whole body on a selected project would cost a project-less agent the
-        // provider and terminal-count crumbs, which it does have.
+        // A standalone agent has no project or branch, so its folder takes the project
+        // crumb's slot; it keeps the provider and terminal-count crumbs.
         if let Some(folder) = self
             .selected_session()
             .and_then(|session| session.folder_path())
@@ -2601,21 +2302,15 @@ impl App {
             self.push_header_crumb(&mut spans, "project: ", project.name.clone());
             self.push_header_crumb(&mut spans, "branch: ", project.current_branch.clone());
             if let Some(session) = self.selected_session() {
-                // Two independent reasons to show the agent crumb: the agent sits
-                // on a different branch than the project's current one, or its
-                // branch has drifted from `initial_branch`. The drift note must
-                // surface even on the project's current branch, so it is gated on
-                // the drift alone rather than nested inside the comparison. A
-                // standalone agent has no branch and never reaches here; the
-                // folder arm above names its folder instead.
+                // Show the agent crumb when its branch differs from the project's or has
+                // drifted from `initial_branch`, so the drift note surfaces on either.
                 if let Some(managed) = session.workspace.as_managed()
                     && let drifted = branch_drifted(&managed.branch_name, &managed.initial_branch)
                     && let differs_from_project = managed.branch_name != project.current_branch
                     && (differs_from_project || drifted)
                 {
-                    // The helper appends "(orig: <initial>)" only on drift and
-                    // returns the bare value (no label); we keep the themed
-                    // "agent: " label and style the value ourselves.
+                    // The helper appends "(orig: <initial>)" only on drift and returns the
+                    // bare value; the themed "agent: " label and value style are ours.
                     let value =
                         top_bar_branch_suffix(&managed.branch_name, &managed.initial_branch);
                     self.push_header_crumb(&mut spans, "agent: ", value);
@@ -2694,11 +2389,8 @@ impl App {
         ));
     }
 
-    /// Append a live-state header crumb: the separator, then `label` in the
-    /// live tone. Nothing at all for `None`.
-    ///
-    /// One helper for every such chip because there are now two of them and the
-    /// terminal-count one already existed twice, verbatim, in the two arms above.
+    /// Append a live-state header crumb: the separator, then `label` in the live tone,
+    /// or nothing for `None`.
     fn push_live_header_chip(&self, spans: &mut Vec<Span<'static>>, label: Option<String>) {
         let Some(label) = label else {
             return;
@@ -2726,9 +2418,8 @@ impl App {
         }
     }
 
-    /// The icon set the live `[ui] nerd_font_icons` value selects. Read from
-    /// the engine's config on every call so a palette toggle or a config
-    /// reload takes effect on the next frame.
+    /// The icon set the live `[ui] nerd_font_icons` value selects, read on every call
+    /// so a palette toggle or config reload takes effect on the next frame.
     pub(crate) fn glyphs(&self) -> &'static crate::theme::Glyphs {
         crate::theme::Glyphs::for_config(if self.engine.config.ui.nerd_font_icons {
             crate::theme::IconSet::Nerd
@@ -2858,12 +2549,8 @@ impl App {
         }
     }
 
-    /// The state word's RESTING color. The busy word is deliberately not here:
-    /// it is the one word that animates, so its shade comes from
-    /// `theme::working_word_color` at the live pulse step and its only caller
-    /// takes that branch first. A working row that reached this would be a bug,
-    /// so it falls to the muted tone with the other quiet words rather than
-    /// carrying a second, un-pulsing definition of the working shade.
+    /// The state word's resting color; the busy word is not here because it animates,
+    /// its shade coming from `theme::working_word_color` at the live pulse step.
     fn agent_row_state_color(
         &self,
         word: &str,
@@ -2881,10 +2568,8 @@ impl App {
         }
     }
 
-    /// Build the two-line flat agent row, mirroring the web sidebar row:
-    /// line one is the status glyph + name + PR badge; line two is the dim
-    /// `project · state word · branch (when it diverges from the name) · tabs`.
-    /// The working spinner and attention pulse stay on the line-one glyph.
+    /// Build the two-line flat agent row, mirroring the web sidebar: glyph, name and
+    /// PR badge, then project, state word, branch and tab counts.
     fn render_agent_row(&self, session: &AgentSession, text_width: u16) -> ListItem<'static> {
         let label = session.display_label();
         let cues = self.agent_row_cues(session);
@@ -2902,11 +2587,8 @@ impl App {
         let name_style = italic(Style::default().fg(base_color));
         let glyph_style = italic(Style::default().fg(glyph_color));
 
-        // A live filter query that matched the NAME emphasizes the matched part
-        // (theme `search_match_fg` + BOLD; the same range logic the web uses).
-        // Only the name field is checked, so a row that matched on its project,
-        // branch, or provider highlights nothing, exactly what the filter
-        // matched on this visible text.
+        // A live filter that matched the name emphasizes the matched part; only the
+        // name field is checked, so a row matched on project, branch or provider is plain.
         let search_range = self
             .agent_filter
             .as_ref()
@@ -2928,14 +2610,11 @@ impl App {
             vec![Span::styled(label.clone(), name_style)]
         };
 
-        // Line one: glyph + name packed left, and (if present) the PR badge
-        // pinned to the right edge with the name ellipsized to fit.
         let mut line1_left = vec![Span::styled(format!("{dot} "), glyph_style)];
         line1_left.extend(name_spans);
         let pr_badge = self.agent_row_pr_badge(session);
 
-        // Line two: project · state word [· branch] [· tabs]. Dim throughout;
-        // only the state word carries a color.
+        // Line two is dim throughout; only the state word carries a color.
         let muted = if deleting {
             self.theme.session_deleting
         } else {
@@ -2944,50 +2623,33 @@ impl App {
         let found = session
             .project_id()
             .and_then(|project_id| self.engine.projects.iter().find(|p| p.id == project_id));
-        // The project is marked with the project glyph (`Glyphs::project`; the
-        // web draws a folder icon there) rather than a word, indented so the
-        // glyph column lines up with the name on line one. The marker span
-        // includes that indent; the project name is a separate, truncatable span.
-        //
-        // A standalone agent names its folder here instead, marked with the
-        // standalone star in the standalone identity tone. Identity, not state,
-        // so the tone stays on line two. The standalone terminal row wears the
-        // same star at the same indent; owned terminal rows keep their arrow.
+        // The project is marked with the project glyph, indented to the name's column;
+        // a standalone agent names its folder here with the standalone star instead.
         let (marker, name_span) = self.agent_row_owner_spans(session, found, muted);
         let (word_text, word_color) =
             self.agent_row_state_word(session.status, cues, muted, steady_color);
-        // Show the branch only when it differs from the displayed name (i.e. a
-        // title is set), so it is not repeated as the name on line one, and
-        // never at all for an agent that has no branch.
+        // Show the branch only when it differs from the displayed name, and never for
+        // an agent that has no branch.
         let branch_span = agent_row_branch_segment(session)
             .map(|branch| Span::styled(branch, Style::default().fg(muted)));
-        // Resolved once: this is the render path, and `session_tab_ids` allocates.
+        // Resolved once: this is the render path, and the tab-id lookup allocates.
         let tab_ids = self.session_tab_ids(&session.id);
         let tab_count = tab_ids.len();
         let tabs_span = (tab_count > 1)
             .then(|| Span::styled(format!("{tab_count} tabs"), Style::default().fg(muted)));
-        // How many browsers are watching this agent's terminals. In the MUTED tone
-        // rather than the standalone identity tone: that tone says "this agent
-        // lives in your folder", a different fact, and this segment has to read
-        // quieter than the state words beside it, which is exactly what muted is
-        // for on this line. Absent at zero, and structurally zero when nothing is
-        // serving, so a TUI on its own renders what it always did.
+        // The browser count uses the muted tone, not the standalone identity tone: it
+        // is a different fact and reads quieter than the state words beside it.
         let remote_span = remote_viewers_segment(self.remote_browser_count(&session.id))
             .map(|label| Span::styled(label, Style::default().fg(muted)));
 
-        // Line one: right-align the PR badge (name ellipsized to the space left
-        // over) when there is one, else just ellipsize the name. Line two keeps
-        // the marker and state word fully visible and truncates the project name
-        // and branch to fit (matching the web's per-field shrink); when the pane
-        // is too narrow even for that, `fit_agent_meta_line` says what yields.
+        // Line one pins the PR badge right, ellipsizing the name; line two keeps the
+        // marker and state word whole, and `fit_agent_meta_line` says what else yields.
         let line1 = match pr_badge {
             Some(badge) => right_align_line(line1_left, vec![badge], text_width, 2),
             None => ellipsize_spans(line1_left, text_width),
         };
-        // Line two renders two more searched fields (project name, branch), so
-        // a live filter hit inside either gets the same emphasis as the name on
-        // line one. The style matches the name highlight; the range is computed
-        // per field on the exact fitted text (see ellipsize_field_highlighted).
+        // Line two's project and branch are searched fields, so a filter hit gets the
+        // name highlight's style on the exact fitted text, per field.
         let line2_highlight = self.agent_filter.as_ref().and_then(|input| {
             let query = input.text.as_str();
             (!dux_core::agent_search::normalize_query(query).is_empty()).then(|| {
@@ -3017,24 +2679,16 @@ impl App {
             },
         );
 
-        // A trailing blank line gives each agent breathing room: unselected rows
-        // read as separated, and the selection highlight (which covers the whole
-        // item) gains a half-step of padding below the text instead of butting
-        // right up against the next row. Shared with the terminal rows via
-        // `framed_row_item` so both lists have the same shape.
+        // A trailing blank line gives each agent breathing room and gives the framed
+        // selection a half-step of padding below its text.
         let search_line = self
             .agent_search_line(session)
             .map(|line| self.agent_row_search_line(&line, text_width, italic));
         framed_row_item(Line::from(line1), Line::from(line2), search_line)
     }
 
-    /// The agent row's third line under a search: what matched, when it was a
-    /// pull request or a repository, indented so its words start under line
-    /// two's marker, with the matched characters in the search emphasis. When
-    /// the pane is narrower than the line, the cut slides around the match and
-    /// marks each hidden side, so what matched stays on screen and lit. Its
-    /// tone is the dim one a terminal that has not launched shows in, a step
-    /// dimmer than line two.
+    /// The agent row's third line under a search: what matched, in the search
+    /// emphasis, cut around the match and marked on each hidden side.
     fn agent_row_search_line(
         &self,
         line: &dux_core::agent_search::MatchLine,
@@ -3048,9 +2702,8 @@ impl App {
                 .add_modifier(Modifier::BOLD),
         );
         let mut spans = vec![Span::raw("  ")];
-        // The indent is part of the row's width budget, so the prose is cut to
-        // what is left. Below the indent's own width the old end cut still
-        // leaves a mark when there is room for one.
+        // The indent is part of the width budget, so the prose is cut to what is left;
+        // below the indent's own width the end cut still marks when it has room.
         let prose = line.prose.plain();
         let prose_width = usize::from(text_width).saturating_sub(2);
         if prose_width > 0 {
@@ -3067,9 +2720,8 @@ impl App {
         Line::from(ellipsize_spans(spans, text_width))
     }
 
-    /// The pull request badge an agent row pins to its right edge, when the
-    /// agent has a pull request: `#415` for one, the glyph and the count for
-    /// several, colored by the first in the agent's order either way.
+    /// The pull request badge an agent row pins right: `#415` for one, the glyph and
+    /// count for several, colored by the first pull request either way.
     fn agent_row_pr_badge(&self, session: &AgentSession) -> Option<Span<'static>> {
         let count = self.ordered_prs(&session.id).visible.len();
         self.engine.shown_pr(&session.id).map(|pr| {
@@ -3085,10 +2737,8 @@ impl App {
         })
     }
 
-    /// An agent row's state word and its color. The one working cue: the word
-    /// pulses between the working token and the muted tone beside it, and a
-    /// cycling ellipsis runs after it in a slot three cells wide, so the tab
-    /// count behind it never moves as the dots come and go.
+    /// An agent row's state word and color: the working cue pulses between the working
+    /// token and the muted tone, with a cycling ellipsis in a fixed-width slot after it.
     fn agent_row_state_word(
         &self,
         status: crate::model::SessionStatus,
@@ -3126,15 +2776,8 @@ impl App {
         }
     }
 
-    /// Paint the left-pane selection by hand, since the List widget renders with
-    /// no highlight: a half-cell frame in the theme's faint selection tint, with
-    /// the same tint filling the content rows edge to edge. The tint sets only
-    /// the background, so the row keeps its own text colors rather than being
-    /// flattened. The Inactive toggle marks only its label row, with no frame.
-    ///
-    /// `left_row_to_item`, already rebuilt for this frame, maps screen rows to
-    /// items; `heights` is each item's height in lines; `top_pad_y` is the
-    /// reserved top-margin row for the first agent's top edge.
+    /// Paint the left-pane selection by hand, since the List renders no highlight: a
+    /// half-cell frame and a faint tint, background only, so each row keeps its colors.
     fn paint_left_selection(
         &self,
         buf: &mut ratatui::buffer::Buffer,
@@ -3172,14 +2815,8 @@ impl App {
         }
     }
 
-    /// Paint the shared framed selection over `area`: a `▄` top edge on the
-    /// boundary row above the selected item (the previous item's spacer, or
-    /// `top_pad_y` for the first item), the faint tint filling every content row
-    /// edge to edge (both gutters included, background only so the row keeps
-    /// its own text colors), and a `▀` bottom edge on the item's own trailing
-    /// spacer. `map` is the row-to-item map for `area`; `selected` is the item
-    /// index and its height in lines, the spacer included. Used identically by
-    /// agent rows and terminal rows so both frame the same.
+    /// Paint the shared framed selection over `area`: a `▄` top edge, the faint tint on
+    /// every content row, and a `▀` bottom edge on the item's trailing spacer.
     fn paint_framed_row_selection(
         &self,
         buf: &mut ratatui::buffer::Buffer,
@@ -3207,11 +2844,8 @@ impl App {
                 buf[(x, y)].set_bg(tint);
             }
         };
-        // A half-cell frame edge across the full width: `▄` paints the bottom half
-        // (a top edge that sits below the gap above), `▀` the top half (a bottom
-        // edge that sits above the gap below). The painted half is the faint tint,
-        // not the accent, so the edge reads as the selection background extended a
-        // half-cell rather than a bright line a different color from the fill.
+        // A half-cell frame edge: `▄` paints the bottom half and `▀` the top, in the
+        // faint tint, so the edge reads as the selection background extended half a cell.
         let paint_edge = |buf: &mut ratatui::buffer::Buffer, y: u16, glyph: &str| {
             for x in x0..x1 {
                 buf[(x, y)].set_symbol(glyph).set_fg(tint);
@@ -3235,14 +2869,8 @@ impl App {
         }
     }
 
-    /// Paint the live drag-to-reorder feedback over the agent list: an insertion
-    /// rule at the slot the dragged row would land in, and the row that is moving
-    /// in the muted tone so the reader can see what is being carried.
-    ///
-    /// The rule rides the blank spacer row above the slot, the same boundary row
-    /// the framed selection draws its top edge on, so it never covers a row's
-    /// text. A gesture that has not become a drag, or one with no drop target
-    /// under the pointer, paints nothing.
+    /// Paint the live drag-to-reorder feedback: an insertion rule at the landing slot
+    /// and the moving row in the muted tone.
     fn paint_row_drag_marker(
         &self,
         buf: &mut ratatui::buffer::Buffer,
@@ -3275,10 +2903,8 @@ impl App {
         let Some(slot) = drag.hover else {
             return;
         };
-        // The gap the drop would land in, which is on the far side of the hovered
-        // row when the row is travelling down. Boundary `b` sits above row `b`,
-        // so it is painted on the last screen row of the row before it (that
-        // row's blank trailing spacer), or on the reserved top margin for `0`.
+        // The gap the drop lands in sits on the far side of a hovered row travelling
+        // down; boundary `b` is painted on the last screen row of the row above it.
         let boundary = super::reorder::drop_marker_boundary(drag.source, slot);
         let marker_y = match boundary.checked_sub(1) {
             None => top_pad_y,
@@ -3297,10 +2923,8 @@ impl App {
         }
     }
 
-    /// Draw a dim rule from the end of the "Inactive (N)" label to the right
-    /// gutter of the pane (stopping a column short of the edge, matching the row
-    /// text padding), but only while the toggle is not the current selection (a
-    /// selected toggle takes the full-width highlight instead).
+    /// Draw a dim rule from the "Inactive (N)" label to the right gutter, but only
+    /// while the toggle is not selected (a selected toggle takes the full-width highlight).
     fn paint_inactive_rule(&self, buf: &mut ratatui::buffer::Buffer, list_content: Rect) {
         let items = self.left_items();
         let Some(toggle_idx) = items
@@ -3350,9 +2974,8 @@ impl App {
                     let Some(session) = self.engine.sessions.get(*index) else {
                         return ListItem::new(Line::from(""));
                     };
-                    // Flat icon rail: a single status dot per agent (no tree
-                    // connectors). Spinner while streaming (any-tab), else the
-                    // steady status dot.
+                    // Flat icon rail: one status dot per agent, the spinner while any
+                    // tab streams and the steady status dot otherwise.
                     let (dot, dot_color) =
                         if matches!(session.status, crate::model::SessionStatus::Active)
                             && self.engine.session_is_streaming(&session.id)
@@ -3427,9 +3050,8 @@ impl App {
             frame.buffer_mut(),
             &mut state,
         );
-        // Icon-rail rows are one line each, so the map is a plain per-item
-        // walk from the scroll offset (kept uniform with the expanded path so
-        // hit-testing goes through one code path).
+        // Icon-rail rows are one line each, so the map is a plain walk from the scroll
+        // offset, kept uniform with the expanded path so hit-testing has one code path.
         let heights = vec![1u16; collapsed_left_items.len()];
         self.mouse_layout.left_row_to_item =
             left_row_to_item(state.offset(), &heights, self.mouse_layout.left_list.height);
@@ -3484,9 +3106,8 @@ impl App {
     ) -> (Vec<ListItem<'static>>, Vec<u16>) {
         let terminal_rows = self.terminal_sidebar_rows(&self.left_terminals);
         let spinner = crate::theme::SPINNER_FRAMES[self.spinner_frame_index()];
-        // A terminal row's owner element is a searched field, so a live hit
-        // inside it gets the same emphasis an agent row's project and branch
-        // get. Same style, same per-field range on the exact fitted text.
+        // A terminal row's owner is a searched field, so a live hit is emphasized like
+        // an agent row's project and branch, on the exact fitted text.
         let highlight = self.agent_filter.as_ref().and_then(|input| {
             let query = input.text.as_str();
             (!dux_core::agent_search::normalize_query(query).is_empty()).then(|| {
@@ -3594,10 +3215,8 @@ impl App {
     ) -> bool {
         let left_items = self.left_items();
         let projects_focused = focused;
-        // Active rows always sort ahead of the Inactive toggle, so the list
-        // leads with a row iff anything is active. The toggle only earns a
-        // leading spacer row (separating it from the active agents) when there is
-        // something above it; with only inactive agents it sits flush at the top.
+        // Active rows sort ahead of the Inactive toggle, so the list leads with a row iff
+        // anything is active; the toggle's leading spacer appears only with a row above it.
         let has_active = if matches!(
             left_items.first(),
             Some(LeftItem::Session(_) | LeftItem::Terminal(_))
@@ -3646,27 +3265,20 @@ impl App {
             .render(search_area, frame.buffer_mut());
         }
         let mut state = ListState::default().with_selected(self.left_cursor_on_a_row());
-        // No widget highlight: the selection is painted by hand below (an accent
-        // bar plus a faint tint) so it keeps each row's text colors and leaves the
-        // Inactive separator row untouched, neither of which a whole-cell List
-        // highlight can do. Rendered into the gutter-shifted body.
+        // No widget highlight: the selection is painted by hand below so it keeps each
+        // row's text colors and leaves the Inactive separator row untouched.
         StatefulWidget::render(
             List::new(items),
             geometry.body,
             frame.buffer_mut(),
             &mut state,
         );
-        // Agent rows are three lines tall, so a click row does not map 1:1 to a
-        // list item: rebuild the reverse map from the post-render scroll offset
-        // and each item's rendered height.
+        // Agent rows are several lines tall, so rebuild the row-to-item map from the
+        // post-render scroll offset and each item's rendered height.
         self.mouse_layout.left_row_to_item =
             left_row_to_item(state.offset(), &item_heights, geometry.content.height);
-        // When an overlay is about to grayscale the body (a modal, the help page,
-        // or a fullscreen view), skip the hand-painted selection: its half-height
-        // blocks are drawn in the foreground, so `render_dim_overlay` would leave
-        // them as visible grey strips instead of letting the selection blend into
-        // the dim like every other row. The widget-highlight era got this for free
-        // because the selection was a background that dimmed to the overlay color.
+        // When an overlay will grayscale the body, skip the hand-painted selection: its
+        // foreground half-blocks would show as grey strips instead of dimming with the rest.
         let body_will_dim = self.sidebar_body_will_dim();
         if !body_will_dim {
             self.paint_left_selection(
@@ -3676,9 +3288,8 @@ impl App {
                 geometry.top_pad_y,
             );
         }
-        // The drag marker rides on top of the selection: the row being dragged is
-        // usually the selected one, and the insertion rule must read over the
-        // selection tint rather than under it.
+        // The drag marker rides above the selection: the dragged row is usually the
+        // selected one, so the insertion rule reads over the tint rather than under it.
         if !body_will_dim {
             self.paint_row_drag_marker(
                 frame.buffer_mut(),
@@ -3710,16 +3321,13 @@ impl App {
     fn render_center(&mut self, frame: &mut Frame<'_>, area: Rect) {
         let focused = FocusState::of(self.focus, FocusPane::Center);
 
-        // Determine if a PR banner should be shown above the center pane.
         let is_input = matches!(
             (self.input_target, self.focused_surface()),
             (InputTarget::Agent, SessionSurface::Agent)
                 | (InputTarget::Terminal, SessionSurface::Terminal)
         );
-        // A maximized surface covers this lane. The banner is not painted
-        // behind it, so nothing publishes a click target the user cannot see:
-        // while a pane is maximized there is no way to click the banner open,
-        // and the open-current-pr binding stays the way in.
+        // A maximized surface covers this lane, so no banner is painted and no click
+        // target is published for a thing the user cannot see.
         let covered = !matches!(self.fullscreen_overlay, FullscreenOverlay::None);
         let pr_info = if !is_input && !covered {
             self.selected_session()
@@ -3748,13 +3356,12 @@ impl App {
             self.render_pr_banner(frame, pr_area, pr, BandPlace { index, count });
         }
 
-        // The wrapped-row cache belongs to a diff that is on screen. Released
-        // here, one place the match makes exhaustive, rather than at each of the
-        // ten sites that leave diff mode: a new one of those cannot forget.
+        // The wrapped-row cache belongs to a diff on screen; release it here, where the
+        // match is exhaustive, so a new way out of diff mode cannot forget.
         if !matches!(self.center_mode, CenterMode::Diff { .. }) {
             self.diff_rows = None;
-            // A wrap still out is for a diff no longer shown; its answer must
-            // not fill the cache again.
+            // A wrap still out is for a diff no longer shown; clearing the ask keeps
+            // its answer out of the cache.
             self.diff_wrap_ask = None;
         }
 
@@ -3763,9 +3370,8 @@ impl App {
                 self.render_diff(frame, pane_area, focused);
             }
             CenterMode::Agent if !matches!(self.fullscreen_overlay, FullscreenOverlay::None) => {
-                // Skip agent rendering here: fullscreen overlay handles it.
-                // Rendering in both places causes the PTY to be resized twice
-                // per frame (once to the small pane, once to the overlay).
+                // Skip agent rendering here: the fullscreen overlay draws it, and drawing
+                // it twice resizes the PTY twice per frame.
                 let title = self.center_pane_agent_title();
                 self.themed_block(&title, focused)
                     .render(pane_area, frame.buffer_mut());
@@ -3779,9 +3385,8 @@ impl App {
         }
     }
 
-    /// Wrap `lines` for `width` and `gutter_width` on a worker, unless that
-    /// wrap is already out. The rows land in `diff_rows` only if the diff,
-    /// width and gutter are still the ones asked for.
+    /// Wrap `lines` for `width` and `gutter_width` on a worker, unless that wrap is
+    /// already out; rows land in `diff_rows` only if the request is still current.
     fn ask_for_diff_wrap(
         &mut self,
         lines: &Arc<Vec<Line<'static>>>,
@@ -3857,10 +3462,8 @@ impl App {
 
         let w = usize::from(content_area.width.max(1));
 
-        // Wrap once per diff, width and gutter setting rather than once per
-        // frame: the wrap walks every line of the file, and a frame draws forty
-        // rows of it. The cache is keyed on all three, so a re-computed diff, a
-        // resized pane or a toggled gutter re-wraps and nothing else does.
+        // Wrap once per diff, width and gutter rather than per frame: the wrap walks
+        // every line of the file, and a frame draws only the visible rows.
         let stale = match &self.diff_rows {
             Some(cache) => {
                 !Arc::ptr_eq(&cache.lines, &lines)
@@ -3879,10 +3482,8 @@ impl App {
                     rows,
                 });
             } else {
-                // A large diff is wrapped on a worker, so a resize does not
-                // stall the frame: the rows of this same diff, wrapped for the
-                // old width, show until the new ones land and redraw. Another
-                // file's rows are not this diff's, so nothing shows instead.
+                // A large diff wraps on a worker, so a resize does not stall the frame;
+                // this diff's rows for the old width show until the new ones land.
                 if self
                     .diff_rows
                     .as_ref()
@@ -3896,9 +3497,8 @@ impl App {
         let total_rows = self.diff_rows.as_ref().map_or(0, |cache| cache.rows.len());
         self.last_diff_visual_lines = total_rows;
 
-        // The offset actually DRAWN, which is the outer `scroll` clamped to the
-        // wrapped extent. The scroll marker and the hint bar are rendered from
-        // it, so neither can drift from what the pane put on screen.
+        // The offset actually drawn, the outer `scroll` clamped to the wrapped extent,
+        // so the scroll marker and hint bar cannot drift from the pane.
         let max_scroll = total_rows.saturating_sub(usize::from(content_area.height));
         let drawn_scroll = scroll.min(max_scroll);
 
@@ -3912,11 +3512,8 @@ impl App {
             .map_or_default(|cache| cache.rows[start.min(end)..end].to_vec());
         Paragraph::new(visible).render(content_area, frame.buffer_mut());
 
-        // Scroll marker in the pane's right border column, on the content
-        // pane's last row. Units are wrapped VISUAL lines (what the diff already
-        // measures with), never the logical line count. The cell lies outside
-        // `content_area`, which is also `mouse_layout.focused_term`, so text
-        // selection is untouched.
+        // Scroll marker in the pane's right border column; units are wrapped visual
+        // lines, and its cell lies outside the selectable content area.
         render_scroll_marker(
             frame,
             area,
@@ -3927,7 +3524,6 @@ impl App {
             self.theme.hint_key_fg,
         );
 
-        // Hint bar with top border (same style as agent terminal).
         if hint_area.height > 0 {
             let line = self.diff_hint_line(drawn_scroll, hint_area.width);
 
@@ -3949,11 +3545,8 @@ impl App {
         let scroll_line = self.bindings.label_for(Action::ScrollLineDown);
         let close = self.bindings.label_for(Action::CloseOverlay);
 
-        // Report the offset actually DRAWN, not the raw one held in
-        // `center_mode`. The two differ whenever the content shrank under a
-        // stale offset (a shorter file, a diff refresh): the view clamps to
-        // what exists, and an unclamped number here would overstate where the
-        // reader is until the next key press.
+        // Report the offset actually drawn, not the raw one: the view clamps to the
+        // content that exists, and an unclamped number would overstate where the reader is.
         if drawn_scroll > 0 {
             pane_hint_line_after(
                 &self.theme,
@@ -3982,12 +3575,8 @@ impl App {
         }
     }
 
-    /// Paint a stack of [`PaneCardBlock`]s as a card in `area`, and report where
-    /// the button (if any) landed so the caller can publish its click rect.
-    ///
-    /// Layout is entirely [`plan_pane_card`]'s; this is the styled paint and
-    /// nothing else, which is what keeps the geometry unit-testable without a
-    /// frame. Every colour comes from `theme.rs`.
+    /// Paint a stack of [`PaneCardBlock`]s as a card in `area` and report where the
+    /// button landed; layout is [`plan_pane_card`]'s, this is only the styled paint.
     pub(super) fn render_pane_card(
         &mut self,
         frame: &mut Frame<'_>,
@@ -3996,20 +3585,15 @@ impl App {
         preferred_inner: u16,
         blocks: &[PaneCardBlock],
     ) -> Option<Rect> {
-        // A button decides the narrowest ring worth drawing: a ring that cannot
-        // hold the way out is chrome in place of the act. Sized to the label
-        // rather than `button_width_for`'s dialog minimum, for the take-over
-        // card's reason: one column of padding each side plus the borders leaves
-        // an odd inner width around an odd-length label, so it centres exactly
-        // instead of leaning one cell to the left.
+        // A button decides the narrowest ring worth drawing: one column of padding each
+        // side plus the borders leaves an odd inner width around an odd label, centring it.
         let button_width = blocks.iter().find_map(|block| match &block.content {
             CardContent::Button { label, .. } => Some(pane_card_button_width(label)),
             _ => None,
         });
 
-        // The STYLED but unwrapped source of each block. Built once, because
-        // building it needs the theme; wrapped on demand below, because the
-        // planner asks about more than one candidate width.
+        // The styled but unwrapped source of each block: built once because it needs the
+        // theme, wrapped on demand because the planner asks about more than one width.
         let sources: Vec<Vec<Line<'static>>> =
             blocks.iter().map(|block| self.card_source(block)).collect();
         let measure = |index: usize, width: u16| {
@@ -4017,10 +3601,8 @@ impl App {
                 .unwrap_or(u16::MAX)
         };
 
-        // A block whose content is empty is not a block: keeping it would spend
-        // a gap row on an empty stripe. The surviving indices are carried
-        // alongside the plans so the painter can name the original block a
-        // placement belongs to.
+        // A block with empty content would spend a gap row on an empty stripe, so it is
+        // not a block; the surviving indices let the painter name the original block.
         let kept: Vec<usize> = blocks
             .iter()
             .enumerate()
@@ -4038,9 +3620,8 @@ impl App {
             &plans,
             |position, width| measure(kept[position], width),
         )?;
-        // Wrap for the paint at the width the plan actually settled on: giving
-        // up the ring widens it, and painting at the other measure would put a
-        // line in the wrong place.
+        // Wrap for the paint at the width the plan settled on: dropping the ring widens
+        // it, and painting at another measure would put a line in the wrong place.
         let wrapped: Vec<Vec<Line<'static>>> = sources
             .iter()
             .map(|source| wrap_styled_lines(source, usize::from(plan.content_width)))
@@ -4098,15 +3679,11 @@ impl App {
             };
             match &blocks[index].content {
                 CardContent::Button { label, state } => {
-                    // The planner drops any button it cannot place whole, so the
-                    // width is used as it is: clamping it here is what painted
-                    // "Start sess" and called it a button.
+                    // The planner drops any button it cannot place whole, so the width is
+                    // used as it is; clamping it here would paint a clipped label.
                     let width = pane_card_button_width(label);
-                    // Integer centring, which leans LEFT by one cell when the
-                    // spare columns are odd. Deliberately the same expression
-                    // `render_takeover_card` uses for its own button, so the two
-                    // cards' buttons sit identically; a card that corrected the
-                    // lean would be the odd one out.
+                    // Integer centring leans left by one cell when the spare columns are
+                    // odd, deliberately the same expression `render_takeover_card` uses.
                     let rect = Rect::new(
                         placed.area.x + (placed.area.width - width) / 2,
                         placed.area.y,
@@ -4137,9 +3714,8 @@ impl App {
                     .alignment(*align)
                     .render(placed.area, frame.buffer_mut());
                 }
-                // Centred rows go through the shared helper rather than
-                // `Alignment::Center`, whose rounding leaves the odd column
-                // on the left of every row that nearly fills the card.
+                // Centred rows go through the shared helper rather than `Alignment::Center`,
+                // whose rounding leaves the odd column on the left of nearly full rows.
                 CardContent::Detail {
                     align: ratatui::layout::Alignment::Center,
                     ..
@@ -4167,25 +3743,16 @@ impl App {
         button_rect
     }
 
-    /// The dormant tab's card: why the tab is not running, what its last run did
-    /// when that run ended badly, the rule a launch follows, and the one act that
-    /// launches it.
-    ///
-    /// Launching picks up that provider's most recent conversation in the
-    /// worktree only when this is its sole live-or-launching tab
-    /// (`Engine::tab_resume_decision`); the copy states that rule rather than
-    /// promising either outcome.
+    /// The dormant tab's card: why it is not running, its last run, the resume rule
+    /// (`Engine::tab_resume_decision`), and the key that launches it.
     fn render_dormant_extra_tab(
         &mut self,
         frame: &mut Frame<'_>,
         area: Rect,
         tab_id: Option<&str>,
     ) {
-        // RANKS, first to drop last: the standing resume rule is the same on
-        // every dormant card and the user can read it any time, so it is the
-        // first thing a small pane gives up; the run's own last output is the
-        // one thing on this card that could not be learned anywhere else, so it
-        // outlives everything but the sentence that names the ending.
+        // Ranked first to drop last: the standing resume rule goes first, and the run's
+        // own last output outlives everything but the sentence naming the ending.
         const RANK_RESUME_RULE: u16 = 3;
         const RANK_KEY_HINT: u16 = 2;
         const RANK_EXCERPT: u16 = 1;
@@ -4193,10 +3760,8 @@ impl App {
         self.welcome_logo.visible = false;
         self.mouse_layout.dormant_tab_button = None;
 
-        // Read the verdict OFF the engine first and own it: the paint below
-        // borrows `self` mutably, and the words are the engine's, not the
-        // renderer's (`dux_core::tab_verdict` is what both surfaces say them
-        // from, so the browser's card cannot drift from this one).
+        // Read the verdict off the engine first and own it: the paint below borrows
+        // `self` mutably, and the shared verdict words it for both surfaces.
         let verdict = tab_id
             .and_then(|id| self.engine.tab_run_verdict(id))
             .map(|verdict| {
@@ -4216,9 +3781,8 @@ impl App {
                 CardContent::Prose(sentence.clone()),
             ));
             if !excerpt.is_empty() {
-                // "Last output" is part of the block rather than a heading of
-                // its own so the two are dropped together: a title over nothing
-                // is worse than neither.
+                // "Last output" is part of the block rather than a heading so the two
+                // drop together: a title over nothing is worse than neither.
                 let mut lines = vec!["Last output".to_string()];
                 lines.extend(excerpt.iter().cloned());
                 blocks.push(PaneCardBlock::new(
@@ -4240,8 +3804,7 @@ impl App {
                     .to_string(),
             ),
         ));
-        // Never a literal key: every binding is rebindable, so the hint asks the
-        // bindings what actually launches a dormant tab.
+        // The hint asks the bindings what launches a dormant tab, so a rebind keeps it right.
         blocks.push(PaneCardBlock::new(
             RANK_KEY_HINT,
             CardContent::KeyHint {
@@ -4270,17 +3833,15 @@ impl App {
             self.render_pane_card(frame, area, " Tab not running ", 46, &blocks);
     }
 
-    /// Render the ASCII "dux" logo centered in the given area, with an optional
-    /// feature tip displayed below. The idle screen of a workspace with nothing
-    /// running in the pane.
+    /// Render the ASCII "dux" logo centered in `area`, with an optional feature tip
+    /// below; the idle screen of a workspace with nothing running.
     fn render_ascii_logo(&mut self, frame: &mut Frame<'_>, area: Rect) {
         if area.width < ASCII_LOGO_WIDTH || area.height < ASCII_LOGO_HEIGHT {
             return;
         }
 
-        // Rotate the tip and randomly pick a logo variant when the logo
-        // becomes visible again after being hidden, or when the selected
-        // left-pane item changes while the logo stays visible.
+        // Rotate the tip and pick a logo variant when the logo becomes visible again or
+        // the selected left-pane item changes while it stays visible.
         if !self.welcome_logo.visible || self.welcome_tip_selection != self.selected_left {
             self.welcome_tip_index = self.welcome_tip_index.wrapping_add(1);
             self.welcome_logo.alt = std::time::SystemTime::now()
@@ -4306,12 +3867,10 @@ impl App {
         let x = area.x + (area.width - logo_w) / 2;
         let y = area.y + (area.height - block_height) / 2;
 
-        // --- logo ---
         let style = Style::default().fg(self.theme.border_normal);
         let lines: Vec<Line<'_>> = logo.iter().map(|l| Line::styled(*l, style)).collect();
         Paragraph::new(lines).render(Rect::new(x, y, logo_w, logo_h), frame.buffer_mut());
 
-        // --- tip pill ---
         if show_tip {
             let bindings = &self.bindings;
             let resolve = |action: Action| bindings.label_for(action);
@@ -4429,10 +3988,8 @@ impl App {
             .to_string()
     }
 
-    /// Draw the selected agent's provider tab strip above `area` when the
-    /// strips show, and return the area left for the agent's terminal and the
-    /// strip that was drawn. `reserve` columns at the strip's right end are left
-    /// free for the layout control.
+    /// Draw the selected agent's provider tab strip above `area` when the strips show,
+    /// returning the area left for the terminal and the strip drawn.
     pub(super) fn render_agent_tab_strip_if_needed(
         &mut self,
         frame: &mut Frame<'_>,
@@ -4480,9 +4037,8 @@ impl App {
         )
     }
 
-    /// Paint one row of folder tabs into `strip_area`, the focused one scrolled
-    /// into view, and return where each tab landed and the opening under the
-    /// active one. Shared by the provider tab strip and the terminal strips.
+    /// Paint one row of folder tabs into `strip_area`, the focused one scrolled into
+    /// view, returning each tab's region and the opening under the active one.
     pub(super) fn paint_pill_strip(
         &self,
         frame: &mut Frame<'_>,
@@ -4493,13 +4049,11 @@ impl App {
         focused: FocusState,
     ) -> (Vec<(String, Rect)>, Option<StripOpening>) {
         let mut regions = Vec::new();
-        // Each tab carries its strip ordinal left of the label: the visible
-        // address for the tab switch keys. See `tab_pill_ordinal_cell` for why
-        // every tab is numbered and why ordinals renumber on close.
+        // Each tab carries its strip ordinal left of the label, the visible address for
+        // the tab switch keys (see `tab_pill_ordinal_cell`).
         let seg_ordinal: Vec<String> = (1..=items.len()).map(tab_pill_ordinal_cell).collect();
-        // Animation phase is read once per frame, before the buffer borrow, so
-        // every tab in one frame agrees on the spinner frame and blink phase
-        // with each other and with the agent list.
+        // Animation phase is read once per frame, before the buffer borrow, so every tab
+        // agrees with the others and with the agent list.
         let spinner_idx = self.spinner_frame_index();
         let blink = if self.attention_blink_on() {
             BlinkPhase::Lit
@@ -4507,22 +4061,16 @@ impl App {
             BlinkPhase::Dark
         };
 
-        // No "+" add button: new tabs are created via the `new-agent-tab`
-        // palette command (or the NewTab keybinding), so the strip gets the full
-        // width, minus the inset and one more column when a leading truncation
-        // mark is needed (decided below, once the segment widths are known).
+        // No "+" add button: new tabs come from the `new-agent-tab` palette command or
+        // the NewTab binding, so the strip gets the full width minus its inset.
         let strip_width = strip_area.width;
 
         let (mut seg_content, seg_ord_w, mut seg_w) = tab_strip_segments(items, &seg_ordinal);
 
         let focused_idx = items.iter().position(|i| i.id == focused_id).unwrap_or(0);
 
-        // Deciding the leading mark takes two passes over the same pure choice,
-        // because the columns it costs can themselves change where the strip
-        // has to start: the first pass asks at the full width, the second at the
-        // narrowed one. Narrowing can only push the start later, so the two
-        // passes agree on whether anything is hidden and the reservation cannot
-        // oscillate.
+        // Deciding the leading mark takes two passes, because its columns can move where
+        // the strip starts; narrowing only pushes the start later, so it cannot oscillate.
         let leading_hidden = tab_strip_start_index(
             &seg_w,
             strip_width.saturating_sub(FOLDER_TAB_INSET + FOLDER_TAB_RIGHT_MARGIN),
@@ -4532,9 +4080,8 @@ impl App {
         let avail = strip_width.saturating_sub(indent + FOLDER_TAB_RIGHT_MARGIN);
         let strip_x = strip_area.x + indent;
 
-        // If the focused segment alone is wider than the available strip width,
-        // truncate its label (UTF-8/width-safe) so it fits within `avail`. The
-        // pin slot is chrome, so a cut label never drops it.
+        // If the focused segment alone is wider than the strip, truncate its label to
+        // fit `avail`; the pin slot is chrome, so a cut label never drops it.
         squeeze_focused_segment(
             (&mut seg_content, &mut seg_w),
             &seg_ord_w,
@@ -4550,9 +4097,8 @@ impl App {
 
         let corners = border::ROUNDED;
         let y = strip_area.y;
-        // Leading truncation mark: same one-cell `…` in the same dim color as
-        // the trailing one. Horizontal truncation, so this is not the vertical
-        // `scroll_marker` treatment.
+        // Leading truncation mark: the same one-cell `…` in the same dim color as the
+        // trailing one, a horizontal cut rather than the vertical scroll marker.
         if start > 0 {
             buf[(strip_area.x + 1, y)]
                 .set_symbol("…")
@@ -4562,9 +4108,8 @@ impl App {
         let mut x = strip_x;
         for i in start..seg_content.len() {
             if x + seg_w[i] > strip_x + avail {
-                // No more room; show an overflow marker if any remain. The
-                // marker may take the last free column when the visible tabs
-                // fill the room exactly.
+                // No more room: show an overflow marker if any tabs remain; it may take
+                // the last free column when the visible tabs fill the room exactly.
                 if x < strip_area.x + strip_width {
                     let ell_style = Style::default().fg(self.theme.hint_dim_desc_fg);
                     buf[(x, y)].set_symbol("…").set_style(ell_style);
@@ -4642,16 +4187,8 @@ impl App {
         (source != hover).then_some((source, hover))
     }
 
-    /// One pill's worth of state per tab, snapshotted under the engine's
-    /// immutable borrow so the buffer work after it borrows nothing from the
-    /// engine. Both predicates are keyed by tab id, so each pill answers for
-    /// itself.
-    ///
-    /// Both carry the same Active guard `any_row_animating` uses to raise the
-    /// run loop's poll cadence: an animation nothing is polling fast enough to
-    /// drive freezes mid-cycle. `render_agent_row` gates its attention glyph
-    /// identically, so the pill and the agent list agree; the line-two state
-    /// word is static text and is deliberately not gated.
+    /// One pill's worth of state per tab; each animation predicate carries the same
+    /// Active guard `any_row_animating` uses, or an unpolled animation freezes mid-cycle.
     fn tab_strip_items(&self, session: &AgentSession, tab_ids: &[String]) -> Vec<TabStripItem> {
         let providers: Vec<String> = tab_ids
             .iter()
@@ -4697,9 +4234,8 @@ impl App {
         }
     }
 
-    /// Paint a tab's activity slot, right after its ordinal cell. Painted as one
-    /// cell rather than spliced into the label because each glyph carries a tone
-    /// of its own.
+    /// Paint a tab's activity slot after its ordinal cell, one cell rather than spliced
+    /// into the label because each glyph carries a tone of its own.
     fn paint_tab_activity(
         &self,
         cell: &mut ratatui::buffer::Cell,
@@ -4722,14 +4258,8 @@ impl App {
         }
     }
 
-    /// The hint-bar line shown while the focused surface is in scroll mode and
-    /// interactive: it says that keystrokes are being dropped and names the key
-    /// that returns to the live edge.
-    ///
-    /// The drop is deliberate, as tmux's copy mode does it; doing it silently
-    /// would not be. The wording never hardcodes a key: the labels come from
-    /// `RuntimeBindings` so they stay right after a rebind. The colors come from
-    /// `Theme`, reusing `nudge_border`.
+    /// The hint line while the focused surface is in scroll mode: it says keys are not
+    /// reaching it and names the key that returns to the live edge.
     pub(crate) fn scroll_mode_cue_line(&self, width: u16) -> Line<'static> {
         let warn_style = Style::default().fg(self.theme.nudge_border);
         let target = match self.focused_surface() {
@@ -4751,25 +4281,16 @@ impl App {
                 Hint::key(live_edge, "resume at the live edge").pinned(),
                 Hint::key(scroll_up, "up"),
                 Hint::key(scroll_down, "down"),
-                // This line REPLACES the whole hint bar, so the exit key has to
-                // come along: while the mode is on, every other key is being
-                // swallowed and this is the only place left on screen that says
-                // how to leave fullscreen.
+                // This line replaces the whole hint bar, so the exit key comes along:
+                // every other key is swallowed, and this is the only way out on screen.
                 Hint::key(exit_key, "minimize").pinned(),
             ],
             width,
         )
     }
 
-    /// The hint line under a WINDOWED, typeable center pane: keystrokes reach the
-    /// focused surface's PTY while dux keeps its chords, so the line names only
-    /// the chords that stay dux's (all resolved through the bindings, never
-    /// hardcoded). Typing shows itself, so the line does not say where it goes.
-    ///
-    /// With `[ui] tab_reaches_agent` on, Tab is the agent's and the pane chords
-    /// are the only way out, so both are named and a flush-right cue says where
-    /// the tabs went. `width` is the pane's inner width, and the cue is what
-    /// gives way when there is not room for both.
+    /// The hint line under a windowed, typeable center pane: it names the chords that
+    /// stay dux's (all through the bindings) and, with `tab_reaches_agent`, where Tab goes.
     pub(crate) fn typeable_hint_line(
         &self,
         active_surface: SessionSurface,
@@ -4780,8 +4301,8 @@ impl App {
         let exit_key = self.bindings.label_for(Action::ToggleFullscreen);
         let macro_key = self.bindings.label_for(Action::OpenMacroBar);
         let next_tab = self.bindings.label_for(Action::NextTab);
-        // A key this pane types is a key the hint must not advertise, so the
-        // labels come from the same ownership predicate the routing uses.
+        // The labels come from the same ownership predicate the routing uses, so a key
+        // this pane types is never advertised.
         let pane_key = |action: Action| {
             self.bindings
                 .label_for_typeable_center(
@@ -4806,10 +4327,8 @@ impl App {
         if tab_reaches_agent {
             hints.push(Hint::key(prev_pane, "previous pane").pinned());
         }
-        // The surviving tab-switch chords are loud in HINTS, not only docs: with
-        // plain arrows typing into the agent, the chords are the only tab keys
-        // left, so an agent with something to switch to names the next-tab chord
-        // here. A tab hint on a single-tab agent is noise, so it needs 2+.
+        // With plain arrows typing into the agent, the chords are the only tab keys
+        // left, so an agent with something to switch to names the next-tab chord here.
         let tab_count = self
             .selected_session()
             .map_or(0, |s| self.session_tab_ids(&s.id).len());
@@ -4834,24 +4353,12 @@ impl App {
         Line::from(spans)
     }
 
-    /// The hint line shown under the take-over card, replacing the usual hints
-    /// at the same rung the scroll-mode cue occupies and for the same reason:
-    /// while the card is up this keyboard is not reaching the child, so a line
-    /// listing the child's keys would be a lie.
-    ///
-    /// It names the key that presses the card's button first, because that is the
-    /// one gesture the card offers; then the pane chords, which the card leaves
-    /// alone; then, in fullscreen, the way back to the windowed layout.
-    ///
-    /// `width` is the inner width of the center pane, not the window's. Items are
-    /// appended only while they fit, so what a narrow pane gives up is the chords
-    /// rather than the way out.
+    /// The hint line under the take-over card, naming the key that presses its button
+    /// first, then the pane chords, then the way out of fullscreen.
     pub(crate) fn takeover_hint_line(&self, width: u16) -> Line<'static> {
         let desc_style = Style::default().fg(self.theme.hint_dim_desc_fg);
-        // Tab is dux's again while the card is up, whatever `tab_reaches_agent`
-        // says, because the option hands it to an agent this keyboard cannot
-        // reach. So the pane chord named here is the real one, not the
-        // typeable-pane substitute.
+        // Tab is dux's again while the card is up, whatever `tab_reaches_agent` says:
+        // the option hands it to an agent this keyboard cannot reach.
         let items: Vec<(String, &str)> = [
             (self.bindings.label_for(Action::FocusAgent), "take over"),
             (self.bindings.label_for(Action::FocusNext), "next pane"),
@@ -4879,9 +4386,8 @@ impl App {
         let fitted = fitted_hint_spans(&self.theme, HintTone::Pane, &hints, usize::from(width));
         let mut spans = fitted.spans;
         if fitted.shown == 0 {
-            // Every key that could press the button has been unbound, or the
-            // pane is narrower than the shortest item. The button is still
-            // there to click, so the line says that instead of nothing.
+            // Every key that could press the button is unbound, or the pane is narrower
+            // than the shortest item; the button is still clickable, so the line says so.
             spans.clear();
             let fallback = "Press Take over to type here";
             if fallback.chars().count() <= usize::from(width) {
@@ -4891,17 +4397,8 @@ impl App {
         Line::from(spans)
     }
 
-    /// The take-over card: the web's card, painted over this pane's grid whenever
-    /// the child underneath it is not this surface's to type into.
-    ///
-    /// Word for word the same card a browser puts over its own terminal (see
-    /// `TerminalPane.tsx`). Built from the modal primitives but deliberately not
-    /// a modal: it must not block pane or tab navigation, so it has no
-    /// `PromptState`, no registry entry, and no click-outside rect.
-    ///
-    /// `card` carries which of the web's three truths this is. A driver that gave
-    /// dux no name gets the title that needs none, and a pty nobody drives gets
-    /// the title that names the act, so neither prints a stand-in device name.
+    /// The take-over card painted over the pane's grid; word for word the web's card,
+    /// and deliberately not a modal, so pane and tab navigation keep working.
     pub(crate) fn render_takeover_card(
         &mut self,
         frame: &mut Frame<'_>,
@@ -4914,29 +4411,20 @@ impl App {
         // One column of padding on each side, the way the web's card pads its
         // body: prose that touches the border ring reads as clipped.
         const SIDE_PADDING: u16 = 1;
-        // One blank row under the title border, matching the blank row above the
-        // button: the card's body sits inside a ring of space rather than
-        // starting hard against the line that names the device.
-        // One blank row under the title, the prose, one blank row, then the
-        // button sitting on the frame's bottom edge, the spacing the other
+        // One blank row under the title and one under the prose, the spacing the other
         // modals use between their prose and their buttons.
         const TOP_PADDING: u16 = 1;
         const PROSE_GAP: u16 = 1;
-        // COVER THE WHOLE GRID first, exactly as the web's card is an
-        // `absolute inset-0` over its pane: the child keeps streaming
-        // underneath and none of it is on screen. Through
-        // `clear_overlay_bar_area` rather than `clear_overlay_area`, because
-        // this is not a modal: recording its rect would hand the click-outside
-        // engine a frame for a surface nothing can dismiss.
+        // Cover the whole grid first, as the web's card does: the child keeps streaming
+        // underneath and none of it is on screen; not a modal, so no click-outside rect.
         self.clear_overlay_bar_area(frame, area);
         self.mouse_layout.takeover_button = None;
         if area.width < 4 || area.height < 3 {
             return;
         }
 
-        // Over an agent's stack the card is about the agent's row, whichever
-        // part has focus; over one terminal shown alone (fullscreen, or a
-        // terminal's own row) it names what is shown.
+        // Over an agent's stack the card is about the agent's row, whichever part has
+        // focus; over one terminal shown alone it names what is shown.
         let target = if self.drawing_agent_stack() && self.selected_terminal_row().is_none() {
             "agent"
         } else {
@@ -4947,15 +4435,11 @@ impl App {
         };
         let button_label = "Take over";
         let button_h: u16 = 3;
-        // Sized to the label rather than `button_width_for`'s dialog minimum:
-        // one column of padding each side plus the borders leaves an odd inner
-        // width around the nine-character label, so it centres exactly instead
-        // of leaning one cell to the left the way a sixteen-column button does.
+        // Sized to the label rather than `button_width_for`'s dialog minimum: padding and
+        // borders leave an odd inner width around it, so it centres exactly.
         let button_w = u16::try_from(button_label.chars().count()).unwrap_or(u16::MAX) + 6;
-        // A pane with no room for the card's border ring AND the button inside
-        // it drops the ring: two columns of chrome are worth more as label than
-        // as outline, and the button is the whole point of the card. The cleared
-        // pane is then the card's surface.
+        // A pane with no room for the ring and the button drops the ring: two columns of
+        // chrome are worth more as label, and the button is the whole point of the card.
         if area.width < button_w + 2 || area.height < button_h + 2 {
             if area.height < button_h {
                 return;
@@ -4993,8 +4477,8 @@ impl App {
             if available_h >= prose_rows.saturating_add(TOP_PADDING + PROSE_GAP + button_h) {
                 (true, TOP_PADDING + prose_rows + PROSE_GAP + button_h)
             } else if available_h >= button_h {
-                // The BUTTON is the way out, so it is the half that survives a pane
-                // too short to carry the sentence as well.
+                // The button is the way out, so it is the half that survives a pane too
+                // short to carry the sentence as well.
                 (false, button_h)
             } else {
                 return;
@@ -5006,12 +4490,8 @@ impl App {
             inner_w + 2,
             inner_h + 2,
         );
-        // The one-shot refusal blink `themed_overlay_block` can flash is
-        // unreachable here: it is armed only by an outside click on a modal that
-        // refuses to be dismissed, and this card is neither a modal nor
-        // dismissible.
-        // The title is centred, unlike a dialog's: the card names a state of
-        // the pane rather than the dialog it is not.
+        // The title is centred, unlike a dialog's: the card names a state of the pane
+        // rather than the dialog it is not.
         let block = self
             .themed_overlay_block(&title)
             .title_alignment(ratatui::layout::Alignment::Center);
@@ -5042,10 +4522,8 @@ impl App {
         );
     }
 
-    /// The card's one button, wherever the card ended up putting it, and the
-    /// publication of its rect for the mouse. Shared by the boxed card and the
-    /// bare-button degrade so the two can never disagree about where the button
-    /// is or what state it is in.
+    /// The card's one button, wherever the card put it, publishing its rect for the
+    /// mouse; shared by the boxed card and the bare-button degrade.
     fn render_takeover_button(&mut self, frame: &mut Frame<'_>, area: Rect, label: &str) {
         let state = button_state_for(
             ButtonPressedTarget::TakeOverCard,
@@ -5180,9 +4658,8 @@ impl App {
                 SessionSurface::Agent => "Starting ",
                 SessionSurface::Terminal => "Launching ",
             };
-            // The card is ten columns wider than its label, up to the pane;
-            // a name that cannot fit gives up its end rather than running
-            // under the card's border.
+            // The card is ten columns wider than its label, up to the pane; a name that
+            // cannot fit gives up its end rather than running under the border.
             let chrome = display_width(prefix) + 3;
             let room = usize::from(term_area.width)
                 .saturating_sub(10)
@@ -5294,10 +4771,8 @@ impl App {
             let (fg, bg) = (to_ratatui_color(cell.fg), to_ratatui_color(cell.bg));
             let mut style = Style::default().add_modifier(to_ratatui_modifier(cell.modifier));
             if greyed {
-                // A default background is left unset, so the pane's own fill
-                // shows through every such cell alike and the part reads as one
-                // even surface; a default foreground greys from the theme's body
-                // text, the color it stands for.
+                // A default background is left unset so the pane's fill shows through
+                // alike; a default foreground greys from the theme's body text.
                 let pane = self.theme.app_bg;
                 style = style.fg(crate::theme::unfocused_part_color(fg, pane)
                     .or_else(|| crate::theme::unfocused_part_color(self.theme.text_fg, pane))
@@ -5401,12 +4876,8 @@ impl App {
         term_area: Rect,
         context: &AgentTerminalContext,
     ) {
-        // An extra tab always gets the card, having no other surface of its own.
-        // The slot tab normally keeps the welcome logo, because "this agent is
-        // not running" is the ordinary resting state and a card on every idle
-        // agent would be noise. A slot tab with a recorded verdict failed rather
-        // than rested, and a single-tab agent needs that diagnosis most, so the
-        // card is shown for any dormant tab that has something to report.
+        // An extra tab always gets the card, having no other surface; the slot tab keeps
+        // the logo unless it has a recorded verdict, since a failed run needs the diagnosis.
         let show_card = match (&context.session_id, &context.focused_tab) {
             (Some(session_id), Some(tab_id)) => {
                 !self
@@ -5662,9 +5133,8 @@ impl App {
         let active_surface = context.active_surface;
         let receives_keys = context.receives_keys;
         let session_provider_name = context.provider_name.as_deref();
-        // The hardware caret follows every typeable pane and anchors IME UI.
-        // Bounds naturally hide it while the cursor is outside scrollback view.
-        // Reserve 2 lines at the bottom for the hint bar (top border + text).
+        // The hardware caret follows every typeable pane and anchors IME UI; bounds hide
+        // it outside scrollback view; the hint bar's rows sit below it.
         let hint_height = 2;
         let [term_area, hint_area] = Layout::default()
             .direction(Direction::Vertical)
@@ -5706,10 +5176,8 @@ impl App {
             self.render_terminal_empty_state(frame, term_area, &context);
         }
 
-        // Paint the card last over the grid only; tab, PR, and hint lanes remain
-        // visible siblings, matching the web pane geometry. Inside an agent's
-        // stack the row has one driver, so the stack paints one card over all
-        // of it instead (see `render_agent_stack`).
+        // Paint the card last over the grid only; tab, PR and hint lanes stay visible,
+        // and an agent stack paints one card over all of it.
         if !self.drawing_agent_stack() {
             if let Some(card) = takeover_card {
                 self.render_takeover_card(frame, term_area, &card);
@@ -5718,7 +5186,6 @@ impl App {
             }
         }
 
-        // Macro bar overlays the hint area when active.
         if self.macro_bar.is_some() {
             self.render_macro_bar(frame, inner);
             return;
@@ -5744,9 +5211,8 @@ impl App {
             let block = self.themed_block("", focused);
             let unstaged_rows = self.changes_row_count(RightSection::Unstaged);
             let total = unstaged_rows + self.changes_row_count(RightSection::Staged);
-            // The rail is one status glyph per row, but a row is still a row:
-            // slice to the visible window exactly as the full pane does, and
-            // build only the rows in it.
+            // The rail is one status glyph per row, but a row is still a row: slice to
+            // the visible window exactly as the full pane does.
             let viewport = usize::from(block.inner(area).height);
             let window_start = list_window_start(total, Some(self.files_index), viewport);
             let window_end = window_start.saturating_add(viewport).min(total);
@@ -5843,7 +5309,6 @@ impl App {
             ])
             .areas(area);
 
-        // Staged files: normal titled block.
         let list_rect = self.render_file_list(
             frame,
             files_area,
@@ -5853,16 +5318,11 @@ impl App {
         );
         self.mouse_layout.staged_list = Some(list_rect);
 
-        // Commit input block.
         self.render_commit_input_inner(frame, commit_area, pane_focused);
     }
 
-    /// Render a file list inside a bordered block and return the inner `Rect`
-    /// where file rows were actually placed.  Callers store this in
-    /// `mouse_layout` so that mouse-hit detection matches the real rendering.
-    /// Why the changes region is quiet for the selected agent, or `None` when it
-    /// is not. Reads the one engine verdict, so this and the mutation gate can
-    /// never disagree about a folder.
+    /// Why the changes region is quiet for the selected agent, or `None`; reads the one
+    /// engine verdict so this and the mutation gate cannot disagree about a folder.
     fn quiet_changes_reason(&self) -> Option<String> {
         let session = self.selected_session()?;
         let access = self.engine.session_git_access(&session.id)?;
@@ -5878,19 +5338,12 @@ impl App {
         ))
     }
 
-    /// A comfortable measure for the quiet-changes card, capped by the pane. The
-    /// changes region is the narrow one, so this is tighter than the centre
-    /// pane's cards.
+    /// A comfortable measure for the quiet-changes card, capped by the pane; the
+    /// changes region is narrow, so this is tighter than the centre pane's cards.
     const QUIET_CHANGES_CARD_MEASURE: u16 = 40;
 
-    /// The quiet changes region: the pane's own "Changes" frame, and a pane card
-    /// inside it carrying why the region is quiet.
-    ///
-    /// The reason is the card's prose and the folder its dim detail block, so the
-    /// sentence the user must read is not the same weight as the path it is
-    /// about. Wrapped rather than truncated, because a clipped reason tells the
-    /// user nothing about what to do next. The card is untitled, since the pane
-    /// frame already says "Changes".
+    /// The quiet changes region: the pane's "Changes" frame and a card carrying why
+    /// the region is quiet, with the folder as its dim detail.
     fn render_quiet_changes(&mut self, frame: &mut Frame<'_>, area: Rect, reason: &str) {
         let focused = FocusState::of(self.focus, FocusPane::Files);
         let block = self.themed_block("Changes", focused);
@@ -5939,10 +5392,8 @@ impl App {
             RightSection::Staged => &self.engine.staged_files,
             _ => &self.engine.unstaged_files,
         };
-        // What the list shows: the listing with every expanded folder's
-        // contents under it. The title still sums the listing itself.
-        // How many rows there are, and later only the window that is drawn:
-        // building every row each frame is what a long list cannot afford.
+        // What the list shows, every expanded folder's contents included, and how many
+        // rows there are; only the drawn window is built.
         let row_count = self.changes_row_count(section);
         let pane_focused = self.focus == FocusPane::Files;
         let is_active_section = pane_focused && self.right_section == section;
@@ -5971,14 +5422,12 @@ impl App {
         }
 
         let inner_width = usize::from(list_area.width);
-        // Reserve a one-column right margin so the stats don't butt against the
-        // border, mirroring the ~1-column left inset from the status prefix.
+        // Reserve a one-column right margin so the stats do not butt against the border,
+        // mirroring the one-column left inset from the status prefix.
         let content_width = inner_width.saturating_sub(1);
         let sel_style = self.theme.selection_style();
-        // Build rows for the VISIBLE window only. A worktree with thousands of
-        // changed files was paying thousands of allocations, ellipsizations and
-        // width measurements per frame to paint the couple of dozen rows that
-        // fit, on every keystroke and every tick.
+        // Build rows for the visible window only: a worktree with thousands of changed
+        // files would otherwise allocate and measure every row on every frame.
         let selected = is_active_section.then_some(self.files_index);
         let viewport = usize::from(list_area.height);
         let window_start = list_window_start(row_count, selected, viewport);
@@ -6040,7 +5489,6 @@ impl App {
         );
         StatefulWidget::render(List::new(items), list_area, frame.buffer_mut(), &mut state);
 
-        // Hint bar inside the block (same style as agent terminal / diff view).
         if let Some(ha) = hint_area {
             Paragraph::new(self.files_hint_line(ha.width))
                 .block(
@@ -6054,9 +5502,8 @@ impl App {
         list_area
     }
 
-    /// Where a changes list section draws inside its frame: the `/` search row
-    /// (on the active section while a search is up), the rows, and the hint bar
-    /// (when asked for and the pane is focused), each only when there is room.
+    /// Where a changes section draws inside its frame: the search row, the rows and
+    /// the hint bar, each only when there is room.
     fn files_list_areas(
         &self,
         inner: Rect,
@@ -6127,10 +5574,8 @@ impl App {
             .map(ratatui::prelude::Span::width)
             .sum::<usize>();
 
-        // Status prefix takes 3 chars ("M  "), then the row's place in
-        // the tree: two columns per expanded folder above it, and a
-        // folder's open or closed marker (or, inside a folder, two
-        // blank columns so a file lines up with its sibling folders).
+        // Status prefix takes three chars ("M  "), then the row's place in the tree:
+        // two columns per expanded folder above it and a folder's open or closed marker.
         let indent = "  ".repeat(depth);
         let marker = if file.is_expandable() {
             let glyphs = self.glyphs();
@@ -6199,14 +5644,12 @@ impl App {
             let fg = s.style.fg.unwrap_or(Color::Reset);
             Span::styled(s.content, stats_base.fg(fg))
         }));
-        // The reserved right-margin column is part of the row: painted
-        // in the row's own style so a selection highlight reaches the
-        // pane edge instead of stopping at the stats.
+        // The reserved right-margin column is part of the row, in the row's own style,
+        // so a selection highlight reaches the pane edge.
         spans.push(Span::styled(" ", base_style));
         ListItem::new(Line::from(spans))
     }
 
-    /// Render the commit input as its own bordered block.
     /// The hint row under the changes pane's file list.
     pub(super) fn files_hint_line(&self, width: u16) -> Line<'static> {
         let stage_key = self.bindings.label_for(Action::StageUnstage);
@@ -6217,9 +5660,8 @@ impl App {
             hints.push(Hint::key(stage_key, "stage/unstage"));
         }
         if self.files_search_active {
-            // The search row is a type-immediately filter whose way out is the
-            // literal Enter and Escape (`handle_files_search_key`), not a
-            // binding, so those keys are named as they are.
+            // The search row is a type-immediately filter whose way out is the literal
+            // Enter and Escape (`handle_files_search_key`), not a binding.
             hints.push(Hint::fixed("Enter", "done"));
             hints.push(Hint::fixed("Esc", "clear").pinned());
         } else {
@@ -6269,14 +5711,13 @@ impl App {
         let inner = block.inner(area);
         block.render(area, frame.buffer_mut());
 
-        // Reserve 1 line at the bottom for the hint bar.
+        // The hint bar takes the bottom line.
         let [text_area, hint_area] = Layout::default()
             .direction(Direction::Vertical)
             .constraints([Constraint::Min(1), Constraint::Length(1)])
             .areas(inner);
         self.mouse_layout.commit_text_area = Some(text_area);
 
-        // Update TextInput's display dimensions to match the available area.
         let text_w = usize::from(text_area.width);
         self.commit_input
             .set_display_width(if text_w > 0 { Some(text_w) } else { None });
@@ -6284,15 +5725,13 @@ impl App {
             .set_visible_lines(usize::from(text_area.height));
 
         if self.commit_input.is_empty() && !focused {
-            // Show placeholder when unfocused and empty: nothing to render
-            // (the placeholder is shown only when focused, below).
+            // Unfocused and empty: nothing to render; the placeholder shows only when focused.
         } else {
             // Render visible lines from TextInput (handles wrapping + scroll).
             let visible = self.commit_input.visible_lines();
             let cursor = self.commit_input.cursor_display_position();
             let is_empty = self.commit_input.is_empty();
 
-            // When empty and focused, show the placeholder.
             if is_empty {
                 if let Some(ph) = self.commit_input.placeholder() {
                     Paragraph::new(ph.to_string())
@@ -6310,7 +5749,6 @@ impl App {
                 }
             }
 
-            // Position the hardware cursor when focused.
             if focused
                 && !is_empty
                 && let Some((cursor_row, cursor_col)) = cursor
@@ -6323,7 +5761,6 @@ impl App {
             }
         }
 
-        // Hint bar.
         if hint_area.height > 0 {
             Paragraph::new(self.commit_hint_line(
                 if focused {
@@ -6384,13 +5821,8 @@ impl App {
         fitted_hint_spans(&self.theme, HintTone::Modal, &hints, max_w).spans
     }
 
-    /// The status line wrapped to the rows the footer gave it, and when it needs
-    /// more than that, cut on its last row with the mark.
-    ///
-    /// Wrapped here rather than by the `Paragraph` so the cut is made on what is
-    /// actually shown: a budget of "width times rows" misses every column a
-    /// wide glyph or a word break leaves unused at the end of a row, and the
-    /// mark then lands on a row that is not drawn.
+    /// The status line wrapped to the rows the footer gave it, cut with the mark on its
+    /// last row; wrapped here so the cut lands on what is actually shown.
     fn footer_status_rows(&self, status_area: Rect) -> (Vec<Line<'static>>, Color) {
         let (tone, status_text) = self
             .status
@@ -6426,9 +5858,8 @@ impl App {
         if let Some(countdown) = countdown
             && let Some(first) = wrapped.first_mut()
         {
-            // Measured per grapheme, as the wrapper and the buffer measure it;
-            // the whole-string width disagrees on some scripts and would push
-            // the number past the edge.
+            // Measured per grapheme, as the wrapper and the buffer measure it; a
+            // whole-string width disagrees on some scripts and would push past the edge.
             let used: usize = first
                 .spans
                 .iter()
@@ -6452,9 +5883,8 @@ impl App {
     /// when the line is wide enough to give it room beside the message.
     fn status_countdown(&self, width: u16) -> Option<StatusCountdownLabel> {
         let countdown = self.status.showing_countdown(Instant::now())?;
-        // Sized for the message's longest count rather than the current one, so
-        // the number losing a digit never moves the text or changes how many
-        // rows the footer takes, which would resize the pane above it.
+        // Sized for the message's longest count, so losing a digit never moves the text
+        // or changes the footer's row count, which would resize the pane above it.
         let columns = countdown_columns(&format!("{}s", countdown.longest));
         // Below this the message would be squeezed into nothing to make room for
         // a number that only says when it goes away.
@@ -6466,11 +5896,8 @@ impl App {
     }
 
     pub(crate) fn footer_hints_for(&self, ctx: HintContext) -> Vec<(String, &'static str)> {
-        // A live drag takes the sidebar's hint line over: while a row is being
-        // carried, every other hint is about something the drag has suspended.
-        // Only a promoted gesture does this, so a plain press never flickers the
-        // bar. The way out is resolved through the bindings like every other
-        // label, never spelled out as a key.
+        // A live drag takes the sidebar's hint line over: every other hint is about
+        // something the drag has suspended, and only a promoted gesture does this.
         if self.row_drag.as_ref().is_some_and(|drag| drag.promoted)
             && matches!(
                 ctx,
@@ -6484,9 +5911,8 @@ impl App {
             }
             return hints;
         }
-        // Under the card a refused key is not offered, nor the agent pane's
-        // focus key as typing: there it takes the row over, which the card's
-        // own hint line names.
+        // Under the card a refused key is not offered, nor the agent pane's focus key
+        // as typing: there it takes the row over, which the card's own hint line names.
         let covered = self.terminals_hidden_by_card();
         let card_key = covered && matches!(ctx, HintContext::Center);
         let mut hints = self.bindings.hints_for(ctx, |action| {
@@ -6517,21 +5943,15 @@ impl App {
         hints
     }
 
-    /// The help overlay's content, as unwrapped logical lines.
-    ///
-    /// [`Self::render_help`] pre-wraps these lines itself. Exposing them
-    /// unwrapped lets a test paint the same content under ratatui's own
-    /// `Wrap { trim: false }` and compare. `content_width` sizes the full-width
-    /// section banners, nothing else.
+    /// The help overlay's content as unwrapped logical lines; `render_help` pre-wraps
+    /// them, and exposing them unwrapped lets a test compare the same content.
     fn help_content_lines(&self, content_width: usize) -> Vec<Line<'static>> {
-        // Build help content lines.
         let mut lines: Vec<Line<'static>> = Vec::new();
 
         let banner_style = Style::default()
             .fg(self.theme.help_banner_fg)
             .bg(self.theme.help_banner_bg)
             .add_modifier(Modifier::BOLD);
-        // Helper: push a full-width banner line.
         let push_banner = |lines: &mut Vec<Line<'static>>, title: &str, width: usize| {
             let padding = width.saturating_sub(display_width(title) + 3);
             let text = format!(" {title}{}", " ".repeat(padding));
@@ -6542,16 +5962,13 @@ impl App {
             lines.push(Line::from(""));
         };
 
-        // ── About dux ──────────────────────────────────────────
         push_banner(&mut lines, "About dux", content_width);
         self.push_help_about(&mut lines);
 
-        // ── Keybindings ─────────────────────────────────────────
         push_banner(&mut lines, "Keybindings", content_width);
 
         self.push_help_keybindings(&mut lines);
 
-        // ── Reference ───────────────────────────────────────────
         push_banner(&mut lines, "Reference", content_width);
 
         self.push_help_notation_and_modes(&mut lines);
@@ -6641,9 +6058,8 @@ impl App {
         }
     }
 
-    /// How keys are written, and the two ways the agent pane routes them.
+    /// How keys are written, and how the agent pane routes them.
     fn push_help_notation_and_modes(&self, lines: &mut Vec<Line<'static>>) {
-        // Key notation legend
         lines.push(Line::from(Span::styled(
             "Key notation",
             Style::default()
@@ -6663,9 +6079,8 @@ impl App {
             ));
             lines.push(Line::from(spans));
         }
-        // Agent pane modes: the authoritative one-paragraph description of the
-        // two key-routing regimes, with every key resolved through the
-        // bindings so a rebind keeps this text true.
+        // The authoritative description of the agent pane's key-routing regimes, with
+        // every key resolved through the bindings so a rebind keeps this text true.
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
             "Agent pane modes",
@@ -6697,7 +6112,6 @@ impl App {
 
     /// The legends for the session and companion terminal state glyphs.
     fn push_help_states(&self, lines: &mut Vec<Line<'static>>) {
-        // Session state legend
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
             "Session states",
@@ -6766,7 +6180,6 @@ impl App {
 
     /// Where the GitHub integration stands, with its glyph.
     fn push_help_github(&self, lines: &mut Vec<Line<'static>>) {
-        // GitHub integration status.
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
             "GitHub integration",
@@ -6848,10 +6261,8 @@ impl App {
 
         let lines = self.help_content_lines(usize::from(content_area.width));
 
-        // Wrap the content here rather than letting the `Paragraph` do it: the
-        // clamp below is built from the line count, and a wrapping paragraph
-        // renders more rows than it has lines without reporting how many.
-        // Pre-wrapping makes `wrapped.len()` the rendered height by construction.
+        // Wrap here rather than in the `Paragraph`: the clamp below is built from the
+        // line count, and pre-wrapping makes `wrapped.len()` the rendered height.
         let wrapped = wrap_styled_lines(&lines, usize::from(content_area.width));
 
         // Track content size for scroll clamping in input handler.
@@ -6859,7 +6270,6 @@ impl App {
         self.last_help_lines = total_lines;
         self.last_help_height = content_area.height;
 
-        // Clamp scroll offset.
         let max_scroll = total_lines.saturating_sub(content_area.height);
         let scroll = self.help_scroll.unwrap_or(0).min(max_scroll);
 
@@ -6867,9 +6277,8 @@ impl App {
             .scroll((scroll, 0))
             .render(content_area, frame.buffer_mut());
 
-        // Scroll marker in the modal's right border column, on the content
-        // pane's last row, above the hint bar's own top border. Units are
-        // wrapped rows, which is exactly what the clamp above uses.
+        // Scroll marker in the modal's right border column on the content pane's last
+        // row; units are wrapped rows, which is what the clamp above uses.
         render_scroll_marker(
             frame,
             area,
@@ -6880,7 +6289,6 @@ impl App {
             self.theme.hint_key_fg,
         );
 
-        // Hint bar with top border (same pattern as diff view).
         if hint_area.height > 0 {
             let scroll_down = self.bindings.labels_for(Action::ScrollPageDown);
             let scroll_up = self.bindings.labels_for(Action::ScrollPageUp);
@@ -6968,8 +6376,7 @@ impl App {
                 })
                 .collect::<Vec<_>>()
         };
-        // `selected` is stored state and the match list is recomputed on
-        // every draw, so availability can shrink it out from under the cursor;
+        // `selected` is stored state and the match list is recomputed on every draw, so
         // the picker list clamps it to the rows it has.
         let [input_area, list_area] = Layout::default()
             .direction(Direction::Vertical)
@@ -7127,7 +6534,7 @@ impl App {
             "Nothing is serving, so the choice applies when a listener starts."
         };
         let detail_lines = vec![
-            // The mode is one of three constant words, not a name, so it keeps
+            // The mode is a constant word, not a name, so it keeps
             // the plain emphasis rather than the name chip.
             Line::from(vec![
                 Span::styled(
@@ -7270,15 +6677,13 @@ impl App {
         self.render_dim_overlay(frame);
         let full_area = self.centered_modal(72, 70, frame.area());
         self.clear_overlay_area(frame, full_area);
-        // The standalone picker leads with the user's projects as folder
-        // shortcuts, drawn by the project chooser's own renderer; the explorer
-        // sits below. The path editor takes the whole modal.
+        // The standalone picker leads with the user's projects as folder shortcuts,
+        // drawn by the chooser's renderer; the explorer sits below.
         let chooser = (project_chooser.is_shown() && !*editing_path).then_some(project_chooser);
         let chooser_focused = chooser.is_some_and(|chooser| chooser.focused);
         let (chooser_layout, area) = self.render_standalone_chooser(frame, chooser, full_area);
-        // Whichever half does not have the keys rests: a quiet border and no
-        // highlighted row. With the keys, the explorer's blocks keep the
-        // border the shared modal chrome gives them, refusal blink included.
+        // Whichever half does not have the keys rests: a quiet border and no highlighted
+        // row; with the keys, the explorer keeps the shared modal chrome.
         let resting_border = chooser_focused.then(|| self.resting_border_style());
         let rest = |block: Block<'static>| match resting_border {
             Some(style) => block.border_style(style),
@@ -7362,10 +6767,8 @@ impl App {
         };
     }
 
-    /// The standalone picker's project chooser, drawn at the top of `area` by
-    /// the project chooser's own renderer. Returns where it landed, for the
-    /// mouse, and the room left below it for the explorer. With no chooser to
-    /// draw, the explorer keeps all of `area`.
+    /// The standalone picker's project chooser, drawn at the top of `area` by the
+    /// chooser's renderer; returns where it landed and the room left for the explorer.
     fn render_standalone_chooser(
         &self,
         frame: &mut Frame<'_>,
@@ -7375,9 +6778,8 @@ impl App {
         let Some(chooser) = chooser else {
             return (None, area);
         };
-        // A count is stated only once every folder has been checked: a
-        // number given before that could drop a moment later, and after a
-        // failed check there is none to give.
+        // A count is stated only once every folder has been checked: an early number
+        // could drop a moment later, and a failed check has none to give.
         let checked = chooser.entries.iter().all(|entry| {
             matches!(
                 entry.shortcut,
@@ -7394,16 +6796,8 @@ impl App {
         } else {
             "Pick a project to browse to its folder.".to_string()
         };
-        // Sized to every project, not the filtered few, so a query never
-        // moves the explorer. Around the rows: the header (two borders, the
-        // wrapped count line and the wrapped caption) and the list's bottom
-        // border.
-        //
-        // The explorer keeps half the modal, except that the chooser takes
-        // what it needs to show its count line and its caption whole over one
-        // project row, down to the explorer's own floor (a border, two rows,
-        // a border): the caption is the sentence that says what a shortcut
-        // does not bring.
+        // Sized to every project, not the filtered few, so a query never moves the
+        // explorer; the chooser takes what it needs, down to the explorer's floor.
         let rows = u16::try_from(chooser.entries.len()).unwrap_or(u16::MAX);
         let header_width = area.width.saturating_sub(2);
         let chrome = 3 + usize_to_u16_wrapping(
@@ -7455,9 +6849,8 @@ impl App {
         )
     }
 
-    /// What the project browser's list holds: its rows, the sentence it shows
-    /// when there are none, and which row is selected. `None` when the browser
-    /// is not open.
+    /// What the project browser's list holds: its rows, its empty sentence and the
+    /// selected row; `None` when the browser is not open.
     fn browse_projects_list_content(
         &self,
     ) -> Option<(Vec<ListItem<'static>>, Line<'static>, usize)> {
@@ -7492,9 +6885,8 @@ impl App {
                 )]))
             })
             .collect::<Vec<_>>();
-        // The loading line and every "nothing here" sentence are the list's
-        // EMPTY state, not rows: nothing on them can be picked, so nothing
-        // highlights them and a click on them selects nothing.
+        // The loading line and every "nothing here" sentence are the list's empty state,
+        // not rows: nothing on them can be picked, so none highlights or selects.
         let empty: Line<'static> = if *editing_path {
             Line::from("No matching directories.")
         } else if *loading {
@@ -7568,9 +6960,8 @@ impl App {
         let add_key = self.bindings.label_for(Action::AddCurrentDir);
         let goto_key = self.bindings.label_for(Action::GoToPath);
         let close_key = self.bindings.label_for(Action::CloseOverlay);
-        // The commit key says what it does in THIS browser. In the standalone
-        // picker it is the key the whole picker is for, so there it is pinned
-        // and outlives the conveniences on a narrow screen.
+        // The commit key says what it does in this browser; in the standalone picker
+        // it is the key the whole picker is for, so it is pinned and outlives the rest.
         let commit = if self.browsing_for_a_standalone_agent() {
             Hint::key(add_key, "run agent here").pinned()
         } else {
@@ -7589,10 +6980,8 @@ impl App {
         )
     }
 
-    /// The footer of the half of the standalone picker that does NOT have the
-    /// keys: nothing but the key that reaches it, since none of its own keys
-    /// would do anything right now. One segment, pinned, so it survives any
-    /// width. `half` names what the key leads to.
+    /// The footer of the half of the standalone picker without the keys: only the key
+    /// that reaches it, pinned, so it survives any width; `half` names where it leads.
     fn reach_picker_half_hint_line(&self, half: &'static str, width: u16) -> Line<'static> {
         modal_hint_line(
             &self.theme,
@@ -7620,10 +7009,8 @@ impl App {
         )
     }
 
-    /// The footer of the standalone picker's project chooser while it has the
-    /// keys: the project chooser's own keys, every one resolved through the
-    /// bindings. The way down to the folders is named by the explorer's own
-    /// footer, which shows nothing else while it waits.
+    /// The footer of the standalone picker's chooser while it has the keys: its own
+    /// keys, each resolved through the bindings; the explorer's footer names the way down.
     fn standalone_chooser_hint_line(&self, search: ListSearch, width: u16) -> Line<'static> {
         // The key that acts is pinned: on a narrow screen the movement
         // hints go before it does.
@@ -7679,9 +7066,8 @@ impl App {
                 Hint::key(keys.exit_path.clone(), "browse").pinned(),
             ]
         } else if mode == BrowseMode::Searching {
-            // Nothing merely ends the search here: the open key opens the
-            // highlighted entry (`handle_project_browser_prompt_key`), and the
-            // close key clears the search.
+            // Nothing merely ends the search here: the open key opens the highlighted
+            // entry (`handle_project_browser_prompt_key`), and the close key clears it.
             vec![
                 Hint::key(keys.open.clone(), "open"),
                 Hint::key(keys.close.clone(), "clear").pinned(),
@@ -7749,10 +7135,8 @@ impl App {
             .options
             .iter()
             .map(|option| {
-                // In NewTab mode a tab always launches fresh (create_tab
-                // never requests resume), whatever else is running, so the
-                // retarget-only resume/current language would be misleading
-                // here. Resume is for a tab coming back up.
+                // In NewTab mode a tab always launches fresh (`create_tab` never requests
+                // resume), so retarget-only resume language would be misleading here.
                 let status = if prompt.mode == ChangeAgentProviderMode::NewTab {
                     "a new tab always starts fresh"
                 } else if let ChangeAgentProviderMode::NewStandaloneAgent { .. } = prompt.mode {

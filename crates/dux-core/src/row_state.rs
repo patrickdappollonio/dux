@@ -1,20 +1,10 @@
-//! The sidebar row "state" priority ladder, core-owned and shared by rule with
-//! the web's `flatList.ts` and `flatTerminals.ts`.
-//!
-//! The DECISION, which state a row is in and its priority, lives here as a typed
-//! [`RowState`]; each surface maps that to its own WORD and color, because the
-//! wording deliberately differs per surface for the busy state (an agent
-//! "Working" against a terminal "Running"). The TS mirror is pinned by shared
-//! test vectors. A terminal is busy while it streams output or a foreground
-//! app runs in it, even a quiet one.
+//! The sidebar row state priority ladder, core-owned and shared by rule with the
+//! web's `flatList.ts` and `flatTerminals.ts`, both pinned by shared test vectors.
 
 use crate::model::SessionStatus;
 
-/// A row's resolved state, in priority order. `NeedsAttention` outranks
-/// everything; for a live (active) row `Typing` outranks `Busy` outranks `Idle`;
-/// the non-active statuses map to `Detached`/`Exited`. Terminals only ever
-/// produce `Typing`/`Busy`/`Idle` (a terminal is a live PTY: it cannot be
-/// detached/exited and raises no attention signal).
+/// A row's resolved state, in priority order. Terminals produce only `Typing`,
+/// `Busy` and `Idle`, since a live PTY cannot be detached or exited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowState {
     /// The agent is asking for attention.
@@ -51,8 +41,6 @@ pub struct TerminalRowFacts {
     pub typing: bool,
 }
 
-/// The agent-row state ladder: needs-attention wins; then an active agent that is
-/// typing outranks working outranks idle; then the non-active statuses.
 pub fn agent_row_state(status: SessionStatus, facts: AgentRowFacts) -> RowState {
     let AgentRowFacts {
         working,
@@ -71,8 +59,6 @@ pub fn agent_row_state(status: SessionStatus, facts: AgentRowFacts) -> RowState 
     }
 }
 
-/// The terminal-row state ladder: typing outranks busy (running) outranks idle.
-/// A terminal has no needs-attention/detached/exited states.
 pub fn terminal_row_state(facts: TerminalRowFacts) -> RowState {
     let TerminalRowFacts { working, typing } = facts;
     if typing {

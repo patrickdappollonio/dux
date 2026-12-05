@@ -1,17 +1,16 @@
 // Shared plumbing for the committed screenshot scenes: one browser contract and
 // one REST client, so a scene file holds only what makes its own picture.
 //
-// The launch contract is shot.js's, for the same measured reasons: the scale is
-// a browser flag, the CDP metrics override is sent with deviceScaleFactor 0, and
-// SwiftShader is asked for by name so the terminal's webgl canvas is not
-// captured black.
+// The launch contract is shot.js's: the scale is a browser flag, the CDP metrics
+// override is sent with deviceScaleFactor 0, and SwiftShader is asked for by
+// name so the terminal's webgl canvas is not captured black.
 const { spawnSync } = require("child_process")
 const path = require("path")
 const { captureProblem, decodePng, inkRatio, measureInk } = require("./ink.js")
 
 // Required inside `open` rather than here: loading a scene must cost nothing but
-// node, so the website suite's loop test can read every scene without this
-// directory's dependencies being installed.
+// node, so the website suite's loop test reads every scene without this
+// directory's dependencies installed.
 const puppeteer = () => require("puppeteer-core")
 
 const PORT = process.env.DUX_PORT || "8790"
@@ -58,9 +57,9 @@ async function project(path) {
   return found
 }
 
-// Restart one agent on a chosen fixture and give it a fixed number of seconds to
-// stream. A pane that has been streaming for minutes is a wall of test-batch
-// lines; the committed shots show a session that just came up.
+// Restart one agent on a chosen fixture and let it stream for `seconds`: a pane
+// streaming for minutes is a wall of test-batch lines, and the committed shots
+// show a session that just came up.
 async function freshen(id, seconds, fixture = "working") {
   await setFixture(fixture)
   await api("POST", `/api/v1/sessions/${id}/kill`)
@@ -71,17 +70,16 @@ async function freshen(id, seconds, fixture = "working") {
 
 // --- Inside the container ---------------------------------------------------
 
-// Git remotes and worktree files have no REST route, so the few pieces of scene
-// that are filesystem facts are seeded through the container's own shell.
-// Docker access is resolved the way up.sh resolves it: directly when this shell
-// has it, through `sg docker` when the group was added without a re-login.
+// Git remotes and worktree files have no REST route, so filesystem facts are
+// seeded through the container's own shell. Docker access is resolved as up.sh
+// resolves it: directly when this shell has it, through `sg docker` when the
+// group was added without a re-login.
 const composeDir = path.resolve(__dirname, "..")
 let directDocker = null
 
-// The compose project is what tells this stack's container from another one's
-// (a second stack runs under its own COMPOSE_PROJECT_NAME), so the `sg` path
-// carries it into its sub-shell explicitly, and only when set, so an unset
-// project keeps compose's own default rather than an empty string.
+// The compose project tells this stack's container from another one's, so the
+// `sg` path carries it into its sub-shell explicitly and only when set, leaving
+// an unset project on compose's own default rather than an empty string.
 function projectExport() {
   const project = process.env.COMPOSE_PROJECT_NAME
   return project ? `export COMPOSE_PROJECT_NAME=${JSON.stringify(project)} && ` : ""
@@ -140,11 +138,10 @@ function launchArgs(width, height, { scale = 2, finePointer = false } = {}) {
   ]
 }
 
-// One browser, with no page of its own yet. `scale` and `finePointer` are for the
-// check suite, which wants a cheaper 1x render and a computer that has a mouse.
-// `ownSignals` is for a caller that handles Ctrl-C itself and closes the browser
-// once its own clean-up has run; otherwise puppeteer kills the browser and ends
-// the process on the signal, before any clean-up.
+// One browser, with no page of its own. `scale` and `finePointer` suit the check
+// suite's cheaper 1x render and mouse. `ownSignals` is for a caller that handles
+// Ctrl-C itself: otherwise puppeteer kills the browser and ends the process on
+// the signal, before the caller's clean-up.
 async function launch({ mobile = false, width, height, scale = 2, finePointer = false, ownSignals = false } = {}) {
   const preset = mobile ? PHONE : DESKTOP
   return puppeteer().launch({
@@ -158,11 +155,10 @@ async function launch({ mobile = false, width, height, scale = 2, finePointer = 
 
 // A page standing in for one device, in a browser or in one of its contexts (a
 // second context is a second device: its own storage, so its own browser id).
-//
 // `screen` overrides what the page reads as the device's screen as well as its
-// viewport. The app decides "phone" by the screen's short side on a touch device,
-// so a phone check sets it; the scenes never did, and keep their behaviour.
-// `userAgent` names the device the server will say is driving.
+// viewport: the app decides "phone" by the screen's short side on a touch
+// device, so a phone check sets it and the scenes leave it off. `userAgent`
+// names the device the server will say is driving.
 async function devicePage(
   target,
   { mobile = false, width, height, screen = false, userAgent = null } = {},
@@ -196,10 +192,9 @@ async function devicePage(
     })
   }
   // A window opened at a size the platform will not give can write the window's
-  // pixels rather than the emulated viewport's, so the viewport is checked
-  // immediately before every capture and the override re-sent when it has
-  // drifted. Only when: re-sending it is a viewport change as far as the page is
-  // concerned, and a base-ui menu closes on one, which silently turned a picture
+  // pixels rather than the emulated viewport's, so the viewport is checked before
+  // every capture and the override re-sent only when it has drifted: re-sending
+  // is a viewport change, and a base-ui menu closes on one, which turns a picture
   // of an open menu into a picture of the strip it hangs off.
   const reassert = async () => {
     const now = await page.evaluate(() => ({
@@ -219,9 +214,8 @@ async function open({ mobile = false, width, height } = {}) {
 
 // The preview serves with no password, so every page load opens under the red
 // no-password banner. A picture of anything else must not carry it, and the
-// banner's own Dismiss is the way a person gets rid of it (for this page load
-// only, nothing is written), so that is what every load does here. The one scene
-// that is a picture of the banner asks to keep it.
+// banner's own Dismiss removes it for this page load, so that is what every load
+// does. The one scene that is a picture of the banner asks to keep it.
 async function goto(page, hash, { keepNoPasswordBanner = false } = {}) {
   await page.goto(BASE + "/" + (hash || ""), { waitUntil: "networkidle0", timeout: 45000 })
   await sleep(1500)
@@ -245,8 +239,8 @@ async function dismissNoPasswordBanner(page) {
 }
 
 // Give an agent exactly `count` terminals of its own, docked under it, and hand
-// back a hook that closes the ones this added. A scene that docks terminals puts
-// the agent back afterwards, or every later shot of it grows a dock.
+// back a hook closing the ones this added: a scene that docks terminals must put
+// the agent back, or every later shot of it grows a dock.
 async function dockTerminals(sessionId, count) {
   const own = async () =>
     ((await get("/api/v1/workspace")).terminals || []).filter(
@@ -268,9 +262,8 @@ async function dockTerminals(sessionId, count) {
 }
 
 // Give the seeded project or standalone terminal row exactly `count` tabs, and
-// hand back the row's first tab's address and a hook that closes the tabs this
-// added. A scene that grows a row puts it back afterwards, or every later shot
-// of the list shows its tab count.
+// hand back the row's first tab's address and a hook closing the tabs this added,
+// or every later shot of the list shows its grown tab count.
 async function growTerminalRow(kind, count) {
   const tabs = async (rowId) =>
     ((await get("/api/v1/workspace")).terminals || []).filter((t) => t.row && t.row.id === rowId)
@@ -297,9 +290,9 @@ async function growTerminalRow(kind, count) {
   }
 }
 
-// A phone reopens an agent on the part this browser last left it on, so a
-// scene that showed one of its terminals earlier leaves the next scene on it.
-// Puts the screen back on the agent through its own switch.
+// A phone reopens an agent on the part this browser last left it on, so a scene
+// that showed a terminal earlier leaves the next one there. This puts the screen
+// back on the agent through its own switch.
 async function showAgent(page) {
   await page.evaluate(() => {
     const toggle = document.querySelector('[data-testid="pane-part-switch"]')
@@ -329,12 +322,10 @@ async function takeOver(page) {
 }
 
 // Toasts stack over the bottom of the page and are never part of a scene.
-//
 // Hidden with a stylesheet rather than removed: the toaster's list is a node
-// React owns, and once it is gone from the page React's next attempt to drop
-// it (the last toast expiring) throws a removeChild error that takes the whole
-// app down mid-journey. A rule also covers a toast raised after this call,
-// which a one-off sweep cannot, and it lasts until the page navigates.
+// React owns, and React throws a removeChild error and takes the app down when
+// its next attempt to drop the list finds it gone. A rule also covers a toast
+// raised after this call, and lasts until the page navigates.
 async function clearToasts(page) {
   await page.evaluate(() => {
     if (document.getElementById("screens-hide-toasts")) return
@@ -350,11 +341,8 @@ async function clearToasts(page) {
 
 // A crop rect read while its element is still moving frames the wrong thing,
 // and the picture that comes out looks perfectly valid. A sidebar row's actions
-// menu opens at one position and re-positions itself about a second later
-// (measured: x 299.8 at the click, 308 a tenth of a second in, 280 once it
-// settles), so a rect read too early framed the menu with forty pixels of dead
-// black where twelve were asked for. A scene that frames an element therefore
-// asks for its box only once the box has held still.
+// menu re-positions itself about a second after it opens, so a scene asks for its
+// box only once the box has held still.
 //
 // `read` returns the box, or null while there is nothing to measure yet.
 async function steadyBox(read, { what = "the element", still = 600, gap = 150, timeout = 8000 } = {}) {
@@ -452,14 +440,9 @@ async function clickText(page, source, sel = "button,[role=menuitem]") {
 
 // --- Staging ---------------------------------------------------------------
 
-// The sidebar order every scene is shot against. The active sort floats the
-// working and needs-you agents together in reverse creation order, which puts
-// the agent that needs you last; the screenshots pin an order instead.
-//
-// Pinned is the MANUAL order, which is the whole answer only while every agent
-// is busy: the sidebar's default sort is "active first", a stable partition that
-// keeps the busy agents ahead of the quiet ones. Ask `displayOrder` for the rows
-// a staging actually puts on screen rather than reading this list as the answer.
+// The sidebar order every scene is shot against: the manual order, which is the
+// order on screen only while every agent is busy. The default sort is "active
+// first", so ask `displayOrder` for the rows a staging actually puts on screen.
 const SIDEBAR_ORDER = [
   "design-notes",
   "review-billing",
@@ -472,21 +455,17 @@ const SIDEBAR_ORDER = [
 // The staging a scene gets when it names none.
 const DEFAULT_STAGING = "all-working"
 
-// Three stagings, because three groups of screenshots are about different
-// things. "all-working" is the busy workspace: every agent works and one needs
-// you. "twin" is the workspace both front ends are shown side by side in, where
-// half the agents are idle. "standalone" is "all-working" with the folder agent
-// running the transcript provider instead of the fake one, which is the only
-// scene that wants a scripted session rather than a streaming fixture.
+// A staging per group of screenshots, because each group is about different
+// things: "all-working" is the busy workspace, one agent needing you; "twin" is
+// both front ends side by side, half the agents idle; "standalone" runs the
+// folder agent on the transcript provider for its one scripted session.
 //
 // A staging names a fixture per agent, and optionally the provider its first tab
-// runs; the provider defaults to `fake`, whose fixtures are what make working
-// and idle states shootable at all.
+// runs; the provider defaults to `fake`.
 const BUSY = {
-  // The folder agent is seeded on the transcript provider for its own
-  // screenshot, where a ticking counter always reads Working. Staged among the
-  // others it runs the fake provider, so its state follows the fixture like
-  // every other agent's; every other agent keeps the providers the seed gave it.
+  // The folder agent runs the transcript provider for its own screenshot, where a
+  // ticking counter always reads Working. Staged among the others it runs the fake
+  // provider, so its state follows the fixture like every other agent's.
   "design-notes": { fixture: "working", provider: "fake" },
   "review-billing": { fixture: "attention" },
   "polish-onboarding": { fixture: "working" },
@@ -512,8 +491,8 @@ const BUSY_FIXTURES = new Set(["working", "attention", "attention-delayed"])
 
 // The rows a staging actually puts on screen, top to bottom: the pinned order
 // partitioned the way the default sort partitions it. Under "all-working" every
-// agent is busy and this is SIDEBAR_ORDER itself; under "twin" half the agents
-// are idle, so they follow the three that are still working.
+// agent is busy and this is SIDEBAR_ORDER itself; under "twin" the idle agents
+// follow the busy ones.
 function displayOrder(name) {
   const want = STAGINGS[name]
   if (!want) throw new Error(`unknown staging ${name}; have ${Object.keys(STAGINGS).join(", ")}`)
@@ -527,9 +506,8 @@ const ATTENTION_AGENT = "review-billing"
 
 // Re-arm that agent's needs-you flag, on the same path `stage` relights an agent
 // on: the flag clears the moment someone looks at the pane, so any scene that
-// opens this agent leaves the workspace without one. A scene that is ABOUT the
-// flag calls this before it shoots rather than trusting whatever ran before it,
-// and a scene that clears it puts it back afterwards.
+// opens this agent leaves without one. A scene about the flag calls this before
+// it shoots, and a scene that clears it puts it back afterwards.
 async function armAttention(title = ATTENTION_AGENT, timeoutMs = 40000) {
   const by = await agents()
   const session = by[title]
@@ -540,8 +518,8 @@ async function armAttention(title = ATTENTION_AGENT, timeoutMs = 40000) {
   await api("POST", `/api/v1/sessions/${session.id}/reconnect`)
 
   // Wait for the flag itself, not for the restart: the fixture rings the bell
-  // once, shortly after it comes up, and resetting the global environment before
-  // the provider has been spawned would hand the next spawn the wrong fixture.
+  // once, shortly after it comes up, and resetting the global environment
+  // before the provider spawns would hand the next spawn the wrong fixture.
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     const now = (await get("/api/v1/sessions")).find((s) => s.id === session.id)
@@ -556,7 +534,7 @@ async function armAttention(title = ATTENTION_AGENT, timeoutMs = 40000) {
 }
 
 // The word that agent's row wears once the flag is up. A scene about the flag
-// asks for it through `expectStateWord`, which is where every guard lives now.
+// asks for it through `expectStateWord`.
 const ATTENTION_WORD = "Needs you"
 
 // The sidebar order is posted whole, and the server refuses it while the
@@ -573,8 +551,8 @@ async function refuseForeignAgents() {
 }
 
 // Relight every agent on the fixture its staging asks for. The fixture is read
-// at spawn, so each agent is stopped and started again with the global
-// environment holding the value meant for it.
+// at spawn, so each agent is stopped and started with the global environment
+// holding the value meant for it.
 async function stage(name) {
   const want = STAGINGS[name]
   if (!want) throw new Error(`unknown staging ${name}; have ${Object.keys(STAGINGS).join(", ")}`)
@@ -584,10 +562,9 @@ async function stage(name) {
   for (const title of SIDEBAR_ORDER) {
     const session = by[title]
     if (!session) throw new Error(`the seed has not created ${title}`)
-    // Only an agent whose staging names a provider has its first tab
-    // retargeted. Everything else keeps the providers the seed gave it, which is
-    // what leaves refactor-cache carrying one tab per provider for the tab-strip
-    // shots.
+    // Only an agent whose staging names a provider has its first tab retargeted.
+    // Everything else keeps the providers the seed gave it, which leaves
+    // refactor-cache with one tab per provider for the tab-strip shots.
     const provider = want[title].provider
     if (provider && session.tabs[0].provider !== provider) {
       await api("PATCH", `/api/v1/sessions/${session.id}/tabs/${session.tabs[0].id}`, { provider })
@@ -635,7 +612,7 @@ async function visibleButton(page, selector) {
   }, selector)
 }
 
-// The New dialog ("Start something new"), which the collapsed rail's + opens:
+// The New dialog ("Start something new"), which the collapsed rail's + opens, so
 // the sidebar is collapsed first. Every scene runs in a fresh browser, so the
 // collapse does not outlive the scene.
 async function openLauncher(page) {
@@ -680,19 +657,13 @@ async function openNewAgent(page) {
 // --- Refusal guards --------------------------------------------------------
 //
 // A capture that shows the wrong thing is worse than one that never happened:
-// the docs carry the picture and nobody looks at it again. Three went out at
-// once (a pane stuck on "Attaching…", a blank sidebar, a menu that had closed
-// itself under a take-over card) and the tool reported success for all three,
-// because nothing it did was about what the picture contains.
-//
-// So every scene states what its own caption promises, immediately before the
-// shutter. A guard reads the live page, returns nothing when the promise holds,
-// and throws one sentence naming the scene and what was missing when it does
-// not; run.js writes no PNG for a scene whose guard threw.
+// the docs carry the picture and nobody looks at it again. Every scene states
+// what its caption promises immediately before the shutter; a guard reads the
+// live page and throws one sentence naming the scene and what was missing, and
+// run.js writes no PNG for a scene whose guard threw.
 
-// Set by run.js before each scene, so a refusal says which picture was refused
-// without every call site repeating its own name. It also clears the replay
-// below, which belongs to one scene at a time.
+// Set by run.js before each scene, so a refusal names its picture without every
+// call site repeating it. Also clears the replay, which belongs to one scene.
 let sceneUnderShot = "scene"
 const setSceneName = (name) => {
   sceneUnderShot = name
@@ -702,17 +673,15 @@ const setSceneName = (name) => {
 }
 
 function refuse(what) {
-  // Which pass refused matters: a scene whose promise held where it was written
-  // and broke by the time the shutter opened is a different bug from one that
-  // never got there, and they read identically without this.
+  // Which pass refused matters: a promise that held when written and broke by the
+  // shutter is a different bug from one that never got there, and they read alike.
   const when = replaying ? " (asked again with the shutter open)" : ""
   throw refusal(`${sceneUnderShot}: ${what}${when}`)
 }
 
-// A refusal is a statement about the picture; everything else that can go wrong
-// here (no Chromium, a selector that never appeared, a socket that died) is the
-// tool failing rather than the picture being wrong, and a person reading the
-// table needs to know which they are looking at.
+// A refusal is a statement about the picture; anything else that goes wrong here
+// (no Chromium, a selector that never appeared, a socket that died) is the tool
+// failing, and a person reading the table needs to know which they are looking at.
 function refusal(sentence) {
   const error = new Error(sentence)
   error.refusal = true
@@ -723,10 +692,8 @@ const isRefusal = (error) => Boolean(error && error.refusal)
 
 // A guard is a question asked of a live page, and a page settles: a replay
 // arrives, a menu finishes opening, a fixture prints its first line. So a guard
-// waits a bounded while for its promise to come true and refuses only when it
-// never does, saying what it saw last. Waiting is not weakening: the failures
-// this exists for (a pane that never attached, a menu that never opened) are
-// still there at the end of the window.
+// waits a bounded while for its promise and refuses only when it never comes,
+// saying what it saw last; the failures it exists for are still there at the end.
 const GUARD_SETTLE_MS = 12000
 const GUARD_POLL_MS = 500
 
@@ -743,19 +710,16 @@ async function settle(probe) {
 // Every guard a scene ran, so run.js can ask the same questions again with the
 // shutter open. The scene's own call is not the last word: the capture happens
 // after the scene returns, and the steps between (re-asserting the viewport,
-// parking the animations) are page events a menu closes on. That cost a picture
-// of an open tab menu, which came back as a bare strip and passed.
+// parking the animations) are page events a menu closes on.
 let guardReplay = []
 let guardsAsked = 0
 let replaying = false
 
 // Wraps a guard so calling it also records the question. The recording is
 // suppressed while replaying, or a replay would grow the list it walks.
-//
-// `once: true` in a guard's options keeps it out of the replay, for the rare
-// question whose answer is SUPPOSED to change before the shutter: a scene that
-// reads the terminal and then covers it with an overlay would otherwise be asked
-// about the terminal again and shown the overlay's pixels.
+// `once: true` keeps a guard out of the replay for the rare question whose answer
+// is SUPPOSED to change before the shutter: a scene that reads the terminal and
+// then covers it with an overlay would otherwise be asked about the terminal.
 function recorded(check) {
   return async (...args) => {
     await check(...args)
@@ -768,8 +732,8 @@ function recorded(check) {
 }
 
 // How many questions this scene asked, the once-only ones included. Zero is a
-// scene with nothing checking what it produces, which run.js refuses: a source
-// scan for the word cannot tell a call from a mention of one in a comment.
+// scene with nothing checking what it produces, which run.js refuses; a source
+// scan for the word cannot tell a call from a mention in a comment.
 const recordedGuardCount = () => guardsAsked
 
 async function recheckGuards() {
@@ -786,24 +750,23 @@ async function recheckGuards() {
 // is about.
 const flatten = (text) => (text || "").replace(/\s+/g, " ").trim()
 
-// The frame the picture is cut from, set by run.js once the scene has handed
-// back its clip and null while the scene is still driving. "On screen" in a
-// guard means IN THE PICTURE, and a crop is most of the difference: an element
-// sitting happily in the viewport but outside the crop is not in the picture the
-// caption is about, and the viewport itself is the frame until the crop is
-// known.
+// The frame the picture is cut from, set by run.js once the scene hands back its
+// clip and null while the scene is still driving. "On screen" in a guard means
+// IN THE PICTURE: an element sitting in the viewport but outside the crop is not
+// in the picture the caption is about, and the viewport is the frame until the
+// crop is known.
 let captureClip = null
 const setCaptureClip = (clip) => {
   captureClip = clip || null
 }
 
 // Every visible element matching a selector (and, when given, carrying a
-// phrase), measured and clipped to the frame. One scan behind the three text
-// guards, so "visible" means the same thing to all of them.
+// phrase), measured and clipped to the frame. One scan behind the text guards,
+// so "visible" means the same thing to all of them.
 //
 // The rule is a real overlap rather than containment: an element wider than the
 // crop (a diff editor the crop cuts a band out of) is in the picture, while one
-// scrolled out of the viewport overlaps it by nothing at all.
+// scrolled out of the viewport overlaps it by nothing.
 const MIN_VISIBLE_PX = 4
 
 async function visibleMatches(page, { selector = "*", needle = null, slack = null } = {}) {
@@ -839,9 +802,8 @@ async function visibleMatches(page, { selector = "*", needle = null, slack = nul
   )
 }
 
-// The smallest visible element carrying a phrase, or null. The smallest one is
-// the one that OWNS the text: every ancestor up to <body> contains it too, and
-// their widths say nothing.
+// The smallest visible element carrying a phrase, or null: the smallest one owns
+// the text, since every ancestor up to <body> contains it too.
 async function findText(page, text, selector) {
   const matches = await visibleMatches(page, { selector, needle: text })
   return matches.reduce((best, one) => (!best || one.area < best.area ? one : best), null)
@@ -871,10 +833,9 @@ async function expectVisible(page, selector, what) {
 // the sidebar row's pull-request chip carries the banner's own text at chip
 // width, and a picture of the chip is not a picture of the banner.
 //
-// The WIDEST element that is about this text, which is the strip itself rather
-// than the span inside it holding the title. "About" is what bounds the search:
-// every ancestor up to <body> contains the words too, so an element saying much
-// more than the phrase is a container rather than the banner.
+// The WIDEST element that is about this text is the strip itself, not the span
+// holding the title: every ancestor contains the words too, so an element saying
+// much more than the phrase is a container rather than the banner.
 const BANNER_SLACK = 80
 
 async function expectBanner(page, text, { minWidth = 300, selector = "*", what } = {}) {
@@ -905,9 +866,9 @@ async function expectFieldValue(page, selector, text) {
 
 // --- The pane --------------------------------------------------------------
 
-// Every wording the pane's cover can carry. The card is matched on its button
-// rather than on its words, because an agent row's menu carries a sentence
-// about taking over as ordinary prose.
+// Every wording the pane's cover can carry. The card is matched on its button,
+// not its words: an agent row's menu carries a sentence about taking over as
+// ordinary prose.
 const COVER_WORDINGS = [
   ["Attaching…", "the pane is still attaching"],
   ["Reconnecting…", "the pane is still reconnecting"],
@@ -917,8 +878,8 @@ const COVER_WORDINGS = [
 ]
 
 // Nothing is covering the terminal. `card` says the scene is ABOUT the take-over
-// card, which is the one picture where the card is the subject rather than the
-// failure; the spinner and the reconnect box are refused there too.
+// card, the one picture where the card is the subject; the spinner and the
+// reconnect box are refused there too.
 async function expectNoCover(page, { card = false } = {}) {
   await settle(() => coverProblem(page, card))
 }
@@ -932,12 +893,12 @@ async function coverProblem(page, card) {
       const style = getComputedStyle(el)
       return style.visibility !== "hidden" && Number(style.opacity) >= 0.05
     }
-    // Scoped to the pane rather than to the whole document: a toast, a tooltip
-    // or a menu elsewhere on the page can carry any of these words, and a guard
-    // that refuses a perfectly good picture over one is a guard people turn off.
-    // The pane's own wrapper is the scope where there is one; where the pane is
-    // not mounted at all (a dormant card, a not-found screen, a phone) the
-    // document is, because then the thing being looked for IS what replaced it.
+    // Scoped to the pane rather than the whole document: a toast, a tooltip or a
+    // menu elsewhere can carry these words, and a guard that refuses a good
+    // picture over one is a guard people turn off. The pane's own wrapper is the
+    // scope where there is one; where the pane is not mounted (a dormant card, a
+    // not-found screen, a phone) the document is, since the thing looked for IS
+    // what replaced it.
     const container = document.querySelector('[data-testid="terminal-container"]')
     const root =
       document.querySelector('[data-testid="terminal-pane"]') ||
@@ -957,9 +918,8 @@ async function coverProblem(page, card) {
       // A tab with no process behind it. Both surfaces that say so carry this
       // one button, which is also the only way out of them.
       dormant: button("Start session"),
-      // The truthful screen for an address naming an agent that is gone. It is
-      // a correct render of a wrong scene: every guard about a pane passes
-      // because there is no pane.
+      // The truthful screen for an address naming an agent that is gone: every
+      // guard about a pane would pass because there is no pane.
       notFound: text.includes("Agent not found"),
     }
   }, COVER_WORDINGS)
@@ -980,13 +940,11 @@ async function coverProblem(page, card) {
   return null
 }
 
-// The terminal has something on it, measured off the picture rather than
-// inferred from the socket: a pane that attached and then painted nothing is
-// exactly what a screenshot must not carry.
-//
-// The reading is the fraction of pixels that differ from the commonest colour,
-// which for a terminal is its own background. A session that just came up paints
-// a couple of percent of them; a blank pane paints none.
+// The terminal has something on it, measured off the picture rather than the
+// socket: a pane that attached and painted nothing is what a screenshot must not
+// carry. The reading is the fraction of pixels that differ from the commonest
+// colour, the terminal's own background: a session that just came up paints a
+// couple of percent, a blank pane none.
 const PANE_INK_FLOOR = 0.004
 
 async function expectPanePainted(page, { floor = PANE_INK_FLOOR } = {}) {
@@ -1027,11 +985,9 @@ async function paneProblem(page, floor) {
 
 // --- The artifact ----------------------------------------------------------
 
-// The picture itself, once it exists. Every other guard reads the live page,
-// and what gets kept is a separate thing: a pure black frame was written and
-// reported as a success with every guard passing twice over, because nothing
-// ever looked at the file. This is the last word before it is kept, and it is
-// deliberately a weak claim, that the picture is not empty.
+// The picture itself, once it exists. Every other guard reads the live page;
+// this is the last word before the file is kept, and deliberately a weak claim:
+// that the picture is not empty.
 function expectCapturePainted(png, options) {
   const problem = captureProblem(png, options)
   if (problem) refuse(problem)
@@ -1039,9 +995,8 @@ function expectCapturePainted(png, options) {
 
 // --- The sidebar -----------------------------------------------------------
 
-// One entry per agent row on screen, in document order. Keyed on the row's own
-// ⋯ trigger, which every agent row has and no other row does, and read off the
-// wrapper that carries the row's highlight.
+// One entry per agent row on screen, in document order, keyed on the row's own ⋯
+// trigger and read off the wrapper that carries the row's highlight.
 async function agentRowTexts(page) {
   return page.evaluate(() => {
     const flat = (value) => (value || "").replace(/\s+/g, " ").trim()
@@ -1056,9 +1011,8 @@ async function agentRowTexts(page) {
   })
 }
 
-// The agent rows the caption counts, in the order it counts them. Order is part
-// of the picture: the staging pins one deliberately, and a sidebar that came
-// back sorted some other way is a different screenshot whatever rows it holds.
+// The agent rows the caption counts, in the order it counts them: the staging
+// pins that order, and a sidebar sorted another way is a different screenshot.
 async function expectRows(page, names) {
   await settle(async () => {
     const rows = await agentRowTexts(page)
@@ -1146,9 +1100,8 @@ module.exports = {
   devicePage,
   dismissNoPasswordBanner,
   // Every guard goes out recorded, so a scene's questions are asked again with
-  // the shutter open rather than only where the scene wrote them.
-  // Not recorded: it reads the artifact rather than the page, and it runs once,
-  // when there is an artifact to read.
+  // the shutter open rather than only where the scene wrote them. Not recorded:
+  // it reads the artifact, once, when there is an artifact to read.
   expectCapturePainted,
   expectBanner: recorded(expectBanner),
   expectDialogOpen: recorded(expectDialogOpen),

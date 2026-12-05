@@ -1,9 +1,5 @@
 //! The engine runs on its own thread, being `!Send`. Async code talks to it
-//! through `EngineHandle`: requests over a bounded tokio mpsc, so the handle is
-//! `Send + Sync` for axum state and a flooding client cannot grow the queue
-//! without limit (see [`REQ_CHANNEL_CAPACITY`]); replies over tokio oneshots. The
-//! engine thread `try_recv`s on a tick, so it also drains worker events and fires
-//! the coarse spine-change, status and commit signals.
+//! through [`EngineHandle`]: requests over a bounded channel, replies over oneshots.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -36,28 +32,19 @@ use dux_core::engine::RowChange;
 use dux_core::pty_owners::OwnerRecord;
 
 /// A PTY subscription: an RAII unsubscribe guard, an initial repaint snapshot,
-/// and the live byte stream the caller forwards. Drop the guard to detach
-/// immediately without waiting for the next PTY output.
-/// (PTY bytes never travel through the request channel.)
+/// and the live byte stream the caller forwards. Drop the guard to detach.
 pub type PtySubscription = (PtyViewerGuard, Vec<u8>, std::sync::mpsc::Receiver<Vec<u8>>);
 
-/// Which half of the projects/sessions spine changed since the last tick. The
-/// engine loop fingerprints the projected spine each tick and fires the matching
-/// variant, which the web forwarder turns into a coarse `projects.changed` or
-/// `sessions.changed` event and a pointer at the thin per-resource reads.
-///
-/// One coarse signal per side is intentional: the sessions side also covers
-/// session lifecycle and status, the `working` hysteresis flag and the per-session
-/// terminal list, which all live in the same projection.
+/// Which half of the projects/sessions spine changed since the last tick, which
+/// the web forwarder turns into a coarse `projects.changed` or `sessions.changed`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SpineChange {
     Projects,
     Sessions,
 }
 
-/// What the worktree manager's listing needs from the engine for one project:
-/// the classification inputs, and every folder something dux started is still
-/// running in (so such a row is shown busy rather than removable).
+/// What the worktree manager's listing needs for one project: the classification
+/// inputs, and the folders something dux started is still running in.
 pub(crate) struct ProjectWorktreeInputs {
     pub(crate) project: dux_core::model::Project,
     pub(crate) paths: dux_core::config::DuxPaths,
@@ -66,8 +53,7 @@ pub(crate) struct ProjectWorktreeInputs {
 }
 
 /// A request to follow a tab or terminal change as an operation, its id minted
-/// before dispatch. The engine opens the record before making the change, so
-/// nothing the change raises lands first, and fills `record` before replying.
+/// before dispatch so the record exists before anything the change raises.
 pub(crate) struct OperationTicket {
     pub(crate) id: String,
     pub(crate) kind: OperationKind,
@@ -92,29 +78,24 @@ impl OperationTicket {
 }
 
 /// A change covered by an operation record, and whether the client asked to
-/// follow it (which decides only the answer's shape). With no kind it is the
-/// attachment policy alone, for a guarded change that keeps no record.
+/// follow it. With no kind it is the attachment policy alone.
 #[derive(Clone, Debug)]
 pub(crate) struct Followed {
     pub(crate) kind: Option<OperationKind>,
     pub(crate) answered: bool,
-    /// Go ahead even though somebody else is attached to what the change
-    /// would end (`force_connected` on the route). Only that refusal is
-    /// skipped; the reservation and every other check still run.
+    /// Go ahead over somebody else's attachment to what the change would end;
+    /// only that refusal is skipped.
     pub(crate) force_connected: bool,
-    /// With `force_connected`: go ahead only over these blockers
-    /// ([`dux_core::attachments::Blocker::key`]), the ones the asking dialog
-    /// showed. `None` goes ahead over everybody.
+    /// With `force_connected`: go ahead only over these blockers, the ones the
+    /// asking dialog showed. `None` goes ahead over everybody.
     pub(crate) accepted_connected: Option<std::collections::BTreeSet<String>>,
-    /// The browser tab asking, exempt from its own attachments: its events
-    /// connection, when the request named one from its own address (see
-    /// `rest_common::exempt_requester`). `None` exempts nobody.
+    /// The browser tab asking, exempt from its own attachments. `None` exempts
+    /// nobody.
     pub(crate) requester: Option<String>,
 }
 
-/// Why the engine refused a dispatched change: its sentence, and, when the
-/// refusal was that somebody else is attached to what the change would end,
-/// who (see [`dux_core::attachments`]).
+/// Why the engine refused a dispatched change: its sentence, and who is
+/// attached when another device holds what the change would end.
 #[derive(Debug)]
 pub(crate) struct WireError {
     pub(crate) message: String,
@@ -156,15 +137,9 @@ pub(crate) enum EngineRequest {
     ApplyWire(
         WireCommand,
         oneshot::Sender<Result<WireCommandOutcome, WireError>>,
-        /// Audience for any statuses this command mints. The actor sets
-        /// `engine.current_origin` to this for the duration of `apply_wire` and
-        /// resets it to [`StatusScope::All`] after, so a web operation's toasts
-        /// reach only the originating connection. `All` is the broadcast default.
+        /// Audience for any statuses this command mints; `All` broadcasts.
         StatusScope,
-        /// Set for a change a route covers with an operation record: dispatched
-        /// through [`dux_core::engine::Engine::apply_wire_operation`] (the reply
-        /// carries the record's id) when the client follows it, otherwise through
-        /// [`dux_core::engine::Engine::apply_wire_recorded`] with the plain reply.
+        /// How a route covers the change with an operation record, if at all.
         Option<Followed>,
         /// Who the command is judged as when it would change a driven row.
         RowAsker,
@@ -172,64 +147,44 @@ pub(crate) enum EngineRequest {
     /// Reload `config.toml` after dux wrote it itself, as `ApplyWire` with
     /// `ReloadConfig` does, but as dux's own reload, which is not announced.
     ReloadAfterOwnConfigWrite(oneshot::Sender<Result<WireCommandOutcome, WireError>>),
-    /// Save one project setting (one of the four `UpdateProject*` commands)
-    /// through the project-persistence worker the terminal UI saves the same
-    /// settings through, and answer only once the write has completed and
-    /// `config.toml` was updated after it. See [`PendingProjectSave`].
+    /// Save one project setting through the project-persistence worker, and
+    /// answer once the write completed and `config.toml` was updated after it.
     SaveProjectSetting(
         WireCommand,
         StatusScope,
         oneshot::Sender<Result<(), ProjectSaveFailure>>,
     ),
-    /// A status from a non-engine producer (the changed-files `ChangesService`)
-    /// to broadcast through the shared status controller so it auto-clears and
-    /// reaches every client, exactly like engine-originated statuses.
+    /// A status from a non-engine producer, broadcast through the shared status
+    /// controller so it auto-clears like an engine-originated one.
     EmitStatus(WireStatus),
-    /// Dismiss a keyed status without replacing it. A clear is a legal final for an
-    /// operation whose success is already on screen, such as rendered release notes.
-    /// Errors still post a real final on the same key.
+    /// Dismiss a keyed status without replacing it; an error still posts a real
+    /// final on the same key.
     ClearStatus(String),
-    /// Hand over the warning and the error that were raised while no browser was
-    /// connected, and forget them. Asked once by each `/ws/events` connection as
-    /// it joins, so the FIRST page to open learns what went wrong while nobody
-    /// was looking and no later one is told again. See
-    /// `dux_core::statusline::KeyedStatusController::take_late_finals`.
+    /// Hand over the bad finals raised while no browser was connected, and forget
+    /// them, so only the first page to open learns them.
     TakeLateStatusFinals(oneshot::Sender<Vec<KeyedWireStatus>>),
-    /// How many of those are waiting right now, without taking them. The
-    /// observability read behind the same rule: it answers "is there bad news
-    /// nobody has been told yet", which a take cannot be used to ask because
-    /// asking would be the telling.
+    /// How many of those are waiting right now, without taking them.
     LateStatusFinalsWaiting(oneshot::Sender<usize>),
-    /// Subscribe to a tab's PTY, launching it when dormant. The flag says
-    /// whether the pane opening it is on screen: only a pane on screen counts
-    /// as looking at the tab (see [`note_tab_looked_at`]). The asker is the
-    /// page the socket names: a launch is a change to the tab's row.
+    /// Subscribe to a tab's PTY, launching it when dormant. Only a pane on screen
+    /// counts as looking at the tab, and the asker is the page the socket names.
     SubscribePty(
         String,
         PaneVisibility,
         RowAsker,
         oneshot::Sender<Result<PtySubscription, String>>,
     ),
-    /// A pane that was mounted off screen came on screen: the same "looking at
-    /// it" a subscribe from a pane on screen is, for a tab already subscribed.
-    /// Fire-and-forget; an id that names no agent tab is a no-op.
+    /// A pane mounted off screen came on screen: the same "looking at it" as a
+    /// subscribe from a pane on screen. An id naming no agent tab is a no-op.
     PtyShown(String),
     WritePty(String, Vec<u8>),
     /// Resize a PTY: id, rows, cols, and the apply-order seq the owners lock
-    /// stamped. The seq travels because this resize applies whenever the queue is
-    /// drained while the terminal UI applies its own the moment it claims them; the
-    /// apply site offers it to `PtySizeOwners::accept_grid_apply`, which drops a
-    /// resize a newer claim's geometry has overtaken.
+    /// stamped, which drops a resize a newer claim has overtaken.
     ResizePty(String, u16, u16, u64),
-    /// Read a live PTY's current grid as `(rows, cols)`, replying `None` when the
-    /// id names nothing running. The PTY socket asks once per attach so the
-    /// `connected` handshake can tell an arriving viewer what geometry the child
-    /// is actually drawing for.
+    /// Read a live PTY's current grid as `(rows, cols)`, `None` when the id names
+    /// nothing running. The PTY socket asks once per attach for its handshake.
     PtyGridSize(String, oneshot::Sender<Option<(u16, u16)>>),
-    /// A "user is looking at this tab" ping from a foregrounded, input-owning
-    /// browser terminal. Fire-and-forget, and routed so continuous viewing keeps a
-    /// tab's attention flag down without typing. The engine self-gates on the id
-    /// naming a real tab, so a stale id is a harmless no-op.
+    /// A "user is looking at this tab" ping from a foregrounded browser terminal.
+    /// A stale id naming no real tab is a harmless no-op.
     NoteViewed(String),
     /// Subscribe to an existing companion terminal (no launch; replies immediately).
     SubscribeTerminal(String, oneshot::Sender<Result<PtySubscription, String>>),
@@ -247,16 +202,14 @@ pub(crate) enum EngineRequest {
         Option<OperationTicket>,
         oneshot::Sender<Result<(String, String), String>>,
     ),
-    /// Create a standalone terminal (a plain shell in the user's home directory,
-    /// owned by neither an agent nor a project), replying `(terminal_id, label)`.
-    /// Carries no owner id, because there is no owner to name.
+    /// Create a standalone terminal (a plain shell in the user's home directory),
+    /// replying `(terminal_id, label)`. It carries no owner id.
     CreateStandaloneTerminal(
         Option<OperationTicket>,
         oneshot::Sender<Result<(String, String), String>>,
     ),
-    /// Add a terminal as the last tab of a row of project or standalone
-    /// terminals, by row id, replying `(terminal_id, label)`. It opens where a
-    /// new row of that kind opens, with the same environment.
+    /// Add a terminal as the last tab of a row of project or standalone terminals,
+    /// by row id, replying `(terminal_id, label)`.
     CreateTerminalRowTab(
         String,
         Option<OperationTicket>,
@@ -268,24 +221,17 @@ pub(crate) enum EngineRequest {
     TerminalRowOf(String, oneshot::Sender<Option<String>>),
     /// Whether a row of project or standalone terminals with this id is open.
     TerminalRowOpen(String, oneshot::Sender<bool>),
-    /// Resolve the owner of a companion terminal, or `None` for an unknown id. Lets
-    /// the nested PTY sockets and terminal REST routes enforce that a `:tid` belongs
-    /// to its path owner before subscribing to or deleting it, which
-    /// `SubscribeTerminal` and `DeleteTerminal` do not check on their own.
+    /// Resolve the owner of a companion terminal, or `None` for an unknown id, so
+    /// the nested sockets and routes can check a `:tid` against its path owner.
     TerminalOwnerOf(String, oneshot::Sender<Option<TerminalOwner>>),
-    /// A terminal's owner paired with the absolute directory it was spawned in, the
-    /// root a terminal-rooted editor serves from. Both halves in one call because
-    /// the caller answers one question with them, whether this address may serve
-    /// this terminal and from where, and asking twice could straddle two moments.
-    /// Only the home-collapsed display label travels the wire elsewhere.
+    /// A terminal's owner paired with the absolute directory it was spawned in,
+    /// which is the root a terminal-rooted editor serves from.
     TerminalRoot(
         String,
         oneshot::Sender<Option<(TerminalOwner, std::path::PathBuf)>>,
     ),
     /// Create an extra tab for a session running the given provider (or the
-    /// session's project default when `None`), replying `(tab_id, provider)`. The
-    /// launch is fire-and-forget (async worker); the id returns synchronously so
-    /// the REST handler can echo it and the client can attach.
+    /// project default), replying `(tab_id, provider)` before the launch runs.
     CreateAgentTab(
         String,
         Option<String>,
@@ -293,38 +239,29 @@ pub(crate) enum EngineRequest {
         RowAsker,
         oneshot::Sender<Result<(String, String), String>>,
     ),
-    /// Start a dormant tab explicitly, the press on its start card. The one launch
-    /// path that gets past a recorded failure verdict, and dispatching the launch
-    /// is what clears that verdict, so the pane mounting behind the card attaches
-    /// to a launch in flight rather than starting a second. Already running is `Ok`.
+    /// Start a dormant tab explicitly, the one launch path past a recorded failure
+    /// verdict, which dispatching clears. Already running is `Ok`.
     StartAgentTab(
         String,
         Option<OperationTicket>,
         RowAsker,
         oneshot::Sender<Result<(), String>>,
     ),
-    /// Ask whether the asker may make a change the web layer carries out by
-    /// itself (a file write, a git change): `Err` is the refusal's sentence,
-    /// `Ok` the folders a write must still be checked against.
+    /// Ask whether the asker may make a change the web layer carries out itself: `Err`
+    /// is the refusal, `Ok` the folders a write must still be checked against.
     AdmitRowChange(
         RowChange,
         RowAsker,
         oneshot::Sender<Result<dux_core::engine::DrivenFolders, String>>,
     ),
-    /// Resolve the owning session id of an EXTRA tab (instant lookup), or
-    /// `None` when the tab id is unknown or names a session's first tab, whose
-    /// owner is resolved from that session's slot pointer rather than looked up.
-    /// Lets the tab PTY socket and tab REST routes enforce that a `:tab` belongs
-    /// to its path `:id`.
+    /// Resolve the owning session id of an extra tab, or `None` when the tab is
+    /// unknown or is a session's first tab, whose owner is the session pointer.
     TabSession(String, oneshot::Sender<Option<String>>),
-    /// Resolve an agent's session-slot tab id (the id its first tab's PTY is
-    /// keyed by), or `None` when the session id names no agent. The HTTP and
-    /// socket layers are handed bare path segments, so this is how they ask the
-    /// one resolver instead of assuming the slot tab id is the session id.
+    /// Resolve an agent's session-slot tab id (the PTY key of its first tab), or
+    /// `None` when the session id names no agent.
     SlotTabId(String, oneshot::Sender<Option<String>>),
-    /// Run the create-agent branch preflight for `(project_id, name)`: does a new
-    /// agent of that name start fresh or attach to an existing branch? Runs a git
-    /// subprocess on the engine thread. `None` means the project is unknown.
+    /// The create-agent branch preflight for `(project_id, name)`: fresh or an
+    /// existing branch. `None` means the project is unknown.
     CreateAgentBranchPlan(
         String,
         String,
@@ -333,32 +270,26 @@ pub(crate) enum EngineRequest {
     /// Resolve a session's worktree path (instant lookup; diff I/O happens
     /// off-thread in the server handler).
     SessionWorktree(String, oneshot::Sender<Option<String>>),
-    /// What the delete dialog needs in order to ask git about the branch it is
-    /// offering to remove (instant lookup; the `rev-list` runs off-thread in
-    /// the handler). `None` for a standalone agent, which has no branch, and
-    /// for an orphaned session, whose project record is gone.
+    /// What the delete dialog needs to ask git about the branch it offers to
+    /// remove. `None` for a standalone agent or an orphaned session.
     SessionBranchDeleteInputs(
         String,
         oneshot::Sender<Option<dux_core::engine::BranchDeleteInputs>>,
     ),
-    /// Where the rename dialog asks whether the agent's branch was pushed: its
-    /// worktree and branch (instant lookup; the git read runs off-thread in the
-    /// handler). `None` for a standalone agent, which has no branch.
+    /// The worktree and branch the rename dialog asks git about to know whether the
+    /// branch was pushed. `None` for a standalone agent.
     RenamePushedProbe(String, oneshot::Sender<Option<(String, String)>>),
     /// A standalone agent's folder and whether dux created it (instant lookup;
     /// the file count runs off-thread in the handler).
     StandaloneFolder(String, oneshot::Sender<StandaloneFolderAnswer>),
-    /// What the name step needs to answer whether a create in a new folder
-    /// would refuse a name (instant; the filesystem is asked off-thread in
-    /// the handler).
+    /// What the name step needs to know whether a create in a new folder would
+    /// refuse a name.
     NewFolderLookup(
         String,
         oneshot::Sender<dux_core::agent_job::NewFolderLookup>,
     ),
-    /// What git dux may do for one agent in one round trip: the directory, whether
-    /// the changes panel works, and whether the branch features exist there. Asking
-    /// separately would let a caller act on half an answer. Asking also refreshes a
-    /// standalone folder's verdict off-thread. `None` means the session is unknown.
+    /// What git dux may do for one agent: the directory, whether the changes panel
+    /// works, and whether branch features exist there. `None` = unknown session.
     SessionGitAccess(
         String,
         oneshot::Sender<Option<dux_core::engine::SessionGitAccess>>,
@@ -374,86 +305,60 @@ pub(crate) enum EngineRequest {
         dux_core::git::FolderRepoStatus,
         oneshot::Sender<bool>,
     ),
-    /// The sentence a route owes before it touches an agent's directory, or
-    /// `None` when the directory is there. The one question every door onto that
-    /// directory asks, so none of them answers with a bare ENOENT.
+    /// The sentence a route owes before it touches an agent's directory, or `None`
+    /// when the directory is there.
     SessionMissingDirectoryReason(String, oneshot::Sender<Option<String>>),
     /// What a changed-files read answered for one agent: `None` for a success,
-    /// `Some(message)` for a failure. The ENGINE owns the streak and the
-    /// sentences, and queues whatever status it owes on its own worker lane, so
-    /// the terminal UI sees the same warning this browser does.
+    /// `Some(message)` for a failure, which the engine turns into a status.
     NoteChangedFilesOutcome(String, dux_core::changes_status::ReadOutcome),
-    /// Branches a delete dialog's offer found in an agent's HEAD reflog that
-    /// its recorded list did not have, for the delete that follows to decide
-    /// over too.
+    /// Branches a delete dialog's offer found in an agent's HEAD reflog beyond its
+    /// recorded list, for the delete that follows to decide over too.
     RecordOfferedBranches(String, Vec<dux_core::branch_history::SeenBranch>),
-    /// A status a web-side producer owes to BOTH surfaces, put onto the
-    /// engine's own worker lane rather than straight onto the web's broadcast.
-    /// [`EngineRequest::EmitStatus`] is the web-only door; this one is for a
-    /// fact about the process (a background worker that died and came back)
-    /// that the terminal UI is owed too.
+    /// A status a web-side producer owes to both surfaces, put on the engine's
+    /// worker lane rather than the web's broadcast.
     PostStatus(dux_core::engine::StatusUpdate),
-    /// The runtime PTY key a pane's addressed id names, resolving the bare
-    /// per-agent spelling of a slot tab the way the agent PTY socket does.
-    /// `None` when nothing answers to the id.
+    /// The runtime PTY key a pane's addressed id names, resolving a slot tab's bare
+    /// per-agent spelling. `None` when nothing answers to the id.
     PtyKeyForPaneId(String, oneshot::Sender<Option<String>>),
-    /// Where a file dropped onto the pane showing this pty id should be saved.
-    /// The pty id may be a terminal, an agent's first tab, or an extra tab; the
-    /// engine resolves all three. A terminal answers with a PLAN rather
-    /// than a path, so the live-directory probe (a `/proc` read, or a kernel query on
-    /// macOS) happens on a blocking pool and never on this thread.
+    /// Where a file dropped onto the pane showing this pty id should be saved,
+    /// resolved for a terminal, an agent's first tab, or an extra tab.
     FileDropDestination(
         String,
         oneshot::Sender<Option<dux_core::file_drop::FileDropDestination>>,
     ),
     /// Where a file dropped onto the editor's file tree should be saved: the
-    /// root-relative directory dropped on, inside that editor's root (an agent's
-    /// worktree, or a terminal's spawn directory). The directory travels
-    /// unvalidated; its guards live beside the walk that opens it.
+    /// root-relative directory, inside that editor's root.
     FileDropTreeDestination(
         String,
         String,
         oneshot::Sender<Option<dux_core::file_drop::FileDropDestination>>,
     ),
     /// The agent pane a drop on this pty id could affect: its session id and its
-    /// worktree. `None` when there is no agent behind the pane (a terminal owned
-    /// by a project or by nothing). Ownership only: whether the file actually
-    /// landed inside that worktree is checked on the FINAL path, off this
-    /// thread.
+    /// worktree. `None` when no agent is behind the pane.
     FileDropRefreshTarget(
         String,
         oneshot::Sender<Option<(String, std::path::PathBuf)>>,
     ),
-    /// Resolve a project's repo-root path (instant lookup). Lets the project
-    /// terminal routes and the project-nested PTY socket 404 an unknown project
-    /// before acting, mirroring how `SessionWorktree` gates the session routes.
+    /// Resolve a project's repo-root path, so a project route can 404 an unknown
+    /// project before acting.
     ProjectPath(String, oneshot::Sender<Option<String>>),
     /// Snapshot the live process trees the resource monitor should sample: every
-    /// live agent tab and companion terminal, each with its spine id and root
-    /// pid. Instant map iteration only: the blocking sysinfo walk runs off both
-    /// the engine thread and the reactor, in [`crate::resource_routes::ResourceService`].
+    /// live agent tab and companion terminal, with its spine id and root pid.
     ResourceTargets(oneshot::Sender<Vec<dux_core::worker::ResourceTarget>>),
-    /// Snapshot the build-/config-static bootstrap projection (providers, macros,
-    /// palette commands, welcome tips, version, `ui.*` flags, gh availability,
-    /// global env) served by `GET /api/v1/bootstrap`. Instant clone off engine
-    /// state; refetched by the client on a `config.changed` event.
+    /// The build- and config-static bootstrap projection for `GET /api/v1/bootstrap`,
+    /// which clients refetch on a `config.changed` event.
     Bootstrap(oneshot::Sender<dux_core::viewmodel::BootstrapView>),
     /// Snapshot the running providers configuration, shipped defaults, usage,
     /// and save version for `GET /api/v1/providers`.
     Providers(oneshot::Sender<dux_core::viewmodel::ProvidersView>),
-    /// Snapshot the spine behind the thin per-resource reads: an instant clone off
-    /// engine state, refetched by a client on a change event. The hot whole-spine
-    /// read uses [`EngineRequest::SpineJson`] and its cached serialization instead.
+    /// The spine behind the thin per-resource reads, refetched on a change event.
+    /// The whole-spine read uses [`EngineRequest::SpineJson`] instead.
     Spine(oneshot::Sender<dux_core::viewmodel::SpineView>),
-    /// The pre-serialized whole-spine JSON for `GET /api/v1/workspace`, served from
-    /// the loop's cache, which is rebuilt only when the spine changes. The `rev` is
-    /// serialized into that cache, so a fetched body and a pushed frame are the
-    /// same bytes. Handled inline in the loop, because the cache is loop-local.
+    /// The pre-serialized whole-spine JSON for `GET /api/v1/workspace`, from the
+    /// loop's cache, so a fetched body and a pushed frame are the same bytes.
     SpineJson(oneshot::Sender<String>),
-    /// Project only the requested session for `GET /api/v1/sessions/:id`, together
-    /// with that session's terminals, which the thin read nests: fetching both here
-    /// keeps it to one round trip and one consistent snapshot. `None` for an
-    /// unknown id, which the handler turns into a 404.
+    /// One session with its terminals for `GET /api/v1/sessions/:id`; the inner
+    /// `None` means an unknown id, which the handler turns into a 404.
     Session(
         String,
         oneshot::Sender<
@@ -463,16 +368,11 @@ pub(crate) enum EngineRequest {
             )>,
         >,
     ),
-    /// Resolve the session id produced by a create op (the opaque id returned in
-    /// `WireCommandOutcome.created_op_id`). Lets the REST create handler poll for
-    /// ITS exact new session instead of a racy set-difference. `None` while the
-    /// create is still in flight or the entry has expired.
+    /// Resolve the session id a create op produced, so its handler can poll for
+    /// that exact session. `None` while in flight or after the entry expires.
     CreatedSessionForOp(String, oneshot::Sender<Option<String>>),
-    /// Pin a pull request to a session from a raw typed reference. Dispatches
-    /// [`dux_core::engine::Engine::dispatch_attach_pull_request`], which mints the
-    /// one keyed op spanning resolve and attach and spawns the gh lookup worker;
-    /// the reply carries that op id. The handler arm broadcasts the pending busy
-    /// and `process_worker_event` resolves the final, both on the status stream.
+    /// Pin a pull request to a session from a raw typed reference; the reply
+    /// carries the op id, and the outcome rides the status stream.
     AttachPullRequest(
         String,
         String,
@@ -485,120 +385,85 @@ pub(crate) enum EngineRequest {
         String,
         oneshot::Sender<Result<dux_core::viewmodel::PrBranchesView, String>>,
     ),
-    /// Bump and return the next monotonic changed-files revision for a session
-    /// (one actor round-trip over the engine's single SQLite connection). The
-    /// `ChangesService` calls this at each detected change; the counter is
-    /// persisted, so it never resets across restarts.
+    /// Bump and return the next monotonic changed-files revision for a session; the
+    /// counter is persisted, so it never resets across restarts.
     NextChangesRev(String, oneshot::Sender<u64>),
-    /// The configured preferred editor name (`config.editor.default`, e.g.
-    /// "cursor"/"vscode"/"zed"). Instant clone; the detect + launch I/O for the
-    /// "open in editor" action runs off-thread in the server handler.
+    /// The configured preferred editor name for the "open in editor" action; the
+    /// detect and launch I/O runs off-thread in the server handler.
     EditorDefault(oneshot::Sender<String>),
-    /// Resolve the directory the add-project picker opens at from
-    /// `defaults.start_directory` in the live config, so a reload changes the answer
-    /// and a raw save that has not been reloaded does not. An instant clone; the
-    /// filesystem listing runs off-thread in the browse handler.
+    /// The directory the add-project picker opens at, from `defaults.start_directory`
+    /// in the live config; the listing runs off-thread in the browse handler.
     BrowseStartDir(oneshot::Sender<String>),
-    /// Snapshot what the New standalone agent picker's project shortcuts are
-    /// built from: the projects and every agent's directory. An instant clone;
-    /// the rows read the filesystem and are built off-thread in the handler.
+    /// What the New standalone agent picker's project shortcuts are built from: the
+    /// projects and every agent's directory.
     StandaloneShortcutInputs(oneshot::Sender<dux_core::standalone_shortcuts::ShortcutInputs>),
     /// Ask the engine to recompute a worktree's changed-files lists after an HTTP
-    /// git mutation. Fire-and-forget: the engine spawns its refresh worker and the
-    /// result flows back through the normal `ChangedFilesReady` path.
+    /// git mutation; the result flows back through `ChangedFilesReady`.
     RefreshChangedFiles(String),
-    /// Snapshot the inputs for classifying a project's managed worktrees: the
-    /// project, the dux paths, and the current sessions. Instant clones, because the
-    /// classification shells to git and runs off-thread in the server handler.
-    /// `None` when the project id is unknown.
+    /// The inputs for classifying a project's managed worktrees. `None` when the
+    /// project id is unknown; the git classification runs off-thread.
     ProjectWorktreeInputs(String, oneshot::Sender<Option<ProjectWorktreeInputs>>),
-    /// The refusal a wire command would meet at admission now, holding
-    /// nothing, so a route answers it before running slow checks. An in-memory
-    /// read.
+    /// The refusal a wire command would meet at admission now, so a route answers it
+    /// before running slow checks.
     WireAdmissionRefusal(Box<WireCommand>, oneshot::Sender<Option<String>>),
-    /// Decide a worktree-manager removal against the engine's LIVE state and
-    /// announce it, `None` when the project id is unknown. The slow part (the
-    /// wait for operations in the worktree, then git) is the admitted ticket's,
-    /// run by the handler off-thread.
+    /// Decide a worktree-manager removal against the engine's live state and announce
+    /// it. `None` when the project id is unknown; the slow checks run off-thread.
     AdmitManagerRemoval {
         project_id: String,
         path: std::path::PathBuf,
         branch: dux_core::worktree_manager::BranchRemoval,
         reply: oneshot::Sender<Option<dux_core::worktree_manager::RemovalAdmission>>,
     },
-    /// Admit a Delete folder request for a left-over worktree folder against
-    /// live state (see `Engine::admit_leftover_removal`); the admitted
-    /// ticket's checks and the delete run in the handler, off-thread.
+    /// Admit a Delete folder request for a left-over worktree folder against live
+    /// state; the checks and the delete run in the handler, off-thread.
     AdmitLeftoverRemoval {
         project_id: String,
         path: std::path::PathBuf,
         delete_branches: Vec<String>,
         reply: oneshot::Sender<Option<dux_core::leftover_folders::LeftoverAdmission>>,
     },
-    /// What stands in the way of deleting or moving `path` and everything
-    /// under it (see `Engine::destructive_check`); the caller evaluates the
-    /// blocking part off the engine loop.
+    /// What stands in the way of deleting or moving `path` and everything under it;
+    /// the blocking part runs off the engine loop.
     DestructiveCheck(
         std::path::PathBuf,
         oneshot::Sender<dux_core::engine::DestructiveCheck>,
     ),
-    /// Everything the pull-request reference resolver needs: the live project list
-    /// and the GitHub host policy. Instant clones, because reading a project's
-    /// configured address shells to git and must not run on the engine loop or the
-    /// async reactor. Fetched per request, never cached: the answer changes when an
-    /// address is edited, when git's rewrite configuration changes, and when a
-    /// project's path moves under the same id.
+    /// Everything the pull-request reference resolver needs, fetched per request
+    /// and never cached because an address or a project path can change.
     PullRequestResolutionInputs(oneshot::Sender<PullRequestResolutionInputs>),
-    /// Resolve a session's startup-command-log context: `(dux paths, project_id)`
-    /// for the session, so a GET handler can list/read its startup-command logs
-    /// off-thread. `None` when the session id is unknown. Instant clone off engine
-    /// state, mirroring [`EngineRequest::ProjectWorktreeInputs`].
+    /// A session's startup-command-log context, `(dux paths, project_id)`, for a GET
+    /// handler to read its logs off-thread. `None` when the session id is unknown.
     SessionStartupLogContext(
         String,
         oneshot::Sender<Option<(dux_core::config::DuxPaths, String)>>,
     ),
-    /// Resolve a PROJECT's startup-command-log context: the dux paths, once the
-    /// project id is confirmed to exist. The project id is the log directory key
-    /// itself, so nothing else needs resolving. `None` when the project id is
-    /// unknown, which is what makes the GET 404 instead of reporting an empty
-    /// listing for a project that was never registered.
+    /// A project's startup-command-log context: the dux paths, once the project id is
+    /// confirmed to exist. `None` makes the GET 404 rather than list nothing.
     ProjectStartupLogContext(String, oneshot::Sender<Option<dux_core::config::DuxPaths>>),
-    /// Read the raw `config.toml` text for the config editor: the file verbatim, or
-    /// a plain render of the running config when the file does not exist yet. Any
-    /// other read error is an `Err`, so the editor refuses to open rather than let
-    /// the user save a blank default over their real config.
+    /// The raw `config.toml` text for the config editor, or a plain render when the
+    /// file does not exist. Any other read error is an `Err`.
     ReadRawConfig(oneshot::Sender<Result<RawConfig, String>>),
-    /// Validate and write raw `config.toml` text: parse as a `Config`, flush any
-    /// pending managed writes so they cannot clobber it, then write the file
-    /// atomically and verbatim. The caller adopts the change through a config
-    /// reload. `Err(message)` for a parse or IO failure.
+    /// Validate and write raw `config.toml` text verbatim; the caller adopts it
+    /// through a config reload.
     WriteRawConfig(
         String,
         Option<String>,
         oneshot::Sender<Result<(), RawWriteError>>,
     ),
-    /// Read everything `dux_core::first_load::plan` needs in one round trip: the
-    /// last-seen version, the running display version, the `[ui]` suppression flags,
-    /// and the state root the release-notes cache lives under. One trip so the
-    /// resolver never touches the store, of which the engine is the single reader.
+    /// Everything `dux_core::first_load::plan` needs, in one round trip because the
+    /// engine is the store's only reader.
     FirstLoadInputs(oneshot::Sender<FirstLoadInputs>),
-    /// Record the running version as seen. Routed through the engine because it owns
-    /// the one `SessionStore` handle, which is also what makes dismissal shared: the
-    /// TUI reads the same row.
+    /// Record the running version as seen, which makes a dismissal shared: the TUI
+    /// reads the same row.
     MarkVersionSeen(String, oneshot::Sender<Result<(), String>>),
-    /// Gracefully wind down every running PTY (SIGTERM the children so CLIs can
-    /// save state for a later resume), then stop the engine thread. Replies once
-    /// the wind-down completes so the server can finish exiting.
+    /// SIGTERM every running PTY so CLIs can save state, then stop the engine thread
+    /// and reply once the wind-down completes.
     Shutdown(oneshot::Sender<()>),
 }
 
-/// Resolve the live PTY for an id, which may name either an agent provider
-/// (keyed by `session_id`) or a companion terminal (keyed by `terminal_id`).
-/// This unifies the write/resize path so the same input/resize routing serves
-/// both agents and terminals via whichever id the connection is subscribed to.
+/// Resolve the live PTY for an id naming an agent provider or a companion terminal,
+/// unifying the write and resize path for both.
 fn pty_for<'a>(engine: &'a Engine, id: &str) -> Option<&'a PtyClient> {
-    // The id's kind is exactly what this lookup decides, so it arrives as a plain
-    // string and is named per probe rather than up front.
     engine
         .providers
         .get(TabIdRef::new(id))
@@ -607,27 +472,23 @@ fn pty_for<'a>(engine: &'a Engine, id: &str) -> Option<&'a PtyClient> {
 
 const TICK: Duration = Duration::from_millis(50);
 
-/// Consider running the spine fingerprint check every Nth tick rather than every
-/// tick. [`SpineCheck::maybe_check`] gates it further on the change signals, so an
-/// interval with no mutation, no streaming transition and no backstop does no work.
+/// Consider the spine fingerprint check only every few ticks, since
+/// [`SpineCheck::maybe_check`] gates it further on the change signals.
 const SPINE_CHECK_TICK_INTERVAL: u32 = 5;
 
 /// Every ~40 ticks (~2s), run an unconditional spine fingerprint comparison so
 /// mutations that do not bump `mutation_version` are still published.
 const SPINE_BACKSTOP_TICK_INTERVAL: u32 = 40;
 
-/// Per-iteration control for [`run_engine_loop`], checked at the top of every outer
-/// iteration: `Continue` runs another tick, `Exit` returns the engine to the caller.
-/// The flip's status screen drives this; the dedicated-thread path always answers
-/// `Continue` and exits only on the `Shutdown` request.
+/// Per-iteration control for [`run_engine_loop`]; `Exit` returns the engine to the
+/// caller without shutting any PTY down.
 pub(crate) enum LoopControl {
     Continue,
     Exit,
 }
 
-/// The loop-side ends of the actor channels, owned by [`run_engine_loop`], with
-/// [`EngineHandle`] holding the caller-facing ends. The dedicated-thread path
-/// and the in-process flip build the channels once and run the same loop body.
+/// The loop-side ends of the actor channels, with [`EngineHandle`] holding the
+/// caller-facing ends. Both serve paths run the same loop body.
 pub(crate) struct ActorLoopEnds {
     req_rx: mpsc::Receiver<EngineRequest>,
     status_tx: broadcast::Sender<WireStatus>,
@@ -636,47 +497,31 @@ pub(crate) struct ActorLoopEnds {
     /// The same counter as [`EngineHandle::events_watchers`].
     events_watchers: Arc<AtomicUsize>,
     /// Fires `()` once per successful config reload so the web layer can emit a
-    /// `config.changed` event on its event bus (clients then refetch
-    /// `/api/v1/bootstrap`). Broadcast: the web forwarder is the only listener,
-    /// but a broadcast keeps the send a cheap fire-and-forget with no receiver.
+    /// `config.changed` event on its event bus.
     config_reload_tx: broadcast::Sender<()>,
     /// Fires a [`SpineChange`] whenever the projected projects or sessions portion
-    /// of the spine changes, staying a value-less signal: the document travels on
-    /// `workspace_tx`. A broadcast, though the web forwarder is the only listener,
-    /// so the send stays a cheap fire-and-forget with no receiver.
+    /// of the spine changes; the document itself travels on `workspace_tx`.
     spine_change_tx: broadcast::Sender<SpineChange>,
     /// Publishes the whole workspace document each time the loop rebuilds its cached
-    /// serialization, so `/ws/events` connections are pushed it instead of each
-    /// refetching. A `watch` rather than a broadcast: it coalesces, so a slow
-    /// connection sees only the latest document; it has no `Lagged` to recover from;
-    /// and its current value is the replay a new subscriber needs. `None` only
-    /// before the loop built its first document, which a replay never sends.
+    /// serialization; a `watch` so its current value replays to a new subscriber.
     workspace_tx: watch::Sender<Option<Arc<WorkspaceDoc>>>,
-    /// Shared with the caller-facing [`EngineHandle`] and every PTY forwarder.
-    /// The inline `Shutdown` request trips this so forwarders exit promptly even
-    /// before the engine drop disconnects their channels.
+    /// Shared with the caller-facing [`EngineHandle`] and every PTY forwarder, so an
+    /// inline `Shutdown` request makes forwarders exit promptly.
     shutdown_flag: Arc<AtomicBool>,
     /// The same limits as [`EngineHandle::live_limits`]: each successful reload
     /// stores its `[server]` values here so the routes read them next request.
     live_limits: Arc<LiveServerLimits>,
-    /// The same registry as [`EngineHandle::pty_input_owners`]: the loop reads
-    /// it every spine check to overlay the current input owners onto the
-    /// projected spine, so an ownership flip moves the sessions fingerprint and
-    /// fires `sessions.changed` like any other spine mutation.
+    /// The same registry as [`EngineHandle::pty_input_owners`]: the loop overlays
+    /// the current input owners onto the projected spine every check.
     pty_input_owners: Arc<PtySizeOwners>,
     /// The serve's live Tailscale-mode handle, filled by the serve path once its
-    /// loop exists. The reload arm uses it to apply a changed
-    /// `[server] tailscale` to the running listener; empty means nothing is
-    /// serving and the reload only saved the value.
+    /// loop exists; empty means nothing is serving.
     tailscale_mode_control: Arc<std::sync::OnceLock<crate::serve_legs::TailscaleModeControl>>,
     tick: Duration,
 }
 
-/// Extract the reloaded `Config` from a reload follow-up reaction, consuming it.
-/// The engine returns `ApplyReloadedConfig` bare, or folded into a `Multi` when
-/// config-mutating commands were deferred during the reload, and both must be
-/// handled or the config-reload and server-restart warning stop firing. `None` for
-/// any reaction that neither is nor wraps one.
+/// Extract the reloaded `Config` from a reload follow-up reaction, consuming it;
+/// `None` for any reaction that neither is nor wraps one.
 fn take_apply_reloaded_config(reaction: EventReaction) -> Option<Box<dux_core::config::Config>> {
     match reaction {
         EventReaction::ApplyReloadedConfig(config) => Some(config),
@@ -687,9 +532,8 @@ fn take_apply_reloaded_config(reaction: EventReaction) -> Option<Box<dux_core::c
     }
 }
 
-/// What a `ConfigAdopted` reaction (bare or inside a `Multi`) carries: the
-/// config it replaced, whether the GitHub integration was on before, and what
-/// failed.
+/// What a config-adopted reaction carries: the config it replaced, whether the
+/// GitHub integration was on before, and what failed.
 fn find_config_adopted(
     reaction: &EventReaction,
 ) -> Option<(dux_core::config::Config, bool, String)> {
@@ -727,12 +571,8 @@ pub(crate) enum ServeSurface {
     Background,
 }
 
-/// The warning a reload owes the user about `[server]` settings it could not make
-/// live, or `None` when nothing startup-bound moved. Independent sentences,
-/// because the sets are read at different moments. The background server's bind
-/// sentence names its own remedy. The console sentence names `dux server`, which
-/// alone prints the console to a terminal. The log viewer sentence is the
-/// flip's alone: anywhere else the next flip reads the new value anyway.
+/// The warning a reload owes about `[server]` settings it could not make live, or
+/// `None` when nothing startup-bound moved.
 fn server_restart_warning_copy(
     prev: &dux_core::config::ServerConfig,
     next: &dux_core::config::ServerConfig,
@@ -804,16 +644,8 @@ fn server_restart_warning_copy(
     Some(joined)
 }
 
-/// Bound on the engine request channel: a burst buffer, not a steady-state queue,
-/// since the engine drains the whole channel every `TICK`. The cap exists so a
-/// flooding client cannot grow the queue without limit, and stays a const rather
-/// than user config because it is an internal safety ceiling.
-///
-/// Reply-bearing sends apply backpressure when it is full; fire-and-forget sends
-/// use `try_send` and drop, which is accepted shedding at this depth because both
-/// kinds heal. A dropped keystroke is one the user watches not appear and retypes,
-/// and a dropped resize is recovered by the grid handshake, which re-reads the
-/// authoritative geometry on the next attach or bounce.
+/// Bound on the engine request channel: a burst buffer, since the engine drains it
+/// every tick. Reply sends wait when full; fire-and-forget sends drop.
 const REQ_CHANNEL_CAPACITY: usize = 1024;
 
 /// What the engine knows of an agent's folder, for the folder-files lookup.
@@ -832,15 +664,8 @@ pub enum StandaloneFolderAnswer {
     },
 }
 
-/// The `[server]` limits a running listener can adopt from a config reload. These
-/// are plain scalars the routes and socket handlers read per request, so the actor
-/// stores reloaded values here and the next request honors them.
-///
-/// Everything else under `[server]` is frozen when the listener binds or when
-/// `dux server` builds its console, and is reported by
-/// [`server_restart_warning_copy`] instead. Seeded from the router's own bind-time
-/// values in `build_app`, because a serve path may pass something other than the
-/// engine's config.
+/// The `[server]` limits a running listener can adopt from a config reload; every
+/// other `[server]` setting is frozen at bind and reported by the restart warning.
 #[derive(Debug, Default)]
 pub struct LiveServerLimits {
     search_index_max_files: AtomicUsize,
@@ -852,9 +677,8 @@ pub struct LiveServerLimits {
     /// `[server] allowed_hosts`, which the Host guard reads per request, so a
     /// reload that edits the list applies to the running listener.
     allowed_hosts: crate::host_guard::LiveHostNames,
-    /// `[server.auth]`, which the auth layer reads per request. Every reload
-    /// path adopts it here (see [`Self::store_from`]), so the password, the
-    /// blocklist and every limit apply to the running server with no restart.
+    /// `[server.auth]`, which the auth layer reads per request; every reload path
+    /// adopts it, so it applies with no restart.
     auth: Arc<crate::auth::LiveAuth>,
 }
 
@@ -884,9 +708,7 @@ impl LiveServerLimits {
         self.search_index_max_files.store(value, Ordering::Relaxed);
     }
 
-    /// Whether the per-request access log is on. The middleware still requires a
-    /// console that records (`dux server`'s or the flip's), so a noop console
-    /// emits nothing.
+    /// Whether the per-request access log is on.
     pub fn access_log(&self) -> bool {
         self.access_log.load(Ordering::Relaxed)
     }
@@ -897,11 +719,7 @@ impl LiveServerLimits {
     }
 
     /// Deadline on one of a PTY socket's opening sends, in seconds, read when a
-    /// socket opens so a reload applies to the next connection rather than to the
-    /// ones already attached. Stored as dux uses it (see
-    /// `config_effective::effective_pty_send_timeout_seconds`), so `0` only ever
-    /// means not seeded yet, and the caller falls back to the compiled default,
-    /// because no bound at all is the one answer this must never give.
+    /// socket opens so a reload applies to the next connection, not the attached ones.
     pub fn pty_send_timeout_seconds(&self) -> usize {
         self.pty_send_timeout_seconds.load(Ordering::Relaxed)
     }
@@ -912,11 +730,7 @@ impl LiveServerLimits {
     }
 
     /// How long a browser waits for the server's answer to one beat before treating
-    /// the socket as half-open and reconnecting. Nothing on the server times itself
-    /// by this; it is read so a send that answers a beat cannot outlive the window
-    /// the client waits in. Stored as the browser uses it (see
-    /// `config_effective::effective_heartbeat_deadline_seconds`), so `0` only ever
-    /// means not seeded yet, and the caller falls back to the compiled default.
+    /// the socket as half-open. Stored as the browser uses it; `0` means not seeded.
     pub fn heartbeat_deadline_seconds(&self) -> usize {
         self.heartbeat_deadline_seconds.load(Ordering::Relaxed)
     }
@@ -936,8 +750,8 @@ impl LiveServerLimits {
         self.presence_grace_seconds.store(value, Ordering::Relaxed);
     }
 
-    /// Adopt every value from a reloaded `[server]` section. `source` is the
-    /// text it was read from, when there is one (see [`crate::auth::LiveAuth::store`]).
+    /// Adopt every value from a reloaded `[server]` section. `source` is the text it
+    /// was read from, when there is one.
     pub fn store_from(&self, server: &dux_core::config::ServerConfig, source: Option<&str>) {
         self.set_search_index_max_files(server.search_index_max_files);
         self.set_access_log(crate::server::AccessLog::of(server));
@@ -967,49 +781,30 @@ impl LiveServerLimits {
 }
 
 /// Build the actor channels and split them into the caller-facing [`EngineHandle`]
-/// and the loop-side [`ActorLoopEnds`]. Every server entry point calls this, so the
-/// channel topology is defined in exactly one place.
+/// and the loop-side [`ActorLoopEnds`]; every server entry point calls this.
 pub(crate) fn build_actor_channels(engine: &Engine) -> (EngineHandle, ActorLoopEnds) {
     let (req_tx, req_rx) = mpsc::channel::<EngineRequest>(REQ_CHANNEL_CAPACITY);
-    // Status uses THREE channels driven from one place (the StatusEmitter):
-    //  - `status_tx` (broadcast) delivers every status LIVE, so a transient
-    //    pending flash ("Pulling…", "Launching…") is never coalesced away.
-    //  - `status_clear_tx` (broadcast) delivers each key that was cleared so
-    //    clients can dismiss the matching toast without waiting for a replacement.
-    //    `None` = the anonymous slot; `Some(key)` = a named keyed op.
-    //  - `status_snapshot_tx` (watch) always holds ALL OPEN statuses so a client
-    //    connecting mid-status reads the full set once on connect (see
-    //    `status_snapshot`), rather than waiting blank for the next update.
+    // Status travels three channels: `status_tx` for live statuses, `status_clear_tx`
+    // for cleared keys, and `status_snapshot_tx` holding every open status.
     let (status_tx, _status_rx) = broadcast::channel::<WireStatus>(256);
     let (status_clear_tx, _status_clear_rx) = broadcast::channel::<Option<String>>(256);
     let (status_snapshot_tx, status_snapshot_rx) = watch::channel::<Vec<KeyedWireStatus>>(vec![]);
-    // Config-reload notifier: the loop fires `()` on each successful reload and the
-    // web layer's forwarder turns it into a `config.changed` event. A small buffer
-    // is plenty: reloads are rare and the forwarder drains promptly.
+    // Config-reload notifier: the loop fires `()` on each successful reload, which
+    // the web forwarder turns into a `config.changed` event.
     let (config_reload_tx, _config_reload_rx) = broadcast::channel::<()>(8);
-    // Spine-change notifier: the loop fingerprints the spine each tick and fires a
-    // `SpineChange` per changed side; the web forwarder turns it into a coarse
-    // `projects.changed` / `sessions.changed` event. A small buffer is plenty: the
-    // forwarder drains promptly and a `Lagged` recovery just re-emits both coarse
-    // signals (idempotent refetches).
+    // Spine-change notifier: the loop fires a `SpineChange` per changed side, which
+    // the web forwarder turns into a coarse `projects.changed` / `sessions.changed`.
     let (spine_change_tx, _spine_change_rx) = broadcast::channel::<SpineChange>(64);
-    // Workspace-document publication: the loop replaces this value each time it
-    // rebuilds the cached serialization, and every `/ws/events` connection
-    // subscribed to a coarse topic is handed the new document. `None` is the
-    // pre-first-build value; the loop replaces it before it serves anything.
+    // Workspace-document publication: the loop replaces this each time it rebuilds the
+    // cached serialization, and every `/ws/events` connection is handed the new document.
     let (workspace_tx, workspace_rx) = watch::channel::<Option<Arc<WorkspaceDoc>>>(None);
     let shutdown_flag = Arc::new(AtomicBool::new(false));
-    // How many `/ws/events` connections are up. Built here for the same reason as
-    // `pty_input_owners`: the loop starts before the router exists, so both sides
-    // have to be handed the same Arc. It is what tells a status raised while a
-    // browser was watching from one raised into an empty room.
+    // How many `/ws/events` connections are up, built here because the loop starts
+    // before the router and both sides need the same Arc.
     let events_watchers = Arc::new(AtomicUsize::new(0));
-    // The input-ownership registry is built alongside the channels because it,
-    // too, is a bridge between the loop and the web layer: the PTY socket
-    // handlers write claims into it and the loop's spine check reads them back
-    // out to publish the owner per agent tab.
+    // The input-ownership registry bridges the loop and the web layer: the PTY socket
+    // handlers write claims into it and the loop's spine check reads them back out.
     let pty_input_owners = Arc::new(PtySizeOwners::default());
-    // Driving or watching is read from this serve's ownership record.
     engine.attachments.use_owners(Arc::clone(&pty_input_owners));
     // Built here for the same reason as `pty_input_owners`: the loop starts
     // before the router exists, so both sides have to be handed the same Arc.
@@ -1022,9 +817,7 @@ pub(crate) fn build_actor_channels(engine: &Engine) -> (EngineHandle, ActorLoopE
         engine.config.source_text.as_str(),
     );
     // Filled by the serve path once its loop exists, which is after the actor is
-    // already running on `dux server`. A `OnceLock` rather than a constructor
-    // argument for exactly that reason; empty means nothing is serving, which is
-    // what a reload on a TUI-only run sees.
+    // already running on `dux server`; empty means nothing is serving.
     let tailscale_mode_control: Arc<std::sync::OnceLock<crate::serve_legs::TailscaleModeControl>> =
         Arc::new(std::sync::OnceLock::new());
     (
@@ -1091,12 +884,8 @@ fn process_admission(engine: &Engine) -> Arc<crate::auth::admission::Admission> 
         .unwrap_or_default()
 }
 
-/// Spawn the four global background workers on `engine`. Both `App::run` (the
-/// TUI) and every server entry point spawn these, and the in-process flip hands
-/// the SAME engine, with these workers already running, to the other surface,
-/// which calls this again. The spawn helpers are individually idempotent for
-/// the long-lived pollers (see `dux_core::engine`), so a redundant call here is
-/// safe: it will not start a second poller.
+/// Spawn the four global background workers on `engine`. Both the TUI and every
+/// server entry point call this, and the long-lived pollers are idempotent.
 pub(crate) fn spawn_global_workers(engine: &mut Engine) {
     engine.spawn_changed_files_poller();
     engine.spawn_branch_sync_worker();
@@ -1105,17 +894,13 @@ pub(crate) fn spawn_global_workers(engine: &mut Engine) {
 }
 
 /// How long to wait for an agent provider to come up before failing a subscribe,
-/// and the threshold after which a stale `Busy` entry is upgraded to `Warning`.
-/// Shared with the TUI via `dux_core::statusline::BUSY_TIMEOUT`.
+/// after which a stale `Busy` entry is upgraded to `Warning`.
 const LAUNCH_TIMEOUT: Duration = dux_core::statusline::BUSY_TIMEOUT;
 
-/// A subscribe that is waiting for its provider to be launched/resumed. The reply
-/// is held until `engine.providers` contains the session (success) or the
-/// deadline passes (timeout).
+/// A subscribe that is waiting for its provider to be launched or resumed; the
+/// reply is held until the session appears or the deadline passes.
 struct PendingSubscribe {
-    /// The TAB whose provider this subscribe is waiting on, never a session id:
-    /// a subscribe to an extra tab parks its own tab id here, and both the
-    /// `providers` probe and the `AgentLaunch` guard below are tab-keyed.
+    /// The tab whose provider this subscribe waits on, never a session id.
     tab_id: TabId,
     reply: Option<oneshot::Sender<Result<PtySubscription, String>>>,
     deadline: Instant,
@@ -1129,22 +914,15 @@ pub(crate) enum ProjectSaveFailure {
     /// or the session database could not be written.
     NotSaved(String),
     /// The session database holds the change and memory follows it, but
-    /// `config.toml` could not be updated, so the change can revert the next
-    /// time dux starts. Half done, and the browser says so until dismissed.
+    /// `config.toml` could not be updated, so the change can revert on restart.
     HalfSaved(String),
-    /// The engine stopped answering after the request was sent (its thread
-    /// went, or it dropped the reply), so the change may already be on the
-    /// worker: nobody can say whether it was saved.
+    /// The engine stopped answering after the request was sent, so nobody can say
+    /// whether the change was saved.
     NoAnswer,
 }
 
 /// A project setting saved on the project-persistence worker, whose route waits
-/// for the worker's completion, matched by the id the dispatch handed out. The
-/// reply is held until that completion is drained and `config.toml` mirrors it,
-/// as [`PendingSubscribe`] holds a subscribe until its launch reports back. No
-/// deadline of its own: the worker always reports back, a panic and a thread
-/// that never started included, and a change a config reload holds back is
-/// saved, and reported, when the reload lands.
+/// for the worker's completion, matched by the id the dispatch handed out.
 struct PendingProjectSave {
     reply: oneshot::Sender<Result<(), ProjectSaveFailure>>,
 }
@@ -1170,107 +948,70 @@ fn project_setting_named(
     }
 }
 
-/// The caller-facing end of the engine actor: every route reaches the `!Send`
-/// engine through this cheap, cloneable handle, by request over a channel or
-/// through the registries it shares by handle.
+/// The caller-facing end of the engine actor: every route reaches the `!Send` engine
+/// through this cloneable handle, over a channel or a shared registry.
 #[derive(Clone)]
 pub struct EngineHandle {
     req_tx: mpsc::Sender<EngineRequest>,
-    /// This dux's instance id, read from its database when the handle is made
-    /// (see [`dux_core::storage::SessionStore::instance_id`]). `None` when it
-    /// could not be read, which clients take as unknown. A consistency check
-    /// only: public and repeatable, so it never feeds an auth, trust,
-    /// ownership or ban decision.
+    /// This dux's instance id, read when the handle is made. `None` when it could
+    /// not be read. A consistency check only, never an auth or ownership input.
     instance_id: Option<Arc<str>>,
-    /// The engine's operation registry, shared by handle: a client polls a
-    /// record by id here, off the engine thread, while the engine and the
-    /// status emitter finish it.
+    /// The engine's operation registry, shared by handle, so a client polls a record
+    /// by id off the engine thread.
     operations: dux_core::operations::Operations,
-    /// The engine's attachment registry, shared by handle: the terminal
-    /// sockets attach and detach here off the engine thread, and the engine
-    /// reserves against it before every change that would end a terminal.
+    /// The engine's attachment registry, shared by handle, so the terminal sockets
+    /// attach and detach off the engine thread.
     attachments: dux_core::attachments::Attachments,
-    /// The engine's per-worktree registry of operations in flight, shared by
-    /// handle: the editor, upload and git routes run off the engine thread and
-    /// still register the worktree they write into, so a removal waits for
-    /// them and refuses them once it has begun.
+    /// The engine's per-worktree registry of operations in flight, shared so the
+    /// editor, upload and git routes can register the worktree they write into.
     worktree_ops: dux_core::worktree_ops::WorktreeOps,
     status_tx: broadcast::Sender<WireStatus>,
     status_clear_tx: broadcast::Sender<Option<String>>,
     status_snapshot_rx: watch::Receiver<Vec<KeyedWireStatus>>,
-    /// How many `/ws/events` connections are up. The events socket bumps it
-    /// beside its connection-registry insert and drops it in the same guard that
-    /// deregisters, so the count and the registry cannot come apart. The status
-    /// emitter reads it to decide whether a bad final was raised into an empty
-    /// room and should wait for the next page to open.
+    /// How many `/ws/events` connections are up, bumped and dropped beside the
+    /// connection registry, so the count and the registry cannot come apart.
     events_watchers: Arc<AtomicUsize>,
-    /// Notifies on each successful config reload (see [`ActorLoopEnds`]). The web
-    /// layer subscribes via [`EngineHandle::subscribe_config_reloads`] and re-emits
-    /// a `config.changed` event so clients refetch `/api/v1/bootstrap`.
+    /// Notifies on each successful config reload; the web layer re-emits a
+    /// `config.changed` event so clients refetch `/api/v1/bootstrap`.
     config_reload_tx: broadcast::Sender<()>,
-    /// Notifies on each projects/sessions spine change (see [`ActorLoopEnds`]). The
-    /// web layer subscribes via [`EngineHandle::subscribe_spine_changes`] and
-    /// re-emits a coarse `projects.changed` / `sessions.changed` event. A client
-    /// that reads the pushed document ignores it; an older one refetches
-    /// `/api/v1/workspace` on it.
+    /// Notifies on each projects/sessions spine change; the web layer re-emits a
+    /// coarse `projects.changed` / `sessions.changed` event.
     spine_change_tx: broadcast::Sender<SpineChange>,
-    /// The receiving end of the workspace-document publication (see
-    /// [`ActorLoopEnds::workspace_tx`]). Held here for the whole life of the
-    /// handle, mirroring `status_snapshot_rx`: a `watch` channel with no live
-    /// receiver would make every publish a no-op, and connections come and go.
+    /// The receiving end of the workspace-document publication, held for the life
+    /// of the handle so a publish with no other receiver still reaches the replay.
     workspace_rx: watch::Receiver<Option<Arc<WorkspaceDoc>>>,
-    /// Tripped when the server is tearing down (`ReturnToTui`, `QuitProcess`, or a
-    /// `Shutdown` request). PTY forwarders poll it so their blocking
-    /// `recv_timeout` loop exits promptly even when the engine, and therefore
-    /// the std-mpsc `Sender` in the `PtyClient` reader thread, stays alive
-    /// across the flip. Without this, a forwarder parked on a never-disconnecting
-    /// channel would wedge the tokio blocking pool and hang the runtime teardown.
+    /// Tripped when the server is tearing down, so PTY forwarders' blocking
+    /// `recv_timeout` loops exit promptly even while the engine stays alive.
     shutdown_flag: Arc<AtomicBool>,
-    /// Shared clone of the engine's `has_active_processes` flag, so the
-    /// changed-files poller can read whether any agent PTY is live with a local
-    /// atomic load (deciding its 2s-vs-10s cadence) instead of an actor
-    /// round-trip. The engine writes it; the handle only reads it.
+    /// A clone of the engine's `has_active_processes` flag, read here as a local
+    /// atomic load so the changed-files poller can pick its cadence.
     has_active_processes: Arc<AtomicBool>,
-    /// The per-PTY input-ownership registry, shared three ways: the per-PTY
-    /// socket handlers write claims/releases into it (via
-    /// [`crate::server::AppState`], which clones this Arc out of the handle),
-    /// the file-drop route reads its courtesy check from it, and the engine
-    /// actor loop overlays it onto the spine so ownership is published to every
-    /// client. Built here (in [`build_actor_channels`]) because the loop starts
-    /// before the router exists, so the router cannot be the one to create it.
+    /// The per-PTY input-ownership registry, shared by the socket handlers, the
+    /// file-drop route, and the loop's spine overlay.
     pty_input_owners: Arc<PtySizeOwners>,
     /// The `[server]` limits a reload can move on a bound listener, shared with
     /// the router the same way and for the same reason as `pty_input_owners`.
     live_limits: Arc<LiveServerLimits>,
-    /// Where this engine's config and session database live, for the auth
-    /// layer's own writes (a password, a ban, the warning's dismissal) and its
-    /// stored sessions.
+    /// Where this engine's config and session database live, for the auth layer's own
+    /// writes (a password, a ban, the warning's dismissal).
     paths: Arc<dux_core::config::DuxPaths>,
     /// Which surface's start checks this engine's reload refuses a file by:
-    /// `dux server`'s, or the terminal UI's for the flip and the background
-    /// server, which run on the terminal UI's engine.
+    /// `dux server`'s, or the terminal UI's for the flip and the background server.
     reload_surface: dux_core::config::Surface,
-    /// The web layer's address admission for this engine's whole life, so
-    /// every serve over it shares bans held in memory, failure counts and
-    /// waits (decided, after review: they belong to the dux process, not to
-    /// one serve).
+    /// The web layer's address admission for this engine's whole life, so every serve
+    /// over it shares bans held in memory, failure counts and waits.
     admission: Arc<crate::auth::admission::Admission>,
-    /// The same slot as [`ActorLoopEnds::tailscale_mode_control`], so the serve
-    /// path can hand the actor its live Tailscale-mode handle after the actor is
-    /// already running (which it always is on `dux server`).
+    /// The same slot as [`ActorLoopEnds::tailscale_mode_control`], handed to the
+    /// actor by the serve path once the actor is already running.
     tailscale_mode_control: Arc<std::sync::OnceLock<crate::serve_legs::TailscaleModeControl>>,
     /// Test-only tally of the worktrees [`Self::refresh_changed_files`] was asked
-    /// to recompute, newest last. That call is fire-and-forget into the actor
-    /// channel, so a route test has no other way to prove the request was made,
-    /// and "asked the engine to refresh" is exactly half of what a refresh-now
-    /// route must get right.
+    /// to recompute, newest last.
     #[cfg(test)]
     refresh_requests: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
-// Axum state must be `Send + Sync`; prove the handle satisfies that here so a future
-// regression (e.g. swapping a channel type) fails at compile time, not at the axum
-// router boundary.
+// Axum state must be `Send + Sync`; a regression here fails at compile time,
+// not at the router boundary.
 const _: fn() = || {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<EngineHandle>();
@@ -1285,8 +1026,8 @@ impl std::fmt::Debug for EngineHandle {
 }
 
 impl EngineHandle {
-    /// Hand the actor this serve's live Tailscale-mode handle. Called once per
-    /// serve, before the first reload can happen; a second call is ignored.
+    /// Hand the actor this serve's live Tailscale-mode handle; a second call is
+    /// ignored.
     pub(crate) fn set_tailscale_mode_control(
         &self,
         control: crate::serve_legs::TailscaleModeControl,
@@ -1294,12 +1035,8 @@ impl EngineHandle {
         let _ = self.tailscale_mode_control.set(control);
     }
 
-    /// The teardown flag PTY forwarders poll. Cloned into each forwarder so a
-    /// blocking `recv_timeout` loop can break within one timeout window once the
-    /// server starts winding down, even though the underlying `PtyClient`'s
-    /// `Sender` outlives the flip (`ReturnToTui` keeps PTYs alive). The same flag
-    /// is held loop-side ([`ActorLoopEnds`]) and by `serve_with_engine`, which
-    /// trips it the instant the engine loop returns.
+    /// The teardown flag PTY forwarders poll, so a blocking loop breaks within one
+    /// timeout window once the server starts winding down.
     pub(crate) fn shutdown_flag(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.shutdown_flag)
     }
@@ -1309,44 +1046,29 @@ impl EngineHandle {
         self.status_tx.subscribe()
     }
 
-    /// Subscribe to the clear broadcast. Each item is the key that was removed:
-    /// `None` = the anonymous slot cleared, `Some(key)` = a named keyed op. The
-    /// `/ws/events` socket converts each into a `status_cleared` event.
+    /// Subscribe to the clear broadcast: `None` is the anonymous slot, `Some(key)`
+    /// a named keyed op, which the `/ws/events` socket turns into `status_cleared`.
     pub fn subscribe_status_clears(&self) -> broadcast::Receiver<Option<String>> {
         self.status_clear_tx.subscribe()
     }
 
-    /// All currently open statuses (anonymous + keyed), from the snapshot watch.
-    /// A client connecting mid-operation reads this once and sends each entry as
-    /// a `Status` frame so it sees all active toasts immediately (e.g. a
-    /// "Launching agent…" Busy that hasn't resolved yet) instead of a blank
-    /// line until the next live update. An empty `Vec` means nothing is showing.
+    /// All currently open statuses (anonymous and keyed), so a client connecting
+    /// mid-operation sees every active toast at once.
     pub fn status_snapshot(&self) -> Vec<KeyedWireStatus> {
         self.status_snapshot_rx.borrow().clone()
     }
 
-    /// A receiver for the pushed workspace document. Each `/ws/events`
-    /// connection clones one and forwards every new document to the client that
-    /// asked for the coarse topics, which is what keeps N clients from each
-    /// pulling the same document on every coarse ping. The current
-    /// value doubles as the replay a newly-subscribed connection is handed.
+    /// A receiver for the pushed workspace document, whose current value is also
+    /// the replay a newly-subscribed connection is handed.
     pub(crate) fn workspace_docs(&self) -> watch::Receiver<Option<Arc<WorkspaceDoc>>> {
         self.workspace_rx.clone()
     }
 
-    /// Publish a status from a non-engine producer (the changed-files
-    /// `ChangesService`) THROUGH the shared status controller, not directly onto
-    /// the broadcast, so it auto-clears on the same tone-aware policy as every
-    /// other status and can never linger. The engine loop drains this and emits it
-    /// via its `StatusEmitter`. A no-op if the engine loop has already exited.
+    /// Publish a non-engine producer's status through the shared status controller,
+    /// so it auto-clears like every other status. No-op once the loop has exited.
     pub fn emit_status(&self, status: WireStatus) {
-        // `try_send` (not `send().await`): this is sync fire-and-forget, called
-        // from non-engine producers (the changed-files `ChangesService`). On a
-        // full channel the status is dropped, only under extreme overload, but a
-        // dropped status is worth a breadcrumb, so log the Full case with the
-        // status's tone/key so the operator can tell WHICH producer's update went
-        // missing. A Closed channel means the engine is already gone (normal
-        // shutdown), so it stays silent.
+        // `try_send`: sync fire-and-forget. A full channel drops the status, so log it
+        // with the tone and key; a closed channel is a normal shutdown.
         let tone = status.tone.clone();
         let key = status.key.clone();
         if let Err(mpsc::error::TrySendError::Full(_)) =
@@ -1359,14 +1081,8 @@ impl EngineHandle {
         }
     }
 
-    /// Publish a status a non-engine producer owes to BOTH surfaces, by putting
-    /// it on the engine's own worker lane rather than on the web's broadcast.
-    ///
-    /// [`Self::emit_status`] is web-only by construction: what it sends reaches
-    /// browsers and nothing else. A fact about the process, such as a background
-    /// worker that fell over and was restarted, is owed to whoever is looking,
-    /// so it goes down this road instead and is drained once by whichever
-    /// surface is draining. Same fire-and-forget semantics as `emit_status`.
+    /// Publish a status a non-engine producer owes to both surfaces, by putting it
+    /// on the engine's worker lane rather than the web's broadcast.
     pub fn post_status(&self, status: dux_core::engine::StatusUpdate) {
         let key = status.key.clone();
         if let Err(mpsc::error::TrySendError::Full(_)) =
@@ -1378,10 +1094,8 @@ impl EngineHandle {
         }
     }
 
-    /// Dismiss a keyed status without replacing it. The valid FINAL for an
-    /// operation whose success is already visible on screen (see
-    /// [`EngineRequest::ClearStatus`]); error paths must still post a real
-    /// final. Same fire-and-forget semantics as [`Self::emit_status`].
+    /// Dismiss a keyed status without replacing it, the valid final for an operation
+    /// whose success is already on screen; an error path still posts a real final.
     pub fn clear_status(&self, key: &str) {
         if let Err(mpsc::error::TrySendError::Full(_)) = self
             .req_tx
@@ -1398,9 +1112,8 @@ impl EngineHandle {
         Arc::clone(&self.events_watchers)
     }
 
-    /// The warning and the error raised while no browser was connected, taken
-    /// out of the controller in the same call. Asked once per joining
-    /// `/ws/events` connection; see [`EngineRequest::TakeLateStatusFinals`].
+    /// The warning and the error raised while no browser was connected, taken out of
+    /// the controller in the same call.
     pub(crate) async fn take_late_status_finals(&self) -> Vec<KeyedWireStatus> {
         let (tx, rx) = oneshot::channel();
         if self
@@ -1448,10 +1161,8 @@ impl EngineHandle {
             .map_err(|e| e.message)
     }
 
-    /// Save one project setting and answer once it is written: the session
-    /// database by the project-persistence worker, then memory and
-    /// `config.toml` on the engine thread. See
-    /// [`EngineRequest::SaveProjectSetting`].
+    /// Save one project setting and answer once it is written to the session
+    /// database and mirrored into `config.toml`.
     pub(crate) async fn save_project_setting(
         &self,
         command: WireCommand,
@@ -1465,9 +1176,8 @@ impl EngineHandle {
         rx.await.map_err(|_| ProjectSaveFailure::NoAnswer)?
     }
 
-    /// Like [`apply_wire_scoped`](Self::apply_wire_scoped), followed as an
-    /// operation of `kind`: answers the outcome and the id of the record a
-    /// client polls with [`Self::operations`].
+    /// Like [`apply_wire_scoped`](Self::apply_wire_scoped), followed as an operation
+    /// of `kind`: the outcome plus the record a client polls.
     pub(crate) async fn apply_wire_operation(
         &self,
         command: WireCommand,
@@ -1533,9 +1243,8 @@ impl EngineHandle {
             .map_err(|e| e.message)
     }
 
-    /// A change that would end terminals somebody may be attached to, recorded
-    /// as an operation of `kind` (followed when `answered`). Refused with who is
-    /// attached unless `force_connected`; the record's view rides `outcome.operation`.
+    /// A change that would end terminals somebody may be attached to, recorded as an
+    /// operation of `kind`. Refused with who is attached unless `force_connected`.
     pub(crate) async fn apply_wire_guarded(
         &self,
         command: WireCommand,
@@ -1557,13 +1266,8 @@ impl EngineHandle {
             .map_err(|_| WireError::from("engine reply dropped".to_string()))?
     }
 
-    /// Whether this request's asker may make `change`, for a change the web
-    /// layer carries out by itself that writes nothing to the disk.
-    ///
-    /// # Errors
-    ///
-    /// `423` with the engine's sentence while another device drives the row,
-    /// `503` when the engine is gone.
+    /// Whether this request's asker may make `change`; `423` while another device
+    /// drives the row, `503` when the engine is gone.
     pub(crate) async fn admit_row_change(
         &self,
         change: RowChange,
@@ -1571,16 +1275,8 @@ impl EngineHandle {
         self.admit_write(change).await.map(|_| ())
     }
 
-    /// Whether this request's asker may write to the disk through `through`,
-    /// answering the folders no destination of the write may be inside
-    /// ([`dux_core::engine::Engine::admit_write`]). The caller checks its
-    /// destinations against them off the async runtime
-    /// ([`crate::git_routes::refuse_landing`]).
-    ///
-    /// # Errors
-    ///
-    /// `423` with the engine's sentence while another device drives the row,
-    /// `503` when the engine is gone.
+    /// Whether this request's asker may write to the disk through `through`, answering
+    /// the folders no destination may be inside; `423` when another device drives the row.
     pub(crate) async fn admit_write(
         &self,
         through: RowChange,
@@ -1619,10 +1315,8 @@ impl EngineHandle {
         &self.operations
     }
 
-    /// Like [`apply_wire`](Self::apply_wire) but tags the command with the
-    /// originating connection's [`StatusScope`], so every status it mints (the
-    /// synchronous outcome, deferred busies and finals, worker busies) reaches
-    /// only that connection.
+    /// Like [`apply_wire`](Self::apply_wire) but tags the command with the originating
+    /// connection's [`StatusScope`], so its statuses reach only that connection.
     pub(crate) async fn apply_wire_scoped(
         &self,
         command: WireCommand,
@@ -1653,9 +1347,8 @@ impl EngineHandle {
             .map_err(|_| WireError::from("engine reply dropped".to_string()))?
     }
 
-    /// Bump and return the next monotonic changed-files revision for `session_id`
-    /// (one actor round-trip). The counter is persisted in SQLite, so it never
-    /// resets across restarts. Returns `0` only if the engine thread is gone.
+    /// Bump and return the next monotonic changed-files revision for `session_id`.
+    /// Returns `0` only if the engine thread is gone.
     pub async fn next_changes_rev(&self, session_id: String) -> u64 {
         let (tx, rx) = oneshot::channel();
         let sid = session_id.clone();
@@ -1665,8 +1358,7 @@ impl EngineHandle {
             .await
             .is_err()
         {
-            // The engine thread is gone (shutdown). Returning the 0 fallback is
-            // safe (the client's `rev >=` apply guard treats it as redundant), but
+            // The engine thread is gone; the 0 fallback is treated as redundant, but
             // log it so a spurious non-advancing rev is explainable.
             dux_core::logger::warn(&format!(
                 "next_changes_rev for session {sid}: engine thread gone; using rev 0 fallback"
@@ -1683,21 +1375,15 @@ impl EngineHandle {
         }
     }
 
-    /// Whether any agent PTY is currently live, read as a local atomic load (no
-    /// actor round-trip). The changed-files poller uses this to pick its cadence
-    /// (2s when an agent is active, else 10s).
+    /// Whether any agent PTY is currently live, read as a local atomic load, which
+    /// the changed-files poller uses to pick its cadence.
     pub fn has_active_processes(&self) -> bool {
         self.has_active_processes
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Subscribe to a tab's PTY for a terminal socket of `page`, starting the
-    /// tab when it is not running.
-    ///
-    /// # Errors
-    ///
-    /// The sentence to log when there is nothing to attach to: the tab could
-    /// not be started, or starting it would change a row another device drives.
+    /// Subscribe to a tab's PTY for a terminal socket of `page`, starting the tab
+    /// when it is not running. `Err` is the sentence to log when nothing can attach.
     pub(crate) async fn subscribe_pty(
         &self,
         session_id: String,
@@ -1718,29 +1404,25 @@ impl EngineHandle {
     }
 
     pub(crate) fn write_pty(&self, session_id: String, bytes: Vec<u8>) {
-        // `try_send`: keystrokes are fire-and-forget from a sync caller. A full
-        // channel means the producer is flooding far past the engine's drain
-        // rate; shedding the write then is the intended overload behaviour (the
-        // bounded channel + WS frame-size limit together cap memory).
+        // `try_send`: keystrokes are fire-and-forget, and shedding under overload is
+        // intended (the bounded channel caps memory).
         let _ = self
             .req_tx
             .try_send(EngineRequest::WritePty(session_id, bytes));
     }
 
-    /// Enqueue a resize the owners lock has already stamped with `seq`, which
-    /// travels along so the apply site can drop it if a later claim's geometry
-    /// beat it to the child.
+    /// Enqueue a resize the owners lock has already stamped with `seq`; the apply site
+    /// drops it if a later claim's geometry reached the child first.
     pub fn resize_pty(&self, session_id: String, rows: u16, cols: u16, seq: u64) {
         // `try_send`: a resize dropped under overload is self-correcting (the next
-        // resize re-establishes the size); no need to backpressure a sync caller.
+        // resize re-establishes the size).
         let _ = self
             .req_tx
             .try_send(EngineRequest::ResizePty(session_id, rows, cols, seq));
     }
 
     /// The PTY's current grid as `(rows, cols)`, or `None` when the id names no
-    /// running PTY (or the engine is gone). Asked once per PTY-socket attach so
-    /// the `connected` handshake can carry the geometry the child is drawing for.
+    /// running PTY. Asked once per PTY-socket attach for the `connected` handshake.
     pub async fn pty_grid_size(&self, pty_id: String) -> Option<(u16, u16)> {
         let (tx, rx) = oneshot::channel();
         self.req_tx
@@ -1757,9 +1439,8 @@ impl EngineHandle {
     }
 
     pub(crate) fn note_viewed(&self, pty_id: String) {
-        // `try_send`: a viewed ping is a periodic best-effort hint. Dropping one
-        // under overload is harmless: the next ping (every ~2s while the tab is
-        // foregrounded) re-stamps the engagement window.
+        // `try_send`: a viewed ping is periodic and best-effort; the next one
+        // re-stamps the engagement window.
         let _ = self.req_tx.try_send(EngineRequest::NoteViewed(pty_id));
     }
 
@@ -1793,9 +1474,8 @@ impl EngineHandle {
         rx.await.map_err(|_| "engine reply dropped".to_string())?
     }
 
-    /// Create a project terminal (a plain shell at the project's repo root with
-    /// no agent attached), replying `(terminal_id, label)`. Mirrors
-    /// `create_terminal`.
+    /// Create a project terminal (a plain shell at the project's repo root),
+    /// replying `(terminal_id, label)`.
     pub(crate) async fn create_project_terminal(
         &self,
         project_id: String,
@@ -1809,9 +1489,8 @@ impl EngineHandle {
         rx.await.map_err(|_| "engine reply dropped".to_string())?
     }
 
-    /// Create a standalone terminal (a plain shell in the user's home directory
-    /// owned by nothing), replying `(terminal_id, label)`. Takes no owner id,
-    /// which is the whole point of the kind.
+    /// Create a standalone terminal (a plain shell in the user's home directory),
+    /// replying `(terminal_id, label)`. Takes no owner id.
     pub(crate) async fn create_standalone_terminal(
         &self,
         ticket: Option<OperationTicket>,
@@ -1825,8 +1504,7 @@ impl EngineHandle {
     }
 
     /// Add a terminal as the last tab of terminal row `row_id`, replying
-    /// `(terminal_id, label)`. Mirrors `create_terminal`, judged for the row's
-    /// driver as an agent's terminal is judged for the agent's.
+    /// `(terminal_id, label)`; judged for the row's driver like an agent's terminal.
     pub(crate) async fn create_terminal_row_tab(
         &self,
         row_id: String,
@@ -1845,9 +1523,8 @@ impl EngineHandle {
         rx.await.map_err(|_| "engine reply dropped".to_string())?
     }
 
-    /// The id of the row project or standalone terminal `terminal_id` is a tab
-    /// of, `None` for an agent's terminal, an unknown id, or an engine thread
-    /// that is gone.
+    /// The id of the row project or standalone terminal `terminal_id` is a tab of,
+    /// `None` for an agent's terminal, an unknown id, or a gone engine.
     pub async fn terminal_row_of(&self, terminal_id: String) -> Option<String> {
         let (tx, rx) = oneshot::channel();
         if self
@@ -1898,9 +1575,8 @@ impl EngineHandle {
         rx.await.map_err(|_| "engine reply dropped".to_string())?
     }
 
-    /// Start dormant tab `tab_id` explicitly (the "Start session" press). See
-    /// [`EngineRequest::StartAgentTab`] for why this exists alongside the
-    /// subscribe-launch path.
+    /// Start dormant tab `tab_id` explicitly (the "Start session" press); see
+    /// [`EngineRequest::StartAgentTab`].
     pub(crate) async fn start_agent_tab(
         &self,
         tab_id: String,
@@ -1919,9 +1595,8 @@ impl EngineHandle {
         rx.await.map_err(|_| "engine reply dropped".to_string())?
     }
 
-    /// The session id that owns EXTRA tab `tab_id`, or `None` when the tab is
-    /// unknown or is a session-slot tab. Used by the tab PTY socket and the tab REST routes
-    /// to enforce that the tab belongs to the path's session before acting.
+    /// The session id that owns extra tab `tab_id`, or `None` when the tab is unknown
+    /// or is a session-slot tab.
     pub async fn tab_session(&self, tab_id: String) -> Option<String> {
         let (tx, rx) = oneshot::channel();
         if self
@@ -1935,9 +1610,8 @@ impl EngineHandle {
         rx.await.unwrap_or(None)
     }
 
-    /// The id of `session_id`'s session-slot tab (its first tab), or `None` when
-    /// the session is unknown. The routing key for that tab's PTY, and the one
-    /// way the HTTP and socket layers learn it.
+    /// The id of `session_id`'s session-slot tab (its first tab), or `None` when the
+    /// session is unknown.
     pub async fn slot_tab_id(&self, session_id: String) -> Option<String> {
         let (tx, rx) = oneshot::channel();
         if self
@@ -1957,11 +1631,8 @@ impl EngineHandle {
         self.slot_tab_id(session_id).await.as_deref() == Some(tab_id)
     }
 
-    /// The create-agent branch preflight for `(project_id, name)`: whether a new
-    /// agent of that name would start fresh or attach to an existing branch.
-    /// `None` when the project is unknown or the engine thread is gone. The create
-    /// route uses this to refuse an unconfirmed existing-branch attach with a
-    /// confirmable 409 (an existing branch is never attached silently).
+    /// The create-agent branch preflight for `(project_id, name)`, which the create
+    /// route uses to refuse an unconfirmed existing-branch attach with a 409.
     pub async fn create_agent_branch_plan(
         &self,
         project_id: String,
@@ -1979,11 +1650,8 @@ impl EngineHandle {
         rx.await.unwrap_or(None)
     }
 
-    /// The owner (session or project) of companion terminal `terminal_id`, or
-    /// `None` when the terminal is unknown or the engine thread is gone. The
-    /// nested terminal PTY sockets and the `DELETE .../terminals/:tid` routes use
-    /// this to enforce that the terminal belongs to the path's owner before
-    /// acting on it.
+    /// The owner (session or project) of companion terminal `terminal_id`, or `None`
+    /// when the terminal is unknown, so a nested route can check its path owner.
     pub async fn terminal_owner_of(&self, terminal_id: String) -> Option<TerminalOwner> {
         let (tx, rx) = oneshot::channel();
         if self
@@ -1997,11 +1665,8 @@ impl EngineHandle {
         rx.await.unwrap_or(None)
     }
 
-    /// A terminal's owner and the absolute directory it was spawned in: the root
-    /// a terminal-rooted editor serves from. `None` when the terminal is unknown
-    /// or the engine thread is gone. The owner rides along so the caller can put
-    /// the terminal's real owner and the address it was asked at through
-    /// `TerminalOwner::is_at_route` before serving anything.
+    /// A terminal's owner and the absolute directory it was spawned in, so a caller
+    /// can check the owner against its route before serving from that root.
     pub async fn terminal_root(
         &self,
         terminal_id: String,
@@ -2018,10 +1683,8 @@ impl EngineHandle {
         rx.await.unwrap_or(None)
     }
 
-    /// Gracefully wind down the engine: SIGTERM the agent/terminal children so
-    /// CLIs can save state for a later resume, then stop the engine thread.
-    /// Errors are ignored: if the thread is already gone, shutdown has already
-    /// happened.
+    /// SIGTERM the agent and terminal children so CLIs can save state, then stop the
+    /// engine thread. A thread that is already gone means shutdown already happened.
     pub async fn shutdown(&self) {
         let (tx, rx) = oneshot::channel();
         if self.req_tx.send(EngineRequest::Shutdown(tx)).await.is_ok() {
@@ -2029,14 +1692,8 @@ impl EngineHandle {
         }
     }
 
-    /// The runtime PTY key a pane's addressed `pane_id` names: a terminal id or
-    /// a tab id, with the bare per-agent spelling of a slot tab resolved to that
-    /// tab. `None` when the id names nothing or the engine thread is gone.
-    ///
-    /// A route holding a pane id resolves it HERE, once, before asking anything
-    /// else about it, so a lookup against a runtime map keyed by the real pty
-    /// (input ownership, say) and a lookup that resolves the id itself cannot
-    /// answer about two different things.
+    /// The runtime PTY key a pane's addressed id names. A route resolves the pane id
+    /// here before asking anything else about it, so every later lookup agrees.
     pub async fn pty_key_for_pane_id(&self, pane_id: String) -> Option<String> {
         let (tx, rx) = oneshot::channel();
         if self
@@ -2068,10 +1725,8 @@ impl EngineHandle {
         rx.await.unwrap_or(None)
     }
 
-    /// Resolve `pty_id` plus a root-relative directory to an editor file-tree
-    /// drop destination: an agent's worktree, or a terminal's pinned spawn
-    /// directory. `None` when the pty id is unknown or the engine thread is
-    /// gone.
+    /// Resolve `pty_id` plus a root-relative directory to an editor file-tree drop
+    /// destination: an agent's worktree, or a terminal's spawn directory.
     pub async fn file_drop_tree_destination(
         &self,
         pty_id: String,
@@ -2090,8 +1745,7 @@ impl EngineHandle {
     }
 
     /// The agent pane whose changed files a drop on `pty_id` could affect, as
-    /// `(session id, worktree)`. `None` when no agent is behind the pane or the
-    /// engine thread is gone.
+    /// `(session id, worktree)`. `None` when no agent is behind the pane.
     pub async fn file_drop_refresh_target(
         &self,
         pty_id: String,
@@ -2288,9 +1942,8 @@ impl EngineHandle {
         rx.await.unwrap_or(None)
     }
 
-    /// Snapshot the process trees the resource monitor should sample. `None` if
-    /// the engine is gone (the handler then returns 503), distinguishing a dead
-    /// engine from a real "nothing is running" empty list.
+    /// Snapshot the process trees the resource monitor should sample. `None` if the
+    /// engine is gone, which the handler turns into a 503.
     pub async fn resource_targets(&self) -> Option<Vec<dux_core::worker::ResourceTarget>> {
         let (tx, rx) = oneshot::channel();
         if self
@@ -2304,9 +1957,8 @@ impl EngineHandle {
         rx.await.ok()
     }
 
-    /// Snapshot the build-/config-static bootstrap projection for
-    /// `GET /api/v1/bootstrap`. `None` if the engine is gone (the handler then
-    /// returns 503), distinguishing a dead engine from a real empty payload.
+    /// The bootstrap projection for `GET /api/v1/bootstrap`. `None` if the engine is
+    /// gone, which the handler turns into a 503.
     pub async fn bootstrap(&self) -> Option<dux_core::viewmodel::BootstrapView> {
         let (tx, rx) = oneshot::channel();
         if self
@@ -2335,9 +1987,8 @@ impl EngineHandle {
         rx.await.ok()
     }
 
-    /// Snapshot the projects/sessions/sidebar spine for the thin per-resource
-    /// reads (`/api/v1/projects`, `/api/v1/sessions`). `None` if the engine is gone (the handler then
-    /// returns 503), distinguishing a dead engine from a real empty payload.
+    /// The projects/sessions/sidebar spine for the thin per-resource reads. `None` if
+    /// the engine is gone, which the handler turns into a 503.
     pub async fn spine(&self) -> Option<dux_core::viewmodel::SpineView> {
         let (tx, rx) = oneshot::channel();
         if self.req_tx.send(EngineRequest::Spine(tx)).await.is_err() {
@@ -2346,10 +1997,8 @@ impl EngineHandle {
         rx.await.ok()
     }
 
-    /// The pre-serialized workspace document for `GET /api/v1/workspace`, served
-    /// from the loop's cache with its `rev` already inside it. The same bytes the
-    /// push frame carries. `None` if the engine is gone (the handler then returns
-    /// 503), distinguishing a dead engine from a real payload.
+    /// The pre-serialized workspace document for `GET /api/v1/workspace`, the same
+    /// bytes the push frame carries. `None` if the engine is gone.
     pub async fn spine_json(&self) -> Option<String> {
         let (tx, rx) = oneshot::channel();
         if self
@@ -2363,9 +2012,8 @@ impl EngineHandle {
         rx.await.ok()
     }
 
-    /// Project ONLY the session with `id` for `GET /api/v1/sessions/:id`, with the
-    /// terminals that session owns. The outer `Option` is `None` if the engine is
-    /// gone (503); the inner `None` means the session id is unknown (404).
+    /// The session with `id` and the terminals it owns. The outer `None` is a dead
+    /// engine (503); the inner `None` is an unknown session id (404).
     pub async fn session(
         &self,
         id: String,
@@ -2387,11 +2035,8 @@ impl EngineHandle {
         rx.await.ok()
     }
 
-    /// Attach a pull request to a session from the raw typed reference.
-    /// Returns the operation record the attach is followed by, its id being
-    /// the keyed status op id; the outcome rides the status toast stream and
-    /// finishes the record. A synchronous refusal (gh unavailable, empty
-    /// reference, unknown session) is `Err` with the engine's message.
+    /// Attach a pull request to a session from the raw typed reference, returning the
+    /// operation record. A synchronous refusal is `Err` with the engine's message.
     pub(crate) async fn attach_pull_request(
         &self,
         session_id: String,
@@ -2419,9 +2064,8 @@ impl EngineHandle {
         rx.await.map_err(|_| "engine reply dropped".to_string())?
     }
 
-    /// Resolve the session id produced by create op `op_id` (returned in
-    /// `WireCommandOutcome.created_op_id`). `None` while the create is still in
-    /// flight, the entry has expired, or the engine thread is gone.
+    /// Resolve the session id produced by create op `op_id`. `None` while the create
+    /// is in flight, the entry has expired, or the engine thread is gone.
     pub async fn created_session_for_op(&self, op_id: String) -> Option<String> {
         let (tx, rx) = oneshot::channel();
         if self
@@ -2435,33 +2079,25 @@ impl EngineHandle {
         rx.await.ok().flatten()
     }
 
-    /// Subscribe to config-reload notifications. The web layer forwards each into a
-    /// `config.changed` event on its event bus so subscribed clients refetch
-    /// `/api/v1/bootstrap`.
+    /// Subscribe to config-reload notifications, which the web layer forwards into a
+    /// `config.changed` event.
     pub fn subscribe_config_reloads(&self) -> broadcast::Receiver<()> {
         self.config_reload_tx.subscribe()
     }
 
-    /// Subscribe to projects/sessions spine-change notifications. The web layer
-    /// forwards each into a coarse `projects.changed` / `sessions.changed` event
-    /// on its event bus. The document those events describe is pushed separately
-    /// (see [`EngineHandle::workspace_docs`]); a client that cannot read the push
-    /// refetches `/api/v1/workspace` on the event instead.
+    /// Subscribe to projects/sessions spine-change notifications, which the web layer
+    /// forwards into a coarse `projects.changed` / `sessions.changed` event.
     pub(crate) fn subscribe_spine_changes(&self) -> broadcast::Receiver<SpineChange> {
         self.spine_change_tx.subscribe()
     }
 
-    /// The shared per-PTY input-ownership registry (see the field doc). The
-    /// router clones this into `AppState` so the PTY socket handlers, the
-    /// file-drop courtesy check, and the loop's spine overlay all operate on
-    /// the one map.
+    /// The shared per-PTY input-ownership registry, which the router clones into
+    /// `AppState`.
     pub(crate) fn pty_input_owners(&self) -> Arc<PtySizeOwners> {
         Arc::clone(&self.pty_input_owners)
     }
 
-    /// The `[server]` limits a config reload can move without a restart. The
-    /// router clones this into `AppState`; the actor stores each reload into it.
-    /// See the `worktree_ops` field.
+    /// The engine's per-worktree registry of operations in flight.
     pub fn worktree_ops(&self) -> &dux_core::worktree_ops::WorktreeOps {
         &self.worktree_ops
     }
@@ -2491,9 +2127,8 @@ impl EngineHandle {
         Arc::clone(&self.admission)
     }
 
-    /// The configured preferred editor name for the "open in editor" action
-    /// (`config.editor.default`). Empty if the engine is gone, in which case the handler
-    /// falls back to the first detected editor.
+    /// The configured preferred editor name for the "open in editor" action. Empty
+    /// if the engine is gone, and the handler then falls back to the first detected.
     pub async fn editor_default(&self) -> String {
         let (tx, rx) = oneshot::channel();
         if self
@@ -2507,9 +2142,8 @@ impl EngineHandle {
         rx.await.unwrap_or_default()
     }
 
-    /// The directory the add-project picker should open at, resolved from the
-    /// live config. `None` if the engine is gone, in which case the browse handler falls
-    /// back to `$HOME` on its own.
+    /// The directory the add-project picker should open at. `None` if the engine is
+    /// gone, and the browse handler then falls back to `$HOME`.
     pub async fn browse_start_dir(&self) -> Option<String> {
         let (tx, rx) = oneshot::channel();
         if self
@@ -2541,16 +2175,15 @@ impl EngineHandle {
     }
 
     /// Fire-and-forget: ask the engine to recompute changed-files for `worktree`
-    /// (after an HTTP git mutation). The refreshed lists are served by the REST
-    /// changed-files read; nothing to await here.
+    /// after an HTTP git mutation.
     pub fn refresh_changed_files(&self, worktree: String) {
         #[cfg(test)]
         self.refresh_requests
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(worktree.clone());
-        // `try_send`: a dropped refresh under overload self-heals, because the periodic
-        // changed-files poller recomputes the lists on its next pass regardless.
+        // `try_send`: a dropped refresh self-heals, because the periodic
+        // changed-files poller recomputes the lists on its next pass.
         let _ = self
             .req_tx
             .try_send(EngineRequest::RefreshChangedFiles(worktree));
@@ -2631,9 +2264,8 @@ impl EngineHandle {
         rx.await.ok()
     }
 
-    /// Snapshot the inputs to classify a project's managed worktrees (project,
-    /// paths, sessions). Instant: the git classification runs off-thread in the
-    /// caller. `None` when the project id is unknown.
+    /// The inputs to classify a project's managed worktrees; `None` when the project id
+    /// is unknown. The git classification runs off-thread in the caller.
     pub(crate) async fn project_worktree_inputs(
         &self,
         project_id: String,
@@ -2650,8 +2282,7 @@ impl EngineHandle {
         rx.await.unwrap_or(None)
     }
 
-    /// The refusal `command` would meet at admission now (see
-    /// [`EngineRequest::WireAdmissionRefusal`]); `None` when it would be
+    /// The refusal `command` would meet at admission now; `None` when it would be
     /// admitted or the engine thread is gone.
     pub(crate) async fn wire_admission_refusal(&self, command: WireCommand) -> Option<String> {
         let (tx, rx) = oneshot::channel();
@@ -2666,10 +2297,8 @@ impl EngineHandle {
         rx.await.unwrap_or(None)
     }
 
-    /// The project list, host policy, per-host git protocols, the program the
-    /// pull request lookup runs and the gh-availability flag the pull-request
-    /// reference resolver needs. See
-    /// [`EngineRequest::PullRequestResolutionInputs`].
+    /// The project list, host policy, per-host git protocols, gh program, gh
+    /// availability and worktrees root the pull-request resolver needs.
     pub(crate) async fn pull_request_resolution_inputs(
         &self,
     ) -> Option<PullRequestResolutionInputs> {
@@ -2685,10 +2314,8 @@ impl EngineHandle {
         rx.await.ok()
     }
 
-    /// Resolve a session's startup-command-log context: the dux paths and the
-    /// session's owning project id. Instant lookup: the log directory listing /
-    /// file read runs off-thread in the caller (the `project_worktree_inputs`
-    /// precedent). `None` when the session id is unknown.
+    /// A session's startup-command-log context: the dux paths and the session's
+    /// owning project id. `None` when the session id is unknown.
     pub async fn session_startup_log_context(
         &self,
         session_id: String,
@@ -2705,10 +2332,8 @@ impl EngineHandle {
         rx.await.unwrap_or(None)
     }
 
-    /// Resolve a project's startup-command-log context: the dux paths, present
-    /// only when the project id is known. Instant lookup, mirroring
-    /// [`EngineHandle::session_startup_log_context`]; the directory listing / file
-    /// read runs off-thread in the caller. `None` when the project id is unknown.
+    /// A project's startup-command-log context: the dux paths, present only when the
+    /// project id is known. `None` when the project id is unknown.
     pub async fn project_startup_log_context(
         &self,
         project_id: String,
@@ -2725,10 +2350,8 @@ impl EngineHandle {
         rx.await.unwrap_or(None)
     }
 
-    /// Read the raw `config.toml` text for the Monaco config editor (or the plain
-    /// render of the running config if the file is missing). `Err` on a read
-    /// failure or a dead engine thread, so the editor never opens on blank
-    /// content the user could save over their real config.
+    /// The raw `config.toml` text for the config editor, or a plain render when the
+    /// file is missing. `Err` on a read failure, so the editor never opens blank.
     pub(crate) async fn read_raw_config(&self) -> Result<RawConfig, String> {
         let (tx, rx) = oneshot::channel();
         if self
@@ -2743,11 +2366,8 @@ impl EngineHandle {
             .unwrap_or_else(|_| Err("the engine did not reply".to_string()))
     }
 
-    /// Validate and write raw `config.toml` text from the Monaco editor, over
-    /// the file the editor read: `token` is the one [`Self::read_raw_config`]
-    /// handed out. [`RawWriteError::Changed`] when the file moved since that
-    /// read; [`RawWriteError::Refused`] for no token, invalid TOML, a refused
-    /// change, an IO failure, or a dead engine thread.
+    /// Validate and write raw `config.toml` text over the file the editor read;
+    /// `token` is the one [`Self::read_raw_config`] handed out.
     pub(crate) async fn write_raw_config(
         &self,
         content: String,
@@ -2771,9 +2391,8 @@ impl EngineHandle {
         })
     }
 
-    /// Read the inputs `dux_core::first_load::plan` needs. `None` when the engine
-    /// thread is gone, in which case the caller shows no screen at all rather
-    /// than guessing (and, critically, stamps nothing).
+    /// The inputs `dux_core::first_load::plan` needs. `None` when the engine thread
+    /// is gone, in which case the caller shows no screen and stamps nothing.
     pub(crate) async fn first_load_inputs(&self) -> Option<FirstLoadInputs> {
         let (tx, rx) = oneshot::channel();
         if self
@@ -2805,7 +2424,7 @@ impl EngineHandle {
 }
 
 /// Everything the first-load gate needs, read off the engine thread in one
-/// round-trip. See [`EngineRequest::FirstLoadInputs`].
+/// round-trip.
 #[derive(Clone, Debug)]
 pub(crate) struct FirstLoadInputs {
     /// The version recorded in SQLite; `None` on a first ever launch.
@@ -2818,25 +2437,8 @@ pub(crate) struct FirstLoadInputs {
     pub(crate) state_root: std::path::PathBuf,
 }
 
-/// Relaunch agents with auto-reopen intent, once, at server startup. The
-/// headless counterpart of the TUI's `auto_reopen_eligible_sessions`: the
-/// ELIGIBILITY rule is core-owned (`Engine::auto_reopen_candidates`, the same
-/// matrix the TUI applies), and every candidate launches through the shared
-/// chokepoint (`build_agent_launch_request` with
-/// `AgentLaunchKind::StartupAutoReopen`, dispatched via
-/// `Command::DispatchAgentLaunch`), never a hand-rolled spawn. The wire drain
-/// already understands the kind: success is silent (mirroring the TUI) and a
-/// failure surfaces through the shared launch-failed path.
-///
-/// Runs only on the fresh-server path (`spawn_engine_thread`, i.e. `dux
-/// serve`): the TUI-flip path hands over a LIVE engine whose agents are
-/// already in their intended state, so re-running the pass there would be
-/// wrong. Must run AFTER `bootstrap_engine`, whose
-/// `normalize_restored_sessions` settles restored statuses first, mirroring
-/// the TUI's restore-then-reopen ordering. No client is connected this early,
-/// so the user-facing signal is a log line rather than a keyed status; the
-/// per-launch statuses ride the normal worker-event drain once the loop runs.
-/// Returns the number of launches actually dispatched.
+/// Relaunch auto-reopen candidates once at server startup (fresh-server path only,
+/// after `bootstrap_engine`); returns the number of launches dispatched.
 pub(crate) fn auto_reopen_agents_on_startup(engine: &mut Engine) -> usize {
     let candidates = engine.auto_reopen_candidates();
     if candidates.is_empty() {
@@ -2855,9 +2457,8 @@ pub(crate) fn auto_reopen_agents_on_startup(engine: &mut Engine) -> usize {
         match engine.apply(Command::DispatchAgentLaunch {
             request: Box::new(request),
         }) {
-            // The chokepoint refuses (closing session, in-flight collision) by
-            // returning `launched: false`, not an `Err`; log it like the
-            // subscribe path does rather than counting it as a launch.
+            // The chokepoint refuses by returning `launched: false`, not an `Err`;
+            // log it rather than counting it as a launch.
             Ok(EventReaction::DispatchAgentLaunchView(view)) if view.launched => launched += 1,
             Ok(EventReaction::DispatchAgentLaunchView(view)) => {
                 let message = view
@@ -2875,15 +2476,8 @@ pub(crate) fn auto_reopen_agents_on_startup(engine: &mut Engine) -> usize {
     launched
 }
 
-/// Spawn the engine thread. Returns a handle and the thread's join handle.
-///
-/// This is the dedicated-thread server path (`dux server`): the engine lives on
-/// its own std thread for its whole life. The channel setup, worker spawns, and
-/// loop body are shared with the in-process flip ([`crate::serve_with_engine`])
-/// via [`build_actor_channels`], [`spawn_global_workers`], and
-/// [`run_engine_loop`]. This path simply runs the loop on a spawned thread and
-/// drops the returned engine. The control closure always returns `Continue`, so
-/// the loop's only exit is the inline `Shutdown` request, exactly as before.
+/// Spawn the engine thread for `dux server`; returns a handle and the thread's join
+/// handle. The loop's only exit on this path is the inline `Shutdown` request.
 pub fn spawn_engine_thread(engine: Engine) -> (EngineHandle, JoinHandle<()>) {
     spawn_engine_thread_with_console_and_tick(
         engine,
@@ -2931,9 +2525,8 @@ fn spawn_engine_thread_with_console_and_tick(
     auto_reopen_agents_on_startup(&mut engine);
 
     let join = thread::spawn(move || {
-        // The dedicated thread never asks the loop to exit; the loop stops only
-        // on the `Shutdown` request handled inline. The returned engine is
-        // dropped here (thread end).
+        // The dedicated thread never asks the loop to exit; the loop stops only on
+        // the inline `Shutdown` request, and the engine drops when the thread ends.
         let surface = ServeSurface::DuxServer;
         let _engine = run_engine_loop(
             engine,
@@ -2947,31 +2540,12 @@ fn spawn_engine_thread_with_console_and_tick(
     (handle, join)
 }
 
-/// Whether handling `req` can change the projected spine (the projects /
-/// sessions / sidebar snapshot that [`fingerprint_halves`] serializes), and so
-/// must bump `mutation_version` to open the change-gated spine check.
-///
-/// EXHAUSTIVE ON PURPOSE, with no wildcard arm. A wildcard arm would compile no
-/// matter what is added to [`EngineRequest`] and silently answer "changed
-/// nothing" for everything new, so a new kind's change would reach the browser
-/// only when the ~2s self-healing backstop noticed. With no wildcard, a new
-/// variant does not build until somebody says which answer it deserves.
-///
-/// The two errors are not symmetric, so lean one way. Answering `false` for a
-/// real mutator is the BUG this shape exists to prevent (the browser is told
-/// late, or the fingerprint compare never runs at all in that window).
-/// Answering `true` for something that turns out to be a read costs one extra
-/// fingerprint serialize per ~250ms interval and nothing else. Where the answer
-/// is not obvious from the handler, answer `true` and say so on the arm.
+/// Whether handling `req` can change the projected spine. Exhaustive on purpose: a
+/// wildcard would answer "changed nothing" for a new variant, so answer `true` when unsure.
 fn request_mutates_spine(req: &EngineRequest) -> bool {
     match req {
-        // Writers. `ApplyWire` is the named loop chokepoint (every wire command
-        // the web can issue). The three terminal creates and the tab create each
-        // add a row the sidebar renders. `SubscribePty` is a writer too, and was
-        // the omission that proved the point: opening an agent's socket launches
-        // the provider when it is not already up (`handle_subscribe` ->
-        // `launch_agent`), which flips the session live, and it also spawns a PR
-        // check and stamps the viewed/attention state.
+        // Writers. `ApplyWire` is the named loop chokepoint, and a terminal or tab
+        // create adds a row the sidebar renders.
         EngineRequest::ApplyWire(..)
         | EngineRequest::ReloadAfterOwnConfigWrite(..)
         // Hands a project change to a worker; its completion moves the spine
@@ -2990,33 +2564,21 @@ fn request_mutates_spine(req: &EngineRequest) -> bool {
         // failure, both of which the spine publishes.
         | EngineRequest::StartAgentTab(..)
 
-        // The attach dispatch itself only mints a pending status op and spawns
-        // the lookup worker, but the worker's result lands as an engine event
-        // that pins the PR onto the session view (`SessionView.pr`), so lean
-        // `true` per the asymmetry note above.
+        // The attach dispatch only mints a pending status op and spawns the lookup
+        // worker, whose result pins the PR onto the session view, so lean `true`.
         | EngineRequest::AttachPullRequest(..)
 
-        // Writers of the per-tab activity/attention state that the spine
-        // projects. `WritePty` calls `note_pty_input`, which is what lights the
-        // `typing` flag on `SessionView` / `TerminalView` / the tab views;
-        // `NoteViewed` calls `note_agent_viewed_if_known`, which clears
-        // `needs_attention`. Both are also observed by the per-tick
-        // `poll_attention_transitions` / streaming polls, so answering `true`
-        // here mostly makes the same-tick case prompt rather than next-tick.
+        // Writers of the per-tab activity/attention state that the spine projects:
+        // a write lights `typing`, and a viewed ping clears `needs_attention`.
         | EngineRequest::WritePty(..)
         | EngineRequest::NoteViewed(..)
         | EngineRequest::RecordManagedWorktreeStatus(..)
 
         // Tears down every PTY and marks the agent sessions Detached, so it is a
-        // mutator by any reading. Handled inline in the loop, which then breaks
-        // out, so this answer is never actually consulted; it is stated
-        // truthfully rather than left as a convenient `false`.
+        // mutator; the loop handles it inline and then breaks out.
         | EngineRequest::Shutdown(..) => true,
 
-        // Pure projections and instant clones off engine state: `Spine`,
-        // `Session`, `Bootstrap`, `ResourceTargets` and `CreatedSessionForOp`
-        // all call `&self` methods on `Engine`; `SpineJson` serves the loop's
-        // cached string. Nothing here can write.
+        // Pure projections and instant clones off engine state: nothing here writes.
         EngineRequest::Spine(..)
         | EngineRequest::SpineJson(..)
         | EngineRequest::Session(..)
@@ -3025,10 +2587,8 @@ fn request_mutates_spine(req: &EngineRequest) -> bool {
         | EngineRequest::ResourceTargets(..)
         | EngineRequest::CreatedSessionForOp(..)
 
-        // Lookups: each arm is an `iter().find()` or a `HashMap::get` followed by
-        // a clone of what it found (worktree path, repo root, terminal owner, tab
-        // owner, project/session log context, worktree inputs). Read-only by
-        // construction.
+        // Lookups: each arm is an `iter().find()` or a `HashMap::get` followed by a
+        // clone, so read-only by construction.
         | EngineRequest::TerminalOwnerOf(..)
         | EngineRequest::TerminalRoot(..)
         | EngineRequest::TerminalRowOf(..)
@@ -3064,35 +2624,22 @@ fn request_mutates_spine(req: &EngineRequest) -> bool {
         | EngineRequest::BrowseStartDir(..)
         | EngineRequest::StandaloneShortcutInputs(..)
 
-        // Attach to an ALREADY-RUNNING PTY, or push bytes at one. Deliberately
-        // distinct from `SubscribePty`: `SubscribeTerminal` never launches
-        // anything (an unknown terminal id is an error, not a spawn), and
-        // `ResizePty` resolves the client through `pty_for`, which borrows the
-        // engine immutably. Neither adds, removes, or restates a spine row.
+        // Attach to an already-running PTY, or push bytes at one: neither adds,
+        // removes, or restates a spine row (`SubscribeTerminal` never launches).
         | EngineRequest::SubscribeTerminal(..) | EngineRequest::ResizePty(..)
 
-        // A read of a live PTY's grid through the same immutable `pty_for`
-        // borrow `ResizePty` uses. It clones two integers out from under the
-        // terminal lock and writes nothing anywhere.
+        // A read of a live PTY's grid: it clones two integers and writes nothing.
         | EngineRequest::PtyGridSize(..)
 
-        // Read-only git. `create_agent_branch_preflight` is a `branch_exists`
-        // probe answering "fresh or existing branch?"; it writes nothing.
+        // Read-only git: a `branch_exists` probe answering "fresh or existing?".
         | EngineRequest::CreateAgentBranchPlan(..)
 
-        // A pure read of what the caller needs to resolve a typed pull request
-        // reference: the project list, the GitHub host policy, and whether the
-        // from-PR command is available. It clones all three and sends them back.
-        // The per-project git calls happen on the CALLER's worker, not here.
+        // A pure read of what a typed pull request reference needs; the per-project
+        // git calls happen on the caller's worker, not here.
         | EngineRequest::PullRequestResolutionInputs(..)
 
-        // Writes that land somewhere the spine does not project. The changed-files
-        // revision counter and the last-seen version are SQLite rows that no
-        // `SpineView` field reads; the raw config save is persist-only by design
-        // (`write_raw_config_on_engine` writes the file and leaves `engine.config`
-        // untouched until an explicit reload). `RefreshChangedFiles` only spawns a
-        // worker (`&self`), and the refreshed lists arrive through the worker-event
-        // drain, which bumps the version itself.
+        // Writes that land where the spine does not project: SQLite rows no `SpineView`
+        // field reads, a persist-only raw save, and a worker spawn.
         | EngineRequest::NextChangesRev(..)
         | EngineRequest::MarkVersionSeen(..)
         | EngineRequest::ReadRawConfig(..)
@@ -3116,31 +2663,12 @@ fn request_mutates_spine(req: &EngineRequest) -> bool {
     }
 }
 
-/// The browser-facing notice for one reaped PTY, or `None` where the reaping is
-/// its own announcement.
-///
-/// Shared by the web layer's own maintenance sweep and by
-/// [`EngineService::note_drained_maintenance`], which stands in for it when the
-/// terminal UI is the surface that swept. One builder so the two paths cannot
-/// drift into telling a browser different things about the same exit.
-///
-/// `None` is the answer whenever the row itself LEAVES the screen in the same
-/// sweep AND the surface it left is still there to have shown it going: the
-/// sidebar is always there, and the tab strip is there from two tabs up. What
-/// survives is the case where nothing else says why: a dormant tab whose row is
-/// still sitting there, the workspace-level warning that the whole agent
-/// detached, and a closed tab whose strip left with it, where the pane silently
-/// changes provider and no pill is on screen to have been seen leaving.
+/// The browser-facing notice for one reaped PTY, or `None` where the reaping is its own
+/// announcement; one builder so both sweeps tell a browser the same thing.
 fn prune_wire_status(pruned: &dux_core::engine::PrunedPty) -> Option<WireStatus> {
     match pruned.kind {
-        // A last-tab exit detaches the whole agent, which is a workspace-level
-        // event worth a warning. A tab exit that leaves siblings running is
-        // routine and scoped: never the loud "Agent exited" warning (which would
-        // falsely imply the agent died).
-        // A resume the provider REFUSED is the one exit whose reason is already
-        // on screen and about to be thrown away with the pane: the CLI said why
-        // it would not continue and what to do instead, so the warning quotes it
-        // rather than making the user open the agent to find out.
+        // A last-tab exit detaches the whole agent and is worth a warning; a resume
+        // the provider refused quotes the CLI's own reason rather than losing it.
         PrunedPtyKind::Agent if pruned.agent_detached => Some(WireStatus::new(
             "warning",
             dux_core::engine::detached_agent_notice(
@@ -3155,9 +2683,8 @@ fn prune_wire_status(pruned: &dux_core::engine::PrunedPty) -> Option<WireStatus>
         PrunedPtyKind::Agent if pruned.tab_closed => pruned.closed_tab.as_ref().map(|closed| {
             WireStatus::new("info", dux_core::engine::closed_tab_exit_notice(closed))
         }),
-        // The tab stays, dormant. Nothing else on screen distinguishes a pill
-        // whose process just ended from one that was never launched, so this
-        // sentence is the only word the user gets.
+        // The tab stays dormant: nothing else on screen distinguishes it from one
+        // that was never launched.
         PrunedPtyKind::Agent => Some(WireStatus::new(
             "info",
             dux_core::status_text!["Tab (", n(pruned.label), ") exited."],
@@ -3167,28 +2694,14 @@ fn prune_wire_status(pruned: &dux_core::engine::PrunedPty) -> Option<WireStatus>
     }
 }
 
-/// How a drained reaction's web-side follow-ups are routed.
-///
-/// The follow-up BODIES are identical either way; this only decides which of
-/// them are allowed to run. It exists because a process can now have two
-/// surfaces reading one worker-event stream, and roughly four reactions carry a
-/// follow-up that DOES something rather than merely reporting something.
+/// How a drained reaction's web-side follow-ups are routed: everything, or only what
+/// [`Engine::followup_owner`] assigns to the web while the terminal UI drains too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FollowupRouting {
-    /// Run every follow-up that matches the reaction. What a process with one
-    /// surface wants: `dux server` and the flip are the only drainer, so every
-    /// reaction they see is theirs and there is nobody else to defer to.
+    /// Run every follow-up that matches the reaction; the only drainer is this loop.
     RunEverything,
-    /// Run only the follow-ups [`Engine::followup_owner`] assigns to the web.
-    /// The terminal UI is the drainer in this mode and holds the other half of
-    /// those reactions, so an unrouted follow-up would run on both surfaces.
-    ///
-    /// Measured, so the difference is not mysterious: the two modes diverge only
-    /// for a routed reaction whose op id is absent from the web pending-op maps,
-    /// and every web dispatch site forwards a real op id into its worker, so
-    /// `dux server` and the flip cannot tell the two apart. `RunEverything` is
-    /// nonetheless what they pass, because their equivalence is a property of
-    /// today's call sites rather than of this function.
+    /// Run only the follow-ups [`Engine::followup_owner`] assigns to the web, because
+    /// the terminal UI drains the other half of those reactions.
     ByOrigin,
 }
 
@@ -3202,20 +2715,8 @@ pub(crate) struct DrainOutcome {
     stopped: bool,
 }
 
-/// Where the request drain prints shutdown progress, if anywhere.
-///
-/// `dux server` owns its terminal and an operator running it in the foreground
-/// should see the agents winding down, so it hands its console over. The flip
-/// prints the same lines through its own console from its own teardown, and the
-/// background server shares the terminal with the TUI; both pass `Silent` here
-/// and rely on `dux.log`.
-///
-/// This flag is about PRINTING, not about the `Shutdown` request itself, which
-/// SIGTERMs every agent wherever it arrives. Only `EngineHandle::shutdown` sends
-/// one and only `run_plain_http` calls it, so the flip and the background server
-/// cannot receive one today. Worth knowing if that ever changes: on the
-/// background-server path a `Shutdown` would wind down the agents of a terminal
-/// UI that never asked, so a new sender needs a reason and a gate.
+/// Where the request drain prints shutdown progress. This is about printing, not the
+/// `Shutdown` request itself, which SIGTERMs every agent wherever it arrives.
 #[derive(Clone)]
 pub(crate) enum ShutdownEcho {
     /// `dux server`: the progress prints on its console, and a second stop
@@ -3224,27 +2725,12 @@ pub(crate) enum ShutdownEcho {
     Silent,
 }
 
-/// Everything the engine loop keeps between iterations, so one iteration's worth
-/// of web-side work can also be driven from the terminal UI's own run loop.
-///
-/// The split follows one rule: the shared maintenance sweeps have exactly ONE
-/// runner per process, and that runner is whoever drains `worker_rx`. In
-/// `dux server` and the flip that is [`run_engine_loop`], which therefore calls
-/// [`Self::run_maintenance`]. While the background server runs behind a live TUI,
-/// the TUI drains and sweeps, and the only thing left for the web layer is
-/// [`Self::service_engine_once`]: resolve pending subscribes, check the spine,
-/// drain requests, retire timed-out statuses.
+/// Everything the engine loop keeps between iterations. The shared maintenance
+/// sweeps have exactly one runner per process: whoever drains `worker_rx`.
 pub(crate) struct EngineService {
     req_rx: mpsc::Receiver<EngineRequest>,
-    /// Route every status through the shared `KeyedStatusController` so the web
-    /// gets the SAME auto-clear + pending→final behaviour as the TUI from one
-    /// place. The emitter upserts by key, broadcasts each status LIVE, and keeps
-    /// the Vec snapshot watch in sync so connecting clients see all open toasts
-    /// at once. [`Self::tick_statuses`] upgrades a stale Busy→Warning and drops
-    /// finals that have aged past `FINAL_REPLAY_WINDOW`. It takes no
-    /// `status_clear_seconds`: under `StatusRetention::Emit` how long a toast
-    /// stays on SCREEN belongs to the browser, and the only server-side lifetime
-    /// left is the fixed replay window.
+    /// Routes every status through the shared `KeyedStatusController`, so the web
+    /// gets the same auto-clear and pending-to-final behaviour as the TUI.
     status: StatusEmitter,
     config_reload_tx: broadcast::Sender<()>,
     spine_change_tx: broadcast::Sender<SpineChange>,
@@ -3261,49 +2747,32 @@ pub(crate) struct EngineService {
     /// dispatch handed out.
     pending_project_saves: std::collections::HashMap<String, PendingProjectSave>,
     /// The session most recently brought to the foreground via a PTY subscribe.
-    /// Workspace-global (single-tenant server), last-subscribe-wins across
-    /// browser clients, deliberately NOT the engine's `watched_session_id` (that
-    /// is the TUI's changed-files watch). Gates the tight foreground PR check so a
-    /// socket reconnect for an already-focused agent doesn't re-fire it (only a
-    /// real focus change does).
+    /// Gates the tight foreground PR check so a reconnect does not re-fire it.
     last_pr_foregrounded: Option<String>,
-    /// Change-gated spine check (fingerprints, cached `/spine` JSON, backstop
-    /// accumulator). Seeded from the current state so the first tick does not emit
-    /// a spurious change for an unchanged spine and a `/spine` read before the
-    /// first change still serves a valid body.
+    /// Change-gated spine check: fingerprints, the cached JSON and the backstop,
+    /// seeded from the current state so the first tick emits no spurious change.
     spine_check: SpineCheck,
-    /// In-memory spine mutation version: bumped after each spine mutator (a wire
-    /// apply or a `CreateTerminal` request, a worker-event drain, a changed
-    /// terminal-foreground refresh, a non-empty PTY prune, and, while the
-    /// background server runs, anything the terminal UI applied). The spine check
-    /// runs the serialize only when this (or `streaming_version`) moved since its
-    /// last pass, so idle ticks cost nothing.
+    /// In-memory spine mutation version, bumped after each spine mutator, so idle
+    /// ticks cost no serialize.
     mutation_version: u64,
-    /// In-memory streaming-transition version: bumped whenever any agent's
-    /// time-derived `is_agent_streaming()` flag flips (see
-    /// `poll_streaming_transitions`), which a mutation counter cannot observe.
+    /// In-memory streaming-transition version, bumped whenever an agent's time-derived
+    /// streaming flag flips, which a mutation counter cannot observe.
     streaming_version: u64,
     /// Per-agent last-seen streaming flag, carried across ticks so transitions can
     /// be detected O(1) without re-deriving history each tick.
     prev_streaming: std::collections::HashMap<String, bool>,
-    /// Per-tick snapshot of the engine's needs-attention set, carried across ticks
-    /// so a set/clear can bump the spine-change gate promptly instead of waiting
-    /// for the ~2s backstop (see `poll_attention_transitions`).
+    /// Per-tick snapshot of the engine's needs-attention set, so a set or clear opens
+    /// the spine-change gate promptly.
     prev_attention: std::collections::HashSet<TabId>,
-    /// Tick counter for throttling the spine fingerprint/cache check (see
-    /// `SPINE_CHECK_TICK_INTERVAL`) so it is evaluated ~every 250ms rather than
-    /// every tick.
+    /// Tick counter that throttles the spine fingerprint check.
     tick_count: u64,
-    /// True between a raw `config.toml` "Save" (disk written, not yet adopted) and
-    /// the next reconcile (an explicit reload, or the reconcile a config-static
-    /// mutation performs). Drives the clobber-safe reconcile in `handle_request`.
+    /// True between a raw `config.toml` save and the next reconcile, which a
+    /// config-static mutation performs before its own write.
     config_disk_ahead: bool,
     shutdown_echo: ShutdownEcho,
     /// Which way of serving this loop runs for, for the reload's restart warning.
     surface: ServeSurface,
-    /// The serve's live Tailscale-mode handle, empty only when nothing is
-    /// serving. Every serve fills it, background mode included; background mode
-    /// simply does not run this loop, so its reload is the terminal UI's.
+    /// The serve's live Tailscale-mode handle, empty only when nothing is serving.
     tailscale_mode_control: Arc<std::sync::OnceLock<crate::serve_legs::TailscaleModeControl>>,
 }
 
@@ -3366,29 +2835,22 @@ impl EngineService {
             shutdown_echo,
             surface: ServeSurface::DuxServer,
         };
-        // Raised before this server existed, so no browser of it was told: it
-        // waits for the first one, as one raised with nobody connected does.
+        // Raised before this server existed, so it waits for the first browser, as a
+        // status raised with nobody connected does.
         if let Some(warning) = engine.standing_missing_provider_warning() {
             let _ = service.status.send(WireStatus::from_update(&warning));
         }
         service
     }
 
-    /// Open the spine-change gate for this iteration. The fingerprint compare in
-    /// [`SpineCheck::maybe_check`] stays the precise emit gate, so an over-broad
-    /// bump only costs a serialize.
+    /// Open the spine-change gate for this iteration; the fingerprint compare stays
+    /// the precise emit gate, so a broad bump only costs a serialize.
     pub(crate) fn note_mutation(&mut self) {
         self.mutation_version = self.mutation_version.wrapping_add(1);
     }
 
-    /// The web-side follow-ups for ONE drained reaction, in the order the actor
-    /// loop has always run them.
-    ///
-    /// Deliberately takes the reaction by reference and does NOT consume it: the
-    /// terminal UI applies the same reaction by value straight afterwards, so the
-    /// seam has to be pre-consume. The one follow-up that genuinely needs
-    /// ownership (adopting a reloaded config) is therefore not here; see
-    /// [`Self::announce_config_reload`] for the half the web needs.
+    /// The web-side follow-ups for one drained reaction, taken by reference because the
+    /// terminal UI applies the same reaction by value afterwards.
     pub(crate) fn fanout_reaction(
         &mut self,
         engine: &mut Engine,
@@ -3398,48 +2860,29 @@ impl EngineService {
         for status in dux_core::wire::wire_statuses_from_reaction(reaction) {
             let _ = self.status.send(status);
         }
-        // `gh_available` rides the bootstrap document, which a browser fetches
-        // at connect and then only on `config.changed`, so a flip in whether
-        // GitHub features work has to ride that same signal: without it a
-        // browser keeps hiding (or offering) the pull-request entries, and a
-        // momentary rate limit stands until the page is reloaded.
-        // The integration switch, the hosts the clone dialog's folder
-        // suggestion reads and the settings ride the same document, so a
-        // change to only those nudges the same way.
+        // `gh_available` and the other GitHub facts ride the bootstrap document, so a flip
+        // in any of them rides `config.changed` for clients to refetch it.
         if peek_gh_availability_changed(reaction).is_some() || peeks_bootstrap_moved(reaction) {
             let _ = self.config_reload_tx.send(());
         }
-        // NOT origin-routed, deliberately, and for the same reason as the launch
-        // follow-up further down: it looks its own session up in a web pending map
-        // first and does nothing when the delete was not web-started. It starts no
-        // work either way, it only resolves a keyed op the web itself opened,
-        // which is what makes self-guarding enough here where it is not enough for
-        // the routed arms below.
+        // Not origin-routed: it looks its own session up in a web pending map and
+        // does nothing when the delete was not web-started, which is self-guarding.
         for status in engine.drive_delete_followup(reaction) {
             let _ = self.status.send(status);
         }
-        // The checkout-default-branch inspection (worker 1) just produced a
-        // Known-default reaction: spawn the switch (worker 2). Its completion
-        // posts NonDefaultBranchCheckoutCompleted, whose status flows through
-        // the wire_statuses_from_reaction drain above on the next iteration.
+        // The checkout-default-branch inspection produced a Known-default reaction:
+        // spawn the switch worker, whose final flows back through the drain above.
         if Self::web_owns(engine, reaction, routing) {
             for status in engine.drive_checkout_followup(reaction) {
                 let _ = self.status.send(status);
             }
-            // The add-project "Check Out & Add" switch (worker 2) just succeeded:
-            // AddProjectAfterBranchCheckout drives the actual project add here
-            // (the TUI does this in workers.rs). A switch FAILURE instead produced
-            // an error Status, already surfaced by the wire_statuses drain above.
+            // The add-project "Check Out & Add" switch succeeded: drive the actual
+            // project add here. A switch failure already surfaced as a status above.
             for status in engine.drive_add_project_followup(reaction) {
                 let _ = self.status.send(status);
             }
-            // A new-agent-from-PR lookup (gh pr view) just resolved: the TUI would
-            // open a name prompt here, but the web already sent the name, so
-            // OpenNewAgentPromptForPr drives the actual CreateAgentRequest::PullRequest
-            // dispatch. A lookup FAILURE instead produced a keyed error Status
-            // (resolving the PR-lookup op), already surfaced by the wire_statuses
-            // drain above. On SUCCESS the followup hands off to the create busy and
-            // returns the PR-lookup op's clear key so its spinner is dismissed.
+            // A new-agent-from-PR lookup resolved: the web already has the name, so
+            // drive the create. A lookup failure already surfaced as a keyed status.
             let pr_followup = engine.drive_pr_lookup_followup(reaction);
             for status in pr_followup.statuses {
                 let _ = self.status.send(status);
@@ -3458,15 +2901,8 @@ impl EngineService {
             }
         }
 
-        // A reconnect / force-restart launch reported back: resolve the web
-        // launch op (Engine::pending_web_launch_ops) so its "Launching…" /
-        // "Starting fresh…" busy is replaced by the same-key final (or cleared
-        // when the session vanished). Create-kind launch finals are resolved
-        // engine-side and ride the wire_statuses drain above.
-        //
-        // Not origin-routed: it looks its own session up in a web pending map
-        // first and does nothing when the launch was not web-started, which is
-        // the same guard `followup_owner` would apply.
+        // A reconnect or force-restart launch reported back: resolve its web op so its
+        // busy is replaced by the same-key final. Create-kind finals resolve engine-side.
         let launch_followup = engine.drive_web_launch_followup(reaction);
         for status in launch_followup.statuses {
             let _ = self.status.send(status);
@@ -3480,9 +2916,8 @@ impl EngineService {
             self.status.withdraw(key.clone());
         }
 
-        // Routed: while the terminal UI drains, a save it asked for is its own
-        // to mirror into config.toml and report, and a browser's is this
-        // layer's alone, so config.toml is written once either way.
+        // Routed: while the terminal UI drains, a save it asked for is its own to
+        // mirror into config.toml, and a browser's is this layer's alone.
         if let EventReaction::ProjectPersistenceOutcome(outcome) = reaction
             && Self::web_owns(engine, reaction, routing)
         {
@@ -3490,11 +2925,8 @@ impl EngineService {
         }
     }
 
-    /// A project change was saved to SQLite, or failed to be, and memory
-    /// already follows a saved one: mirror it into the portable `config.toml`
-    /// so a later TUI start doesn't clobber it, and answer the browser waiting
-    /// on it, if one is. `Added` wrote config inline in command.rs, and a
-    /// `PersistenceFailed` saved nothing, so neither writes here.
+    /// A project change was saved, so mirror it into `config.toml` and answer the
+    /// browser waiting on it, if one is. A failed save writes nothing here.
     fn mirror_project_change(
         &mut self,
         engine: &mut Engine,
@@ -3569,12 +3001,8 @@ impl EngineService {
         {
             return;
         }
-        // STICKY: SQLite and the portable config now disagree about
-        // the same project. That is textbook half-done, and dux treats
-        // config/DB divergence as a first-class hazard elsewhere (a
-        // later TUI start reads the config, not the database, so the
-        // change silently reverts). Fixing it means editing config.toml,
-        // outside anything the toast can offer.
+        // SQLite and the portable config now disagree about the same project: sticky,
+        // because fixing it means editing config.toml outside anything the toast offers.
         let _ = self
             .status
             .send(WireStatus::keyed("config-write", "error", message).sticky());
@@ -3593,24 +3021,11 @@ impl EngineService {
         }
     }
 
-    /// Tell web clients that config-static state changed, WITHOUT adopting the
-    /// config: the reloaded config is applied by whoever drains the event, and
-    /// while the background server runs that is the terminal UI, whose own reload
-    /// arm has never had a reason to fire this.
-    ///
-    /// Called BEFORE the drainer applies the config, because the seam is
-    /// pre-consume, so nothing here may change what a route answers: the two
-    /// live limits move in [`Self::note_config_applied`] instead. The cost,
-    /// accepted and stated: if the drainer's apply then FAILS, a browser has been
-    /// told to refetch a config that did not take. It refetches
-    /// `/api/v1/bootstrap` and reads the config still in force, so the browser
-    /// ends up correct either way; what it loses is the news that the reload
-    /// failed, which the surface that failed it is the one showing.
+    /// Tell web clients that config-static state changed, without adopting the config:
+    /// the drainer applies it afterwards, and the live limits move in `note_config_applied`.
     pub(crate) fn announce_config_reload(&mut self, engine: &Engine, reaction: &EventReaction) {
-        // A config the engine adopted after its own apply failed is already
-        // in force: browsers refetch it and hear what only a restart applies,
-        // as for one that applied. Its outcome follows on the reload's key,
-        // from the terminal UI's drain.
+        // A config the engine adopted after its own apply failed is already in force:
+        // browsers refetch it, and its outcome follows on the reload's key.
         if let Some((before, _, _)) = find_config_adopted(reaction) {
             let _ = self.config_reload_tx.send(());
             if let Some(warning) = server_restart_warning_copy(
@@ -3631,17 +3046,8 @@ impl EngineService {
             ServeSurface::Background,
         );
         let _ = self.config_reload_tx.send(());
-        // Says what has actually happened at this point, and no more. The
-        // drainer has not adopted the config yet (the seam is pre-consume), so
-        // "new settings are active" would be a claim about a step that has not
-        // run and may still fail. What is true here is that the file was read and
-        // that browsers are being told to refetch.
-        //
-        // KEYED on the reload's own key: the drainer posts the apply's answer on
-        // that key through the worker lane, so a failed apply replaces this
-        // sentence here instead of leaving "reloaded" standing in a browser.
-        // A reload dux asked for after its own write is nobody's news, and the
-        // drainer answers it with nothing that would replace this.
+        // Says only what has happened: the file was read and browsers are refetching,
+        // keyed so a failed apply replaces this sentence.
         if !engine.reload_origin.last_reload_was_own() {
             let _ = self.status.send(WireStatus::keyed(
                 dux_core::wire::status_keys::CONFIG_RELOAD,
@@ -3654,9 +3060,8 @@ impl EngineService {
         }
     }
 
-    /// The reload's follow-up for `dux server` and the flip, whose reload this loop owns; the
-    /// reaction may arrive wrapped in a `Multi`. A config in force after a failed apply gets
-    /// everything a successful reload owes, and a client following the reload learns how it ended.
+    /// The reload's follow-up for `dux server` and the flip, whose reload this loop owns;
+    /// a config in force after a failed apply gets everything a successful reload owes.
     pub(crate) fn apply_reload_followup(&mut self, engine: &mut Engine, reaction: EventReaction) {
         let adopted = find_config_adopted(&reaction);
         let refused = find_config_reload_refused(&reaction).map(str::to_string);
@@ -3711,13 +3116,8 @@ impl EngineService {
         }
     }
 
-    /// Take on the file a raw save left on disk ahead of memory, exactly as a
-    /// reload does (decided, after review): judged by the serving surface's
-    /// own start check, and once applied, put in force through
-    /// [`Self::config_in_force`], so its `[server.auth]`, the pull-request
-    /// sync and the restart warning follow it as they follow every reload.
-    /// Kept ahead, with the reason, when the file cannot be taken on: applying
-    /// the command would save a memory that never saw the disk edits.
+    /// Take on the file a raw save left ahead of memory, as a reload does: judged by the
+    /// serving surface's start check, then in force like any reload. A refused file stays ahead.
     fn adopt_disk_config(&mut self, engine: &mut Engine) -> Result<(), String> {
         let surface = engine.surface.start_surface();
         let reloaded =
@@ -3754,8 +3154,8 @@ impl EngineService {
         Ok(())
     }
 
-    /// Everything a reload owes the running server once `engine.config` replaces `before`, the
-    /// terminal UI's pull-request sync included. Answers the restart warning it raised, if any.
+    /// Everything a reload owes the running server once `engine.config` replaces
+    /// `before`; answers the restart warning it raised, if any.
     fn config_in_force(
         &mut self,
         engine: &mut Engine,
@@ -3769,14 +3169,11 @@ impl EngineService {
         self.config_disk_ahead = false;
         self.live_limits
             .store_from(&engine.config.server, engine.config.source_text.as_str());
-        // Signal the web layer that config-static state changed so it emits a
-        // `config.changed` event and clients refetch `/api/v1/bootstrap`.
-        // Fire-and-forget: an `Err` only means no forwarder is listening (e.g.
-        // the TUI flip), which is fine.
+        // Signal the web layer that config-static state changed; an `Err` only means no
+        // forwarder is listening (e.g. the TUI flip), which is fine.
         let _ = self.config_reload_tx.send(());
-        // The `[server]` bind section only takes effect at startup; a reload
-        // cannot rebind listeners. Warn so the user knows a restart is needed
-        // for those specific changes to take effect.
+        // The `[server]` bind section only takes effect at startup, so warn that a
+        // restart is needed for those changes.
         let restart_warning =
             server_restart_warning_copy(&before.server, &engine.config.server, self.surface);
         if let Some(warning) = &restart_warning {
@@ -3791,13 +3188,8 @@ impl EngineService {
         {
             console.warn(&warning);
         }
-        // `[server] tailscale` IS live, so a reload that changed it acts rather
-        // than warning. This is the reload owner for `dux server` and for the
-        // flip. Background mode fills the same slot but never runs this loop,
-        // so its reload is the terminal UI's and there is no double apply. The
-        // parsed MODE, never the raw string: the value is trimmed and
-        // case-insensitive, so a user who retyped "Auto" must not have their
-        // listener stopped and started for nothing.
+        // `[server] tailscale` is live, so a reload that changed it acts rather than
+        // warning; the parsed mode is compared, so the same mode changes nothing.
         let next_tailscale = engine.config.server.tailscale_mode();
         if before.server.tailscale_mode() != next_tailscale
             && let Some(control) = self.tailscale_mode_control.get()
@@ -3833,82 +3225,53 @@ impl EngineService {
     }
 
     /// Adopt the two live `[server]` limits from a config the drainer has already
-    /// applied. The companion seam's post-apply half; see
-    /// [`dux_core::background_serve::BackgroundServeCompanion::note_config_applied`].
+    /// applied; the companion seam's post-apply half.
     pub(crate) fn note_config_applied(&self, config: &dux_core::config::Config) {
         self.live_limits
             .store_from(&config.server, config.source_text.as_str());
     }
 
-    /// The shared maintenance sweeps, run by whoever drains `worker_rx`.
-    ///
-    /// EXACTLY ONE runner per process. The terminal UI runs its own equivalents
-    /// inside `drain_events`, so while the background server is on this function
-    /// is not called at all: calling it there would reap PTYs twice, sweep the
-    /// resume fallbacks twice, and dispatch a deferred worktree removal twice.
+    /// The shared maintenance sweeps, run by whoever drains `worker_rx`: exactly one runner
+    /// per process, since calling them twice would reap PTYs and dispatch removals twice.
     pub(crate) fn run_maintenance(&mut self, engine: &mut Engine) {
-        // Consume each provider's received-data flag once per tick and stamp
-        // the engine's activity map, so bytes that arrived this tick count
-        // toward the `working` projection in the spine read below. This is the
-        // single poll site for the web surface (the TUI run loop is the single
-        // poll site for the other surface).
+        // Consume each provider's received-data flag once per tick and stamp the
+        // engine's activity map, the single poll site for the web surface.
         engine.poll_pty_activity();
 
-        // Drain attention/progress signals right after activity so the progress
-        // report and any output it also produced land in the same tick. Keeps the
-        // "working" override truthful and maintains the per-tab attention flag.
+        // Drain attention/progress signals right after activity, so the progress
+        // report and any output it produced land in the same tick.
         engine.poll_agent_signals();
 
-        // Re-ask `gh` when the periodic re-check is due. The terminal UI runs
-        // this from its own run loop, so while the background server is on this
-        // sweep does not run at all and the probe is not doubled.
+        // Re-ask `gh` when the periodic re-check is due. The terminal UI runs this
+        // from its own loop, so with the background server on it is not doubled.
         engine.poll_gh_probe_schedule();
 
-        // The two change-detection polls also run inside `check_spine`, which is
-        // where they matter for a surface that does no sweeping. Keeping them here
-        // as well preserves this loop's original ordering. Precisely: they are
-        // pure compares against snapshots this struct carries, so calling them
-        // twice costs nothing, and the FIRST of the two calls is the one that can
-        // see a transition, which means a change is noticed one call earlier than
-        // it would be otherwise. That is consequence-free, because the fingerprint
-        // compare downstream is the emit gate and an early bump only buys it a
-        // serialize it was going to do anyway.
+        // These compares also run inside `check_spine`; running them here as well
+        // preserves this loop's original ordering, and the second call costs nothing.
         self.poll_change_signals(engine);
 
-        // Refresh companion-terminal foreground commands so the spine's
-        // `foreground_cmd` tracks what's running. The engine throttles this by
-        // wall-clock (~2s), so calling it every tick is cheap.
-        //
-        // Bump #3: only when the refresh actually changed a `foreground_cmd` (a
-        // throttled no-op or an unchanged probe returns false), so a quiet terminal
-        // does not reopen the gate every interval.
+        // Refresh companion-terminal foreground commands so the spine tracks what runs;
+        // bump only when the refresh actually changed a command.
         if engine.refresh_terminal_foregrounds() {
             self.note_mutation();
         }
 
-        // Reap PTYs that an individual delete/close SIGTERMed and that have now
-        // exited or passed their grace deadline (force-killed + dropped): the
-        // non-blocking background half of graceful close. For a reaped agent whose
-        // delete also removes its worktree, dispatch that removal now, only after
-        // the agent's process is actually gone (the existing
-        // `WorktreeRemoveCompleted` path then drives its status).
+        // Reap PTYs a delete or close SIGTERMed that have exited or passed their grace
+        // deadline, dispatching a deferred worktree removal only now the process is gone.
         let reaped = engine.reap_terminating_ptys();
         for removal in reaped.removals {
             let _busy = engine.dispatch_deferred_worktree_removal(removal);
         }
-        // A detach request's spinner is retired by what actually happened to the
-        // child, not by a timer: the reaper is the only place that knows whether
-        // the agent went on its own or had to be forced.
+        // A detach spinner is retired by what happened to the child, not by a timer:
+        // only the reaper knows whether the agent went on its own or was forced.
         for outcome in reaped.detach_finals {
             self.note_mutation();
             for status in dux_core::wire::wire_statuses_from_reaction(&outcome.into_reaction()) {
                 let _ = self.status.send(status);
             }
         }
-        // Tabs a recreate stopped start again once the reaper above has seen
-        // the last of them go: their launches take the same followup path the
-        // resume-fallback relaunches below do, and the recreate's spinner is
-        // answered by its final. Same fixed seed size as every web launch.
+        // Tabs a recreate stopped start again once the reaper has seen the last of them
+        // go, through the same launch followup path as the resume fallbacks below.
         let restarts = engine.sweep_recreate_restarts((24, 80));
         for reaction in restarts.launches {
             self.note_mutation();
@@ -3927,17 +3290,8 @@ impl EngineService {
             }
         }
 
-        // Resume-fallback sweep (both detection windows), BEFORE the exit prune:
-        // a `--continue` that came up empty or a resume that hung past its
-        // timeout is relaunched fresh here, so `dux serve` gets the same
-        // continue-then-fresh behavior the TUI has instead of showing "Agent
-        // exited" (the prune below would otherwise reap the exited resume
-        // candidate and mark the agent Detached). Each retry's launch reaction
-        // is surfaced through the same web launch-followup path the drained
-        // reactions use, and a retry mutates the spine.
-        // The web launches at a fixed (24, 80) seed size (the real size arrives
-        // on the first client subscribe/resize), matching the other web launch
-        // sites in this file.
+        // Resume-fallback sweep, before the exit prune: a `--continue` that came up empty or
+        // hung is relaunched fresh here, before the prune would reap it and mark it Detached.
         for reaction in engine.sweep_resume_fallbacks((24, 80)) {
             self.note_mutation();
             let followup = engine.drive_web_launch_followup(&reaction);
@@ -3949,12 +3303,8 @@ impl EngineService {
             }
         }
 
-        // Reap agent/terminal PTYs whose child process exited so they stop
-        // lingering in `providers`/`companion_terminals` and disappear from the
-        // spine, broadcasting a status for each so web clients learn.
-        //
-        // Bump #4: only when something was actually pruned (the returned Vec is
-        // non-empty), since a prune that found nothing left the spine untouched.
+        // Reap agent and terminal PTYs whose child exited so they leave the spine,
+        // broadcasting a status for each so web clients learn. Bump only on a prune.
         let pruned = engine.prune_exited_ptys();
         if !pruned.is_empty() {
             self.note_mutation();
@@ -3966,14 +3316,8 @@ impl EngineService {
         }
     }
 
-    /// Emit what [`Self::run_maintenance`] would have emitted for sweeps ANOTHER
-    /// surface ran, and open the change gate for them.
-    ///
-    /// The concurrent path's drainer is the terminal UI, so this function is the
-    /// only way a browser hears about an agent that exited or a terminal that
-    /// closed while the TUI is up. It runs the same status builder and the same
-    /// two bump rules as the sweep it stands in for, and does no sweeping of its
-    /// own: everything here has already happened.
+    /// Emit what [`Self::run_maintenance`] would have emitted for sweeps another surface
+    /// ran, and open the change gate: how a browser hears about an exit while the TUI drains.
     pub(crate) fn note_drained_maintenance(
         &mut self,
         maintenance: &dux_core::background_serve::DrainedMaintenance,
@@ -3992,13 +3336,8 @@ impl EngineService {
         }
     }
 
-    /// One iteration of the web-only servicing: the whole of what the web layer
-    /// needs when it is NOT the surface draining worker events.
-    ///
-    /// `dux server` and the flip compose the same pieces individually (with the
-    /// has-active-processes sync in its original slot between the request drain
-    /// and the status tick), so the two paths run identical code in an identical
-    /// order.
+    /// One iteration of the web-only servicing, when this layer is not the surface
+    /// draining worker events; `dux server` and the flip compose the same pieces.
     pub(crate) fn service_engine_once(
         &mut self,
         engine: &mut Engine,
@@ -4030,9 +3369,8 @@ impl EngineService {
                 }
                 false
             } else if !engine.is_in_flight(&InFlightKey::AgentLaunch(p.tab_id.clone())) {
-                // The launch worker finished but no provider came up: it failed.
-                // Fail fast with a clear message instead of waiting for the timeout;
-                // the specific error was already broadcast on the status stream.
+                // The launch worker finished but no provider came up: fail fast with a
+                // clear message; the specific error was already broadcast.
                 if let Some(reply) = p.reply.take() {
                     let _ = reply.send(Err(format!(
                         "Agent failed to launch for session {}. Check dux.log for details.",
@@ -4051,22 +3389,15 @@ impl EngineService {
         });
     }
 
-    /// The two change-detection polls that open the spine-change gate for state a
-    /// mutation counter cannot see. Pure reads: they compare the engine against
-    /// snapshots this struct carries and touch nothing else, which is why calling
-    /// them twice in one iteration is free.
+    /// The two change-detection polls that open the spine gate for state a mutation
+    /// counter cannot see; pure reads, so calling them twice is free.
     fn poll_change_signals(&mut self, engine: &Engine) {
-        // Push attention set/clear promptly: the `needs_attention` projection is
-        // event-derived (a mutation counter can't see it flip), so this O(1)
-        // compare bumps `mutation_version` on any change to open the fingerprint
-        // gate. The fingerprint (which includes `needs_attention`) stays the
+        // Open the gate on any attention change; the fingerprint compare stays the
         // precise emit gate.
         poll_attention_transitions(engine, &mut self.prev_attention, &mut self.mutation_version);
 
-        // Track per-agent streaming transitions. The `working` flag is time-derived
-        // (it flips off once AGENT_STREAMING_WINDOW lapses), so a mutation counter
-        // cannot see it; this O(1) poll bumps `streaming_version` on any flip so the
-        // spine check opens on idle->working / working->idle.
+        // The `working` flag is time-derived, so this poll bumps `streaming_version`
+        // on any flip and the spine check opens on idle-to-working and back.
         poll_streaming_transitions(
             engine,
             &mut self.prev_streaming,
@@ -4074,12 +3405,8 @@ impl EngineService {
         );
     }
 
-    /// The projects/sessions/sidebar spine is signaled via coarse events.
-    /// Evaluated every Nth tick (see `SPINE_CHECK_TICK_INTERVAL`); the actual
-    /// fingerprint serialize runs only when a change signal moved or the
-    /// backstop fired (see `SpineCheck::maybe_check`), so idle ticks cost nothing.
-    /// A failed send means no web forwarder is listening (e.g. the TUI flip),
-    /// which is fine.
+    /// The projects/sessions spine is signaled via coarse events, checked every few
+    /// ticks; a failed send means no web forwarder is listening, which is fine.
     fn check_spine(&mut self, engine: &Engine) {
         self.poll_change_signals(engine);
         self.tick_count = self.tick_count.wrapping_add(1);
@@ -4113,12 +3440,8 @@ impl EngineService {
                     break;
                 }
             };
-            // Bump #1: every request that can move the spine, decided ONCE for
-            // the whole drain by the exhaustive `request_mutates_spine` (which
-            // covers the arms handled inline below as well as the ones
-            // `handle_request` takes). Decided before `req` is moved; the
-            // fingerprint compare downstream stays the precise emit gate, so an
-            // over-broad `true` only costs a serialize.
+            // Decide once for the whole drain by the exhaustive `request_mutates_spine`,
+            // which covers the inline arms too; the fingerprint compare stays the emit gate.
             let moves_spine = request_mutates_spine(&req);
             match req {
                 EngineRequest::SubscribePty(tab_id, viewed, _, reply) => {
@@ -4155,20 +3478,11 @@ impl EngineService {
                     let _ = reply.send(self.spine_check.doc.json.to_string());
                 }
                 EngineRequest::Shutdown(reply) => {
-                    // Trip the teardown flag first so any PTY forwarders exit
-                    // promptly (symmetry with the flip; harmless here since the
-                    // engine drop will also disconnect their channels).
+                    // Trip the teardown flag first so any PTY forwarders exit promptly.
                     self.shutdown_flag
                         .store(true, std::sync::atomic::Ordering::SeqCst);
-                    // SIGTERM children, wait up to the configured web grace for
-                    // them to flush state, then mark agent sessions Detached.
-                    // Handled here (not in `handle_request`) because it must stop
-                    // the loop. `shutdown_ptys` logs the start/result to dux.log;
-                    // on the `dux server` path it runs through the one
-                    // wind-down the flip uses too, so the console prints the
-                    // same timestamped lines and a second stop signal cuts the
-                    // wait short the same way. The flip runs its own shutdown
-                    // after its loop; the background server stays silent.
+                    // SIGTERM the children and mark the agents Detached. Handled here
+                    // because it must stop the loop; the background server stays silent.
                     let grace = dux_core::config::shutdown_grace(
                         engine.config.server.shutdown_timeout_seconds,
                     );
@@ -4185,9 +3499,8 @@ impl EngineService {
                     stopped = true;
                     break;
                 }
-                // A config-changing command over a file a raw save left ahead
-                // of memory takes the file on first, as a reload does, or is
-                // refused saying why.
+                // A config-changing command over a file a raw save left ahead of memory
+                // takes the file on first, as a reload does, or is refused saying why.
                 EngineRequest::ApplyWire(cmd, reply, origin, operation, asker)
                     if cmd.mutates_config_static() && self.config_disk_ahead =>
                 {
@@ -4245,20 +3558,8 @@ impl EngineService {
     }
 }
 
-/// The shared engine request/drain loop. Runs on the CALLER's thread (a spawned
-/// std thread for `dux server`, the main thread for the in-process flip) and
-/// owns `engine` for the loop's duration, returning it on exit so the flip can
-/// resume the TUI around the same live engine (PTYs intact).
-///
-/// A thin composition of [`EngineService`]'s pieces, in the order this loop has
-/// always run them. It is also the process's ONE worker-event drainer while it
-/// runs, which is why it is the surface that calls
-/// [`EngineService::run_maintenance`].
-///
-/// `control` is consulted once at the top of each outer iteration: `Exit` stops
-/// the loop and returns the engine WITHOUT shutting down any PTYs (the flip's
-/// `ReturnToTui` path relies on this). The inline `Shutdown` request still stops
-/// the loop too, and it SIGTERMs the children (the CLI/quit teardown).
+/// The shared engine request/drain loop, owning `engine` for its duration and returning
+/// it on exit so the flip can resume the TUI around the same live engine.
 pub(crate) fn run_engine_loop(
     mut engine: Engine,
     ends: ActorLoopEnds,
@@ -4270,9 +3571,8 @@ pub(crate) fn run_engine_loop(
     let mut svc = EngineService::new(&engine, ends, shutdown_echo);
     svc.surface = surface;
     loop {
-        // Caller-driven exit (the flip's status screen asked to stop). Checked
-        // before any work so an exit takes effect on the next tick. PTYs are
-        // left untouched: teardown, if any, is the caller's responsibility.
+        // Caller-driven exit, checked before any work so it takes effect on this tick.
+        // PTYs are left untouched; teardown is the caller's responsibility.
         if matches!(control(), LoopControl::Exit) {
             break;
         }
@@ -4281,16 +3581,13 @@ pub(crate) fn run_engine_loop(
         // into `engine.providers`, which resolves pending subscribes below.
         while let Ok(event) = engine.worker_rx.try_recv() {
             let reaction = engine.process_worker_event(event);
-            // Bump #2: a worker event can insert/remove a provider, flip a session
-            // status, or apply a project mutation, all of it spine state. Bump
-            // unconditionally; the fingerprint compare stays the precise emit gate.
+            // A worker event can move spine state, so bump unconditionally; the
+            // fingerprint compare stays the precise emit gate.
             svc.note_mutation();
             svc.fanout_reaction(&mut engine, &reaction, FollowupRouting::RunEverything);
 
-            // A reload worker re-read config.toml; apply the new config to the
-            // running engine. This consumes `reaction`, so it MUST be the last
-            // use of it in the loop body (all `&reaction` borrows above end
-            // first).
+            // A reload worker re-read config.toml; apply it. This consumes `reaction`,
+            // so it must be the last use of it in the loop body.
             svc.apply_reload_followup(&mut engine, reaction);
         }
 
@@ -4301,12 +3598,8 @@ pub(crate) fn run_engine_loop(
         if drained.stopped {
             break;
         }
-        // Keep the changed-files poller's cadence flag in step with the live PTY
-        // count. Placed at the END of the iteration deliberately: both the halves
-        // that move the count run above it, the exit prune that drops PTYs whose
-        // child died and the request drain that launches new ones, so one call
-        // here sees both directions. The TUI does the same thing once per tick
-        // from its own run loop.
+        // Keep the changed-files poller's cadence flag in step with the live PTY count,
+        // after both the exit prune and the request drain that launches new PTYs.
         engine.sync_has_active_processes();
 
         svc.tick_statuses();
@@ -4335,13 +3628,8 @@ fn peeks_bootstrap_moved(reaction: &EventReaction) -> bool {
     }
 }
 
-/// Borrow the reloaded `Config` out of a reload follow-up reaction WITHOUT
-/// consuming it, the pre-consume twin of [`take_apply_reloaded_config`].
-///
-/// Needed because the background-server seam sees each reaction by reference,
-/// before the terminal UI applies it: the web half of a reload (announcing
-/// `config.changed`) has to read the incoming config to compare bind settings,
-/// while the drainer keeps the value to adopt.
+/// Borrow the reloaded `Config` out of a reload follow-up reaction without consuming
+/// it, the pre-consume twin of [`take_apply_reloaded_config`].
 fn peek_apply_reloaded_config(reaction: &EventReaction) -> Option<&dux_core::config::Config> {
     match reaction {
         EventReaction::ApplyReloadedConfig(config) => Some(config),
@@ -4351,23 +3639,13 @@ fn peek_apply_reloaded_config(reaction: &EventReaction) -> Option<&dux_core::con
 }
 
 /// Wraps the WS status channels so every status flows through one shared
-/// [`KeyedStatusController`]: [`send`](Self::send) upserts the status by key,
-/// refreshes the Vec snapshot watch (all open statuses, for clients connecting
-/// mid-operation), and broadcasts it LIVE so a transient pending flash is never
-/// coalesced away; [`tick`](Self::tick), called once per loop iteration,
-/// expires timed-out entries, pushes removed keys onto `clear_tx` (so the WS
-/// forwarder sends `StatusCleared` frames), and upgrades stale Busy entries
-/// to Warning (busy-timeout). The `send` method name and broadcast return type
-/// let the loop's existing call sites stay unchanged.
+/// [`KeyedStatusController`], which upserts, snapshots and broadcasts it.
 struct StatusEmitter {
     tx: broadcast::Sender<WireStatus>,
     clear_tx: broadcast::Sender<Option<String>>,
     snapshot_tx: watch::Sender<Vec<KeyedWireStatus>>,
-    /// How many `/ws/events` connections are up right now, so the emitter can
-    /// tell a status raised while a browser was watching from one raised while
-    /// none was. The controller cannot answer that; it knows about statuses, not
-    /// sockets. Bumped by the events socket beside its registry insert, and by
-    /// the guard that deregisters it, so the two cannot come apart.
+    /// How many `/ws/events` connections are up, so the emitter can tell a status
+    /// raised into an empty room from one a browser saw.
     watchers: Arc<AtomicUsize>,
     controller: KeyedStatusController,
     /// A keyed final landing here finishes the operation records waiting on its key, since
@@ -4379,9 +3657,8 @@ struct StatusEmitter {
     /// Statuses for the terminal UI's status line while one services this emitter (`None` for
     /// `dux server`): those raised for every surface by a client with no connection here.
     for_terminal: Option<Vec<WireStatus>>,
-    /// Most recent generation for each keyed status so `clear` can guard
-    /// against dismissing a newer status placed on the same key by a
-    /// concurrent operation (e.g. a rapid retry during commit-msg generation).
+    /// The latest generation for each keyed status, so `clear` cannot dismiss a
+    /// newer status a concurrent operation placed on the same key.
     generations: std::collections::HashMap<String, Generation>,
 }
 
@@ -4402,15 +3679,8 @@ impl StatusEmitter {
             clear_tx,
             snapshot_tx,
             watchers,
-            // The web REPLAYS this snapshot to every `/ws/events` connection at
-            // connect and again after a broadcast lag, so a retained final would
-            // be re-raised as a fresh toast on every page load, every new tab and
-            // every reconnect, forever. A `Busy` is live state a late joiner must
-            // learn about; a final is an event it legitimately missed. See
-            // [`dux_core::statusline::StatusRetention`].
-            // Sharing the engine's live-key set is what tells a slow operation
-            // from an abandoned one; without it a spinner is timed out on
-            // twenty seconds of silence however long the work really takes.
+            // The web replays this snapshot on every connect, so a retained final would
+            // re-toast forever; the live-key set tells a slow operation from an abandoned one.
             controller: KeyedStatusController::emitting_finals().with_live_keys(live),
             generations: std::collections::HashMap::new(),
         }
@@ -4443,11 +3713,8 @@ impl StatusEmitter {
         self
     }
 
-    /// Upsert the status in the controller (keyed or anonymous), refresh the
-    /// Vec snapshot, then broadcast it live. Returns how many receivers the
-    /// broadcast reached (zero when nobody is subscribed), which every call site
-    /// discards with `let _ =`. Not the broadcast's own `Result`: its error
-    /// variant carries the whole status back, which is too large to return.
+    /// Upsert the status in the controller, refresh the snapshot, then broadcast it
+    /// live. Returns the receivers reached, which every call site discards.
     fn send(&mut self, status: WireStatus) -> usize {
         let tone = StatusTone::from_wire(&status.tone);
         // Before the quiet gate below: a final withheld from the web is still
@@ -4464,22 +3731,11 @@ impl StatusEmitter {
             );
             self.attachments.finish_key(key);
         }
-        // A status quiet on the web is the command's answer and not a
-        // notification: it already rode back to its caller in the outcome, so it
-        // must not enter the controller (which would replay it to every joining
-        // tab) and must not be broadcast. This is the ONE gate, so a site
-        // marking a status quiet cannot be undone by whichever path it happens
-        // to travel.
-        //
-        // Only an INFO may be withheld. A warning, an error and a spinner all
-        // report something the screen cannot be standing in for, whatever the
-        // site asked for.
+        // A status quiet on the web already rode back to its caller, so it must not enter
+        // the controller or be broadcast; only an info may be withheld.
         if status.quiet_on.web && tone == StatusTone::Info {
-            // A keyed final still has a spinner to take down: withholding the
-            // sentence must not strand the busy it was the answer to. When the
-            // busy refuses to go (a sticky one waits for the user), the sentence
-            // is shown instead, because a spinner nothing retires is worse than
-            // a toast nobody needed.
+            // A keyed final still has a spinner to take down. A sticky busy refuses
+            // to go, so the sentence is shown rather than stranding the spinner.
             let stranded = match status.key.clone() {
                 Some(key) => !self.clear(key),
                 None => false,
@@ -4506,10 +3762,8 @@ impl StatusEmitter {
         if let Some(ref k) = status.key {
             self.generations.insert(k.clone(), generation);
         }
-        // Nobody is connected, so this is being broadcast to an empty room and
-        // replayed to nobody. Tell the controller, which holds a bad final in
-        // that case for the first client to arrive. The ONE place the web emits,
-        // so the flag and the entry cannot come apart.
+        // Nobody is connected, so tell the controller, which holds a bad final for
+        // the first client to arrive. This is the one place the web emits.
         if self.watchers.load(std::sync::atomic::Ordering::Relaxed) == 0 {
             self.controller.mark_unwatched(status.key.as_deref());
         }
@@ -4517,15 +3771,7 @@ impl StatusEmitter {
         self.tx.send(status).unwrap_or(0)
     }
 
-    /// Explicitly clear a keyed entry (remove from the controller, push the
-    /// key onto `clear_tx` so the WS forwarder sends a `StatusCleared` frame,
-    /// refresh the snapshot). Guards with the generation stored when the busy
-    /// was emitted so a concurrent in-flight cannot be prematurely dismissed.
-    /// Returns whether the entry actually went: the controller refuses to
-    /// retire a sticky one, and a caller that was counting on this to take a
-    /// spinner down has to know it did not.
-    /// Hand over the held bad finals and forget them, refreshing the published
-    /// snapshot so nothing downstream reads a controller state that has moved.
+    /// The held bad finals waiting for the next page, without taking them.
     fn late_finals_waiting(&self) -> usize {
         self.controller.late_finals_waiting()
     }
@@ -4546,6 +3792,8 @@ impl StatusEmitter {
         self.controller.restore_held_unwatched(Instant::now(), held);
     }
 
+    /// Clear a keyed entry, guarded by the generation the busy was emitted with.
+    /// Returns whether it went: a sticky entry refuses to be retired.
     fn clear(&mut self, key: String) -> bool {
         // A keyed operation that ends with nothing to say ends here, with no
         // sentence. A hand-off moved its records to the next key first.
@@ -4562,9 +3810,8 @@ impl StatusEmitter {
         false
     }
 
-    /// [`Self::clear`] for a withdrawn warning, which may be withdrawn long
-    /// after it left the replay snapshot: it is taken down on every page that
-    /// still shows it and from what waits for the next page to connect.
+    /// [`Self::clear`] for a withdrawn warning, which may be withdrawn after it left the
+    /// replay snapshot, so it is also taken down from what waits for the next page.
     fn withdraw(&mut self, key: String) -> bool {
         if self.clear(key.clone()) {
             return true;
@@ -4578,22 +3825,8 @@ impl StatusEmitter {
         false
     }
 
-    /// Expire timed-out entries: upgrade a stale Busy→Warning and drop finals
-    /// that have aged past `FINAL_REPLAY_WINDOW`. Pushes cleared keys onto
-    /// `clear_tx` (for the WS forwarder's `StatusCleared` frames) and broadcasts
-    /// upgraded entries as live `WireStatus` updates. Short-circuits when
-    /// nothing changed so idle ticks cost nothing.
-    ///
-    /// `changes.purged` MUST be part of that short-circuit test even though it
-    /// produces no frame: it is the count of finals that left the replay
-    /// snapshot, so skipping on it alone would leave `snapshot_tx` publishing
-    /// entries the controller has already dropped, and the stale-replay bug
-    /// would survive in the copy the sockets actually read.
-    ///
-    /// A busy whose operation the engine still holds is re-broadcast rather than
-    /// upgraded to a false "timed out" (the controller answers that from the
-    /// live-key set it shares with the engine), and that re-broadcast is also
-    /// what re-arms the browser's own leak guard on the spinner.
+    /// Expire timed-out entries: upgrade a stale Busy to Warning, drop finals past the
+    /// replay window, and push cleared keys. `changes.purged` stays in the short-circuit.
     fn tick(&mut self, now: Instant) {
         let changes = self.controller.tick(now, LAUNCH_TIMEOUT);
         if changes.cleared_keys.is_empty()
@@ -4625,47 +3858,16 @@ impl StatusEmitter {
     }
 }
 
-/// Fingerprint the two halves of the projected spine as `(projects, sessions)`
-/// JSON strings, for the loop's coarse change detection.
-///
-/// The sidebar is deliberately EXCLUDED from both fingerprints: it is fully
-/// DERIVED from projects + sessions, so every sidebar input change is already
-/// captured by one of the two halves: a project name/`path_missing` change moves
-/// the projects fingerprint, and a session `project_id`/order/orphan transition
-/// moves the sessions fingerprint. Folding the sidebar (which embeds project
-/// fields) into the sessions half instead made a PROJECT-only change spuriously
-/// fire `sessions.changed`. Since either event means the whole document was
-/// rebuilt and republished, the sidebar still reaches the client on whichever
-/// side fired.
-///
-/// Terminals ARE included, folded into the half that matches their owner: left
-/// out of both halves, a terminal's label, foreground command, working flag or
-/// drag order could change WITHOUT any coarse event firing, and no client would
-/// ever refetch. A session-owned terminal moves the sessions half, a project
-/// terminal the projects half.
-///
-/// A STANDALONE terminal belongs to neither naturally, so one has to be
-/// chosen. It moves the SESSIONS half, because that
-/// is the event the flat sidebar list's churn already fires on and because
-/// either event carries the whole document regardless. What matters
-/// is that it fires on ONE of them: firing on neither is the silent-omission bug
-/// this whole partition exists to prevent.
-///
-/// The check builds the spine through [`owned_spine`] (the engine projection
-/// plus the web-layer input-owner overlay) and hands it here, so ownership
-/// flips fingerprint like any other sessions-half change. The projection is
-/// already done by then, so this is only the split-and-serialize, which is
-/// what makes the owner partitioning testable without spawning a real PTY.
+/// Fingerprint the two halves of the projected spine as `(projects, sessions)` JSON. The
+/// sidebar is excluded because it derives from both; terminals fold into their owner's half.
 fn fingerprint_halves(spine: &dux_core::viewmodel::SpineView) -> (String, String) {
     // Exhaustive over the owner kinds: a new kind must decide which coarse event
     // its churn belongs to instead of silently signalling nothing.
     let (session_terminals, project_terminals): (Vec<_>, Vec<_>) =
         spine.terminals.iter().partition(|t| match &t.owner {
             dux_core::viewmodel::TerminalOwnerView::Session { .. }
-            // Owned by nothing, so it belongs to neither half naturally and one
-            // has to be chosen. It fires the sessions event, which is
-            // where the flat sidebar list's churn already goes; see the note on
-            // `fingerprint_halves`.
+            // Owned by nothing, so it belongs to neither half naturally and must be
+            // chosen: it rides the sessions half, where the flat sidebar list churns.
             | dux_core::viewmodel::TerminalOwnerView::Standalone { .. } => true,
             dux_core::viewmodel::TerminalOwnerView::Project { .. } => false,
         });
@@ -4676,16 +3878,8 @@ fn fingerprint_halves(spine: &dux_core::viewmodel::SpineView) -> (String, String
     (projects, sessions)
 }
 
-/// Build the spine the web layer actually serves: the engine's projection with
-/// the current PTY input owners stamped onto each owned agent tab. The check
-/// builds this ONCE per pass and derives both the fingerprint compare and the
-/// cached `/spine` JSON from the same built value, so the served document
-/// always matches what was fingerprinted (two separate builds could straddle a
-/// concurrent claim and disagree). An ownership flip therefore moves the
-/// sessions fingerprint and fires `sessions.changed` exactly like any
-/// engine-side spine mutation. See
-/// [`dux_core::viewmodel::AgentTabView::input_owner`] for why the engine
-/// cannot fill this itself.
+/// Build the spine the web layer serves: the engine projection with the current PTY
+/// input owners stamped on each owned agent tab. One build feeds both fingerprint and JSON.
 fn owned_spine(engine: &Engine, owners: &PtySizeOwners) -> dux_core::viewmodel::SpineView {
     owned_spine_at(engine, owners).0
 }
@@ -4702,26 +3896,15 @@ fn owned_spine_at(
         for session in &mut spine.sessions {
             overlay_session_input_owners(session, &map);
         }
-        // The spine carries terminals in one flat collection, so publishing
-        // their ownership is one more loop over the same snapshot. See
-        // [`overlay_terminal_input_owners`] for the cost this accepts.
+        // The spine carries terminals flat, so their ownership is one more loop over the
+        // same snapshot.
         overlay_terminal_input_owners(&mut spine.terminals, &map);
     }
     (spine, owners_epoch)
 }
 
-/// The pure half of the overlay: stamp the driver of ONE session's row onto
-/// every tab of it, the first tab included. A device drives a whole row, so
-/// every tab reports the same owner, the ones no socket has opened included.
-/// Companion terminal ownership IS published now, by
-/// [`overlay_terminal_input_owners`]: a terminal pane's take-over card consumes
-/// it to tell a stale driver name from a fresh one. Shared by [`owned_spine`] and the `Spine`/`Session` request arms in
-/// [`handle_request`], so every web-served read of a session agrees about who
-/// owns its tabs.
-///
-/// Companion terminals are overlaid separately, by
-/// [`overlay_terminal_input_owners`], because they live in the spine's own flat
-/// collection rather than under a session.
+/// Stamp the driver of one session's row onto every tab of it, the first included: a
+/// device drives a whole row. Shared by every web-served read of a session.
 fn overlay_session_input_owners(
     session: &mut dux_core::viewmodel::SessionView,
     owners: &std::collections::HashMap<dux_core::pty_owners::RowKey, OwnerRecord>,
@@ -4732,24 +3915,16 @@ fn overlay_session_input_owners(
         // its row) answers for itself, as the registry does.
         let alone = || owners.get(&dux_core::pty_owners::RowKey::Terminal(tab.id.clone()));
         if let Some(record) = row_owner.or_else(alone) {
-            // Stringified so the wire shape matches the `pty.owner` handover
-            // frames' `owner` field, which is what the client compares its own
-            // PTY-socket ids against.
+            // Stringified so the wire shape matches the `pty.owner` handover frames'
+            // `owner` field, which the client compares its socket ids against.
             tab.input_owner = Some(record.conn_id.to_string());
             tab.input_owner_device.clone_from(&record.device);
         }
     }
 }
 
-/// The terminal half of the overlay: stamp onto every terminal the driver of
-/// its row, which is its agent's for an agent's terminal and its terminal
-/// row's, the same for every tab, for a project or standalone terminal.
-///
-/// THE COST, accepted deliberately: an ownership flip on a terminal now moves
-/// the spine fingerprint and fires `sessions.changed`, exactly as it already
-/// does for an agent tab. It buys the browser the one fact it cannot derive,
-/// which device is driving a terminal, so a terminal pane's take-over card can
-/// tell a stale driver name from a fresh one.
+/// Stamp onto every terminal the driver of its row. An ownership flip therefore moves
+/// the spine fingerprint, the accepted cost of publishing the driver.
 fn overlay_terminal_input_owners(
     terminals: &mut [dux_core::viewmodel::TerminalView],
     owners: &std::collections::HashMap<dux_core::pty_owners::RowKey, OwnerRecord>,
@@ -4778,35 +3953,19 @@ fn overlay_terminal_input_owners(
 /// holds `None` until then, so no revision value is reserved as a sentinel.
 const FIRST_WORKSPACE_REV: u64 = 1;
 
-/// The workspace document as BOTH of its consumers read it: one cached
-/// serialization with its revision already inside the JSON, plus that revision
-/// broken out so the push frame can carry it without parsing the body.
-///
-/// The revision is minted at the single place that rewrites the cache
-/// ([`SpineCheck::maybe_check`]), which is also the only place in the process
-/// that knows the document actually changed. Embedding it at serialization time
-/// rather than splicing it per consumer is what makes a fetched body and a
-/// pushed frame orderable against each other: they are the same bytes, carrying
-/// the same number, however the client came by them.
+/// The workspace document as both consumers read it: one cached serialization with its
+/// revision already inside the JSON, plus that revision broken out for the push frame.
 pub(crate) struct WorkspaceDoc {
-    /// Monotonic within one run of the server, starting at 1. It says nothing
-    /// across restarts, which is exactly why the client resets what it has
-    /// applied whenever its events socket reopens.
+    /// Monotonic within one run of the server, starting at 1; the client resets what
+    /// it has applied whenever its events socket reopens.
     pub(crate) rev: u64,
-    /// The serialized document, `rev` field included. `Arc<str>` because every
-    /// connected client is handed the same bytes on every change; re-serializing
-    /// per connection is the cost this whole change exists to remove.
+    /// The serialized document, `rev` field included, shared because every client is
+    /// handed the same bytes on every change.
     pub(crate) json: Arc<str>,
 }
 
-/// Serialize one workspace document with `rev` and `owners_epoch` as top-level
-/// fields alongside the spine's own fields. Flattening keeps every existing
-/// field exactly where it was, so both are purely additive to the REST body.
-///
-/// A serialization failure cannot happen for this type, but if it ever did, the
-/// fallback still carries the rev: a client that applies an empty document is
-/// merely stale, while a client that applies a document whose rev it cannot
-/// order would be wrong.
+/// Serialize one workspace document with `rev` and `owners_epoch` as top-level fields
+/// beside the spine's own. The fallback still carries the rev, which a client can order.
 fn serialize_workspace(
     rev: u64,
     owners_epoch: u64,
@@ -4828,23 +3987,13 @@ fn serialize_workspace(
     .into()
 }
 
-/// Loop-local state for the change-gated spine check and its self-healing
-/// backstop. Holds the last-seen fingerprints of the two spine halves, the cached
-/// whole-spine JSON for `GET /api/v1/workspace`, the version values last compared
-/// against, and the backstop tick accumulator.
-///
-/// The gate's job is to skip the (relatively expensive) project + serialize on
-/// idle intervals: it runs the [`owned_spine`] build + [`fingerprint_halves`] only when a change signal moved
-/// since the last check, or the backstop fired. The fingerprint compare remains
-/// the PRECISE emit gate (it never emits a coarse event for an unchanged half),
-/// so the version signals only need to be a conservative "something might have
-/// changed" hint, never a false negative for a covered mutator.
+/// Loop-local state for the change-gated spine check: last-seen fingerprints, cached
+/// JSON, versions compared, and the backstop. Idle intervals skip the build.
 struct SpineCheck {
     prev_projects_fp: String,
     prev_sessions_fp: String,
-    /// The cached workspace document: the `GET /api/v1/workspace` body and the
-    /// pushed frame's payload, one serialization, rebuilt only when a half
-    /// actually changes or the ownership epoch moves.
+    /// The cached workspace document: the `GET /api/v1/workspace` body and the pushed
+    /// frame's payload, rebuilt only when a half changes or the ownership epoch moves.
     doc: Arc<WorkspaceDoc>,
     /// The ownership epoch `doc` is stamped with. Unchanged owners are restamped
     /// when it moves, or a browser would ignore them as older than a handover it heard.
@@ -4853,50 +4002,37 @@ struct SpineCheck {
     last_checked_mutation: u64,
     /// The `streaming_version` value at the last fingerprint compare.
     last_checked_streaming: u64,
-    /// The input-ownership generation ([`PtySizeOwners::ownership_generation`])
-    /// at the last fingerprint compare. Ownership lives outside the engine, so
-    /// neither `mutation_version` nor `streaming_version` can observe a claim
-    /// or a disconnect release; this third signal is what opens the gate for
-    /// them. It moves ONLY on take-over/first-claim/release, never on
-    /// ordinary keystrokes, so publishing ownership does not churn the spine
-    /// per write.
+    /// The input-ownership generation at the last fingerprint compare. Ownership lives
+    /// outside the engine, so this third signal opens the gate for a claim or release.
     last_checked_ownership: u64,
-    /// Ticks accumulated toward the next backstop fire. Counted in real ticks
-    /// (incremented by [`SPINE_CHECK_TICK_INTERVAL`] per call, since
-    /// [`SpineCheck::maybe_check`] runs once per interval) and reset when the
-    /// backstop fires.
+    /// Real ticks accumulated toward the next backstop fire, reset when it fires.
     ticks_since_backstop: u32,
-    /// Test-only count of how many times the gate actually ran the serialize.
-    /// This is the seam that lets a test assert "idle intervals serialized zero
-    /// times" as a positive fact rather than inferring it from "no event fired".
+    /// Test-only count of how many times the gate actually ran the serialize, so
+    /// "idle intervals serialized zero times" is asserted positively.
     #[cfg(test)]
     fp_call_count: u64,
 }
 
 impl SpineCheck {
-    /// Build the seed state and publish the seed document. Publishing here (not
-    /// on the first change) is what lets a client that connects before anything
-    /// has happened be handed a real document instead of waiting for the first
-    /// mutation.
+    /// Build the seed state and publish the seed document, so a client connecting
+    /// before any change is handed a real document.
     fn new(
         engine: &Engine,
         owners: &PtySizeOwners,
         workspace_tx: &watch::Sender<Option<Arc<WorkspaceDoc>>>,
     ) -> Self {
-        // Read the generation BEFORE building the spine: a claim landing in
-        // between then reads as newer than what was fingerprinted, so the next
-        // check re-runs rather than missing it until the backstop.
+        // Read the generation before building the spine, so a claim landing in between
+        // reads as newer and the next check re-runs rather than missing it.
         let last_checked_ownership = owners.ownership_generation();
-        // ONE build feeds both the fingerprints and the cache (see `owned_spine`).
+        // One build feeds both the fingerprints and the cache (see `owned_spine`).
         let (spine, doc_owners_epoch) = owned_spine_at(engine, owners);
         let (prev_projects_fp, prev_sessions_fp) = fingerprint_halves(&spine);
         let doc = Arc::new(WorkspaceDoc {
             rev: FIRST_WORKSPACE_REV,
             json: serialize_workspace(FIRST_WORKSPACE_REV, doc_owners_epoch, &spine),
         });
-        // `send_replace`, not `send`: `watch::Sender::send` fails and DROPS the
-        // value when no receiver is alive, and the only long-lived receiver is
-        // the one the handle holds, which may not exist yet in a test.
+        // `send_replace`, not `send`: `send` fails and drops the value when no receiver
+        // is alive, and the long-lived receiver may not exist yet in a test.
         workspace_tx.send_replace(Some(Arc::clone(&doc)));
         Self {
             prev_projects_fp,
@@ -4912,12 +4048,8 @@ impl SpineCheck {
         }
     }
 
-    /// Called once per [`SPINE_CHECK_TICK_INTERVAL`] ticks. Runs the fingerprint
-    /// compare (the serialize) only when `mutation_version` or `streaming_version`
-    /// moved since the last check, OR the slow backstop fired. On a real change to
-    /// either half, sends the matching coarse [`SpineChange`] and rebuilds the
-    /// cached spine JSON, which a moved ownership epoch alone also rebuilds.
-    /// Idle intervals return immediately, doing zero work.
+    /// Run the fingerprint compare only when a version moved or the backstop fired, and
+    /// on a real change send the matching [`SpineChange`] and rebuild the cached JSON.
     fn maybe_check(
         &mut self,
         engine: &Engine,
@@ -4951,9 +4083,8 @@ impl SpineCheck {
             self.fp_call_count += 1;
         }
 
-        // ONE build feeds both the fingerprints and (below) the cache, so the
-        // served JSON can never describe a different ownership snapshot than
-        // the fingerprint that gated its `sessions.changed`.
+        // One build feeds both the fingerprints and (below) the cache, so the served
+        // JSON cannot describe a different ownership snapshot than the fingerprint.
         let (spine, owners_epoch) = owned_spine_at(engine, owners);
         let (projects_fp, sessions_fp) = fingerprint_halves(&spine);
         let mut spine_changed = false;
@@ -4967,13 +4098,8 @@ impl SpineCheck {
             let _ = spine_change_tx.send(SpineChange::Sessions);
             spine_changed = true;
         }
-        // Rebuild the cached workspace document only when a half actually
-        // changed or the ownership epoch moved (see `doc_owners_epoch`), so the
-        // common case (no change) skips the full serialization.
-        // This is the one chokepoint that rewrites the cache, so it is also
-        // where the revision is minted and where the document is published to
-        // every connected client. An idle interval publishes nothing at all: a
-        // client's applied revision only ever moves because the document did.
+        // Rebuild the cached document only when a half changed or the ownership epoch
+        // moved, so an idle interval publishes nothing and the revision stands still.
         if spine_changed || owners_epoch != self.doc_owners_epoch {
             let rev = self.doc.rev.saturating_add(1);
             self.doc = Arc::new(WorkspaceDoc {
@@ -4986,18 +4112,8 @@ impl SpineCheck {
     }
 }
 
-/// Track each agent's `is_agent_streaming()` value and bump `*streaming_version`
-/// on any transition. The streaming flag is time-derived (it flips to `false`
-/// once [`dux_core::engine::AGENT_STREAMING_WINDOW`] elapses with no new output),
-/// so a mutation counter cannot observe it: this poll is the only way the gate
-/// learns the `working` projection changed.
-///
-/// O(1)-per-agent and allocation-free on the hot path: it walks the existing
-/// `pty_activity` map (the complete set of possibly-streaming sessions, since an
-/// agent with no recent activity is never streaming), compares against the carried
-/// `prev_streaming` map, and bumps on a differing or first-seen value. Entries
-/// for agents that left `pty_activity` (session teardown, prune) are dropped via
-/// `retain` so the map cannot grow without bound. No sort, no per-tick `Vec`.
+/// Track each agent's `is_agent_streaming()` value and bump `*streaming_version` on any
+/// transition. It walks the existing activity map, so it is allocation-free on the hot path.
 fn poll_streaming_transitions(
     engine: &Engine,
     prev_streaming: &mut std::collections::HashMap<String, bool>,
@@ -5018,12 +4134,8 @@ fn poll_streaming_transitions(
     }
 }
 
-/// Bump `*version` whenever the engine's needs-attention set changed since the
-/// last tick, so a set or clear opens the change-gated spine check promptly (the
-/// `needs_attention` projection is event-derived and a coarse mutation counter
-/// otherwise wouldn't see it flip). The serialized-spine fingerprint remains the
-/// precise emit gate; this only opens the door. The set is small (usually empty),
-/// so the comparison and occasional clone are cheap.
+/// Bump `*version` whenever the engine's needs-attention set changed since the last
+/// tick, so a set or clear opens the change-gated spine check promptly.
 fn poll_attention_transitions(
     engine: &Engine,
     prev_attention: &mut std::collections::HashSet<TabId>,
@@ -5134,9 +4246,8 @@ fn request_row_change(req: &EngineRequest) -> Option<(RowChange, &RowAsker)> {
         | EngineRequest::CreateStandaloneTerminal(..)
         // Pull-request bookkeeping.
         | EngineRequest::AttachPullRequest(..)
-        // A terminal socket's own traffic, gated by the ownership record itself
-        // where it types or resizes. A terminal is running for as long as it
-        // exists, so a socket on one starts nothing.
+        // A terminal socket's own traffic, gated by the ownership record itself: a
+        // terminal runs for as long as it exists, so a socket on one starts nothing.
         | EngineRequest::PtyShown(..)
         | EngineRequest::WritePty(..)
         | EngineRequest::ResizePty(..)
@@ -5320,9 +4431,8 @@ fn handle_attach_pull_request(
     engine.current_origin = StatusScope::All;
     let result = match result {
         Ok((op_id, pending)) => {
-            // The record waits on the attach's own key, so the final the
-            // lookup ends in finishes it at the emitter. Opened before the
-            // busy goes out, so nothing the attach raises lands first.
+            // The record waits on the attach's own key, so the final finishes it at the
+            // emitter; it opens before the busy goes out.
             engine.open_operation(&op_id, OperationKind::PrAttach);
             for status in
                 dux_core::wire::wire_statuses_from_reaction(&EventReaction::Status(pending))
@@ -5388,17 +4498,16 @@ fn first_load_inputs(engine: &Engine) -> FirstLoadInputs {
 #[derive(Debug, Clone)]
 pub(crate) struct RawConfig {
     pub(crate) content: String,
-    /// [`dux_core::config_write::read_token`] of the file as read (or of "no
-    /// file"). The save is refused unless the file still matches it.
+    /// [`dux_core::config_write::read_token`] of the file as read (or of "no file");
+    /// the save is refused unless the file still matches it.
     pub(crate) token: String,
 }
 
 /// Why a raw config save did not land.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RawWriteError {
-    /// The file changed since the editor read it (a `dux config set`, a ban,
-    /// another editor), so saving would undo that change. Nothing was written;
-    /// the browser offers to reload the file or keep editing.
+    /// The file changed since the editor read it, so saving would undo that change;
+    /// nothing was written and the browser may reload or keep editing.
     Changed(String),
     /// Anything else: no token, invalid TOML, a change the editor may not
     /// make, an IO failure.
@@ -5445,16 +4554,11 @@ fn handle_request(
     req: EngineRequest,
     status_tx: &mut StatusEmitter,
     config_reload_tx: &broadcast::Sender<()>,
-    // `true` when a raw `config.toml` write (Monaco "Save") has landed on disk but
-    // has NOT been adopted into `engine.config` yet, i.e. disk is ahead of memory.
-    // Set by the WriteRawConfig path; cleared whenever memory is reconciled with
-    // disk (an explicit reload, or the reconcile below before a config-static
-    // mutation). Loop-local because only the web surface writes raw config.
+    // `true` when a raw `config.toml` save has landed on disk but has not been adopted
+    // into `engine.config`; loop-local because only the web surface writes raw config.
     config_disk_ahead: &mut bool,
-    // The shared input-ownership registry, so the `Spine` and `Session` reads
-    // carry the same `input_owner` overlay the cached `/spine` document does.
-    // Without it the REST list/single reads would permanently answer "unowned"
-    // while `/spine` names an owner.
+    // The shared input-ownership registry, so the `Spine` and `Session` reads carry
+    // the same `input_owner` overlay the cached document does.
     input_owners: &PtySizeOwners,
 ) {
     match req {
@@ -5523,9 +4627,8 @@ fn handle_request(
                 pty_for(engine, &id).and_then(dux_core::pty::PtyClient::grid_size),
             );
         }
-        // The engine gates on the id resolving to a real agent tab, so a
-        // companion-terminal id or a stale/bogus id is a harmless no-op and
-        // `agent_viewed` never accumulates junk entries.
+        // The engine gates on the id resolving to a real agent tab, so a stale or
+        // companion-terminal id never accumulates a junk `agent_viewed` entry.
         EngineRequest::NoteViewed(id) => engine.note_agent_viewed_if_known(&id),
         EngineRequest::SubscribeTerminal(id, reply) => {
             answer(reply, subscribe_terminal(engine, &id));
@@ -5685,11 +4788,8 @@ fn handle_request(
         EngineRequest::StandaloneShortcutInputs(reply) => {
             answer(reply, engine.standalone_shortcut_inputs());
         }
-        // Spawn the off-thread refresh unconditionally. If this worktree is
-        // not the currently-watched one, the resulting `ChangedFilesReady`
-        // (worktree-tagged) is dropped by `events.rs`. In practice the git
-        // HTTP handler only refreshes the worktree it just mutated, which is
-        // normally the watched one.
+        // Spawn the off-thread refresh unconditionally; a result for a worktree that is
+        // not the watched one is dropped by `events.rs`.
         EngineRequest::RefreshChangedFiles(worktree) => {
             engine.spawn_changed_files_refresh(std::path::PathBuf::from(worktree));
         }
@@ -5757,9 +4857,8 @@ fn subscribe_terminal(engine: &Engine, terminal_id: &str) -> Result<PtySubscript
     }
 }
 
-/// Create a terminal for `owner`, followed by `ticket` when the client follows
-/// it. Headless spawn: seed a default 24x80 and let the first attaching client
-/// resize the PTY to its real viewport.
+/// Create a terminal for `owner`, followed by `ticket` when the client follows it.
+/// Headless spawn at 24x80; the first attaching client resizes it.
 fn create_owned_terminal(
     engine: &mut Engine,
     owner: &dux_core::model::TerminalOwner,
@@ -5926,14 +5025,8 @@ fn slot_tab_id(engine: &Engine, session_id: &str) -> Option<String> {
         .map(|s| s.slot_tab_id().to_string())
 }
 
-/// Which session owns this EXTRA tab.
-///
-/// Slot-ness is asked of the resolver rather than inferred from "the slot tab
-/// has no `agent_tabs` row", which is a fact about today's storage shape. The
-/// per-tab route accepts the slot tab and reaches its PTY; the exclusion here
-/// is only about the stored-owner lookup, since the slot tab's owner is not
-/// stored, it is resolved. Callers that must accept the slot tab ask
-/// `is_slot_tab` first (the tab PTY socket and the REST tab verbs all do).
+/// Which session owns this extra tab. Slot-ness is asked of the resolver, not inferred
+/// from storage: only the stored-owner lookup excludes the slot tab, whose owner is resolved.
 fn tab_session(engine: &Engine, tab_id: &str) -> Option<String> {
     match engine.session_for_slot_tab(TabIdRef::new(tab_id)) {
         Some(_) => None,
@@ -5953,20 +5046,15 @@ fn session_worktree(engine: &Engine, session_id: &str) -> Option<String> {
         .map(|s| s.directory().to_string())
 }
 
-/// Why an agent's directory is gone, if it is. Refreshed off-thread for the
-/// same reason the git access is: this call answers with the previous verdict
-/// and the next one sees the new answer, with no git subprocess on the engine
-/// thread.
+/// Why an agent's directory is gone, if it is. Refreshed off-thread, so this call
+/// answers with the previous verdict and the next one sees the new answer.
 fn missing_directory_reason(engine: &mut Engine, session_id: &str) -> Option<String> {
     engine.spawn_folder_repo_probe(session_id);
     engine.missing_directory_reason(session_id)
 }
 
-/// What git may do in an agent's folder. Refresh first: the probe is
-/// off-thread, so this call answers with the previous verdict and the next one
-/// sees the new answer. That is how a folder that became a repository is
-/// noticed when the changes panel opens, with no git subprocess on the engine
-/// thread.
+/// What git may do in an agent's folder. Refresh first: the probe is off-thread, so
+/// this call answers with the previous verdict and the next sees the new one.
 fn session_git_access(
     engine: &mut Engine,
     session_id: &str,
@@ -5984,9 +5072,8 @@ fn project_path(engine: &Engine, project_id: &str) -> Option<String> {
         .map(|p| p.path.clone())
 }
 
-/// One session's view with the same input-owner overlay as the spine (see
-/// `owned_spine`), so the single-session read agrees with `/spine` about who is
-/// driving each tab, and the terminals it owns.
+/// One session's view with the same input-owner overlay as the spine, plus the
+/// terminals it owns.
 fn session_with_terminals(
     engine: &Engine,
     input_owners: &PtySizeOwners,
@@ -6003,10 +5090,8 @@ fn session_with_terminals(
     })
 }
 
-/// The next changed-files revision for a session, through the single
-/// chokepoint over the engine's SQLite connection. On a DB error it falls back
-/// to 0 (a non-advancing rev), which the client's `rev >=` apply guard treats as
-/// a redundant refetch rather than a crash; the error is logged for diagnosis.
+/// The next changed-files revision for a session. On a DB error it falls back to 0,
+/// which the client treats as a redundant refetch, and logs the error.
 fn next_changes_rev(engine: &Engine, session_id: &str) -> u64 {
     engine
         .session_store
@@ -6054,9 +5139,8 @@ fn project_worktree_inputs(engine: &Engine, project_id: &str) -> Option<ProjectW
         })
 }
 
-/// Where an agent's startup-command logs live. A standalone agent has no
-/// project, so it has no startup-command log directory either: startup
-/// commands are a project's worktree provisioning step.
+/// Where an agent's startup-command logs live. A standalone agent has no project and
+/// therefore no startup-command log directory.
 fn session_startup_log_context(
     engine: &Engine,
     session_id: &str,
@@ -6100,22 +5184,8 @@ const PASSWORD_EDIT_REFUSAL: &str = "The web password cannot be set, changed or 
      for the current password, or with `dux config set server.auth.password` on the machine \
      dux runs on, and keep password_hash as it is in this edit.";
 
-/// Validate and persist a raw `config.toml` edit from the web Monaco editor, on
-/// the engine thread. Runs as a free function (not an inline closure) so the `?`
-/// short-circuits read cleanly.
-///
-/// "Save" PERSISTS but does NOT apply: the new file is written verbatim and left
-/// on disk, but `engine.config` is intentionally NOT reloaded and no
-/// `config.changed` is emitted, so the running app keeps its current settings
-/// until the user explicitly runs "Reload config". This is deliberate: some
-/// settings (the `[server]` perimeter, the port) only take effect at restart, so
-/// silently adopting an edit on save would be surprising and, for those, a no-op
-/// that hides the need to restart. Reload is the single apply point.
-///
-/// Because memory is now behind disk, `*config_disk_ahead` is set so the next
-/// config-static mutation reconciles first and cannot clobber the saved edits
-/// (see the `ApplyWire` handler). On any failure nothing is written and the flag
-/// is left untouched.
+/// Validate and persist a raw `config.toml` edit. Save persists but does not apply:
+/// `engine.config` is left alone until a reload, and `*config_disk_ahead` is set.
 fn write_raw_config_on_engine(
     engine: &mut Engine,
     content: &str,
@@ -6142,17 +5212,12 @@ fn write_raw_config_checked(
     let refused = RawWriteError::Refused;
     dux_core::config::validate_config_str(content)
         .map_err(|e| refused(format!("config.toml is not valid: {e}")))?;
-    // Every guard below judges the file as a start would load it, with the
-    // load migrations applied (decided, after review): a deprecated
-    // `[server] bind` becomes `host` on the next start, so judging the text
-    // as written would let it change the host past this guard.
+    // Every guard below judges the file as a start would load it, with the load
+    // migrations applied, so a deprecated `[server] bind` cannot change the host.
     let parsed = dux_core::config::effective_config_from_text(content)
         .map_err(|e| refused(format!("config.toml is not valid: {}", e.reason())))?;
-    // The web editor must not silently weaken the server perimeter, so both
-    // halves of it stay a terminal-side edit. `host` binds once and needs a
-    // restart; `allowed_hosts` is read live by the Host guard and a reload
-    // applies it, so its refusal names the reload rather than a restart nobody
-    // needs.
+    // The web editor leaves the server perimeter alone: `host` needs a restart, while
+    // `allowed_hosts` is live and its refusal names the reload.
     if parsed.server.host != engine.config.server.host {
         return Err(refused(
             "Server host cannot be changed from the web editor; edit config.toml directly \
@@ -6167,14 +5232,8 @@ fn write_raw_config_checked(
                 .to_string(),
         ));
     }
-    // Flush pending managed writes so a coalesced lazy save cannot clobber the
-    // raw write, then persist the user's text verbatim, but only after checking,
-    // under the config write lock and against the file as it is NOW, that it
-    // leaves the web password exactly as it is. The editor is a page anyone the
-    // login lets in can use; setting, changing or clearing the password needs
-    // the current one (Preferences) or the machine itself (`dux config set`).
-    // Checked against the file rather than memory, so a `dux config set` that
-    // landed before its reload is the password the edit must keep.
+    // Flush pending managed writes so a coalesced save cannot clobber the raw write,
+    // then persist the text verbatim if it leaves the web password as the file has it.
     engine.config_writer.flush();
     let running_hash = engine.config.server.auth.password_hash.clone();
     let new_hash = parsed.server.auth.password_hash.clone();
@@ -6192,8 +5251,8 @@ fn write_raw_config_checked(
         }
         Ok((content.to_string(), ()))
     })
-    // Don't leak the absolute config-dir path to the client: return the
-    // underlying error without the path-annotated context.
+    // The absolute config-dir path never reaches the client: only the underlying error is
+    // returned.
     .map_err(|e| {
         let cause = e.root_cause().to_string();
         if cause == RAW_CONFIG_CHANGED {
@@ -6204,18 +5263,14 @@ fn write_raw_config_checked(
             refused(format!("Could not write config.toml: {cause}"))
         }
     })?;
-    // Persist-only: the file is on disk, but the running config is left as-is so
-    // nothing applies until an explicit reload. Mark disk as ahead of memory so a
-    // later config-static mutation reconciles before its wholesale patch (which
-    // would otherwise serialize the stale in-memory config over these edits).
+    // Persist-only: the file is on disk but nothing applies until an explicit reload.
+    // Mark disk ahead of memory so a later config-static mutation reconciles first.
     *config_disk_ahead = true;
     Ok(())
 }
 
-/// Why a PTY subscribe onto a tab whose last run failed is refused, in the words
-/// the user gets. The socket's own close carries a fixed code and a fixed reason
-/// (the client keys its do-not-retry rule off the code), so this sentence reaches
-/// the user as a keyed status instead, which the web renders as a toast.
+/// Why a PTY subscribe onto a tab whose last run failed is refused. The socket's close
+/// carries a fixed code, so this sentence reaches the user as a keyed toast instead.
 fn last_run_failed_refusal() -> String {
     "This tab's last run failed, so it will not be started by opening it. \
      Start it explicitly to try again."
@@ -6246,23 +5301,8 @@ enum LookedAtCheck {
     Cadence,
 }
 
-/// A tab is being looked at: a pane on screen subscribed to it, or a pane
-/// mounted off screen came on screen. Answers which pull-request check it
-/// started, or `None` for an id that names no agent tab (a terminal).
-///
-/// Looking at an agent's PTY foregrounds it, so its PR status is refreshed.
-/// What is looked at is always a TAB id (a slot tab's or an extra tab's), never
-/// a session id, so the owning session is resolved first. Only a GENUINE focus
-/// change gets the tight foreground refresh; a reconnect/remount of the
-/// already-focused agent falls back to the normal background cadence, so socket
-/// blips don't re-poll `gh` (mirrors the TUI's `previously_watched` gate).
-///
-/// It is also the web's "looking at it" signal for attention: the flag is
-/// cleared and briefly suppressed, stamped on the TAB id, not the owning
-/// session, and gated on the id resolving to a real tab so a stale deep link, a
-/// race, or a retry can never leak an `agent_viewed` entry that is never
-/// cleaned up. Typing then keeps it cleared via `note_pty_input` on `WritePty`,
-/// and the client's periodic viewed ping keeps it down while foregrounded.
+/// A tab is being looked at. Answers the pull-request check it started, or `None` for a
+/// non-agent id; the attention flag is cleared on the tab id, so a stale id leaks nothing.
 fn note_tab_looked_at(
     engine: &mut Engine,
     last_pr_foregrounded: &mut Option<String>,
@@ -6281,9 +5321,8 @@ fn note_tab_looked_at(
     Some(check)
 }
 
-/// Handle a `SubscribePty` request. If the provider already exists, reply
-/// immediately. Otherwise launch/resume the real agent provider and defer the
-/// reply via a `PendingSubscribe` until the provider comes up (or times out).
+/// Handle a `SubscribePty` request: reply immediately when the provider exists,
+/// otherwise launch or resume it and defer the reply via a `PendingSubscribe`.
 fn handle_subscribe(
     engine: &mut Engine,
     pending: &mut Vec<PendingSubscribe>,
@@ -6292,9 +5331,8 @@ fn handle_subscribe(
     Subscribe { tab_id, viewed }: Subscribe,
     reply: oneshot::Sender<Result<PtySubscription, String>>,
 ) {
-    // A pane mounted off screen is not looking at its tab: it must neither
-    // clear the tab's attention nor pull it into the foreground PR cadence,
-    // here or on any of its reconnects. Coming on screen is `PtyShown`.
+    // A pane mounted off screen is not looking at its tab: it must neither clear its
+    // attention nor start a foreground check. Coming on screen is `PtyShown`.
     if viewed == PaneVisibility::OnScreen {
         note_tab_looked_at(engine, last_pr_foregrounded, &tab_id);
     }
@@ -6302,18 +5340,8 @@ fn handle_subscribe(
         let _ = reply.send(Ok(client.subscribe_with_repaint()));
         return;
     }
-    // Subscribing force-launches a dormant tab deliberately: it is how selecting
-    // an agent starts it in one click. It must not start a tab whose last run
-    // FAILED, though, or one that cannot come up relaunches on every passive
-    // attach (a retrying socket, a second browser with the pane open) with
-    // nothing the user can do. Only the passive path is refused: the explicit
-    // start route clears the verdict first, so a press still works.
-    //
-    // The socket close cannot carry the why (its code is the client's
-    // do-not-retry rule and its reason is fixed), so the sentence rides the keyed
-    // status controller instead, keyed on the tab in the same `tab-launch-<id>`
-    // family a launch failure uses, so a second refused attach replaces the toast
-    // rather than stacking another one.
+    // Subscribing force-launches a dormant tab deliberately, but must not start one whose
+    // last run failed or one a recreate is restarting: either would relaunch on every attach.
     if engine.tab_last_run_failed(&tab_id) {
         let _ = status_tx.send(
             WireStatus::new("warning", last_run_failed_refusal())
@@ -6322,17 +5350,16 @@ fn handle_subscribe(
         let _ = reply.send(Err(last_run_failed_refusal()));
         return;
     }
-    // Nor a tab a working-copy recreate is about to start again: its old
-    // process is still shutting down, and the restart starts it once that has
-    // gone. Said the same way, for the same reason.
+    // Nor a tab a working-copy recreate is about to start again: its old process is
+    // still shutting down, and the restart starts it once that has gone.
     if let Some(refusal) = engine.restart_launch_refusal(TabIdRef::new(&tab_id)) {
         let _ = reply.send(Err(refusal.to_string()));
         let _ = status_tx
             .send(WireStatus::new("info", refusal).with_key(format!("tab-launch-{tab_id}")));
         return;
     }
-    // Nor a tab another change holds, directly or through its agent, so an open
-    // pane cannot undo a stop in flight. Joining a running launch starts nothing.
+    // Nor a tab another change holds, directly or through its agent, so an open pane
+    // cannot undo a stop in flight; joining a running launch starts nothing.
     let launching = engine.is_in_flight(&dux_core::engine::InFlightKey::AgentLaunch(TabId::new(
         tab_id.clone(),
     )));
@@ -6396,9 +5423,8 @@ fn create_terminal_operation(
     res
 }
 
-/// Resolve `provider` (or the session's project default) and create a Support
-/// tab, replying `(tab_id, provider)`. Mirrors the `create_terminal` direct
-/// return: the launch is dispatched fire-and-forget inside `Engine::create_tab`.
+/// Resolve `provider` (or the session's project default) and create a tab, replying
+/// `(tab_id, provider)`; the launch is dispatched fire-and-forget inside `create_tab`.
 fn create_agent_tab_inner(
     engine: &mut Engine,
     session_id: &str,
@@ -6417,9 +5443,8 @@ fn create_agent_tab_inner(
             }
             dux_core::model::ProviderKind::new(p)
         }
-        // The single-source new-tab default: the owning project's provider,
-        // else the global config default (`Engine::default_provider_for_new_tab`,
-        // shared with the TUI).
+        // The single-source new-tab default: the owning project's provider, else the
+        // global config default.
         None => engine.default_provider_for_new_tab(session.project_id()),
     };
     let provider_str = provider.as_str().to_string();
@@ -6429,41 +5454,28 @@ fn create_agent_tab_inner(
     Ok((tab_id, provider_str))
 }
 
-/// Launch (or resume) the real provider for a subscribed id. The id names either
-/// a session's slot tab or one of its extra tabs; either is resume-eligible
-/// per-provider (see `tab_resume_decision`).
-/// The provider is NOT inserted here: the dispatched launch runs in a background
-/// worker and the provider appears later via the worker-event drain
-/// (`process_agent_launch_ready`). The caller's `PendingSubscribe` waits for it.
-/// This subscribe-launches path is the web "start a dormant extra tab" action.
+/// Launch or resume the provider for a subscribed id, a session's slot tab or one of its
+/// extra tabs. The provider arrives later through the worker-event drain.
 fn launch_agent(engine: &mut Engine, subscribed_id: &str) -> Result<(), String> {
-    // A launch is already running for THIS id (session or tab): just wait for it.
-    // The guard keys by the subscribed id, matching the tab-keyed in-flight lock.
-    // Transport-facing: the subscribed id is a tab id (companion terminals ride
-    // a different request), named here at the door.
+    // A launch is already running for this id: just wait for it. The guard keys by the
+    // subscribed id, matching the tab-keyed in-flight lock.
     let subscribed_tab = TabIdRef::new(subscribed_id);
     if engine.is_in_flight(&InFlightKey::AgentLaunch(subscribed_tab.to_owned())) {
         return Ok(());
     }
-    // session-slot tab: the subscribed id names some agent's first tab ->
-    // resume-eligible reconnect.
+    // Session-slot tab: the id names an agent's first tab. Derive the message from the
+    // actual resume decision: a live same-provider extra tab downgrades to fresh.
     if let Some(session) = engine.session_for_slot_tab(subscribed_tab).cloned() {
-        // Derive the message from the ACTUAL resume decision, not just
-        // `should_resume_session`: a live same-provider extra tab downgrades the
-        // session-slot launch to fresh (per-provider collision), and the toast
-        // must not claim "Resumed" when the dispatch actually starts fresh.
-        // The launch is for the agent's session-slot tab.
         let resume = engine.tab_resume_decision(
             &session,
             session.slot_tab_id(),
             &session.provider,
             dux_core::model::ConversationStart::Resume,
         );
-        // Use the SAME completion message the TUI shows on reconnect-ready rather
-        // than a static "attaching…" placeholder (which left the status line stuck).
+        // The same completion message the TUI shows on reconnect-ready.
         let status_message = engine.agent_reconnect_status_message(&session, resume);
-        // A resumed pane clears, relaunches and streams the CLI's own banner, so
-        // nothing is owed. A fresh one comes up empty and the sentence says why.
+        // A resumed pane streams the CLI's own banner, so nothing is owed; a fresh one
+        // comes up empty and the sentence says why.
         let request = engine
             .build_agent_launch_request(
                 session,
@@ -6478,46 +5490,31 @@ fn launch_agent(engine: &mut Engine, subscribed_id: &str) -> Result<(), String> 
             });
         return dispatch_launch(engine, request);
     }
-    // Extra tab: resolve the owning session + the tab's own provider and launch.
-    // Resume is per-provider: reopening a dormant tab resumes that provider's
-    // conversation when it is the sole live tab of that provider (see
-    // `tab_resume_decision`). A tab-aware status message avoids the Main-only
-    // `agent_reconnect_status_message` (which would name the wrong provider).
+    // Extra tab: resolve the owning session and the tab's provider. Resume is
+    // per-provider, and a tab-aware message avoids naming the wrong provider.
     let tab = engine
         .agent_tabs
         .get(subscribed_tab)
         .cloned()
         .ok_or_else(|| format!("unknown session {subscribed_id}"))?;
-    // Refuse to (re)launch an extra tab into a session that is mid-deletion: its
-    // worktree is about to be removed, so spawning a fresh provider there would
-    // race `git::remove_worktree`. Mirrors the `closing_sessions` guard in
-    // `Engine::create_tab`.
+    // Refuse to launch an extra tab into a session that is mid-deletion, whose worktree
+    // is about to be removed, so a fresh provider cannot race `git::remove_worktree`.
     if engine.closing_sessions.contains(&tab.session_id) {
         return Err(format!(
             "session {} is being deleted; not launching its tab",
             tab.session_id
         ));
     }
-    // Resolution, the per-provider resume decision, the fresh/resumed wording,
-    // and the request build are the single-source `dormant_tab_launch_request`
-    // (shared with the TUI's `launch_focused_extra_tab`). The tab was just
-    // resolved above, so `None` is unreachable, but map it to the same
-    // unknown-tab error for safety.
+    // Resolution, the per-provider resume decision, the wording and the request build
+    // are the single-source `dormant_tab_launch_request`; `None` is unreachable here.
     let request = engine
         .dormant_tab_launch_request(subscribed_id, (24, 80))
         .ok_or_else(|| format!("unknown session {subscribed_id}"))?;
     dispatch_launch(engine, request)
 }
 
-/// Run a built launch request through the dispatch chokepoint and turn a refusal
-/// into an `Err`.
-///
-/// The chokepoint (`Command::DispatchAgentLaunch`) refuses a launch for a closing
-/// session (or an in-flight collision) by returning `Ok(view { launched: false,
-/// .. })`, not an `Err`. Ignoring `view.launched` swallows that refusal silently:
-/// never logged, never surfaced, leaving `PendingSubscribe` to fail-fast later
-/// with a generic "check dux.log" message and nothing in the log to check. Both
-/// launch arms answer through here so neither can drift back into swallowing it.
+/// Run a built launch request through the dispatch chokepoint and turn a refusal into an
+/// `Err`: the chokepoint answers `Ok(view { launched: false })`, not an `Err`.
 fn dispatch_launch(engine: &mut Engine, request: AgentLaunchRequest) -> Result<(), String> {
     let reaction = engine
         .apply(Command::DispatchAgentLaunch {
@@ -6548,8 +5545,8 @@ fn auto_reopen_log_line(count: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    /// A raw editor save as the editor makes it: read the file for its token,
-    /// then save over what was read.
+    /// A raw editor save as the editor makes it: read the file for its token, then
+    /// save over what was read.
     async fn save_raw(
         handle: &super::EngineHandle,
         content: impl Into<String>,
@@ -6765,11 +5762,8 @@ mod tests {
         (tmp, paths)
     }
 
-    /// The pre-consume seam announces a reload the drainer has not applied yet, so
-    /// it must not move the caps the routes answer on: an apply that fails would
-    /// A command-line change the core's very first turn applies still hands
-    /// its status to the terminal UI: a request that waited in the socket's
-    /// backlog during a hand-over is exactly that, the new core's first work.
+    /// A command-line change the core's first turn applies still hands its status to the
+    /// terminal UI: a request waiting in the socket backlog during a hand-over is exactly that.
     #[test]
     fn a_change_applied_on_the_first_turn_reaches_the_terminal_ui() {
         let (_tmp, paths) = temp_paths();
@@ -6816,7 +5810,9 @@ mod tests {
         );
     }
 
-    /// leave every route running the incoming limits against the old config.
+    /// The pre-consume seam announces a reload the drainer has not applied yet, so it
+    /// must not move the caps the routes answer on: an apply that fails would leave every
+    /// route running the incoming limits against the old config.
     #[test]
     fn announcing_a_reload_leaves_the_live_limits_where_they_were() {
         let (_tmp, paths) = temp_paths();
@@ -7217,7 +6213,7 @@ mod tests {
         drop(handle);
     }
 
-    /// THE STATUS CONTRACT, in concurrent mode.
+    /// The status contract in concurrent mode.
     ///
     /// A worker-completing final reaches browsers, because it rides the drain
     /// seam. A status the terminal UI sets by hand does not, because it never
@@ -7851,7 +6847,7 @@ mod tests {
         assert!(!engine.is_in_flight(&dux_core::engine::InFlightKey::AgentLaunch(slot)));
     }
 
-    /// An engine whose agent has ALREADY had its slot promoted: the claude tab
+    /// An engine whose agent has already had its slot promoted: the claude tab
     /// that held the slot is closed over a codex extra, so the slot is a
     /// row-backed tab called `t2` whose id is not the session id. This is the
     /// shape the web's launch and subscribe paths have to route correctly.
@@ -8856,7 +7852,7 @@ mod tests {
 
     #[test]
     fn emitter_clear_is_a_no_op_when_a_newer_status_replaced_the_key() {
-        // LOW 5: a commit-msg clear must not dismiss a concurrent same-key
+        // A commit-msg clear must not dismiss a concurrent same-key
         // generate's busy. The emitter stores the generation from the busy it
         // emitted and guards the clear with it; once a newer status (a fresh
         // generate) replaces the key, the stale clear becomes a no-op.
@@ -10260,7 +9256,7 @@ mod tests {
         );
     }
 
-    // ── Bug 1: "Save" persists but does not apply ────────────────────────────
+    // ── The raw editor: "Save" persists but does not apply ───────────────────
 
     /// Write a config.toml that sets only `defaults.start_directory`, leaving
     /// everything else at defaults so a later raw write that also defaults the

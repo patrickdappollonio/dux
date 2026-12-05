@@ -61,7 +61,6 @@ fn discarding_a_deleted_tracked_file_keeps_a_standalone_agents_folder_in_its_pla
         .projects
         .push(sample_project("p1", repo.to_str().unwrap()));
     let worktree = agent_worktree(&mut engine, tmp.path(), &repo, "agent");
-    // The agent turned the file into a folder.
     std::fs::remove_file(worktree.join("notes")).unwrap();
     let folder = worktree.join("notes").join("mine");
     std::fs::create_dir_all(&folder).unwrap();

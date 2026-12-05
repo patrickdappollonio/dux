@@ -1,17 +1,7 @@
-//! REST write verbs for projects, on the same pattern as
-//! [`crate::session_actions`]: each handler derives a per-connection
-//! [`StatusScope`] from the optional `X-Connection-Id` header and dispatches the
-//! matching [`WireCommand`] via [`EngineHandle::apply_wire_scoped`].
-//!
-//! Removing a project does not touch its checkout unless `?delete_worktrees=true`
-//! asks for the agents' worktrees too. The add route honors `Idempotency-Key`, and
-//! the settings PATCH is tri-state per field.
-//!
-//! The add answers `201 Created` with the project when it surfaces inside the
-//! await window, `422 Unprocessable Entity` with the worker's own message when
-//! the add op finals with an error first, and `202 Accepted` with
-//! [`crate::rest_common::Accepted`] when neither has happened by the end of the
-//! window, the same deferred contract the session create follows.
+//! REST write verbs for projects: each handler derives a [`StatusScope`] from
+//! `X-Connection-Id` and dispatches the matching [`WireCommand`] through
+//! [`EngineHandle::apply_wire_scoped`]. An add answers `201` when it resolves,
+//! `422` when it fails, and `202` when it is still running.
 
 use std::collections::BTreeMap;
 
@@ -36,10 +26,8 @@ use crate::rest_common::{
 };
 use crate::server::AppState;
 
-/// The project-action routes. The literal `/reorder` segment is registered
-/// alongside `:id`; axum's matcher prefers static segments over `:id`. (The
-/// `GET /api/v1/projects` read lives in `workspace_routes`; axum merges the per-path
-/// method routers, so `POST` here coexists with it.)
+/// The project-action routes; `/reorder` is registered alongside `:id`, which
+/// axum prefers. The `GET` read lives in `workspace_routes`, merged per path.
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/projects", post(add_project))
@@ -71,49 +59,36 @@ struct AddProjectBody {
     /// Display name; empty derives it from the path's basename.
     #[serde(default)]
     name: String,
-    /// Check the repo's default branch out FIRST, then register it (mirrors the
-    /// TUI's "Check Out & Add"). Only valid when the repo is on a non-default
-    /// branch with a known default; the engine re-validates and rejects otherwise.
+    /// Check out the repo's default branch before registering. Only valid on a
+    /// non-default branch with a known default; the engine rejects otherwise.
     #[serde(default)]
     checkout_default: bool,
-    /// Create an empty initial commit BEFORE registering, so a freshly
-    /// `git init`'d repo with an unborn HEAD can back worktrees. No-op (and
-    /// harmless) if the repo already has commits. The user opts in via the
-    /// add-project dialog after inspect reports `has_commits: false`.
+    /// Create an empty initial commit before registering, so a repo with an
+    /// unborn HEAD can back worktrees; a no-op on a repo with commits.
     #[serde(default)]
     create_initial_commit: bool,
-    /// Adopt a plain (non-repo) folder: run `git init`, seed a starter
-    /// `.gitignore`, create an empty initial commit, then register. The user
-    /// opts in via the add-project dialog after inspect reports
-    /// `kind: "plain"`. The engine re-validates (the folder must not already
-    /// be, or sit inside, a repository).
+    /// Adopt a plain folder: run `git init`, seed the starter `.gitignore`,
+    /// commit, then register. The engine refuses a folder inside a repository.
     #[serde(default)]
     init_repo: bool,
-    /// Clone this address into `path` as a new project instead of adding a
-    /// folder, then start an agent there named `agent_name` (a random name when
-    /// it is blank; `random_name` is the dialog's checkbox). Outranks every
-    /// other flag.
+    /// Clone this address into `path` instead of adding a folder, then start an
+    /// agent there named `agent_name` (random when blank). Outranks every other flag.
     #[serde(default)]
     clone_url: Option<String>,
     #[serde(default)]
     agent_name: Option<String>,
     #[serde(default)]
     random_name: bool,
-    /// Create the agent from this pull request after cloning its repository.
-    /// The server builds the address itself, so `clone_url` is not needed and
-    /// is ignored; outranks every other flag.
+    /// Create the agent from this pull request after cloning its repository; the
+    /// server builds the address, so `clone_url` is ignored. Outranks every other flag.
     #[serde(default)]
     pull_request: Option<dux_core::pr_reference::PullRequestCloneTarget>,
-    /// With `pull_request`: `path` already holds a checkout of the
-    /// repository, so add that folder as the project instead of cloning into
-    /// it. Refused without a `pull_request`.
+    /// With `pull_request`: `path` already holds a checkout, so add that folder
+    /// instead of cloning. Refused without a `pull_request`.
     #[serde(default)]
     add_existing: bool,
-    /// With `pull_request`: the user agreed, before the clone or the add, to
-    /// the agent being made on a review copy, after being shown a warning
-    /// whose reason was `review_copy_reason`. The command line agrees with a
-    /// flag instead, which names no reason and sets `review_copy_by_flag`
-    /// when it does not agree.
+    /// With `pull_request`: the user agreed to a review copy after a warning naming
+    /// `review_copy_reason`; a command-line flag names no reason.
     #[serde(default)]
     review_copy: bool,
     #[serde(default)]
@@ -126,15 +101,8 @@ struct AddProjectBody {
     review_copy_by_flag: bool,
 }
 
-/// Pick the add command the body's flags ask for.
-///
-/// A strict precedence ladder: a `pull_request` makes it a clone for a new agent
-/// from that pull request, and a non-empty `clone_url` makes it a clone,
-/// whatever else is set. Otherwise `init_repo` subsumes `create_initial_commit`, which
-/// outranks `checkout_default`, since an unborn repo has no default branch to check
-/// out. The engine validates the path, serializes per repo path and runs the commit
-/// on a worker, so no mutating git work runs on the async reactor and a failure
-/// surfaces through the keyed status stream.
+/// Pick the add command the flags ask for, as a precedence ladder:
+/// `pull_request`/`add_existing`, non-empty `clone_url`, `init_repo`, then the rest.
 fn add_project_command(body: AddProjectBody) -> WireCommand {
     let AddProjectBody {
         path,
@@ -152,8 +120,8 @@ fn add_project_command(body: AddProjectBody) -> WireCommand {
         review_copy_branch,
         review_copy_by_flag,
     } = body;
-    // `add_existing` without a pull request goes the same way, so the engine
-    // refuses it by name rather than the body quietly meaning an ordinary add.
+    // `add_existing` without a pull request takes this path too, so the engine
+    // can refuse it by name.
     if pull_request.is_some() || add_existing {
         WireCommand::CloneProject {
             url: clone_url.unwrap_or_default(),
@@ -202,9 +170,8 @@ fn add_project_command(body: AddProjectBody) -> WireCommand {
     }
 }
 
-/// Make an add's checks (git, the filesystem) on the blocking pool and attach
-/// what they read, so the engine thread runs none of them. A refusal is the
-/// same 400 with the same sentence the engine would have answered.
+/// Run an add's git and filesystem checks on the blocking pool and attach what
+/// they read, so the engine thread runs none; a refusal is the engine's own 400.
 async fn check_add_command(
     cmd: WireCommand,
     registered: Vec<String>,
@@ -255,11 +222,8 @@ async fn check_add_command(
     }
 }
 
-/// Parse the add body ourselves, the way the session create does, so a
-/// malformed or unknown shape is a clean 400. Axum's typed `Json` rejection is a
-/// 422, which on this route now means "the add was dispatched and failed"; two
-/// unrelated conditions sharing a code would leave a client unable to tell a
-/// typo from a git failure, and the browser suppresses one of them.
+/// Parse the add body ourselves so a malformed shape is a clean 400, not the 422
+/// axum's typed `Json` rejection returns, which on this route means the add failed.
 fn parse_add_project_body(raw: serde_json::Value) -> Result<AddProjectBody, String> {
     serde_json::from_value(raw).map_err(|error| format!("invalid add-project body: {error}"))
 }
@@ -297,9 +261,8 @@ async fn add_project(
         Err(response) => return response.into_response(),
     };
 
-    // A clone can take far longer than the create wait, so it answers as soon
-    // as it has started, with the operation to follow; a check that refused it
-    // is a 400 with its sentence.
+    // A clone can outlast the create wait, so it answers as soon as it starts,
+    // with the operation to follow; a check that refused it is a 400.
     if matches!(cmd, WireCommand::CloneProject { .. }) {
         let scope = scope_from_headers(&headers, &state.connections);
         if operation.asked() {
@@ -358,28 +321,21 @@ async fn add_project(
         Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
     };
 
-    // A direct add resolves synchronously (first poll wins); the worker-backed
-    // adds are what the poll and the op-watch are for.
-    // The op the wait watches is the worker-backed add's own, the same key
-    // its final arrives under on the events socket. The plain add resolves on the
-    // reactor and mints no keyed op, so there is nothing to watch and nothing to
-    // name; unlike the from-PR create, nothing hands off here.
+    // A plain add resolves on the reactor and mints no keyed op, so there is
+    // nothing to watch; the worker-backed adds final under the op watched here.
     let op_id = outcome.status.and_then(|s| s.key);
     let window = state.create_await_timeout.unwrap_or(CREATE_AWAIT_TIMEOUT);
     match await_new_project(&state.engine, &pre, op_id.as_deref(), window).await {
         AwaitedCreate::Resolved(id) => created_project_response(&state, id, key).await,
         AwaitedCreate::Failed(message) => create_failed(message),
-        // Still running at the end of the window: the deferred reply hands back
-        // the id to correlate on, or `op_id: null` for a keyless plain add rather
-        // than an id nothing would ever resolve (that path only reaches here if
-        // the project vanished between the add and the poll).
+        // Still running at the end of the window: hand back the id to correlate on,
+        // or `op_id: null` for a keyless plain add rather than an id nothing resolves.
         AwaitedCreate::Pending => (StatusCode::ACCEPTED, Json(Accepted { op_id })).into_response(),
     }
 }
 
-/// Build the `201 Created` response for a resolved new project id: record the
-/// idempotency key (so a retry replays this project), set `Location`, and return
-/// the full project view when the spine still carries it, else the bare id.
+/// Build the `201 Created` response for a resolved project: record the idempotency
+/// key, set `Location`, and return the project view when the spine still has it.
 async fn created_project_response(state: &AppState, id: String, key: Option<String>) -> Response {
     if let Some(key) = key {
         state.idempotency.record(key, id.clone());
@@ -404,9 +360,8 @@ struct CreatedRef {
 
 #[derive(Deserialize)]
 struct RemoveProjectQuery {
-    /// When true, also remove every agent's worktree from disk (routes to the
-    /// destructive `DeleteProject`). Defaults to false (keep the worktrees, plain
-    /// `RemoveProject`) so a missing query parameter never deletes user data.
+    /// Also remove every agent's worktree from disk; the default keeps them, so a
+    /// missing parameter never deletes user data.
     #[serde(default)]
     delete_worktrees: bool,
 }
@@ -426,8 +381,6 @@ async fn remove_project(
     if !project_exists(&state, &id).await {
         return unknown_project();
     }
-    // `delete_worktrees` selects the destructive variant, which cascades every
-    // agent's worktree off disk; the default keeps the worktrees.
     let command = if q.delete_worktrees {
         WireCommand::DeleteProject { project_id: id }
     } else {
@@ -455,9 +408,8 @@ async fn remove_project(
 
 // ── Patch (settings) ─────────────────────────────────────────────────────────
 
-/// Tri-state per-field project update: an absent field is untouched; a present
-/// `null` clears the value (back to its default); a present value sets it. `env`
-/// is a wholesale replace of the project's env map.
+/// Tri-state per-field update: an absent field is untouched, a present `null`
+/// clears it, a value sets it; `env` replaces the whole map.
 #[derive(Deserialize)]
 struct PatchProjectBody {
     #[serde(default)]
@@ -470,11 +422,8 @@ struct PatchProjectBody {
     env: Option<BTreeMap<String, String>>,
 }
 
-/// One tri-state field of a PATCH body. An `Option<Option<T>>` cannot carry it:
-/// serde reads a present `null` into the outer `None`, the same as an absent
-/// field, so clearing a setting was silently ignored. An absent field is
-/// [`Patch::Untouched`] through `#[serde(default)]`; a present one is read
-/// here, where `null` is the only way to reach [`Patch::Clear`].
+/// One tri-state field. `Option<Option<T>>` cannot carry it: serde reads a present
+/// `null` as the outer `None`; `#[serde(default)]` gives [`Patch::Untouched`].
 #[derive(Debug, Default, PartialEq, Eq)]
 enum Patch<T> {
     #[default]
@@ -521,7 +470,7 @@ async fn patch_project(
     }
     let scope = scope_from_headers(&headers, &state.connections);
 
-    // Validate a provider before the independently applied fields so an invalid
+    // Validate a provider before the independently applied fields, so an invalid
     // value cannot leave earlier fields partially committed.
     if let Patch::Set(provider) = &body.provider
         && let Err(rejection) = require_configured_provider(&state.engine, provider).await
@@ -529,13 +478,8 @@ async fn patch_project(
         return rejection.into_response();
     }
 
-    // Each field is its own save, on the project-persistence worker the
-    // terminal UI saves the same settings through, in one order with every
-    // other project change; this waits for each to be written, and for
-    // config.toml to follow it, before sending the next and before answering,
-    // so a 200 means every field was written. They are not one transaction: a
-    // field that fails stops the rest, and the answer names the fields saved
-    // before it, which stay saved, and the ones not attempted.
+    // Each field is its own save on the project-persistence worker and is written
+    // before the next is sent; a failure stops the rest and names what was saved.
     let mut steps: Vec<(&'static str, WireCommand)> = Vec::new();
     if body.provider.sent() {
         steps.push((
@@ -581,11 +525,8 @@ async fn patch_project(
             .save_project_setting(command, scope.clone())
             .await
         {
-            // A field saved to the database but not to config.toml is the one
-            // 500 this route answers, so the browser can tell half-done from
-            // not done at all; an engine that stopped answering is the 503 a
-            // route answers for an unavailable engine, and nobody knows
-            // whether that field landed.
+            // A field saved to the database but not config.toml is this route's one
+            // 500; an engine that stopped answering is a 503 and nobody knows if it landed.
             let (status, error) = match failure {
                 ProjectSaveFailure::NotSaved(error) => (StatusCode::BAD_REQUEST, error),
                 ProjectSaveFailure::HalfSaved(error) => (StatusCode::INTERNAL_SERVER_ERROR, error),
@@ -721,14 +662,8 @@ struct ChangeBaseBranchBody {
     branch: String,
 }
 
-/// "Change base branch": dispatches [`WireCommand::ChangeProjectBaseBranch`].
-///
-/// Answers `200` once the engine has taken the request (its busy, or a
-/// warning that another folder-switching operation is running, rides the
-/// status stream like every other project action), `400` with the engine's
-/// sentence for what it refuses outright (a folder it already knows is
-/// missing, an empty branch), and `404` for an unknown project. The switch's
-/// outcome is the op's final on the status stream.
+/// "Change base branch": answers `200` once the engine takes it, `400` with the
+/// engine's sentence for what it refuses, and `404` for an unknown project.
 async fn change_base_branch(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -846,7 +781,7 @@ mod tests {
         panic!("the operation at {location} never finished");
     }
 
-    /// Init a repo with `git init` but NO commit (unborn HEAD).
+    /// Init a repo with `git init` but no commit (unborn HEAD).
     fn init_repo_no_commit(dir: &Path) {
         let run = |args: &[&str]| {
             let ok = dux_core::test_git::fixture_git()
@@ -1398,7 +1333,7 @@ mod tests {
         }
     }
 
-    /// Body of the identity-free add, run by the parent test below in a CHILD
+    /// Body of the identity-free add, run by the parent test below in a child
     /// process because only the process environment reaches the git commands
     /// the worker spawns.
     #[tokio::test]
@@ -1759,7 +1694,7 @@ mod tests {
     async fn delete_project_with_worktrees_flag_removes_the_project_and_keeps_the_source_checkout()
     {
         // The `?delete_worktrees=true` branch routes to `DeleteProject`, which
-        // removes the agents' worktrees but must NEVER touch the source checkout.
+        // removes the agents' worktrees but must never touch the source checkout.
         // With no agents there is nothing to remove, so this asserts the route is
         // wired (204, project gone) and the safety property (source dir intact).
         let repo = tempfile::tempdir().unwrap();

@@ -1,9 +1,8 @@
 # Clippy settings for the workspace. The lints themselves are chosen in the
 # [workspace.lints] block of Cargo.toml; this file tunes how some of them judge.
 
-# Flag any function with a bool parameter, not just functions with four or more.
-# A bool argument is unreadable at the call site (report(true)) and can't grow a
-# third mode; use a two-variant enum or two methods instead.
+# Flag any function with a bool parameter, not just functions with four or more:
+# use an enum or two methods; a bool argument reads as report(true) at the call site.
 max-fn-params-bools = 0
 
 # Allow unwrap, expect, and printing in tests, where a panic is the assertion.

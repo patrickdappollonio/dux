@@ -4,7 +4,6 @@ set -euo pipefail
 REPO="patrickdappollonio/dux"
 BINARY="dux"
 
-# Allow overriding the version and install directory via environment variables.
 VERSION="${DUX_VERSION:-}"
 INSTALL_DIR="${DUX_INSTALL_DIR:-}"
 DUX_TMPDIR=""
@@ -62,21 +61,8 @@ http_download() {
 # Detail about the last http_fetch_optional call, for the caller's message.
 HTTP_FETCH_DETAIL=""
 
-# Fetch a file that is allowed to be absent, telling "the server says it is not
-# there" apart from "the fetch never happened".
-#
-# http_download cannot make that distinction: it collapses a 404, a DNS failure,
-# a refused connection, a TLS error and a proxy error into one non-zero exit. The
-# caller then has to guess, and guessing produced a message that asserted a
-# specific cause ("this release predates checksums") on the strength of a local
-# network error. Three outcomes instead, so the caller can say something true:
-#
-#   0 -> downloaded into $dest
-#   1 -> the server answered, and answered that the file is not there (404/410)
-#   2 -> the fetch itself failed, so nothing is known about whether it exists
-#
-# $dest is removed unless the outcome is 0, so a caller can still treat a
-# zero-byte leftover as "absent" without depending on this.
+# Fetch a file that may be absent: 0 downloaded, 1 the server answered 404/410,
+# 2 the fetch itself failed. $dest is removed unless the fetch succeeded.
 http_fetch_optional() {
     local url="$1" dest="$2"
     local errfile="${dest}.fetch-error"
@@ -84,8 +70,7 @@ http_fetch_optional() {
     rm -f "$dest" "$errfile"
 
     if has_cmd curl; then
-        # No -f here: --fail makes curl exit 22 for every HTTP error, which is the
-        # very conflation being removed. Ask for the status code instead.
+        # No -f: curl would exit 22 for every HTTP error and hide the status code this reads.
         local code status=0
         code="$(curl -sSL --max-time 60 -o "$dest" -w '%{http_code}' "$url" 2>"$errfile")" \
             || status=$?
@@ -101,10 +86,8 @@ http_fetch_optional() {
             *)       rm -f "$dest"; HTTP_FETCH_DETAIL="the server answered HTTP ${code}"; return 2 ;;
         esac
     elif has_cmd wget; then
-        # -nv rather than -q: quiet still suppresses the ERROR text, which is the
-        # only thing that explains a transport failure (a refused connection
-        # produces no server response for -S to report). -nv keeps the message and
-        # drops the progress bar.
+        # -nv rather than -q: -q also suppresses the error text that explains a
+        # transport failure, while -nv keeps it and drops only the progress bar.
         local status=0
         wget -nv -S -O "$dest" "$url" 2>"$errfile" || status=$?
         if [ "$status" -eq 0 ]; then
@@ -131,10 +114,8 @@ http_fetch_optional() {
     fi
 }
 
-# Print the SHA-256 of a file as lowercase hex, or return 1 when this machine
-# has no way to compute one. Linux ships sha256sum (coreutils); macOS ships
-# shasum instead; a minimal container may well have neither, which is why the
-# failure is a return value rather than a fatal error.
+# Print the SHA-256 of a file as lowercase hex, or return 1 when no hashing tool
+# exists: Linux ships sha256sum, macOS shasum, a minimal container neither.
 sha256_of() {
     local file="$1"
     if has_cmd sha256sum; then
@@ -146,41 +127,8 @@ sha256_of() {
     fi
 }
 
-# Check a downloaded archive against its published checksum.
-#
-# What this genuinely buys, stated plainly: it detects a CORRUPTED or TRUNCATED
-# download, and it publishes a value you can verify by hand out of band. It is
-# NOT protection against a tampered release. Anyone able to replace an archive on
-# the release page can replace the checksum file sitting beside it just as
-# easily, because both come from the same place over the same channel. Only
-# signed artifacts would defend against that, and dux does not sign releases yet.
-#
-# Outcomes:
-#   * checksum present and matching  -> return 0, install proceeds
-#   * checksum present and different -> exit 1, nothing is installed
-#   * checksum could not be FETCHED  -> warn that the fetch failed, return 1,
-#     and the caller proceeds anyway
-#   * checksum genuinely absent, or no hashing tool on this machine -> warn
-#     loudly and return 1, and the caller proceeds anyway
-#
-# The fourth argument is the fetch outcome from http_fetch_optional (0 fetched,
-# 1 absent, 2 fetch failed); it defaults to 0 so a caller holding a local file
-# can pass three arguments. Keeping "the fetch failed" separate from "there is no
-# checksum" matters twice over: a message that blames the release for a local DNS
-# failure sends the user to the wrong place, and mandatory checksums are
-# impossible while the two look identical.
-#
-# The permissive branches are deliberate and TEMPORARY. Releases published before
-# checksums existed carry no .sha256 file, and the install-script CI installs the
-# real latest release, so treating a missing checksum as fatal today would break
-# both installing older versions and that CI run. Once every supported release
-# carries a checksum, make it mandatory by replacing the `return 1` in the "no
-# published checksum" branch with a call to `err`. The fetch-failure branch
-# should become an `err` at the same time (an unverifiable download is
-# unverifiable whatever the reason) but it is a SEPARATE decision with a separate
-# message, which is the point of splitting them. The "no hashing tool" branch
-# should probably stay a warning even then, since that is a property of the
-# user's machine and not of the release.
+# Check the archive against its published checksum: a mismatch exits the script, while
+# a missing or unfetchable one warns and returns 1. `$4` is http_fetch_optional's outcome (0 fetched, 1 absent, 2 fetch failed).
 verify_checksum() {
     local archive="$1" checksum_file="$2" label="$3" fetch_status="${4:-0}"
 
@@ -240,7 +188,6 @@ verify_checksum() {
 
 resolve_version() {
     if [ -n "$VERSION" ]; then
-        # Ensure the version starts with 'v'.
         case "$VERSION" in
             v*) echo "$VERSION" ;;
             *)  echo "v$VERSION" ;;
@@ -261,13 +208,11 @@ resolve_version() {
 }
 
 resolve_install_dir() {
-    # 1. Explicit override.
     if [ -n "$INSTALL_DIR" ]; then
         echo "$INSTALL_DIR"
         return
     fi
 
-    # 2. ~/.local/bin if it exists and is in PATH.
     local local_bin="$HOME/.local/bin"
     if [ -d "$local_bin" ]; then
         case ":$PATH:" in
@@ -275,7 +220,6 @@ resolve_install_dir() {
         esac
     fi
 
-    # 3. Traditional fallback.
     echo "/usr/local/bin"
 }
 
@@ -297,23 +241,18 @@ main() {
     log "Downloading ${url}..."
     http_download "$url" "${DUX_TMPDIR}/${archive}"
 
-    # Fetching the checksum is best effort: releases from before dux published
-    # them answer this URL with a 404, and that must not abort the install. It
-    # goes through http_fetch_optional rather than http_download so that a 404
-    # and a failed request stay distinguishable, and the warning can name the
-    # cause it actually observed.
+    # Best effort: releases published before dux emitted checksums answer 404, and
+    # http_fetch_optional keeps that apart from a failed request so the warning is true.
     checksum_file="${DUX_TMPDIR}/${archive}.sha256"
     checksum_status=0
     http_fetch_optional "${url}.sha256" "$checksum_file" || checksum_status=$?
 
-    # A mismatch exits from inside here without installing anything. A missing or
-    # unfetchable checksum warns and returns non-zero, which is not a failure of
-    # the install.
+    # A mismatch already exited inside; a missing or unfetchable checksum warns and
+    # returns non-zero, which `|| true` keeps from failing the install.
     verify_checksum "${DUX_TMPDIR}/${archive}" "$checksum_file" "$archive" "$checksum_status" || true
 
     tar xzf "${DUX_TMPDIR}/${archive}" -C "$DUX_TMPDIR"
 
-    # Install the binary: use sudo only if the target directory is not writable.
     if [ -w "$install_dir" ]; then
         install -m 755 "${DUX_TMPDIR}/${BINARY}" "${install_dir}/${BINARY}"
     else
@@ -332,10 +271,8 @@ main() {
     fi
 }
 
-# Setting DUX_INSTALL_SH_LIB=1 defines the functions above without installing
-# anything, so the checksum logic can be driven directly by
-# .github/scripts/test_install_checksum.sh with no network and no release.
-# Nothing outside that test should set it.
+# DUX_INSTALL_SH_LIB=1 defines the functions without running main(), so
+# .github/scripts/test_install_checksum.sh can drive the checksum logic offline.
 if [ "${DUX_INSTALL_SH_LIB:-}" != "1" ]; then
     main
 fi

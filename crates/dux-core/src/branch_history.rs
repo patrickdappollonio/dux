@@ -1,23 +1,5 @@
-//! Every branch an agent's worktree has been on, and what a delete does with
-//! them.
-//!
-//! An agent records the branch it was born on and the branch it is on now; an
-//! agent that went `a -> b -> c` also passed through `b`, and deleting the
-//! agent would orphan it. The session database keeps the whole list
-//! (`session_branch_history`): the branch-sync poller adds whatever the
-//! worktree's own HEAD reflog shows it was on, and a dux rename renames the
-//! entry in place.
-//!
-//! A delete decides ONCE, as an immutable list of named branches each pinned to
-//! the commit the user was shown ([`BranchPlan`]), and the executor deletes
-//! exactly those, each only while it still points there. Nothing on the way
-//! re-derives a name from what the session says now.
-//!
-//! Who made a branch is answered from git, never assumed. The birth branch is
-//! dux's only while the ref under its name is the very ref dux created (its
-//! reflog creation entry is the one recorded at birth); any other branch can
-//! at most be proved made AFTER the agent was born, which is weaker, because
-//! another worktree may have made it.
+//! Tracks branches an agent's worktree visits and plans/executes pinned
+//! compare-and-delete branch cleanup from git reflog provenance.
 
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -28,39 +10,28 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::BranchProvenance;
 
-/// The reflog subject `git checkout` and `git switch` write on HEAD for every
-/// switch. Written untranslated, and stored as written.
+// Git writes this HEAD reflog prefix untranslated for checkout and switch.
 const CHECKOUT_SUBJECT: &str = "checkout: moving from ";
 
-/// The subject every way of making a branch writes as the first entry of that
-/// branch's own reflog.
 const CREATED_SUBJECT: &str = "branch: Created from ";
 
-/// How many HEAD reflog entries one scan reads at most.
 pub(crate) const REFLOG_SCAN_CAP: usize = 1000;
 
-/// How many entries an incremental scan reads first, before falling back to
-/// the cap when its cursor is not among them.
 const REFLOG_SCAN_STEP: usize = 64;
 
-/// One reflog entry as `log --walk-reflogs` reports it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ReflogEntry {
-    /// When the entry was written, in whole seconds.
+    /// Unix timestamp in whole seconds.
     pub(crate) unix: i64,
-    /// The entry's new value.
     pub(crate) oid: String,
-    /// The entry's subject, `None` when it was not valid UTF-8.
+    /// `None` if not valid UTF-8.
     pub(crate) subject: Option<String>,
 }
 
 /// Where an incremental HEAD reflog scan stopped: the newest entry it read.
 pub(crate) type ReflogCursor = ReflogEntry;
 
-/// A `git log --walk-reflogs` over `reference`, newest first, at most `limit`
-/// entries, immune to the user's configuration: signatures off, the output
-/// encoding forced, colour and abbreviation inert under the explicit format,
-/// records NUL-separated and fields US-separated so no subject can split one.
+// Returns reflog entries newest-first, overriding user git config with NUL/US framing.
 fn read_reflog(dir: &Path, reference: &str, limit: Option<usize>) -> Result<Vec<ReflogEntry>> {
     let mut command = Command::new("git");
     command
@@ -99,8 +70,6 @@ fn read_reflog(dir: &Path, reference: &str, limit: Option<usize>) -> Result<Vec<
     Ok(parse_reflog(&output.stdout))
 }
 
-/// [`read_reflog`]'s output read back. A record that does not have the three
-/// fields, or whose selector carries no time, is skipped.
 fn parse_reflog(stdout: &[u8]) -> Vec<ReflogEntry> {
     stdout
         .split(|byte| *byte == 0)
@@ -127,8 +96,7 @@ fn parse_reflog(stdout: &[u8]) -> Vec<ReflogEntry> {
         .collect()
 }
 
-/// The two names a `checkout: moving from A to B` subject names. Refnames hold
-/// no space, so splitting on the LAST ` to ` gives both whole.
+// Git refnames contain no spaces, so splitting on ` to ` cleanly separates `from` and `to`.
 fn checkout_names(subject: &str) -> Option<(&str, &str)> {
     let rest = subject.strip_prefix(CHECKOUT_SUBJECT)?;
     let (from, to) = rest.rsplit_once(" to ")?;
@@ -136,7 +104,6 @@ fn checkout_names(subject: &str) -> Option<(&str, &str)> {
         .then_some((from, to))
 }
 
-/// Every local branch, by name.
 fn local_branches(repo: &Path) -> Result<std::collections::HashSet<String>> {
     let output = Command::new("git")
         .arg("-C")
@@ -161,22 +128,13 @@ fn local_branches(repo: &Path) -> Result<std::collections::HashSet<String>> {
         .collect())
 }
 
-/// The whole-second floor of an agent's creation, which is what reflog times
-/// are compared with.
+// Git reflog timestamps have 1-second resolution.
 fn created_second(created_at: DateTime<Utc>) -> i64 {
     created_at.timestamp()
 }
 
-/// The branches a worktree's HEAD reflog shows it on since the agent was
-/// created, which still exist as local branches, newest scan first.
-///
-/// `cursor` is where the previous scan stopped: only newer entries are read,
-/// and when the cursor is not among the newest few, the scan reads up to the
-/// cap. Answers the names and the new cursor (`None` for an empty reflog).
-///
-/// # Errors
-///
-/// Fails when git cannot read the reflog or the repository's branches.
+/// Scans `worktree`'s HEAD reflog since `created_at` (incrementally from
+/// `cursor`) and returns existing local branch names plus the new cursor.
 pub(crate) fn scan_head_reflog(
     worktree: &Path,
     created_at: DateTime<Utc>,
@@ -234,17 +192,11 @@ pub struct BranchIdentity {
     pub oid: String,
 }
 
-/// The oldest entry of `refs/heads/<name>`'s reflog, `None` when it has none.
 fn oldest_branch_entry(repo: &Path, name: &str) -> Result<Option<ReflogEntry>> {
     Ok(read_reflog(repo, &format!("refs/heads/{name}"), None)?.pop())
 }
 
-/// The creation entry of `refs/heads/<name>`, when its oldest reflog entry is
-/// one: what [`BranchIdentity`] records and later compares.
-///
-/// # Errors
-///
-/// Fails when git cannot read the reflog.
+/// Returns `refs/heads/<name>`'s creation identity if its oldest reflog entry is a creation.
 pub(crate) fn branch_creation_entry(repo: &Path, name: &str) -> Result<Option<BranchIdentity>> {
     Ok(oldest_branch_entry(repo, name)?.and_then(|entry| {
         entry
@@ -261,17 +213,12 @@ pub(crate) fn branch_creation_entry(repo: &Path, name: &str) -> Result<Option<Br
 /// When a branch was made, as git can prove it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BranchBirth {
-    /// Its creation entry is from after the agent's creation second.
     After,
-    /// Its creation entry is from before the agent's creation second.
     Before,
-    /// Git cannot say: no reflog, an oldest entry that is not a creation (an
-    /// expired reflog loses the creation entry first, so a later survivor is
-    /// never read as the birth), the very same second, or git failing.
+    // Missing/expired reflog, same-second tie, or git error.
     Unknown,
 }
 
-/// When `name` was made, relative to an agent created at `created_at`.
 pub(crate) fn branch_birth(repo: &Path, name: &str, created_at: DateTime<Utc>) -> BranchBirth {
     let since = created_second(created_at);
     match branch_creation_entry(repo, name) {
@@ -288,9 +235,8 @@ pub struct BranchHistoryEntry {
     pub name: String,
     /// Whether this is the branch the agent was born on, under its current name.
     pub born_here: bool,
-    /// Which ref the name held when dux first recorded it (for the birth row,
-    /// the ref dux made), `None` when its reflog could not say. A name can be
-    /// reused by a different branch later; this is how dux tells them apart.
+    /// Reflog creation identity when first recorded (`None` if unavailable);
+    /// distinguishes the original branch if the name is later recreated.
     pub identity: Option<BranchIdentity>,
     /// The commit the branch pointed at when dux last saw the agent on it,
     /// which a branch whose reflog git expired must still descend from.
@@ -303,7 +249,6 @@ pub struct BranchHistoryEntry {
 }
 
 impl BranchHistoryEntry {
-    /// A branch the agent was not born on that the list has not recorded.
     fn unrecorded(name: String, identity: Option<BranchIdentity>, tip: Option<String>) -> Self {
         Self {
             name,
@@ -366,15 +311,10 @@ impl BranchOrigin {
     }
 }
 
-/// How long before the agent's record a legacy birth branch's own creation
-/// entry may be for dux to take it as the branch it made then, in seconds.
-/// dux creates the branch first and writes the record once the worktree is
-/// checked out, which on a big repository takes minutes; never after.
+// Legacy birth branches may predate the agent record by up to 10 minutes
+// (large worktree checkouts finish after branch creation), never postdate it.
 pub(crate) const LEGACY_BIRTH_WINDOW_SECS: i64 = 600;
 
-/// Whether a creation entry written at `unix` is from the moment an agent
-/// created at `created_at` was being made: at or before it, and no more than
-/// [`LEGACY_BIRTH_WINDOW_SECS`] before.
 pub(crate) fn within_legacy_window(unix: i64, created_at: DateTime<Utc>) -> bool {
     let created = created_second(created_at);
     unix <= created && created - unix <= LEGACY_BIRTH_WINDOW_SECS
@@ -383,18 +323,14 @@ pub(crate) fn within_legacy_window(unix: i64, created_at: DateTime<Utc>) -> bool
 /// Whether the ref under a recorded name is still the one recorded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SameBranch {
-    /// Its creation entry is the recorded one; or its reflog no longer
-    /// reaches back that far and its tip is the tip recorded when dux last
-    /// saw it, or a descendant of it.
+    /// Creation entry matches, or reflog expired and tip still descends from recorded tip.
     Yes,
     /// Its creation entry is a different one: a different branch.
     Replaced,
-    /// Its reflog cannot say, and its tip does not descend from the one
-    /// recorded: dux cannot confirm it is the same branch.
+    /// Reflog unavailable and tip does not descend from recorded tip.
     Unconfirmed,
 }
 
-/// Whether `refs/heads/<name>` is `oid` or a descendant of it.
 pub(crate) fn descends_from(repo: &Path, name: &str, oid: &str) -> bool {
     Command::new("git")
         .arg("-C")
@@ -406,18 +342,12 @@ pub(crate) fn descends_from(repo: &Path, name: &str, oid: &str) -> bool {
         .is_ok_and(|out| out.status.success())
 }
 
-/// What to make of a reflog that no longer reaches the creation entry
-/// (expired, or never kept), which cannot say which branch it is.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ExpiredReflog {
-    /// The tip still descending from the recorded tip is enough.
     ByTip,
-    /// Nothing short of the creation entry is enough.
     Unproven,
 }
 
-/// Whether the ref under `name` is still the branch recorded with `recorded`
-/// and last seen at `tip`.
 fn same_branch(
     repo: &Path,
     name: &str,
@@ -435,35 +365,25 @@ fn same_branch(
     }
 }
 
-/// Whether the ref under `name` is the recorded tip or a descendant of it.
-/// No tip recorded proves nothing: the commit the branch was created at is
-/// in almost every branch, so it is never used in its place.
+// Returns false when `tip` is `None`: the creation OID is a shared base commit
+// in most branches, so it is not substituted for a recorded tip.
 fn tip_still_holds(repo: &Path, name: &str, tip: Option<&str>) -> bool {
     tip.is_some_and(|tip| descends_from(repo, name, tip))
 }
 
-/// Whether the ref under a recorded name is still the branch the agent was
-/// on. A row recorded with neither an identity nor a tip is never called
-/// different: nothing says it is.
+// Treats a row with neither identity nor tip as `SameBranch::Yes` (no evidence of replacement).
 pub(crate) fn sameness(repo: &Path, entry: &BranchHistoryEntry) -> SameBranch {
     let tip = entry.tip.as_deref();
     match (&entry.identity, tip) {
         (Some(recorded), _) => same_branch(repo, &entry.name, recorded, tip, ExpiredReflog::ByTip),
-        // No identity, but a tip: it must not have moved off it.
         (None, Some(_)) if tip_still_holds(repo, &entry.name, tip) => SameBranch::Yes,
         (None, Some(_)) => SameBranch::Unconfirmed,
         (None, None) => SameBranch::Yes,
     }
 }
 
-/// Whether the birth row's ref is still the one dux made.
-///
-/// With an identity recorded: its creation entry is the recorded one; or, when
-/// git has expired its reflog, the agent's own worktree still has it checked
-/// out and its tip descends from the one recorded. A legacy row (no identity)
-/// counts while the agent's worktree has it checked out, a renamed checked-out
-/// branch moving the worktree's HEAD with it, or while its own creation entry
-/// is from the minutes the agent was being made.
+// Allows expired-reflog tip matching (or legacy check) only while the agent's
+// worktree still has the branch checked out, since renames move HEAD with it.
 fn birth_is_duxs(
     repo: &Path,
     entry: &BranchHistoryEntry,
@@ -488,8 +408,6 @@ fn birth_is_duxs(
     }
 }
 
-/// The identity of a legacy birth branch dux can still prove it made: its
-/// creation entry is from the minutes the agent was being made.
 pub(crate) fn legacy_birth_identity(
     repo: &Path,
     name: &str,
@@ -501,8 +419,6 @@ pub(crate) fn legacy_birth_identity(
         .filter(|entry| within_legacy_window(entry.unix, created_at))
 }
 
-/// When a recorded branch was made, from its recorded identity, relative to an
-/// agent created at `created_at`.
 fn recorded_birth(identity: &BranchIdentity, created_at: DateTime<Utc>) -> BranchBirth {
     let since = created_second(created_at);
     match identity.unix.cmp(&since) {
@@ -512,7 +428,6 @@ fn recorded_birth(identity: &BranchIdentity, created_at: DateTime<Utc>) -> Branc
     }
 }
 
-/// The origin of one branch of the agent's list.
 pub(crate) fn branch_origin(
     repo: &Path,
     entry: &BranchHistoryEntry,
@@ -548,7 +463,7 @@ pub(crate) fn branch_origin(
     }
 }
 
-/// Which of the delete dialog's two boxes a branch belongs to.
+/// Which delete-dialog box a branch belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BranchRole {
@@ -570,9 +485,8 @@ pub struct PinnedBranch {
 /// One delete-dialog box's answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BoxAnswer {
-    /// Nobody was asked: the project-removal cascade, the create rollback,
-    /// factory reset, a command-line delete with no branch flag. Only the
-    /// birth branch, when dux can prove it is its own, is deleted.
+    /// No dialog was shown (cascade, rollback, reset, or CLI without branch flag);
+    /// only a proven dux-created birth branch is deleted.
     Unasked,
     /// The box was on screen and not ticked.
     Keep,
@@ -587,9 +501,8 @@ pub enum BoxAnswer {
     /// The dialog did not show this box at all (it had no branch to offer in
     /// it), so nothing it would have covered is deleted.
     NotOffered,
-    /// A caller that predates pins asked for the branch to go
-    /// (`delete_branch=true` with no list): the current branch and the birth
-    /// branch, each pinned when the removal runs, as such a caller always got.
+    /// Legacy `delete_branch=true` caller without pins: deletes the current and
+    /// birth branches, pinned at removal time.
     Legacy,
 }
 
@@ -600,10 +513,8 @@ pub struct BranchDeleteRequest {
     pub current: BoxAnswer,
     /// The second box: every other branch the worktree has been on.
     pub others: BoxAnswer,
-    /// Every branch a box showed, by that box. A branch keeps the reason of
-    /// the box that showed it even when the worktree moved since, so the
-    /// branch the user saw in the second box and left unticked is reported
-    /// that way after the worktree switched onto it.
+    /// Branches shown in each box so a branch keeps the reason of the box that
+    /// showed it even if the worktree switched branches before deletion.
     pub offered: Vec<(BranchRole, String)>,
 }
 
@@ -617,8 +528,6 @@ impl BranchDeleteRequest {
         }
     }
 
-    /// The answer that decides `name`: the box that showed it, whichever role
-    /// it has now, else the box of its current role.
     fn answer_for(&self, role: BranchRole, name: &str) -> &BoxAnswer {
         let shown = self
             .offered
@@ -668,9 +577,8 @@ pub enum KeptBecause {
     /// The birth branch, but dux could not prove the ref under its name is
     /// still the one it made.
     NotProven,
-    /// The dialog did not offer it: dux recorded it after the dialog read
-    /// the list, the worktree moved onto it since, or the dialog had no box
-    /// for it.
+    /// Not offered by the dialog (recorded later, switched onto since, or no box
+    /// shown for it).
     NotOffered,
     /// A different branch has the name now than the one the agent was on.
     Replaced,
@@ -805,33 +713,20 @@ pub struct BranchPlan {
 }
 
 impl BranchPlan {
-    /// The stored form, for the pending-removal row.
-    ///
-    /// # Errors
-    ///
-    /// Fails only if serialization fails, which a plan of strings cannot.
     pub(crate) fn encode(&self) -> Result<String> {
         Ok(serde_json::to_string(self)?)
     }
 
-    /// [`Self::encode`] read back.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the text is not a plan.
     pub(crate) fn decode(text: &str) -> Result<Self> {
         Ok(serde_json::from_str(text)?)
     }
 }
 
-/// The state [`plan_branch_removal`] builds the plan in.
 struct Planner<'a> {
     provenance: BranchProvenance,
     created_at: Option<DateTime<Utc>>,
     protected: &'a [String],
-    /// Every branch either box pinned: a pin is matched by its name, whichever
-    /// box it came from, so a branch that changed role mid-dialog is still the
-    /// branch the user ticked.
+    // Matched by name across boxes so a branch switching role mid-dialog still matches.
     pins: Vec<PinnedBranch>,
     plan: BranchPlan,
 }
@@ -847,7 +742,6 @@ impl Planner<'_> {
         });
     }
 
-    /// Why a branch on screen in a box nobody ticked was kept.
     fn unticked(&self, entry: &BranchHistoryEntry) -> KeptBecause {
         match self.provenance {
             BranchProvenance::CreatedByDux if entry.born_here => KeptBecause::UserDeclined,
@@ -868,7 +762,6 @@ impl Planner<'_> {
         });
     }
 
-    /// One branch under its box's answer.
     fn plan(&mut self, role: BranchRole, entry: &BranchHistoryEntry, answer: &BoxAnswer) {
         let name = entry.name.as_str();
         let pinned = self.pins.iter().position(|pin| pin.name == name);
@@ -918,7 +811,6 @@ impl Planner<'_> {
     }
 }
 
-/// Every branch a box's answer pinned.
 fn pins_of(answer: &BoxAnswer) -> &[PinnedBranch] {
     match answer {
         BoxAnswer::Delete(pins) => pins,
@@ -930,10 +822,8 @@ fn pins_of(answer: &BoxAnswer) -> &[PinnedBranch] {
     }
 }
 
-/// Whether the branch an agent was made from is protected from its delete:
-/// always, unless it is the agent's own branch, the one it was born on or is
-/// on now, or came with the worktree the agent adopted. Having once checked
-/// it out does not make it the agent's.
+/// Returns whether the agent's source branch is protected from deletion
+/// (true unless it is the agent's initial, current, or adopted branch).
 pub fn source_branch_is_protected(managed: &crate::model::ManagedWorkspace) -> bool {
     let own = managed.source_branch == managed.initial_branch
         || managed.source_branch == managed.branch_name;
@@ -946,10 +836,8 @@ pub fn source_branch_is_protected(managed: &crate::model::ManagedWorkspace) -> b
     !(own || adopted)
 }
 
-/// What a removal nobody was asked about does with an agent's branches: only
-/// the branch dux made for it goes, and only while git can prove it is still
-/// that branch. `history` is the agent's recorded list; the branch it was made
-/// from is kept unless it is one of its own.
+/// Builds a deletion plan when no dialog was shown: only a proven dux-made
+/// birth branch is deleted, and a protected source branch is kept.
 pub fn unasked_plan(
     managed: &crate::model::ManagedWorkspace,
     created_at: DateTime<Utc>,
@@ -985,13 +873,8 @@ pub fn unasked_plan(
     )
 }
 
-/// Decide what a delete does with the agent's branches. Pure.
-///
-/// `current` is the branch the worktree is on; `history` is the agent's list
-/// (the current branch may or may not be in it); `protected` are the project's
-/// own branches, which nothing deletes; `created_at` is when the agent was
-/// created, when known. A pin is matched by name across both boxes, and one naming a
-/// branch the agent's list does not have is kept, with that reason.
+/// Purely computes a [`BranchPlan`] from the agent's history and dialog answers.
+/// Pins match by name across boxes; protected and unrecorded pins are kept.
 pub fn plan_branch_removal(
     current: &str,
     history: &[BranchHistoryEntry],
@@ -1040,7 +923,6 @@ pub fn plan_branch_removal(
         let answer = request.answer_for(BranchRole::Other, name);
         planner.plan(BranchRole::Other, entry, answer);
     }
-    // Pins nothing above matched: a branch the agent's list never had.
     let unmatched = std::mem::take(&mut planner.pins);
     for pin in unmatched {
         let role = pins
@@ -1107,10 +989,8 @@ pub(crate) struct ResolvedPlan {
     pub(crate) keep: Vec<(BranchRole, String, KeptBecause)>,
 }
 
-/// Resolve what the plan left to git, against the repository as it is now:
-/// pin each branch dux may delete, and drop kept branches that no longer
-/// exist. Blocking: the removal worker's call, made while the worktree is
-/// still there so its checked-out branch can be read.
+/// Resolves deferred plan entries against git and drops gone kept branches.
+/// Blocking; call on a worker while `worktree` still exists to read its HEAD.
 pub(crate) fn resolve_plan(repo: &Path, worktree: &Path, plan: &BranchPlan) -> ResolvedPlan {
     let checked_out_here = crate::git::current_branch_opt(worktree).ok().flatten();
     let mut resolved = ResolvedPlan {
@@ -1180,10 +1060,8 @@ pub(crate) fn resolve_plan(repo: &Path, worktree: &Path, plan: &BranchPlan) -> R
             first_seen_at: None,
             former_names: Vec::new(),
         };
-        // Whatever the box said, a different branch under the name is not the
-        // one the agent was on, and the message says that instead. The
-        // current branch is the one the agent's own worktree has checked
-        // out, so there is nothing to ask about it.
+        // Current branch is checked out in this worktree, so skip sameness; for other
+        // kept branches, report Replaced/Unconfirmed if another branch took the name.
         let sameness = if kept.role == BranchRole::Current {
             SameBranch::Yes
         } else {
@@ -1201,9 +1079,8 @@ pub(crate) fn resolve_plan(repo: &Path, worktree: &Path, plan: &BranchPlan) -> R
     resolved
 }
 
-/// Delete what a resolved plan deletes, now that the worktree is gone, each
-/// branch only while it still points at its pinned commit, and report every
-/// branch's fate, the current one first.
+/// Executes compare-and-delete for every pinned branch after worktree removal,
+/// returning outcomes with the current branch first.
 pub(crate) fn execute_plan(repo: &Path, resolved: &ResolvedPlan) -> Vec<BranchOutcome> {
     let mut outcomes: Vec<BranchOutcome> = resolved
         .delete
@@ -1263,7 +1140,6 @@ fn push_names(text: &mut crate::status_text::StatusText, names: &[&str]) {
     }
 }
 
-/// Which sentence a fate gets, so branches sharing one are named together.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Group {
     Deleted,
@@ -1272,8 +1148,6 @@ enum Group {
     Kept(KeptBecause),
 }
 
-/// The words after the names, singular and plural.
-/// How many branches a sentence names.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Named {
     One,
@@ -1365,14 +1239,8 @@ fn predicate(group: &Group, named: Named) -> String {
     }
 }
 
-/// The message's account of a removal's branches: one sentence per fate,
-/// branches sharing a fate named together, the current branch on its own and
-/// first ("Its branch …"), refusals in git's words, and one closing sentence
-/// naming the command for every branch still there. Built once for both
-/// surfaces. `None` when there is nothing to say.
-///
-/// The current branch's deletion itself is said by the caller's opening,
-/// so a current branch that was deleted adds nothing here.
+/// Formats branch outcomes as shared status text (`None` if nothing to note).
+/// Omits a deleted current branch because the caller's opening already states it.
 pub fn branch_outcomes_note(outcomes: &[BranchOutcome]) -> Option<crate::status_text::StatusText> {
     let mut sentences: Vec<crate::status_text::StatusText> = Vec::new();
     let mut leftover: Vec<&str> = Vec::new();
@@ -1461,9 +1329,7 @@ pub fn branch_outcomes_note(outcomes: &[BranchOutcome]) -> Option<crate::status_
 }
 
 impl BranchPlan {
-    /// The plan of a removal recorded before plans were: the agent's two known
-    /// branches (the birth one, with no identity, and the current one) under
-    /// that caller's single answer.
+    /// Builds a plan from a pre-plan pending removal's single `delete_branch` flag.
     pub(crate) fn legacy(
         managed: &crate::model::ManagedWorkspace,
         created_at: Option<DateTime<Utc>>,
@@ -1490,10 +1356,8 @@ impl BranchPlan {
         )
     }
 
-    /// The single "also delete the branch" answer written for an older dux
-    /// that finishes this removal: yes only when the plan pins exactly the
-    /// current branch and the birth branch, which is what that dux deletes on
-    /// a yes; anything else is no, the safe direction.
+    /// Compatibility `delete_branch` flag for older dux builds: true only when the
+    /// plan deletes exactly the current and birth branches, else false (safe).
     pub(crate) fn old_rule_answer(&self, managed: &crate::model::ManagedWorkspace) -> bool {
         let mut old: Vec<&str> = vec![managed.branch_name.as_str()];
         if !managed.initial_branch.is_empty() {
@@ -1511,9 +1375,8 @@ impl BranchPlan {
         !planned.is_empty() && planned == old
     }
 
-    /// The plan with every branch name passed through `rename`, which follows
-    /// the renames dux itself made while the removal waited. The commits stay
-    /// pinned, so a renamed branch is still deleted only at its commit.
+    /// Applies `rename` to every branch name in the plan while keeping pinned OIDs
+    /// unchanged.
     pub(crate) fn renamed(&self, rename: impl Fn(&str) -> String) -> Self {
         let mut plan = self.clone();
         for planned in &mut plan.delete {
@@ -1529,10 +1392,8 @@ impl BranchPlan {
     }
 }
 
-/// Remove the worktree and then do what the plan says with the agent's
-/// branches. A worktree git let go of while its folder stayed keeps every
-/// branch the plan would have deleted, each at its pinned commit, in the
-/// [`crate::git::LeftoverWorktreeFolder`] the error carries.
+/// Removes `worktree` and executes `plan`; if the folder stays behind, attaches
+/// every planned branch pin to the returned [`crate::git::LeftoverWorktreeFolder`].
 ///
 /// # Errors
 ///
@@ -1588,9 +1449,8 @@ pub struct OfferedBranch {
 /// off the UI thread.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BranchOffer {
-    /// The name of the branch the worktree was on when the offer was read,
-    /// which decides whether a missing first box is the project's own
-    /// branch or a failed check.
+    /// Checked-out branch name when the offer was read, distinguishing a
+    /// protected branch from a failed lookup when `current` is `None`.
     pub current_name: String,
     /// The branch the worktree is on, `None` when git could not read it (the
     /// first box then deletes nothing).
@@ -1612,16 +1472,14 @@ pub struct BranchOffer {
     /// Branches the HEAD reflog showed that the agent's list did not have yet,
     /// each with its identity, for the engine to record.
     pub newly_seen: Vec<SeenBranch>,
-    /// How many files in the worktree are not committed, which removing the
-    /// worktree deletes, or why git could not look. A worktree folder that is
-    /// gone counts 0.
+    /// Uncommitted file count deleted with the worktree (0 if the folder is
+    /// already gone), or the reason git could not check.
     pub uncommitted_files: crate::delete_agent_prose::UncommittedAnswer,
 }
 
 impl BranchOffer {
-    /// The first box's default: ticked only for a branch dux can prove is its
-    /// own, or, once the agent switched off its birth branch, one git proves
-    /// was made after the agent was born.
+    /// Default state of the current-branch box: ticked only for a proven dux
+    /// branch or one git proves was created after the agent.
     pub fn current_default(&self) -> bool {
         self.current.as_ref().is_some_and(|current| {
             matches!(current.origin, BranchOrigin::Dux | BranchOrigin::After)
@@ -1660,9 +1518,8 @@ impl BranchOffer {
         Some((names, lost))
     }
 
-    /// Why git could not count what each box (`[first, second]`) would lose;
-    /// a box with a reason is disabled, unticked and kept. See
-    /// [`crate::delete_agent_prose::box_count_failures`].
+    /// Failure reasons for `[current, others]` unpushed counts (any failed box
+    /// is disabled and kept); see [`crate::delete_agent_prose::box_count_failures`].
     pub fn count_failures(&self) -> [Option<&str>; 2] {
         crate::delete_agent_prose::box_count_failures(
             self.current.as_ref().map(|_| &self.current_unpushed),
@@ -1678,8 +1535,6 @@ impl BranchOffer {
     }
 }
 
-/// What deleting `branches` (at `oids`) loses: their commits on no remote and
-/// no local branch outside them.
 fn count_at(
     repo: &Path,
     oids: &[&str],
@@ -1699,7 +1554,6 @@ fn count_at(
     })
 }
 
-/// Each name as dux sees it now: its identity and its tip, read once.
 pub(crate) fn identities_of(repo: &Path, names: Vec<String>) -> Vec<SeenBranch> {
     names
         .into_iter()
@@ -1711,13 +1565,8 @@ pub(crate) fn identities_of(repo: &Path, names: Vec<String>) -> Vec<SeenBranch> 
         .collect()
 }
 
-/// Read what the delete dialog offers. Blocking: a worker's call.
-///
-/// The HEAD reflog is read once more from the agent's creation, which is what
-/// catches a branch visited and left between two branch checks. A name the
-/// agent was on that now holds a different branch is not offered. Each
-/// offered branch is resolved to its commit ONCE, and each box's count is
-/// taken from those commits.
+/// Builds a [`BranchOffer`] by rescanning the HEAD reflog and resolving each
+/// unreplaced branch OID once for commit counts. Blocking; run on a worker.
 pub fn delete_branch_offer(inputs: &crate::engine::BranchDeleteInputs) -> BranchOffer {
     let repo = Path::new(&inputs.project_path);
     let worktree = Path::new(&inputs.worktree_path);
@@ -1801,8 +1650,6 @@ pub fn delete_branch_offer(inputs: &crate::engine::BranchDeleteInputs) -> Branch
         all_names.push(current.name.as_str());
     }
     let both_unpushed = count_at(repo, &all_oids, &all_names, &local);
-    // The worktree box's question rides the same read: removing the worktree
-    // deletes every file in it that is not committed.
     let uncommitted_files = worktree_uncommitted_files(worktree);
     BranchOffer {
         current_name: inputs.branch_name.clone(),
@@ -1817,14 +1664,12 @@ pub fn delete_branch_offer(inputs: &crate::engine::BranchDeleteInputs) -> Branch
     }
 }
 
-/// How many files in `worktree` are not committed, which removing it deletes
-/// with the folder, or the reason to show when git could not look. Only reads:
-/// no branch is resolved and nothing is recorded. It shells out to git, so
-/// callers run it in a background worker.
+/// Counts uncommitted files in `worktree` without resolving or recording
+/// branches. Blocking (shells out to git); call on a background worker.
 ///
 /// # Errors
 ///
-/// The reason git could not count, worded for the dialogs, and logged.
+/// Returns a dialog-ready failure reason after logging the git error.
 pub fn worktree_uncommitted_files(worktree: &Path) -> crate::delete_agent_prose::UncommittedAnswer {
     crate::git::uncommitted_file_count(worktree).map_err(|err| {
         crate::logger::warn(&format!(
@@ -1843,9 +1688,8 @@ pub struct BoxWire {
     /// The branches the ticked box covers, each at the commit the dialog read.
     #[serde(default)]
     pub branches: Vec<PinnedBranch>,
-    /// Set when the box pins nothing for a reason other than being unticked:
-    /// `pending` while the dialog was still checking, `failed` when the check
-    /// failed, `not_offered` when the dialog had no branch to show in it.
+    /// Why the box pins nothing other than being unticked (`pending`, `failed`,
+    /// or `not_offered`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unchecked: Option<Unchecked>,
     /// Every branch the box showed, ticked or not.
@@ -1876,8 +1720,7 @@ pub struct BranchAnswersWire {
     pub others: Option<BoxWire>,
 }
 
-/// Whether `oid` is a full object id as git prints it: 40 (SHA-1) or 64
-/// (SHA-256) lowercase hex digits.
+// 40 (SHA-1) or 64 (SHA-256) lowercase hex digits.
 fn is_full_oid(oid: &str) -> bool {
     matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
@@ -1894,14 +1737,12 @@ fn is_plausible_branch_name(name: &str) -> bool {
 }
 
 impl BranchAnswersWire {
-    /// The request these answers make, refusing anything malformed rather than
-    /// reading it as something it does not say: a malformed pin never becomes
-    /// a delete without one. `legacy` is the older single `delete_branch`
-    /// answer, which cannot be combined with the boxes.
+    /// Validates wire answers into a [`BranchDeleteRequest`], rejecting malformed
+    /// pins and any combination with `legacy` (`delete_branch`).
     ///
     /// # Errors
     ///
-    /// The sentence saying what is wrong with the request.
+    /// Returns a sentence describing what is invalid in the request.
     pub fn to_request(
         answers: Option<&Self>,
         legacy: Option<bool>,
@@ -2098,8 +1939,6 @@ mod tests {
         );
     }
 
-    /// The user's output encoding is overridden, so a non-ASCII branch name
-    /// reads back byte for byte.
     #[test]
     fn the_reflog_reads_unicode_names_whatever_the_output_encoding() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2139,8 +1978,6 @@ mod tests {
         assert_eq!(branch_birth(&repo, "fresh", same), BranchBirth::Unknown);
     }
 
-    /// No reflog, or one whose creation entry expired, is never read as the
-    /// branch's birth.
     #[test]
     fn a_branch_with_no_creation_entry_is_unknown() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2213,8 +2050,6 @@ mod tests {
         assert_ne!(origin(&born("minted")), BranchOrigin::Dux);
     }
 
-    /// A legacy birth row (no identity) made well before the agent's record
-    /// is dux's only while the agent's worktree is on it.
     #[test]
     fn a_legacy_birth_branch_is_duxs_only_while_checked_out_here() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2317,8 +2152,6 @@ mod tests {
         assert_eq!(kept(&plan, "cur"), Some(&KeptBecause::NotTicked));
     }
 
-    /// Nobody asked: only the birth branch is left for git to vouch for at the
-    /// removal; a switched-to current branch and a visited one are kept.
     #[test]
     fn an_unasked_delete_leaves_only_the_birth_branch_to_git() {
         let plan = plan_branch_removal(
@@ -2362,8 +2195,6 @@ mod tests {
         );
     }
 
-    /// The project's own branch is never deleted, whatever a request pins,
-    /// and a pin for a branch the agent was never on is kept and named.
     #[test]
     fn protected_and_unknown_branches_are_never_planned() {
         let mut list = history();
@@ -2492,8 +2323,6 @@ mod tests {
         assert!(local_branches(&repo).unwrap().contains("moving"));
     }
 
-    /// A name that became a symbolic ref is removed as itself; the branch it
-    /// points at survives.
     #[test]
     fn a_symbolic_ref_is_removed_as_itself_and_its_target_survives() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2512,8 +2341,6 @@ mod tests {
         assert_eq!(oid(&repo, "target"), at, "the target is untouched");
     }
 
-    /// The count is about the commits pinned, not wherever the name points by
-    /// the time it is asked.
     #[test]
     fn unpushed_commits_are_counted_from_the_pinned_commit() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2525,8 +2352,6 @@ mod tests {
         assert_eq!(at_pin.count + 1, by_name.count);
     }
 
-    /// A worktree git lets go of while its folder stays keeps every branch the
-    /// plan would have deleted, each at its pinned commit.
     #[test]
     fn a_left_over_folder_keeps_every_planned_branch_at_its_pin() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2591,8 +2416,6 @@ mod tests {
         }
     }
 
-    /// An adopted worktree's branch is its own: offered in the first box,
-    /// unticked, as the branch that came with the worktree.
     #[test]
     fn an_adopted_agents_own_branch_is_offered_as_adopted() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2642,8 +2465,6 @@ mod tests {
         );
     }
 
-    /// A worktree folder that is already gone has nothing to lose, and the
-    /// offer says so rather than failing the check.
     #[test]
     fn the_offer_counts_no_files_for_a_missing_worktree() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2660,8 +2481,6 @@ mod tests {
         assert_eq!(offer.uncommitted_files, Ok(0));
     }
 
-    /// The project's own branch the agent was on is named as protected and
-    /// offered in no box, never reported as a failed check.
     #[test]
     fn the_projects_own_branch_is_named_as_protected() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2679,8 +2498,6 @@ mod tests {
         assert!(offer.current.is_some());
     }
 
-    /// A name the agent was on that now holds a different branch is not
-    /// offered, and a delete that kept it says why.
     #[test]
     fn a_different_branch_under_a_recorded_name_is_not_offered() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2812,9 +2629,6 @@ mod tests {
         assert_eq!(oid(&repo, "agent"), oid(&repo, "main"));
     }
 
-    /// A row with no identity but a recorded tip is the same branch only
-    /// while the ref has not moved off that tip; with neither, nothing says
-    /// otherwise.
     #[test]
     fn a_row_without_an_identity_is_held_to_its_recorded_tip() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2868,8 +2682,6 @@ mod tests {
         );
     }
 
-    /// A legacy birth row (no identity) whose own creation entry is from the
-    /// moment the agent was created is dux's, wherever the worktree is now.
     #[test]
     fn a_legacy_birth_branch_made_with_the_agent_is_duxs() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2886,8 +2698,6 @@ mod tests {
         ));
     }
 
-    /// Each box counts what its own deletion loses: a commit another local
-    /// branch still holds is not lost.
     #[test]
     fn a_box_does_not_count_commits_another_branch_keeps() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2924,7 +2734,6 @@ mod tests {
         assert_eq!(kept(&plan, "cur"), Some(&KeptBecause::NotOffered));
     }
 
-    /// A box the dialog did not show deletes nothing it would have covered.
     #[test]
     fn a_box_the_dialog_did_not_show_deletes_nothing() {
         let request = BranchDeleteRequest {

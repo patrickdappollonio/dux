@@ -1,6 +1,5 @@
-//! The one command tree of the `dux` binary. Everything the command line
-//! accepts is declared here and parsed before a lock is taken or an engine
-//! starts; `main` only dispatches on the result.
+//! The one command tree of the `dux` binary: everything the command line
+//! accepts is declared here and parsed before a lock is taken or an engine starts.
 
 use std::fmt::Write as _;
 
@@ -20,9 +19,8 @@ agents and terminals, and dux says so loudly as it starts.";
 #[derive(Debug)]
 pub(crate) struct EnvironmentVariable {
     pub name: &'static str,
-    /// The description, one entry per line `--help` prints. An entry that
-    /// starts with spaces is an item of a list, which the reference page puts
-    /// on a line of its own; every other entry continues the sentence before.
+    /// The description, one entry per line: an entry starting with spaces is a
+    /// list item the reference page puts on its own line, others continue the sentence.
     pub lines: &'static [&'static str],
 }
 
@@ -1340,7 +1338,6 @@ codes:
         assert_eq!(check_config_target(default, LocalFlag::Given), Ok(()));
     }
 
-    /// Change lines the command tree accepts.
     const ACCEPTED_CHANGES: &[&[&str]] = &[
         &["macros", "add", "m", "hello", "--surface", "both"],
         &["macros", "remove", "m"],
@@ -1434,7 +1431,6 @@ codes:
         &["agents", "prs", "move", "a", "#418", "top", "--no-wait"],
     ];
 
-    /// Change lines whose flags conflict, which the command tree refuses.
     const REFUSED_CHANGES: &[&[&str]] = &[
         &["agents", "add", "--name", "a"],
         &["agents", "add", "--fork", "a", "--copy-uncommitted"],

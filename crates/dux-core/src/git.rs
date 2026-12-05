@@ -1,6 +1,5 @@
 //! The git commands dux runs: worktrees, branches, status, diffs, pushes and
-//! pulls, each shelled out in a form immune to the user's own git
-//! configuration.
+//! pulls, each shelled out in a form immune to the user's own git configuration.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
@@ -33,9 +32,7 @@ pub use folding::{
 };
 
 /// Run `read` as a folder expansion: a git child of it stopped at its deadline
-/// says only that it was stopped, because nothing lists the folder again by
-/// itself and no change was waiting on it. Every read inside it, a whole
-/// listing on a cold cache included, says the same.
+/// says only that it was stopped, because no change was waiting on it.
 pub fn as_folder_read<T>(read: impl FnOnce() -> T) -> T {
     listing_child::with_purpose(listing_child::Purpose::Neutral, read)
 }
@@ -76,10 +73,8 @@ pub enum BranchLocation {
     Remote,
 }
 
-/// The create-agent branch preflight decision: whether creating an agent named
-/// `name` in a project starts a genuinely FRESH branch or ATTACHES to an
-/// EXISTING branch's history. One source both surfaces consume, so neither can
-/// silently attach without consent.
+/// Whether creating an agent named `name` starts a genuinely fresh branch or
+/// attaches to an existing branch's history, which needs consent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CreateAgentBranchPlan {
     /// No branch of that name exists (local or remote): a new branch is created.
@@ -91,10 +86,8 @@ pub enum CreateAgentBranchPlan {
     },
 }
 
-/// Inspect whether creating an agent named `name` in the repo at `repo_path`
-/// would attach to an existing branch. Wraps [`branch_exists`] into the typed
-/// [`CreateAgentBranchPlan`] both surfaces branch on. Blocking (a git
-/// subprocess), so callers should run it off the UI thread / in the actor.
+/// Inspect whether creating an agent named `name` would attach to an existing
+/// branch. Blocking, so callers run it off the UI thread.
 pub fn create_agent_branch_preflight(repo_path: &Path, name: &str) -> CreateAgentBranchPlan {
     match branch_exists(repo_path, name) {
         Some(location) => CreateAgentBranchPlan::ExistingBranch { location },
@@ -120,21 +113,19 @@ struct StatusEntry {
 const NULL_DEVICE: &str = "/dev/null";
 
 /// How much of a file git looks at before deciding it is binary
-/// (`buffer_is_binary`'s `FIRST_FEW_BYTES`). Matched exactly so dux and git
-/// call the same files binary.
+/// (`buffer_is_binary`'s `FIRST_FEW_BYTES`), matched so dux and git agree.
 const BINARY_SNIFF_BYTES: usize = 8000;
 
-/// How many UNTRACKED files one changed-files sweep counts lines for.
+/// How many untracked files one changed-files sweep counts lines for; every one
+/// costs a read, and a worktree can hold a hundred thousand of them.
 ///
-/// Every untracked file costs a read, and a worktree can hold a hundred thousand
-/// of them while a poller re-reads the panel. Past this many, untracked rows are
-/// still LISTED in full with their status; they carry no line counts, rendering
-/// as an empty file does, and stay out of the panel's totals.
+/// Past this many, untracked rows are still listed in full with their status,
+/// but carry no line counts, rendering as an empty file does, and stay out of
+/// the panel's totals.
 const UNTRACKED_STATS_MAX_FILES: usize = 2000;
 
-/// `git symbolic-ref --quiet HEAD`, the FULL ref. Never `--short`: with a tag
-/// of the same name the short form is `heads/<branch>`, which matches no
-/// branch, so every caller derives the name with [`branch_name_from_head_ref`].
+/// `git symbolic-ref --quiet HEAD`, the full ref; callers derive the name with
+/// [`branch_name_from_head_ref`], because `--short` misnames a tag of that name.
 fn symbolic_head(repo_path: &Path) -> Result<std::process::Output> {
     Command::new("git")
         .args([
@@ -149,11 +140,8 @@ fn symbolic_head(repo_path: &Path) -> Result<std::process::Output> {
         .with_context(|| format!("failed to inspect {}", repo_path.display()))
 }
 
-/// The branch name in the full ref `symbolic-ref` printed: `refs/heads/`
-/// stripped. A HEAD pointing anywhere else is returned whole, so it can never
-/// pass for a branch. Only the newline git ends the line with comes off: a
-/// branch name may end in Unicode whitespace, and trimming it would name a
-/// different branch.
+/// The branch name in a full `refs/heads/` ref, whole when HEAD points elsewhere
+/// so it cannot pass for a branch; only the line end comes off, never whitespace.
 fn branch_name_from_head_ref(stdout: &[u8]) -> String {
     let full = stdout_without_line_ends(stdout);
     match full.strip_prefix("refs/heads/") {
@@ -180,10 +168,8 @@ pub fn current_branch(repo_path: &Path) -> Result<String> {
     Ok(branch_name_from_head_ref(&output.stdout))
 }
 
-/// Like [`current_branch`], but tolerates a detached HEAD: `Ok(None)` when HEAD
-/// is not a symbolic ref (`symbolic-ref` exit code 1, `--quiet` suppressing the
-/// message), and `Err` for any real failure (exit 128 = not a repo, git
-/// missing). For inspection sites that must not treat a detached HEAD as fatal.
+/// Like [`current_branch`], but `Ok(None)` for a detached HEAD (`symbolic-ref`
+/// exits 1, silenced by `--quiet`) and `Err` for any real failure.
 ///
 /// # Errors
 ///
@@ -206,10 +192,9 @@ pub fn current_branch_opt(repo_path: &Path) -> Result<Option<String>> {
     ))
 }
 
-/// Returns the default branch name for the `origin` remote by reading
-/// `refs/remotes/origin/HEAD`. `git clone` sets that ref; repos created with
-/// `git init` plus a manual remote typically lack it, so `None` also means
-/// "unknown" and callers fall back to a heuristic.
+/// The default branch name for the `origin` remote from
+/// `refs/remotes/origin/HEAD`, or `None` when that ref is absent (a repo made by
+/// `git init` plus a manual remote), which callers read as "unknown".
 pub(crate) fn remote_default_branch(repo_path: &Path) -> Option<String> {
     let output = Command::new("git")
         .args([
@@ -230,15 +215,8 @@ pub(crate) fn remote_default_branch(repo_path: &Path) -> Option<String> {
         .map(std::string::ToString::to_string)
 }
 
-/// Classifies a checked-out branch against the repo's known default branch.
-///
-/// - `Some(Known { default_branch })` when `origin/HEAD` resolves to a branch
-///   that differs from `branch`.
-/// - `None` when `origin/HEAD` resolves to `branch` (already on default), or
-///   when it's unavailable and `branch` is one of the common defaults
-///   (`main` or `master`).
-/// - `Some(Heuristic)` when `origin/HEAD` is unavailable and `branch` is
-///   neither `main` nor `master`.
+/// Classifies a checked-out branch against `origin/HEAD`: `Known` when the
+/// default differs, `Heuristic` when it is unknown and the branch is not main/master.
 pub fn branch_warning_kind(path: &Path, branch: &str) -> Option<BranchWarningKind> {
     match remote_default_branch(path) {
         Some(default) if default != branch => Some(BranchWarningKind::Known {
@@ -249,9 +227,6 @@ pub fn branch_warning_kind(path: &Path, branch: &str) -> Option<BranchWarningKin
     }
 }
 
-/// Translates a `BranchWarningKind` from [`branch_warning_kind`] into the
-/// corresponding `ProjectBranchStatus`. `Some(_) -> NotLeading`,
-/// `None -> Leading`.
 pub(crate) fn branch_status_from_warning(
     warning_kind: Option<&BranchWarningKind>,
 ) -> ProjectBranchStatus {
@@ -275,10 +250,8 @@ pub fn is_git_repo(path: &Path) -> bool {
         .is_ok_and(|out| out.status.success())
 }
 
-/// Where a path sits relative to git repositories, for the add-project and
-/// init-repository gates. Unlike [`is_git_repo`], which must stay loose because
-/// `load_projects` uses it for the `path_missing` flag, this classifies the path
-/// precisely, so a gate can tell a repository root from a folder buried in one.
+/// Where a path sits relative to git repositories, classified precisely (unlike
+/// the loose [`is_git_repo`]) so a gate can tell a root from a folder inside one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RepoPathKind {
     /// The root of a normal (non-bare) work tree.
@@ -303,48 +276,33 @@ pub enum RepoPathKind {
     Indeterminate,
 }
 
-/// What the directory an agent lives in is, as far as a changes panel is
-/// concerned. Derived from [`repo_path_kind`], the one detector of what a
-/// folder is, which keeps dux from staging into somebody else's repository.
-///
-/// git answers questions by walking UP parent directories, so a folder INSIDE a
-/// repository would report, stage and commit to the parent. A working repository
-/// therefore means the folder is itself the repository's top level, compared on
-/// canonical paths so a symlink cannot fake it.
+/// What the directory an agent lives in is to a changes panel: a working
+/// repository means the folder is itself a repository's top level, compared on
+/// canonical paths, because git would otherwise answer about a parent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FolderRepoStatus {
     /// The folder IS a repository's top level. The changes panel works here
     /// exactly as it does for a managed worktree.
     WorkingRepo,
-    /// The folder sits inside a repository rooted somewhere else. Quiet, on
-    /// purpose: everything the panel could show would belong to that other
-    /// repository.
+    /// The folder sits inside a repository rooted elsewhere: everything the
+    /// panel could show would belong to that other repository.
     InsideRepoRootedElsewhere,
     /// Git sees no repository here at all. Also the answer for a bare
     /// repository (no work tree to show) and for git's own internals.
     NoRepo,
-    /// Git could not be consulted. Honest-quiet: the panel says exactly that,
-    /// and every mutation is refused, matching the `CommitState` doctrine of
-    /// failing closed on an unknown answer.
+    /// Git could not be consulted: the panel says so and every mutation is
+    /// refused, failing closed on an unknown answer.
     Indeterminate,
-    /// Nobody has looked yet: the probe, spawned right after the agent is
-    /// created and again on restore, has not landed.
+    /// Nobody has looked yet: the probe spawned right after creation and again
+    /// on restore has not landed.
     ///
-    /// A variant of its own rather than a second meaning for `Indeterminate`.
-    /// The two gate identically but read differently: "dux is still looking" is
-    /// a wait, while "git could not be consulted" accuses a healthy machine of a
-    /// fault, and a freshly created agent passes through this window.
+    /// A wait, not a fault, though it gates like [`Self::Indeterminate`].
     Unprobed,
-    /// The directory itself is gone from disk. Its own verdict rather than a git
-    /// error, because there is nothing to run git in: an agent that deletes its
-    /// own working copy (a CLI merging its branch and removing the worktree from
-    /// inside it) would otherwise report "the repository is busy" once per poll
-    /// cycle about a directory that simply is not there.
+    /// The directory itself is gone from disk: its own verdict rather than a git
+    /// error, because there is nothing to run git in.
     ///
-    /// Applies to both kinds of agent: a managed working copy and a standalone
-    /// agent's folder can each vanish under dux. The sentence that names the
-    /// path, and the remedy, differ by kind and live in
-    /// [`crate::working_copy`].
+    /// The sentence that names the path, and the remedy, differ by kind and live
+    /// in [`crate::working_copy`].
     Missing,
 }
 
@@ -361,9 +319,8 @@ impl FolderRepoStatus {
         }
     }
 
-    /// Whether staging, unstaging, discarding and committing are allowed.
-    /// Fails closed on [`Self::Indeterminate`]: a mutation on a guess is how a
-    /// folder dux does not understand gets written to.
+    /// Whether staging, unstaging, discarding and committing are allowed; fails
+    /// closed on [`Self::Indeterminate`], because a mutation on a guess writes.
     pub fn mutations_allowed(self) -> bool {
         match self {
             Self::WorkingRepo => true,
@@ -375,11 +332,9 @@ impl FolderRepoStatus {
         }
     }
 
-    /// Whether git can see files written at this path, which is a DIFFERENT
-    /// question from whether the changes panel works. A folder inside somebody
-    /// else's repository still gets the self-gitignoring seed, though its own
-    /// panel stays quiet, or an unignored upload directory pollutes their
-    /// `git status`. A plain folder and an unconsultable git get nothing.
+    /// Whether git can see files written at this path, unlike whether the panel
+    /// works: a folder inside somebody else's repository still gets the
+    /// self-gitignoring seed, or an unignored upload directory pollutes their status.
     pub(crate) fn git_can_see_path(self) -> bool {
         match self {
             Self::WorkingRepo | Self::InsideRepoRootedElsewhere => true,
@@ -387,13 +342,11 @@ impl FolderRepoStatus {
         }
     }
 
-    /// Why the changes region is quiet, in one sentence the user can act on.
-    /// Never "the repository is busy", which is what the non-repo error path
-    /// would otherwise misreport once per poll.
+    /// Why the changes region is quiet, in one sentence the user can act on; never
+    /// "the repository is busy", which the non-repo error path would misreport.
     pub fn quiet_reason(self) -> &'static str {
         match self {
-            // Never rendered (the panel works), answered so the match stays
-            // exhaustive and a future caller cannot get a panic.
+            // Never rendered (the panel works); answered so the match stays exhaustive.
             Self::WorkingRepo => "This folder is a git repository.",
             Self::InsideRepoRootedElsewhere => {
                 "This folder sits inside a repository rooted elsewhere, so dux shows no changes for it. \
@@ -421,14 +374,9 @@ impl FolderRepoStatus {
     }
 }
 
-/// Whether a directory is really gone, still there, or could not be asked
-/// about at all.
-///
-/// The distinction that keeps "gone" honest. `Path::exists()` answers false for
-/// a stat that failed for ANY reason, so an unreadable parent, a stale handle,
-/// a disconnected network mount and a timeout all read as deleted, and dux
-/// would offer to recreate a working copy sitting safely on a mount that is
-/// merely down.
+/// Whether a directory is really gone, still there, or could not be asked about
+/// at all: `Path::exists()` reads every failed stat as deleted, a mount that is
+/// merely down and a timeout included.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DirectoryPresence {
     /// The stat succeeded. Something is at this path.
@@ -439,17 +387,11 @@ pub(crate) enum DirectoryPresence {
     Indeterminate,
 }
 
-/// Ask the filesystem whether a directory is there, classifying the failure.
+/// Ask the filesystem whether a directory is there, classifying the failure:
+/// `NotFound` and `NotADirectory` mean gone, any other error is Indeterminate.
 ///
-/// Measured against the standard library actually installed rather than
-/// assumed: a deleted path answers `NotFound`, a path whose parent is a regular
-/// file answers `NotADirectory`, and a path under a parent with mode 000
-/// answers `PermissionDenied`. Only the first two mean the directory is gone.
-///
-/// `metadata` rather than `symlink_metadata`, also measured: a dangling symlink
-/// answers `Ok` for `symlink_metadata`, because the link itself is there, and
-/// `NotFound` for `metadata`. A working copy whose symlink points at nothing is
-/// gone, not present.
+/// `metadata` rather than `symlink_metadata`, measured: a dangling symlink
+/// answers `Ok` for the latter, so a working copy pointing at nothing is gone.
 pub(crate) fn directory_presence(path: &Path) -> DirectoryPresence {
     match fs::metadata(path) {
         Ok(_) => DirectoryPresence::Present,
@@ -462,15 +404,11 @@ pub(crate) fn directory_presence(path: &Path) -> DirectoryPresence {
     }
 }
 
-/// Classify a standalone agent's folder per [`FolderRepoStatus`].
-///
-/// A bare repository and git's own internals both answer
-/// [`FolderRepoStatus::NoRepo`] rather than getting variants of their own: to
-/// the changes panel they are one fact, that there is no work tree to show.
+/// Classify a standalone agent's folder per [`FolderRepoStatus`]; a bare
+/// repository and git's internals are both `NoRepo`, with no work tree to show.
 pub fn folder_repo_status(path: &Path) -> FolderRepoStatus {
     // Asked before git, because git walks UP: run in a directory that is gone
-    // and the answer is about a parent, or an error the poller would report as
-    // "the repository is busy" once per cycle.
+    // and the answer is about a parent instead of this missing one.
     match directory_presence(path) {
         DirectoryPresence::Present => {}
         DirectoryPresence::Missing => return FolderRepoStatus::Missing,
@@ -488,18 +426,12 @@ pub fn folder_repo_status(path: &Path) -> FolderRepoStatus {
     }
 }
 
-/// Classify a MANAGED agent's working copy per [`FolderRepoStatus`].
+/// Classify a managed agent's working copy per [`FolderRepoStatus`] with a single
+/// stat: dux created this worktree, so only its presence can change, which keeps
+/// the probe cheap enough for the changed-files cadence.
 ///
-/// One question, not the folder classifier's several: dux created this worktree,
-/// so it is a repository by construction and the only thing that can have
-/// changed is whether the directory is still there. Keeping it to a single stat
-/// is what lets every managed agent be probed on the changed-files cadence
-/// without a git subprocess per cycle.
-///
-/// A stat dux could not get an answer to is Indeterminate rather than Missing:
-/// offering to recreate a working copy because its mount is unreachable would
-/// have dux check the branch out somewhere else while the real one is still
-/// sitting there.
+/// A stat that failed some other way is Indeterminate rather than Missing, so an
+/// unreachable mount is not recreated somewhere else while it is still there.
 pub fn managed_worktree_status(path: &Path) -> FolderRepoStatus {
     match directory_presence(path) {
         DirectoryPresence::Present => FolderRepoStatus::WorkingRepo,
@@ -519,12 +451,9 @@ fn path_from_git_output(stdout: &[u8]) -> PathBuf {
     PathBuf::from(std::ffi::OsStr::from_bytes(bytes))
 }
 
-/// Classify `path` per [`RepoPathKind`] using plumbing only.
-///
-/// The `--is-inside-git-dir` rung exists because inside a normal repo's `.git`
-/// directory `--git-dir` succeeds, `--is-bare-repository` prints `false` and
-/// `--show-toplevel` exits 128 (measured); without it that combination falls to
-/// `Indeterminate`, which the fail-open add gate accepts as a project.
+/// Classify `path` per [`RepoPathKind`] using plumbing only; the
+/// `--is-inside-git-dir` rung covers `.git`, where `--git-dir` succeeds but
+/// `--show-toplevel` exits 128 (measured), which would otherwise read Indeterminate.
 pub fn repo_path_kind(path: &Path) -> RepoPathKind {
     let run = |args: &[&str]| -> Option<std::process::Output> {
         Command::new("git")
@@ -548,11 +477,8 @@ pub fn repo_path_kind(path: &Path) -> RepoPathKind {
                 .to_string()
         })
     };
-    // Path outputs must be decoded from the RAW bytes, never via
-    // `from_utf8_lossy`: git prints path bytes verbatim, and a repo under a
-    // non-UTF8 path (legal on Linux) would have its bytes rewritten to U+FFFD,
-    // fail canonicalization and fall to Indeterminate, which the fail-open add
-    // gate accepts.
+    // Path outputs come from the RAW bytes, never `from_utf8_lossy`: git prints
+    // path bytes verbatim, and a non-UTF8 repo path would fail canonicalization.
     let capture_path = |args: &[&str]| -> Option<PathBuf> {
         run(args)
             .filter(|out| out.status.success())
@@ -602,11 +528,8 @@ pub fn repo_path_kind(path: &Path) -> RepoPathKind {
     }
 }
 
-/// Initialize a new git repository in `path` (`git init`). Imperative: exit
-/// status only, stdout unparsed, stderr surfaced in the error. Deliberately
-/// honors the user's `init.defaultBranch` (no `-b` override). `git init` runs
-/// no hooks; the initial-commit step already pins `core.hooksPath=/dev/null`,
-/// which also neutralizes hook scripts an `init.templateDir` might copy in.
+/// Initialize a new git repository in `path` (`git init`), honouring the user's
+/// `init.defaultBranch`; `git init` runs no hooks. Exit status only.
 ///
 /// # Errors
 ///
@@ -635,23 +558,17 @@ pub fn init_repo(path: &Path) -> Result<()> {
 pub enum CommitState {
     /// HEAD resolves to a commit: the repo has history.
     Born,
-    /// A valid repo whose HEAD is *unborn* (fresh `git init`, no commits yet):
-    /// the branch named by HEAD does not exist under `refs/heads/` until the
-    /// first commit.
+    /// A valid repo whose HEAD is unborn (fresh `git init`): the branch named by
+    /// HEAD does not exist under `refs/heads/` until the first commit.
     Unborn,
-    /// Could not determine (git failed to run, not a repo, permission or I/O
-    /// error). Never conflate this with `Unborn`. A reject or gate site treats
-    /// it as "not unborn" and proceeds, so a transient hiccup blocks nothing; a
-    /// mutation site refuses, so no repo is mutated in a state dux cannot
-    /// confirm.
+    /// Could not determine (git failed, not a repo, permission or I/O error),
+    /// never to be conflated with `Unborn`: a gate proceeds on it, a mutation refuses.
     Indeterminate,
 }
 
-/// Precise, fail-closed probe of a repo's commit state. `git rev-parse --verify
-/// --quiet HEAD` exits 0 when HEAD resolves (`Born`), 1 when it does not
-/// (`Unborn`), and anything else, a spawn error included, is `Indeterminate`.
-/// Prefer this over [`repo_has_commits`] wherever a hard decision is made, so a
-/// transient git hiccup cannot be mistaken for "no commits".
+/// Precise, fail-closed probe: `git rev-parse --verify --quiet HEAD` exits 0 for
+/// `Born`, 1 for `Unborn`, and anything else, a spawn error included, is
+/// `Indeterminate`. Prefer it over [`repo_has_commits`] for a hard decision.
 pub fn repo_commit_state(path: &Path) -> CommitState {
     let out = Command::new("git")
         .args([
@@ -674,17 +591,15 @@ pub fn repo_commit_state(path: &Path) -> CommitState {
     }
 }
 
-/// Returns `true` when the repository at `path` has at least one commit. This is
-/// the **fail-open** convenience form (any inability to tell → `false`), fine
-/// for UI hints; use [`repo_commit_state`] where the Born/Unborn/Indeterminate
-/// distinction matters (any hard reject/gate/mutation).
+/// Whether the repository at `path` has at least one commit, the fail-open
+/// convenience form (any inability to tell is `false`); use [`repo_commit_state`]
+/// where the distinction matters.
 pub fn repo_has_commits(path: &Path) -> bool {
     matches!(repo_commit_state(path), CommitState::Born)
 }
 
 /// The address dux signs its own bootstrap commit with when git refuses the
-/// commit for want of one. `localhost` is reserved and can never be a real mail
-/// domain, so the commit reads as the machine-made artifact it is.
+/// commit for want of one; `localhost` is reserved, so it reads as machine-made.
 const BOOTSTRAP_IDENTITY_EMAIL: &str = "dux@localhost";
 
 /// The name that goes with it, used only when the repo has no `user.name` to
@@ -692,9 +607,8 @@ const BOOTSTRAP_IDENTITY_EMAIL: &str = "dux@localhost";
 const BOOTSTRAP_IDENTITY_NAME: &str = "dux";
 
 /// git's wording when it refuses a commit because it cannot work out who is
-/// making it. Measured on git 2.55 across the three ways it says so: a hostname
-/// it cannot build an address from, `user.useConfigOnly` with nothing
-/// configured, and a configured name that is empty.
+/// making it, measured on git 2.55: a hostname with no address,
+/// `user.useConfigOnly` with nothing configured, and an empty configured name.
 const IDENTITY_FAILURE_MARKERS: [&str; 4] = [
     "identity unknown",
     "unable to auto-detect",
@@ -725,10 +639,9 @@ fn has_configured_user_name(repo: &Path) -> bool {
         })
 }
 
-/// Build the empty-tree commit object, with `overrides` prepended as `-c` pairs.
-/// `commit.gpgsign=false` so a signing prompt can't block; hooksPath at
-/// /dev/null so no hook runs at any step of this bootstrap. Returns the commit
-/// sha, or git's stderr.
+/// Build the empty-tree commit object, `overrides` prepended as `-c` pairs, with
+/// signing off so a prompt cannot block and hooks off; returns the sha, or git's
+/// stderr.
 fn commit_tree(
     path: &Path,
     tree: &str,
@@ -757,57 +670,22 @@ fn commit_tree(
 }
 
 /// Creates an empty initial commit so an otherwise-unborn repo gains a root
-/// commit and can back worktrees.
+/// commit and can back worktrees, and returns the branch it landed on.
 ///
-/// Returns the short name of the branch the commit landed on, so callers persist
-/// that rather than one resolved separately, which a concurrent HEAD change
-/// could make stale.
-///
-/// Built entirely with **plumbing** (`hash-object`, `commit-tree`,
-/// `update-ref`) rather than `git commit`, for three properties
-/// `git commit --allow-empty` cannot give:
-/// - **No hooks run.** A repo's hook scripts must not execute because dux is
-///   adding the project, and `--no-verify` does not cover them all.
-/// - **Empty tree, always.** Nothing staged in the index at commit time can be
-///   baked in; the user's files, staged or untracked, are left as they were.
-/// - **Atomic and bare-safe.** `update-ref <branch> <sha> ""` is a
-///   compare-and-swap creating the branch only if it does not yet exist, so a
-///   concurrent real commit makes this fail rather than land a second one, and
-///   no step needs a work tree, so a **bare** repo works too.
-///
-/// The commit is attempted with whatever identity git already has. Only if git
-/// refuses it FOR WANT OF ONE is it retried once, adding
-/// `user.email=dux@localhost` and, only where the repo has no `user.name` to
-/// keep, `user.name=dux`. So a machine that can tell git who it is signs
-/// normally, a repo with a name but no address commits as
-/// `Real Person <dux@localhost>`, and a clean CI runner commits as
-/// `dux <dux@localhost>`. The discarded first attempt writes nothing but an
-/// unreferenced object.
-///
-/// Asking git to commit and reading its refusal is the whole probe, deliberately:
-/// `git var GIT_COMMITTER_IDENT` answers a DIFFERENT question, and was measured
-/// to succeed on a `GIT_COMMITTER_*` environment under which `commit-tree` still
-/// fails on the author.
-///
-/// Commits of the USER's work are untouched by this: those still fail loudly,
-/// because signing somebody's work for them is not dux's to do.
-///
-/// Idempotent: a repo that already has a commit, at entry or because the CAS
-/// lost a race, returns `Ok(branch)`. It errors when the index has staged
-/// changes (a courtesy stop, so dux does not add a project over work the user
-/// may want in the first commit), when git's state cannot be determined, on a
-/// detached HEAD, and on a genuine git failure, surfaced verbatim. The CAS is
-/// the cross-process backstop behind the engine's own in-flight gate.
+/// Built with plumbing (`hash-object`, `commit-tree`, `update-ref`) so no hooks
+/// run, nothing staged can be baked in, and the ref update is a compare-and-swap
+/// that also works in a bare repo. The commit is retried once, with
+/// `dux@localhost`, only when git refuses it for want of an identity.
 ///
 /// # Errors
 ///
-/// Fails when the index holds staged changes, git's state cannot be determined, HEAD is detached,
-/// another writer created the first commit meanwhile, or a git step fails.
+/// Fails when the index holds staged changes, git's state cannot be determined,
+/// HEAD is detached, another writer created the first commit meanwhile, or a git
+/// step fails.
 pub fn create_initial_commit(path: &Path) -> Result<String> {
     let repo = path.to_string_lossy();
-    // Fail closed on commit state: only bootstrap a confirmed-unborn repo. A
-    // Born repo is idempotent success, so return the current branch (empty if
-    // detached, which the caller handles as on the normal born path).
+    // Fail closed on commit state: only a confirmed-unborn repo is bootstrapped;
+    // a born one is idempotent success returning its current branch.
     match repo_commit_state(path) {
         CommitState::Born => return Ok(current_branch_opt(path)?.unwrap_or_default()),
         CommitState::Unborn => {}
@@ -818,9 +696,8 @@ pub fn create_initial_commit(path: &Path) -> Result<String> {
             ));
         }
     }
-    // Courtesy refuse-if-staged. The commit uses an empty tree and never reads
-    // the index, so this can't leak staged content into history; it just stops
-    // us from quietly adding a project while the user has staged work pending.
+    // Courtesy refuse-if-staged: the commit uses an empty tree, so this cannot
+    // leak staged content, it only avoids adding a project over pending work.
     let staged = Command::new("git")
         .args([
             "-C",
@@ -850,10 +727,8 @@ pub fn create_initial_commit(path: &Path) -> Result<String> {
             ));
         }
     }
-    // Now confirmed unborn, so the symbolic HEAD is guaranteed to exist. Its
-    // fully-qualified ref (e.g. `refs/heads/main`) is the branch the commit lands
-    // on. (A detached unborn HEAD has no symbolic ref and can't be bootstrapped;
-    // reported rather than guessed.)
+    // Confirmed unborn, so the symbolic HEAD exists: its full ref is the branch
+    // the commit lands on (a detached unborn HEAD is reported, never guessed).
     let head_ref = run_git_capture(
         path,
         &["symbolic-ref", "HEAD"],
@@ -892,9 +767,8 @@ pub fn create_initial_commit(path: &Path) -> Result<String> {
             ));
         }
     };
-    // Land it atomically: CAS with an empty old-value requires the branch to not
-    // yet exist, closing the "a real commit landed concurrently" race. hooksPath
-    // at /dev/null so the ref update runs no `reference-transaction` hook.
+    // Land it atomically: an empty old-value requires the branch not to exist yet,
+    // and hooksPath at /dev/null keeps the ref update from running a hook.
     let update = Command::new("git")
         .args([
             "-C",
@@ -910,11 +784,8 @@ pub fn create_initial_commit(path: &Path) -> Result<String> {
         .output()
         .with_context(|| format!("failed to create initial commit in {}", path.display()))?;
     if !update.status.success() {
-        // The CAS lost the race, most likely to another writer creating the
-        // first commit. The goal is "the repo has a commit", so a now-Born repo
-        // is idempotent success. Re-resolve the branch fresh, not the pre-race
-        // `short`, so the persisted branch is the one the repo is actually on.
-        // Only a still-unborn or indeterminate repo is a real error.
+        // The CAS lost the race, likely to another writer: a now-Born repo is
+        // idempotent success, re-resolving the branch fresh rather than pre-race.
         if repo_commit_state(path) == CommitState::Born {
             return Ok(current_branch_opt(path)?.unwrap_or_default());
         }
@@ -924,24 +795,21 @@ pub fn create_initial_commit(path: &Path) -> Result<String> {
             String::from_utf8_lossy(&update.stderr).trim()
         ));
     }
-    // Return the branch the commit actually landed on (short name) so callers
-    // persist THAT, not a name resolved separately before the commit (which a
-    // concurrent HEAD change could make stale).
+    // Return the branch that actually landed, not a name resolved before the
+    // commit, which a concurrent HEAD change could make stale.
     Ok(short)
 }
 
-/// `stdout` with only the line ends git printed taken off. Never a whole
-/// trim: a branch name may end in Unicode whitespace, and trimming it would
-/// name a different branch.
+/// `stdout` with only the line ends git printed taken off, never a whole trim:
+/// a branch name may end in Unicode whitespace and trimming would rename it.
 fn stdout_without_line_ends(stdout: &[u8]) -> String {
     String::from_utf8_lossy(stdout)
         .trim_end_matches(['\n', '\r'])
         .to_string()
 }
 
-/// Run a git command that produces a single line of stdout (a SHA, a ref, …),
-/// with its line end taken off. Returns `Err` with the stderr on non-zero
-/// exit. Stdin is detached.
+/// Run a git command producing a single line of stdout (a SHA, a ref, …), with
+/// its line end taken off; `Err` carries the stderr, and stdin is detached.
 fn run_git_capture(path: &Path, args: &[&str], what: &str) -> Result<String> {
     let out = Command::new("git")
         .arg("-C")
@@ -1039,9 +907,8 @@ pub(crate) fn parse_worktree_list_porcelain_z(bytes: &[u8]) -> Vec<GitWorktree> 
     worktrees
 }
 
-/// Fast-forwards the checked-out branch from `origin`; see
-/// [`pull_origin_branch`]. The fetch is stopped at `timeout`, or never when it
-/// is `None` (`[git] network_timeout_seconds`).
+/// Fast-forwards the checked-out branch from `origin`; see [`pull_origin_branch`]
+/// for the fetch bound (`[git] network_timeout_seconds` when `timeout` is `None`).
 pub(crate) fn pull_current_branch(
     repo_path: &Path,
     guard: &crate::checkout_move::CheckoutMoveGuard,
@@ -1074,8 +941,7 @@ pub(crate) fn switch_branch_if_needed(
     branch: &str,
     guard: &crate::checkout_move::CheckoutMoveGuard,
 ) -> Result<()> {
-    // On a detached HEAD there is no current branch to compare against, so we
-    // simply switch. Only skip the switch when already on the target branch.
+    // A detached HEAD has no current branch to compare, so it simply switches.
     let current = current_branch_opt(repo_path)?;
     if current.as_deref() != Some(branch) {
         switch_branch(repo_path, branch, guard)?;
@@ -1106,8 +972,7 @@ pub(crate) fn has_origin_remote(repo_path: &Path) -> Result<bool> {
     Ok(status.success())
 }
 
-/// A git command dux runs that moves files in a working tree, or fills a new
-/// one. THE one way to build such a command, so none can forget what follows.
+/// A git command dux runs that moves files in a working tree, or fills a new one.
 #[derive(Clone, Copy, Debug)]
 enum TreeMove {
     Switch,
@@ -1117,31 +982,19 @@ enum TreeMove {
     WorktreeAdd,
 }
 
-/// A `git` command with background auto-maintenance turned off for this
-/// invocation and whatever it runs, hooks included. `fetch`, `merge` and
-/// `commit` end by starting a detached `maintenance run --auto`, which since
-/// git 2.54 prunes worktrees. A `git worktree add` dux runs next creates
-/// `.git/worktrees/<name>` and then writes its `locked` file; a prune landing
-/// between the two sees neither `locked` nor `gitdir` and deletes the folder,
-/// and it can also remove an empty `.git/worktrees` before the first add
-/// creates its folder there. Every tree-moving command goes through this for
-/// simplicity, though `switch`, `checkout` and `worktree add` start none.
-/// It narrows the race rather than closing it: an agent CLI running its own
-/// `git commit` or `fetch` in a sibling worktree can still start maintenance
-/// on the shared repository, which is why a `worktree add` that loses the
-/// race is retried once ([`add_worktree_retrying_a_pruned_admin_folder`]).
+/// A `git` command with background auto-maintenance off: `fetch`, `merge` and
+/// `commit` start a detached `maintenance run --auto` that since git 2.54 prunes
+/// worktrees, deleting a `worktree add`'s admin folder before it is locked. The
+/// race is narrowed, not closed, so a lost `worktree add` is retried once.
 fn git_without_auto_maintenance() -> Command {
     let mut command = Command::new("git");
     command.args(["-c", "maintenance.auto=false"]);
     command
 }
 
-/// Run `git <args>` in `repo` against a remote: it has no terminal to ask on,
-/// `started_by` decides whether an askpass may
-/// ([`clone::network_git_command`]), it starts no auto-maintenance, and it is
-/// stopped, its process group with it, at `timeout` (`[git]
-/// network_timeout_seconds`), or never when that is `None`. `label` names the
-/// command in failure text.
+/// Run `git <args>` in `repo` against a remote with no terminal to ask on,
+/// `started_by` deciding whether an askpass may, no auto-maintenance, and the
+/// process group stopped at `timeout`; `label` names the command in failure text.
 fn network_git(
     repo: &Path,
     args: &[&str],
@@ -1181,12 +1034,8 @@ fn network_git(
 }
 
 /// `git <subcommand>` in `repo` for a [`TreeMove`], never recursing into
-/// submodules whatever `submodule.recurse` the user has set: the move check
-/// ([`crate::checkout_move`]) looks at this repository's own tree only, so git
-/// must change exactly that and nothing inside a submodule. The
-/// `--no-recurse-submodules` flag goes wherever the subcommand takes it
-/// (measured on git 2.53: `switch` and `checkout` take it; `merge` and
-/// `worktree add` refuse it, and the config override is what keeps them out).
+/// submodules whatever the user's config says, because the move check looks at
+/// this repository's own tree only; `--no-recurse-submodules` goes where taken.
 fn tree_move(repo: &Path, kind: TreeMove) -> Command {
     let mut command = git_without_auto_maintenance();
     command
@@ -1201,22 +1050,11 @@ fn tree_move(repo: &Path, kind: TreeMove) -> Command {
     command
 }
 
-/// Fast-forwards `branch` from `origin`: a fetch, the check that the move
-/// removes no folder something lives in ([`crate::checkout_move`]), then a
-/// fast-forward merge of exactly what was fetched. A `git pull` would fetch and
-/// move the working tree in one step, with no room to ask before git deletes
-/// an ignored folder standing where the incoming commit tracks a file.
-///
-/// The refspec is FULLY QUALIFIED (`refs/heads/<branch>`), and that is what
-/// makes an option-looking branch name safe wherever it travels. MEASURED on
-/// git 2.55 with `GIT_TRACE=1`: `git pull --ff-only origin -- --force` consumes
-/// the separator and forwards the refspec to an internal `fetch` carrying none
-/// of its own, so `--force`/`--prune`/`--all` are read as flags and
-/// `--depth=1` converts the user's source checkout to a shallow clone. A
-/// `refs/heads/` prefix cannot lead with a dash, and the `--` stays as defence
-/// in depth. The merge takes the fetched commit's object id, which cannot lead
-/// with a dash either, read from this checkout's own `FETCH_HEAD` (per
-/// worktree, measured), the ref `git pull` itself merges.
+/// Fast-forwards `branch` from `origin`: a fetch, the check that the move removes no
+/// folder something lives in ([`crate::checkout_move`]), then a fast-forward merge of
+/// exactly what was fetched. The refspec is fully qualified so an option-looking branch
+/// name cannot be read as a flag (measured on git 2.55 with `git pull`), and the merge
+/// takes the fetched commit's object id from this checkout's own `FETCH_HEAD`.
 fn pull_origin_branch(
     repo_path: &Path,
     branch: &str,
@@ -1249,9 +1087,8 @@ fn pull_origin_branch(
     } else {
         None
     };
-    // The merge changes the index, so it takes its turn in the checkout's lane
-    // like every other change dux makes there; the fetch above does not, and
-    // never holds a turn across the network.
+    // The merge changes the index, so it takes the checkout's lane like every
+    // other change dux makes there; the fetch above never holds a turn.
     let _turn = crate::changes_lane::ticket(repo_path).wait();
     let lock = IndexLockWait::before_change(repo_path);
     let output = tree_move(repo_path, TreeMove::Merge)
@@ -1292,10 +1129,8 @@ fn is_ancestor(repo_path: &Path, ancestor: &str, descendant: &str) -> Result<boo
     }
 }
 
-/// The remote a local branch `branch` would be started from, chosen the way
-/// the base-branch change chooses: `origin` when it has the branch, else the
-/// one remote that has it. Refused with a sentence when no remote has it, or
-/// several do and none is `origin`: dux never lets git pick unchecked.
+/// The remote a local `branch` would start from: `origin` when it has the
+/// branch, else the one remote that does; several with no origin is an error.
 fn tracking_remote(repo_path: &Path, branch: &str) -> Result<String> {
     if crate::checkout_move::commit_id(repo_path, &format!("refs/remotes/origin/{branch}"))?
         .is_some()
@@ -1328,9 +1163,8 @@ fn tracking_remote(repo_path: &Path, branch: &str) -> Result<String> {
     }
 }
 
-/// Create local branch `name` tracking `<remote>/<name>`, without switching
-/// to it. The start point is fully qualified and the name follows `--`, so a
-/// dash-leading name is refused as a branch name, never obeyed as a flag.
+/// Create local branch `name` tracking `<remote>/<name>` without switching; the
+/// start point is fully qualified and the name follows `--`, defusing a dash.
 fn create_tracking_branch_from(repo_path: &Path, name: &str, remote: &str) -> Result<()> {
     let start = format!("refs/remotes/{remote}/{name}");
     let output = Command::new("git")
@@ -1352,16 +1186,12 @@ fn create_tracking_branch_from(repo_path: &Path, name: &str, remote: &str) -> Re
     Ok(())
 }
 
-/// Switches `repo_path` to the local branch `branch_name`, once `guard` has
-/// cleared the move (see [`crate::checkout_move`]). With no local branch yet,
-/// dux first creates it from the remote [`tracking_remote`] picks, so the
-/// commit checked is exactly the one `git switch` then checks out: left to
-/// itself, `git switch` would pick a remote by `checkout.defaultRemote` and
-/// `checkout.guess`, which dux cannot see through. `git switch` rather than
-/// `git checkout` because it is single-purpose and rejects the detached-HEAD
-/// and file-restore surprises `checkout` silently allows. Returns git's raw
-/// stderr on failure so callers can surface the concrete reason. A switch
-/// that fails removes the local branch it created. Requires git >= 2.23.
+/// Switches `repo_path` to local branch `branch_name`, once `guard` has cleared
+/// the move. With no local branch, dux creates it from the remote
+/// [`tracking_remote`] picks, so `git switch` cannot pick a different one itself.
+///
+/// Returns git's raw stderr on failure; a switch that fails removes the local
+/// branch it created.
 pub(crate) fn switch_branch(
     repo_path: &Path,
     branch_name: &str,
@@ -1384,18 +1214,16 @@ pub(crate) fn switch_branch(
     let switched = guard
         .clear(repo_path, &target, "switch to the branch")
         .and_then(|_clearance| run_switch(repo_path, branch_name));
-    // A switch that did not happen, refused by the move check or by git
-    // itself, leaves nothing behind: the branch dux created for it a moment
-    // ago goes again, unless something has moved it.
+    // A switch that did not happen leaves nothing behind: the branch dux created
+    // for it goes again, unless something has moved it.
     if switched.is_err() && created {
         remove_created_branch(repo_path, branch_name, &target);
     }
     switched
 }
 
-/// Delete local branch `name`, which dux created at `created_at` a moment
-/// ago, only while it still points there. Best-effort: a branch that cannot
-/// be removed is logged and kept.
+/// Delete local branch `name`, which dux created at `created_at`, only while it
+/// still points there; best-effort, a branch that cannot be removed is logged.
 fn remove_created_branch(repo_path: &Path, name: &str, created_at: &str) {
     let still_there = crate::checkout_move::commit_id(repo_path, &format!("refs/heads/{name}"))
         .ok()
@@ -1430,9 +1258,8 @@ fn remove_created_branch(repo_path: &Path, name: &str, created_at: &str) {
 
 fn run_switch(repo_path: &Path, branch_name: &str) -> Result<()> {
     let output = tree_move(repo_path, TreeMove::Switch)
-        // `--` so the branch is read as a REF and never as an option.
-        // Without it `git switch --detach` detaches HEAD instead of failing.
-        // Measured on git 2.55.
+        // `--` so the branch is a REF and never an option: without it
+        // `git switch --detach` detaches HEAD (measured on git 2.55).
         .args(["--", branch_name])
         .output()?;
     if !output.status.success() {
@@ -1444,10 +1271,8 @@ fn run_switch(repo_path: &Path, branch_name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Checks whether a branch exists locally or on the `origin` remote.
-///
-/// Uses the plumbing command `git rev-parse --verify --quiet` and inspects
-/// only the exit code: no stdout is parsed.
+/// Whether a branch exists locally or on `origin`, from `git rev-parse --verify
+/// --quiet` exit status only.
 pub fn branch_exists(repo_path: &Path, name: &str) -> Option<BranchLocation> {
     let repo = repo_path.to_string_lossy();
     let local_ref = format!("refs/heads/{name}");
@@ -1477,21 +1302,17 @@ pub fn local_branch_exists(repo_path: &Path, name: &str) -> bool {
     ref_exists(repo_path, &format!("refs/heads/{name}"))
 }
 
-/// How long the pushed-branch probe waits for git before giving up. It reads
-/// only local refs, so a healthy repository answers in milliseconds; the bound
-/// is for a wedged filesystem or lock, where waiting longer helps nobody.
+/// How long the pushed-branch probe waits for git; it reads only local refs, so
+/// the bound is for a wedged filesystem or lock.
 pub(crate) const PUSHED_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// Whether branch `name` has been pushed anywhere this clone knows of: it
-/// tracks a remote branch, or some remote-tracking ref carries its name.
+/// Whether branch `name` tracks a remote branch or a remote-tracking ref
+/// carries its name, answered from this clone's refs, never by asking a remote.
 ///
-/// Answered from this clone's refs, never by asking a remote, so it is as
-/// fresh as the last fetch or push. It shells out to git, so callers run it in
-/// a background worker, and each git call is bounded by
-/// [`PUSHED_PROBE_TIMEOUT`]. `for-each-ref` is plumbing; the branch is matched
-/// by comparing whole refnames here, because its own patterns also match every
-/// ref below a slash (`feat` would match `feat/x`), and against the remotes
-/// this clone has, because a remote's name may hold a slash as well.
+/// Callers run it off the UI thread; each git call is bounded by
+/// [`PUSHED_PROBE_TIMEOUT`]. Refnames are compared whole here, because
+/// `for-each-ref` patterns also match every ref below a slash (`feat` matches
+/// `feat/x`).
 ///
 /// # Errors
 ///
@@ -1576,14 +1397,12 @@ fn run_git_capture_bounded(
 }
 
 /// Whether origin has branch `name` right now, asked of origin itself with
-/// `ls-remote` (plumbing) rather than this clone's tracking refs, which may
-/// never have been fetched. `Ok(false)` only when origin answered and has no
-/// such ref (exit 2); any failure to ask is an `Err`, never a "no".
+/// `ls-remote`; `Ok(false)` only when origin answered and has no such ref, and
+/// any failure to ask is an `Err`, never a "no".
 ///
-/// `ls-remote` patterns match a ref's tail, so the answer is the exact ref in
-/// its output, not the exit status alone. The refspec is fully qualified, so
-/// a dash-leading branch name cannot be read as an option. Stopped at
-/// `timeout`, or never when it is `None` (`[git] network_timeout_seconds`).
+/// The refspec is fully qualified so a dash-leading name is not read as an
+/// option, and the answer is the exact ref in the output, not the exit status.
+/// Stopped at `timeout`, or never when it is `None`.
 pub(crate) fn origin_has_branch(
     repo_path: &Path,
     name: &str,
@@ -1617,25 +1436,19 @@ pub struct BranchChoice {
     /// The short branch name (`develop`, `feature/x`), the same for a local
     /// branch and for one that exists only on origin.
     pub name: String,
-    /// `Local` when `refs/heads/<name>` exists; `Remote` when only
-    /// `refs/remotes/origin/<name>` does, so switching to it first creates
-    /// the local branch ([`switch_branch`]).
+    /// `Local` when `refs/heads/<name>` exists, `Remote` when only origin has it,
+    /// so switching first creates the local branch ([`switch_branch`]).
     pub location: BranchLocation,
-    /// The folder of ANOTHER worktree that has this branch checked out, which
-    /// makes git refuse to check it out in the project folder too. `None` for a
-    /// free branch and for the branch the project folder itself is on.
+    /// The folder of another worktree that has this branch checked out, which
+    /// makes git refuse it here; `None` for a free branch or this folder's own.
     pub held_by: Option<PathBuf>,
 }
 
-/// Every branch the folder at `repo_path` could be switched to: each local
-/// branch, then each branch that exists only on `origin`, in refname order. A
-/// branch present on both sides is listed once, as its local entry.
-/// `origin/HEAD` (a pointer, not a branch) and any name
-/// `git check-ref-format --branch` refuses are left out.
+/// Every branch the folder at `repo_path` could be switched to: local branches,
+/// then branches that exist only on `origin`, in refname order, each once.
 ///
-/// Reads `for-each-ref` (plumbing) with NUL-separated fields, so a worktree
-/// path with any byte in it cannot break the parse. It shells out, so callers
-/// run it in a background worker.
+/// Reads `for-each-ref` (plumbing) with NUL-separated fields, so any byte in a
+/// worktree path parses safely; callers run it off the UI thread.
 ///
 /// # Errors
 ///
@@ -1687,10 +1500,9 @@ pub fn list_branches(repo_path: &Path) -> Result<Vec<BranchChoice>> {
     Ok(choices)
 }
 
-/// Split `for-each-ref --format=%(refname)%00%(worktreepath)%00` output into
-/// `(refname, worktreepath)` pairs. Each record ends in `NUL` plus the newline
-/// `for-each-ref` appends, so the newline leads the NEXT refname and is
-/// stripped there (a refname cannot begin with one).
+/// Split `for-each-ref` records into `(refname, worktreepath)` pairs: each ends
+/// in NUL plus the newline `for-each-ref` appends, so the newline leads the NEXT
+/// refname and is stripped there.
 fn parse_ref_worktree_records(bytes: &[u8]) -> Vec<(String, String)> {
     let mut fields = bytes.split(|byte| *byte == 0);
     let mut records = Vec::new();
@@ -1710,14 +1522,9 @@ fn parse_ref_worktree_records(bytes: &[u8]) -> Vec<(String, String)> {
 
 /// Whether git accepts `name` as a branch name (`check-ref-format --branch`).
 ///
-/// Every name [`list_branches`] reads already passed git's refname rules
-/// (`for-each-ref` skips a ref with a broken name), so the only names the
-/// branch form can still refuse are the ones its extra rules are about: a
-/// leading dash, the name `HEAD`, and the `@` shorthands. Only those are put
-/// to git, which keeps a repository with thousands of branches from paying one
-/// process per branch; git stays the one that decides. `check-ref-format`
-/// takes no `--`, but a dash-leading argument after `--branch` is read as the
-/// name and refused (measured on git 2.53 with `--normalize`).
+/// Names from [`list_branches`] already passed git's refname rules, so only a
+/// leading dash, `HEAD` and the `@` shorthands are put to git, which keeps a
+/// repository with thousands of branches from paying one process per branch.
 pub(crate) fn is_valid_branch_name(repo_path: &Path, name: &str) -> bool {
     if !(name.starts_with('-') || name == "HEAD" || name.contains('@')) {
         return true;
@@ -1737,9 +1544,8 @@ pub(crate) fn is_valid_branch_name(repo_path: &Path, name: &str) -> bool {
         .is_ok_and(|status| status.success())
 }
 
-/// The error [`fetch_origin_bounded`] answers when the fetch ran into its
-/// bound and was stopped, typed so a caller can tell "out of time" apart from
-/// a reason git gave (`anyhow::Error::downcast_ref`).
+/// The error [`fetch_origin_bounded`] answers when the fetch ran into its bound,
+/// typed so a caller can tell "out of time" apart from a reason git gave.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FetchTimedOut {
     pub timeout: std::time::Duration,
@@ -1757,15 +1563,10 @@ impl std::fmt::Display for FetchTimedOut {
 
 impl std::error::Error for FetchTimedOut {}
 
-/// Run one `git fetch origin` in `repo_path`, stopped at `timeout`.
-///
-/// The fetch runs in a session (and so a process group) of its own and the
-/// whole group is killed at the bound, so a transport helper (`ssh`, a
-/// credential helper, a stand-in `upload-pack`) cannot outlive it. It never
-/// prompts on dux's terminal ([`clone::network_git_command`]). A
-/// failure or a timeout is an `Err` naming what happened, a [`SignInRefused`]
-/// when origin did not let a background fetch in; callers report it and carry
-/// on from the refs they already have.
+/// Run one `git fetch origin` in `repo_path`, stopped at `timeout`: the fetch
+/// runs in a process group of its own and the whole group is killed at the
+/// bound, so a transport helper cannot outlive it, and it never prompts on dux's
+/// terminal. A [`SignInRefused`] means origin refused a background fetch.
 pub(crate) fn fetch_origin_bounded(
     repo_path: &Path,
     timeout: std::time::Duration,
@@ -1787,10 +1588,8 @@ pub(crate) fn fetch_origin_bounded(
         .stderr(Stdio::piped())
         .spawn()
         .with_context(|| format!("failed to run git fetch in {}", repo_path.display()))?;
-    // Drained on its own thread so a chatty stderr cannot fill the pipe and
-    // stall the fetch into a false timeout, and handed back over a channel that
-    // is waited on with a bound: a helper that escaped the group (an ssh
-    // ControlPersist master inherits stderr) must not hold the caller.
+    // Drained on its own thread so a chatty stderr cannot stall the fetch into a
+    // false timeout, and handed back with a bound so an escaped helper cannot hold us.
     let mut stderr_pipe = child.stderr.take();
     let (stderr_tx, stderr_rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -1840,26 +1639,19 @@ pub(crate) fn fetch_origin_bounded(
 }
 
 /// How much of a branch exists only on this machine, and whether there was
-/// anywhere for it to have been pushed to in the first place.
-///
-/// The two travel together because the number means different things without the
-/// flag: with no remote-tracking refs at all, `--not --remotes` excludes nothing
-/// and the count is the branch's whole history, which reads as an accusation
-/// about work that was never going anywhere.
+/// anywhere for it to have been pushed to: the count alone reads as an
+/// accusation when no remote-tracking ref exists to exclude anything.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 pub struct UnpushedCommits {
     /// How many commits on the branch no remote-tracking ref holds.
     pub count: u32,
-    /// Whether `refs/remotes/` holds anything. It is about remote-tracking
-    /// refs rather than configured remotes on purpose: a remote that has never
-    /// been fetched excludes nothing either, so it is the same situation.
+    /// Whether `refs/remotes/` holds anything, which is what `--not --remotes`
+    /// excludes; a configured remote never fetched excludes nothing either.
     pub has_remote_refs: bool,
 }
 
-/// Whether the repository has any remote-tracking refs at all.
-///
-/// `for-each-ref` is plumbing and prints nothing at all for an empty namespace,
-/// so "no output" is the whole answer and no parsing is involved.
+/// Whether the repository has any remote-tracking refs at all: `for-each-ref`
+/// prints nothing for an empty namespace, so no output is the whole answer.
 pub(crate) fn has_remote_tracking_refs(repo_path: &Path) -> bool {
     let repo = repo_path.to_string_lossy();
     Command::new("git")
@@ -1876,23 +1668,12 @@ pub(crate) fn has_remote_tracking_refs(repo_path: &Path) -> bool {
 }
 
 /// How many commits on `branches` are reachable from no remote-tracking ref,
-/// i.e. how much work on them exists only on this machine.
+/// i.e. how much work on them exists only on this machine, the union of them all
+/// counted once per commit.
 ///
-/// It shells out to git, so callers run it in a background worker.
-///
-/// It takes a LIST because one delete can remove more than one branch: a drifted
-/// agent gives up both the branch its worktree is on now and the one it was born
-/// on, and a count for one of them understates what ticking the box costs. The
-/// answer is their union, counting a commit both branches reach once.
-///
-/// `--not --remotes` excludes every remote-tracking ref of every remote, so a
-/// repository with NO remotes counts its whole history. That is the honest
-/// answer: there is nowhere for any of it to have been pushed.
-///
-/// Git-config immune by construction: `rev-list --count` is plumbing and prints
-/// one integer, each branch is passed fully qualified as `refs/heads/<name>`,
-/// which cannot begin with a dash, and the trailing `--` pins the pathspec
-/// boundary so nothing after the revision list is read as a path.
+/// `--not --remotes` excludes every remote-tracking ref, so a repository with no
+/// remotes counts its whole history: there is nowhere for it to have been pushed.
+/// Each branch is passed fully qualified, so none can be read as an option.
 ///
 /// # Errors
 ///
@@ -1905,12 +1686,9 @@ pub fn unpushed_commit_count(repo_path: &Path, branches: &[&str]) -> Result<Unpu
     count_unpushed(repo_path, &revisions)
 }
 
-/// How many commits reachable from `oids` are reachable from no
-/// remote-tracking ref and from none of the `keep` branches: what deleting
-/// the branches the delete dialog pinned loses, counted from the very commits
-/// a delete would remove rather than from wherever the names point by now. An
-/// object id is hex, and each kept branch is a fully qualified `^refs/heads/`
-/// exclusion, so neither can be read as an option.
+/// How many commits reachable from `oids` are reachable from no remote-tracking
+/// ref and from none of the `keep` branches: what deleting the pinned branches
+/// loses, counted from the commits themselves rather than where names point now.
 ///
 /// # Errors
 ///
@@ -1928,9 +1706,8 @@ pub fn unpushed_commits_at(
 }
 
 fn count_unpushed(repo_path: &Path, revisions: &[String]) -> Result<UnpushedCommits> {
-    // No branches means nothing would be deleted, so nothing is at risk. Git
-    // would refuse an empty revision list, and an error here would read to the
-    // caller as "git could not answer" about a question nobody asked.
+    // No branches means nothing would be deleted, so nothing is at risk; git
+    // refuses an empty revision list and an error would answer an unasked question.
     if revisions.is_empty() {
         return Ok(UnpushedCommits {
             count: 0,
@@ -1971,10 +1748,9 @@ fn count_unpushed(repo_path: &Path, revisions: &[String]) -> Result<UnpushedComm
     })
 }
 
-/// Why [`unpushed_commit_count`] could not answer, short enough to sit inside
-/// a sentence: git's own `fatal:` or `error:` line when it printed one (a
-/// hint or warning can come first), else the error's first line, without its
-/// closing full stop.
+/// Why [`unpushed_commit_count`] could not answer, short enough to sit inside a
+/// sentence: git's own `fatal:` or `error:` line when it printed one, else the
+/// error's first line without its closing full stop.
 pub fn unpushed_count_failure_reason(err: &anyhow::Error) -> String {
     let full = format!("{err:#}");
     let said = full
@@ -1991,16 +1767,11 @@ pub fn unpushed_count_failure_reason(err: &anyhow::Error) -> String {
     said.trim().trim_end_matches('.').to_string()
 }
 
-/// How many commits branch `have` has that branch `want` lacks.
+/// How many commits branch `have` has that branch `want` lacks, compared
+/// directly so the answer does not depend on what this clone last fetched.
 ///
-/// It compares the two local branches directly, never either one against a
-/// remote, so the answer does not depend on what this clone last fetched.
-///
-/// It shells out to git, so callers run it in a background worker. Git-config
-/// immune by construction: `rev-list --count` is plumbing and prints one
-/// integer, both branches are passed fully qualified as `refs/heads/<name>`,
-/// which cannot begin with a dash, and the trailing `--` pins the pathspec
-/// boundary.
+/// Callers run it off the UI thread; each branch is passed fully qualified, so
+/// neither can be read as an option, and the trailing `--` pins the pathspec.
 pub(crate) fn commits_missing_from(repo_path: &Path, have: &str, want: &str) -> Result<u32> {
     let have_ref = format!("refs/heads/{have}");
     let want_ref = format!("refs/heads/{want}");
@@ -2014,13 +1785,11 @@ pub(crate) fn commits_missing_from(repo_path: &Path, have: &str, want: &str) -> 
 }
 
 /// Whether branch `ancestor` is an ancestor of branch `descendant` (a branch
-/// counts as its own ancestor).
+/// counts as its own ancestor), answered by `merge-base --is-ancestor` exit
+/// status alone; anything but 0 or 1 is an error.
 ///
-/// It shells out to git, so callers run it in a background worker. Both
-/// branches are passed fully qualified as `refs/heads/<name>`, which cannot
-/// begin with a dash, and the trailing `--` pins the pathspec boundary.
-/// `merge-base --is-ancestor` answers through its exit status alone: 0 is yes,
-/// 1 is no, and anything else (a branch that does not exist) is an error.
+/// Callers run it off the UI thread; both branches are fully qualified and the
+/// trailing `--` pins the pathspec boundary.
 pub(crate) fn branch_is_ancestor(
     repo_path: &Path,
     ancestor: &str,
@@ -2057,26 +1826,21 @@ pub(crate) fn branch_is_ancestor(
     }
 }
 
-/// Whether the commit named by the object id `commit` is in the history of
-/// the local branch `branch` (the tip itself counts).
+/// Whether the commit named by `commit` is in the history of local branch
+/// `branch` (the tip counts); every doubt is a no, so the caller adopts on a yes.
 ///
-/// Answers only yes or no, and every doubt is a no: see
-/// [`branch_contains_commit`] for the cases. The caller adopts something on a
-/// yes. It shells out to git, so callers run it in a background worker.
+/// Callers run it off the UI thread.
 pub(crate) fn commit_is_in_branch_history(repo_path: &Path, commit: &str, branch: &str) -> bool {
     branch_contains_commit(repo_path, commit, branch).unwrap_or(false)
 }
 
-/// Whether the local branch `branch` contains the commit named by the object
-/// id `commit`: the commit is the branch's tip or behind it.
+/// Whether the local branch `branch` contains the commit named by `commit`: the
+/// commit is the branch's tip or behind it. Yes and no are answers, anything
+/// else is an error, so a caller can tell "does not contain it" from "could not
+/// check": a malformed id, a missing commit, a missing branch, or git failing.
 ///
-/// Yes and no are answers; anything else is an error, so a caller that must
-/// tell "does not contain it" from "could not check" can: a `commit` that is
-/// not a full hexadecimal object id, a commit this clone does not have, a
-/// branch that does not exist, and git failing to run. It shells out to git, so
-/// callers run it in a background worker. The branch is passed fully qualified
-/// as `refs/heads/<name>`, which cannot begin with a dash, the object id is hex
-/// and cannot either, and the trailing `--` pins the pathspec boundary.
+/// Callers run it off the UI thread; the branch is fully qualified and the
+/// trailing `--` pins the pathspec boundary.
 pub(crate) fn branch_contains_commit(repo_path: &Path, commit: &str, branch: &str) -> Result<bool> {
     let is_object_id =
         matches!(commit.len(), 40 | 64) && commit.bytes().all(|b| b.is_ascii_hexdigit());
@@ -2106,11 +1870,9 @@ pub(crate) fn branch_contains_commit(repo_path: &Path, commit: &str, branch: &st
     }
 }
 
-/// Whether the commit `ancestor` is in the history of the commit
-/// `descendant` (a commit counts as its own ancestor). Both must be full
-/// object ids, and a commit this clone does not have is a no: the question is
-/// asked to prove a pull request is a branch's, and an unanswerable one proves
-/// nothing. It shells out to git, so callers run it in a background worker.
+/// Whether the commit `ancestor` is in the history of `descendant` (a commit
+/// counts as its own ancestor). Both must be full object ids, and a commit this
+/// clone does not have is a no: an unanswerable question proves nothing.
 pub(crate) fn commit_is_ancestor_of(repo_path: &Path, ancestor: &str, descendant: &str) -> bool {
     if !is_object_id(ancestor) || !is_object_id(descendant) {
         return false;
@@ -2154,16 +1916,12 @@ pub(crate) fn commit_is_present(repo_path: &Path, commit: &str) -> bool {
             .is_ok_and(|out| out.status.success())
 }
 
-/// The tip of local branch `branch` when it is strictly BEHIND `commit`: the
-/// tip is an ancestor of the commit and not the commit itself, so the branch
-/// holds nothing of its own and moving it to `commit` loses no work. `None`
-/// for a branch at the commit, one ahead of it, and one that has diverged.
+/// The tip of local branch `branch` when it is strictly BEHIND `commit`, so
+/// moving it to `commit` loses no work; `None` for at the commit, ahead, or
+/// diverged.
 ///
-/// Errors when git cannot answer (`commit` not a full object id, a commit this
-/// clone lacks, a branch that does not exist), so a caller can tell "not
-/// behind" from "could not check". It shells out to git, so callers run it in
-/// a background worker. The branch is passed fully qualified as
-/// `refs/heads/<name>`, which cannot begin with a dash.
+/// Errors when git cannot answer, so a caller can tell "not behind" from
+/// "could not check"; callers run it off the UI thread.
 pub(crate) fn branch_behind_commit(
     repo_path: &Path,
     branch: &str,
@@ -2198,9 +1956,8 @@ pub(crate) fn branch_behind_commit(
     }
 }
 
-/// `git <args>` inside the worktree `worktree`, with nothing from the user's
-/// configuration able to change what it does: no hooks run, submodules are not
-/// entered, and no automatic maintenance starts.
+/// `git <args>` inside the worktree `worktree` with no hooks, no submodule
+/// recursion and no auto-maintenance, so the user's config cannot change it.
 fn worktree_git(worktree: &Path, args: &[&str]) -> Command {
     let mut command = git_without_auto_maintenance();
     command
@@ -2216,9 +1973,8 @@ fn worktree_git(worktree: &Path, args: &[&str]) -> Command {
     command
 }
 
-/// Whether the commit `commit` is in the history of what `worktree` has checked
-/// out now. Answers through the exit status of `merge-base --is-ancestor`, so a
-/// commit this clone lacks is an error and not a no.
+/// Whether the commit `commit` is in what `worktree` has checked out now;
+/// `merge-base --is-ancestor` exit status, so a missing commit is an error.
 pub(crate) fn worktree_head_contains(worktree: &Path, commit: &str) -> Result<bool> {
     if !is_object_id(commit) {
         return Err(anyhow!("\"{commit}\" is not a full commit id"));
@@ -2242,12 +1998,8 @@ pub(crate) fn worktree_head_contains(worktree: &Path, commit: &str) -> Result<bo
 }
 
 /// Fast-forward what `worktree` has checked out to `commit`, files and index
-/// with it, and confirm it got there. The target must descend from where the
-/// worktree is, and `reset --keep` then moves the branch, index and files:
-/// unlike `merge`, nothing in the user's configuration (`mergeOptions`,
-/// `merge.ff`, a pull strategy) is consulted, and it refuses to overwrite a
-/// local change instead of losing it. The worktree holds the branch, so git
-/// keeps every other worktree from checking it out while this runs.
+/// with it, and confirm it got there: `reset --keep` consults no user config and
+/// refuses to overwrite a local change rather than losing it.
 pub(crate) fn fast_forward_worktree(worktree: &Path, commit: &str) -> Result<()> {
     if !is_object_id(commit) {
         return Err(anyhow!("a branch moves to a full commit id only"));
@@ -2266,10 +2018,8 @@ pub(crate) fn fast_forward_worktree(worktree: &Path, commit: &str) -> Result<()>
             worktree.display()
         ));
     }
-    // `--` after the id: a file named like it would otherwise make the
-    // argument ambiguous, and git would refuse the move. The worktree is one
-    // an agent create is still making, with no session in any lane yet, so
-    // this waits only for another program's index lock.
+    // `--` after the id so a file named like it cannot make the argument
+    // ambiguous; the worktree is a fresh create, so only an index lock can wait.
     let lock = IndexLockWait::before_change(worktree);
     let out = worktree_git(worktree, &["reset", "--keep", "--quiet", commit, "--"])
         .stdin(Stdio::null())
@@ -2291,9 +2041,8 @@ pub(crate) fn fast_forward_worktree(worktree: &Path, commit: &str) -> Result<()>
     Ok(())
 }
 
-/// Put what `worktree` has checked out back from `from` to `to`, the undo of
-/// [`fast_forward_worktree`]. Refused unless the worktree is still at `from`,
-/// so a branch that has moved on since is not rewound over somebody's work.
+/// Put what `worktree` has checked out back from `from` to `to`
+/// ([`fast_forward_worktree`] undone), refused unless it is still at `from`.
 pub(crate) fn rewind_worktree(worktree: &Path, from: &str, to: &str) -> Result<()> {
     if !is_object_id(to) {
         return Err(anyhow!("a branch moves to a full commit id only"));
@@ -2321,12 +2070,8 @@ pub(crate) fn rewind_worktree(worktree: &Path, from: &str, to: &str) -> Result<(
 }
 
 /// Move local branch `branch` from `old_tip` to `commit` without touching any
-/// checkout. `update-ref` is given the old value, so a branch that moved since
-/// `old_tip` was read is refused and keeps wherever it went, instead of being
-/// overwritten. The caller has established that `old_tip` is behind `commit`
-/// ([`branch_behind_commit`]) and that no worktree has the branch checked out,
-/// because a checkout would not follow the ref. The ref is fully qualified, so
-/// a dash-leading name is a ref and not an option.
+/// checkout; the old value is passed so a branch that moved since is refused.
+/// The caller has checked `old_tip` is behind and no worktree holds the branch.
 pub(crate) fn fast_forward_branch(
     repo_path: &Path,
     branch: &str,
@@ -2365,14 +2110,11 @@ pub(crate) fn fast_forward_branch(
     Ok(())
 }
 
-/// Whether any local or `origin` remote-tracking branch lives BELOW `name`,
-/// such as `<name>/x`. Git stores refs as paths, so a branch `<name>` cannot
-/// be created while one of those exists, even though no branch is called
-/// `<name>` itself (which is [`branch_exists`]'s question).
+/// Whether any local or `origin` remote-tracking branch lives BELOW `name`
+/// (`<name>/x`), because git stores refs as paths and refuses the shorter name
+/// while one exists, though no branch is called `name` itself.
 ///
-/// It shells out to git, so callers run it in a background worker.
-/// `for-each-ref` is plumbing; the patterns are fully qualified, so they
-/// cannot begin with a dash, and they follow `--` besides.
+/// Callers run it off the UI thread; the patterns are fully qualified and follow `--`.
 pub(crate) fn refs_exist_below(repo_path: &Path, name: &str) -> Result<bool> {
     let local = format!("refs/heads/{name}/");
     let remote = format!("refs/remotes/origin/{name}/");
@@ -2396,30 +2138,20 @@ pub(crate) fn refs_exist_below(repo_path: &Path, name: &str) -> Result<bool> {
 pub struct BranchHolder {
     /// The worktree holding the branch.
     pub worktree: GitWorktree,
-    /// The worktree is the folder the caller asked about (the project's own
-    /// path), compared by canonical path. That is the repository's own folder
-    /// for an ordinary project, and a linked worktree for a project added from
-    /// one.
+    /// The worktree is the folder the caller asked about, compared canonically:
+    /// the repository's own folder for an ordinary project, or a linked worktree.
     pub(crate) is_project_folder: bool,
 }
 
-/// The worktree that reserves branch `name`, if any, by the same rules git
-/// applies before it refuses `git worktree add` with "is already used by
-/// worktree".
+/// The worktree that reserves branch `name`, by the rules git applies before it
+/// refuses `git worktree add` with "is already used by worktree".
 ///
-/// A worktree reserves a branch when it has it checked out, and also when it
-/// is DETACHED in the middle of a rebase or a bisect that started from it: git
-/// lists no branch for such a worktree but still refuses a second checkout.
-/// The rebase and bisect state is read from the worktree's administrative
-/// directory inside the repository, not through the worktree's own folder, so
-/// a worktree whose folder is gone (listed as prunable) still counts, exactly
-/// as it does for git until the entry is pruned.
+/// A detached worktree in a rebase or bisect that started from the branch also
+/// reserves it, read from the worktree's admin directory so a prunable one still
+/// counts; `repo_path` is the project's own folder, and the holder is flagged
+/// when it is that path.
 ///
-/// `repo_path` is the project's own folder, and the holder is flagged as the
-/// project folder when it is that path.
-///
-/// It shells out to git and reads files, so callers run it in a background
-/// worker.
+/// Callers run it off the UI thread.
 pub(crate) fn worktree_holding_branch(
     repo_path: &Path,
     name: &str,
@@ -2465,9 +2197,8 @@ pub(crate) fn worktree_holding_branch(
     Ok(None)
 }
 
-/// Whether two paths name the same folder: compared canonically, so a symlink
-/// or a relative spelling cannot tell them apart, and lexically when either
-/// cannot be canonicalized (a worktree whose folder is gone).
+/// Whether two paths name the same folder: canonical when both resolve, else
+/// lexically, so a worktree whose folder is gone is still compared.
 pub(crate) fn same_folder(a: &Path, b: &Path) -> bool {
     match (a.canonicalize(), b.canonicalize()) {
         (Ok(a), Ok(b)) => a == b,
@@ -2475,10 +2206,9 @@ pub(crate) fn same_folder(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// Every linked worktree's administrative directory under
-/// `<common dir>/worktrees/`, keyed by the worktree folder its `gitdir` file
-/// points at. The file may hold a path relative to the administrative
-/// directory (git's `worktree.useRelativePaths`), so it is resolved against it.
+/// Every linked worktree's admin directory under `<common dir>/worktrees/`, keyed
+/// by the worktree folder its `gitdir` points at, resolved against the directory
+/// when the file holds a relative path (git's `worktree.useRelativePaths`).
 fn linked_worktree_admin_dirs(common_dir: &Path) -> Vec<(PathBuf, PathBuf)> {
     let Ok(entries) = fs::read_dir(common_dir.join("worktrees")) else {
         return Vec::new();
@@ -2511,10 +2241,9 @@ fn normalize_lexically(path: &Path) -> PathBuf {
     out
 }
 
-/// Whether a detached worktree's administrative directory records a rebase or
-/// a bisect that started from branch `name`. Git writes the rebase's branch as
-/// `refs/heads/<name>` in `head-name`, and the bisect's as the plain name in
-/// `BISECT_START`; both spellings are accepted for either.
+/// Whether a detached worktree's admin directory records a rebase or bisect
+/// that started from branch `name`: git writes `refs/heads/<name>` in
+/// `head-name` and the plain name in `BISECT_START`, and both spellings count.
 fn admin_dir_reserves_branch(admin_dir: &Path, name: &str) -> bool {
     let full = format!("refs/heads/{name}");
     [
@@ -2546,9 +2275,7 @@ fn ref_exists(repo_path: &Path, ref_name: &str) -> bool {
 }
 
 /// Where [`create_worktree_existing_branch`] puts the worktree for `branch_name`
-/// of project `project_name`, so a caller can ask whether that folder is free
-/// before asking git to create it. The folder is the flattened name
-/// ([`agent_folder_name`]), so this is only ever the answer for a create.
+/// of project `project_name`, named by [`agent_folder_name`]; only for a create.
 pub(crate) fn managed_worktree_path(
     worktrees_root: &Path,
     project_name: &str,
@@ -2559,10 +2286,8 @@ pub(crate) fn managed_worktree_path(
         .join(agent_folder_name(branch_name))
 }
 
-/// Creates a worktree that checks out an **existing** branch (no `-b`).
-///
-/// When the branch exists only as a remote tracking ref, git automatically
-/// creates a local branch that tracks the remote.
+/// Creates a worktree that checks out an existing branch (no `-b`); a branch
+/// that exists only as a remote tracking ref gets a local branch tracking it.
 ///
 /// # Errors
 ///
@@ -2583,11 +2308,8 @@ pub fn create_worktree_existing_branch(
 }
 
 /// [`create_worktree_existing_branch`], calling `claim` with the worktree's
-/// path once it is known and BEFORE `git worktree add` runs. An agent create
-/// takes its hold on the folder there, so a removal claimed on the same path
-/// refuses the create rather than having the folder created under it, and the
-/// worktree manager sees the folder as occupied for the whole create. An `Err`
-/// from `claim` stops the create with nothing made.
+/// path before `git worktree add` runs, so a removal claimed on that path
+/// refuses the create; an `Err` from `claim` stops the create with nothing made.
 pub(crate) fn create_worktree_existing_branch_claimed(
     repo_path: &Path,
     worktrees_root: &Path,
@@ -2602,27 +2324,20 @@ pub(crate) fn create_worktree_existing_branch_claimed(
     Ok((branch_name.to_string(), canonical))
 }
 
-/// Check an existing branch out as a worktree at an EXACT path.
+/// Check an existing branch out as a worktree at an EXACT path, the path-taking
+/// half of [`create_worktree_existing_branch`].
 ///
-/// The path-taking half of [`create_worktree_existing_branch`], which derives
-/// its path from the worktrees root. Recreating a working copy has to land on
-/// the path the agent already has, so it needs this one.
-///
-/// The `--` separator makes git read the name as a REF, and that is all it
-/// does: git still declines to ATTACH a dash-leading one. MEASURED on git 2.55
-/// against a `refs/heads/--force` created with `update-ref`:
+/// The `--` separator makes git read the name as a REF, but git still declines
+/// to ATTACH a dash-leading one, measured on git 2.55:
 ///
 /// ```text
 /// $ git worktree add ../wt -- --force
 /// Preparing worktree (detached HEAD 3427328)
 /// ```
 ///
-/// Exit 0, right commit, wrong HEAD. The DWIM that turns a commit-ish into a
-/// checked-out branch only fires for a plain name, and a fully qualified
-/// `refs/heads/<name>` does not rescue it: measured the same way, that form
-/// detaches for an ORDINARY branch too, and it also loses the DWIM that gives a
-/// remote-only branch a local tracking branch. So the branch is attached in a
-/// second step, `git switch -- <name>`, whose own separator is enough.
+/// Exit 0, right commit, wrong HEAD: the DWIM that turns a commit-ish into a
+/// checked-out branch fires only for a plain name, so the branch is attached in
+/// a second step, `git switch -- <name>`.
 pub(crate) fn add_worktree_existing_branch_at(
     repo_path: &Path,
     worktree_path: &Path,
@@ -2637,8 +2352,7 @@ pub(crate) fn add_worktree_existing_branch_at(
     let attached = current_branch_opt(worktree_path).unwrap_or(None);
     if attached.as_deref() != Some(branch_name) && local_branch_exists(repo_path, branch_name) {
         // The add created this checkout a moment ago, so no folder in it can
-        // hold anything dux knows about yet: there is nothing for the move
-        // check to ask.
+        // hold anything dux knows about yet; the move check has nothing to ask.
         run_switch(worktree_path, branch_name)?;
     }
     Ok(worktree_path
@@ -2658,13 +2372,9 @@ pub(crate) struct WorktreeRegistration {
     pub locked: bool,
 }
 
-/// Parse `git worktree list --porcelain -z` output into registrations.
-///
-/// `-z` rather than plain `--porcelain`, measured rather than assumed: plain
-/// porcelain writes the path raw and separates records with a blank line, so a
-/// worktree whose path contains a newline is indistinguishable from two
-/// records. Under `-z` every attribute is NUL-terminated and an empty attribute
-/// ends the record, which a path cannot forge.
+/// Parse `git worktree list --porcelain -z` output into registrations; `-z`
+/// because plain porcelain separates records with a blank line, which a worktree
+/// path containing a newline forges, while a NUL cannot be.
 pub(crate) fn parse_worktree_registrations(output: &[u8]) -> Vec<WorktreeRegistration> {
     let mut registrations = Vec::new();
     let mut current: Option<WorktreeRegistration> = None;
@@ -2700,23 +2410,14 @@ pub(crate) fn parse_worktree_registrations(output: &[u8]) -> Vec<WorktreeRegistr
     registrations
 }
 
-/// Forget the registration of ONE worktree whose directory is already gone.
+/// Forget the registration of ONE worktree whose directory is already gone,
+/// because git refuses to re-add a path whose directory was deleted and still
+/// holds the branch as checked out.
 ///
-/// Needed before re-adding a worktree at a path whose directory was deleted:
-/// git refuses with "missing but already registered worktree" and holds the
-/// branch as checked out, so both halves of a recreate fail without it.
-///
-/// Deliberately not `git worktree prune`, which is repository-wide. Measured on
-/// git 2.55: with one worktree deleted and a sibling's directory merely renamed
-/// away, a single prune removed BOTH registrations, and moving the sibling's
-/// directory back left it severed, with `git status` in it answering "not a git
-/// repository". A sibling agent on a mount that is down is exactly that case.
-///
-/// So the target is found in the registration list and removed by name, and
-/// only when git itself calls it prunable. `git worktree remove --force` on a
-/// registration whose directory is still there DELETES that directory, also
-/// measured, which is why the prunable check gates the call rather than merely
-/// informing it.
+/// Deliberately not `git worktree prune`, which is repository-wide and measured
+/// on git 2.55 to remove a sibling's registration whose directory was merely
+/// renamed away; only a registration git calls prunable, or a locked one whose
+/// directory is gone, is removed by name.
 pub(crate) fn forget_missing_worktree_registration(
     repo_path: &Path,
     worktree_path: &Path,
@@ -2739,10 +2440,9 @@ pub(crate) fn forget_missing_worktree_registration(
         // free to run.
         return Ok(());
     };
-    // A locked registration is never called prunable, so its directory being
-    // gone is checked here, without following a link (measured on git 2.53:
-    // a locked worktree whose directory is deleted lists as `locked` only,
-    // and is removed only by a doubled `--force`).
+    // A locked registration is never called prunable, so its directory is checked
+    // here without following a link (measured on git 2.53: a locked worktree whose
+    // directory is deleted lists as `locked` only, removed only by a doubled `--force`).
     let gone_but_locked = target.locked && std::fs::symlink_metadata(&target.path).is_err();
     if !target.prunable && !gone_but_locked {
         return Err(anyhow!(
@@ -2767,13 +2467,9 @@ pub(crate) fn forget_missing_worktree_registration(
     Ok(())
 }
 
-/// Whether a registered worktree path names the same directory dux is asking
-/// about.
-///
-/// A plain comparison first, then one that canonicalizes the PARENT: the
-/// directory itself is gone by the time this is asked, so it cannot be
-/// canonicalized, while a symlinked ancestor (`/tmp` on macOS) makes git's
-/// resolved path and dux's stored one differ by that link alone.
+/// Whether a registered worktree path names the same directory dux asks about:
+/// a plain comparison, then one that canonicalizes the PARENT, because the
+/// directory is gone while a symlinked ancestor can still differ.
 fn same_worktree_path(registered: &Path, target: &Path) -> bool {
     if registered == target {
         return true;
@@ -2788,8 +2484,8 @@ fn same_worktree_path(registered: &Path, target: &Path) -> bool {
     }
 }
 
-/// Fetches pull request `pr_number`'s head from `origin` into the local branch `branch_name`,
-/// stopped at `timeout` (`[git] network_timeout_seconds`; `None` is no limit).
+/// Fetches pull request `pr_number`'s head from `origin` into local branch
+/// `branch_name`, stopped at `timeout` (`[git] network_timeout_seconds`).
 ///
 /// # Errors
 ///
@@ -2819,14 +2515,10 @@ pub fn fetch_pull_request_head(
 }
 
 /// Fetch the pull request's head into a ref only dux writes and return its
-/// object id, so a caller can compare it with a local branch before deciding
-/// whether to reuse that branch.
+/// object id, deleting the ref again before returning.
 ///
-/// The ref (`refs/dux/pull-request-check/<N>`) is deleted again before this
-/// returns; a failed delete is logged and does not fail the call. One create
-/// runs at a time, so two calls never share the ref. It shells out to git and
-/// talks to the network, so callers run it in a background worker. The fetch
-/// is stopped at `timeout`, or never when it is `None`.
+/// One create runs at a time, so two calls never share the ref; callers run it
+/// off the UI thread, and the fetch is stopped at `timeout` when it is `Some`.
 pub(crate) fn fetch_pull_request_head_commit(
     repo_path: &Path,
     pr_number: u64,
@@ -2875,13 +2567,13 @@ pub(crate) fn fetch_pull_request_head_commit(
     commit
 }
 
-/// Creates a branch from `start_point` (HEAD when `None`) and checks it out as a new worktree under
-/// `worktrees_root`, returning the branch name and the worktree's canonical path. A `custom_name`
-/// names the branch; without one a random name is generated.
+/// Creates a branch from `start_point` (HEAD when `None`) and checks it out as a
+/// new worktree under `worktrees_root`, returning the branch name and canonical
+/// path; `custom_name` names the branch, else a random name is generated.
 ///
 /// # Errors
 ///
-/// Fails when the worktree's folder cannot be created, the branch name is invalid or taken, the
+/// Fails when the folder cannot be created, the name is invalid or taken, the
 /// start point names nothing, or `git worktree add` fails.
 pub fn create_worktree_from_start_point(
     repo_path: &Path,
@@ -2901,8 +2593,7 @@ pub fn create_worktree_from_start_point(
 }
 
 /// [`create_worktree_from_start_point`], calling `claim` with the worktree's
-/// path once it is known (a generated name included) and BEFORE
-/// `git worktree add` runs. See [`create_worktree_existing_branch_claimed`].
+/// path before `git worktree add`; see [`create_worktree_existing_branch_claimed`].
 pub(crate) fn create_worktree_from_start_point_claimed(
     repo_path: &Path,
     worktrees_root: &Path,
@@ -2920,21 +2611,16 @@ pub(crate) fn create_worktree_from_start_point_claimed(
     Ok((branch_name, canonical))
 }
 
-/// Create a branch and check it out as a worktree at an EXACT path.
-///
-/// The path-taking half of [`create_worktree_from_start_point`].
-///
-/// The branch is created FIRST, on its own, and the worktree then attaches it,
-/// rather than `worktree add -b` doing both. That makes the branch provably
-/// this call's: the create is an atomic create-only ref update, so it either
-/// made the branch or failed because one was there. Every `worktree add` after
-/// it, a retry included, only attaches, and a failed one leaves a branch this
-/// call is entitled to remove.
+/// Create a branch and check it out as a worktree at an EXACT path, the
+/// path-taking half of [`create_worktree_from_start_point`], with the branch
+/// created first as an atomic create-only ref update so it is provably this
+/// call's, and the worktree then only attaching it.
 ///
 /// # Errors
 ///
-/// Fails when the parent folder cannot be created, the branch name is invalid or taken, the start
-/// point names nothing, or `git worktree add` fails (the branch it made is then removed again).
+/// Fails when the parent folder cannot be created, the name is invalid or taken,
+/// the start point names nothing, or `git worktree add` fails, in which case the
+/// branch it made is removed again.
 pub fn add_worktree_new_branch_at(
     repo_path: &Path,
     worktree_path: &Path,
@@ -2945,16 +2631,12 @@ pub fn add_worktree_new_branch_at(
         fs::create_dir_all(parent)?;
     }
     // The refusal `git branch` makes before creating a branch: a dash-leading
-    // name could never be attached by `worktree add` (it detaches, see
-    // [`add_worktree_existing_branch_at`]), and `HEAD` is not a branch name.
-    // Everything else about the name is checked by the ref update itself.
+    // name could never be attached by `worktree add`, and `HEAD` is not one.
     if branch_name.starts_with('-') || branch_name == "HEAD" {
         return Err(anyhow!("'{branch_name}' is not a valid branch name"));
     }
-    // Resolve the start point to an object id first: the ref update takes
-    // nothing else, an object id can never be read as an option, and
-    // `--end-of-options` protects the resolve step itself, so a start point
-    // naming nothing fails loudly here.
+    // Resolve the start point to an object id first: the ref update takes nothing
+    // else, an object id cannot be read as an option, and `--end-of-options` holds.
     let start_point = start_point.unwrap_or("HEAD");
     let start = run_git_capture(
         repo_path,
@@ -2967,9 +2649,8 @@ pub fn add_worktree_new_branch_at(
         &format!("resolve start point '{start_point}'"),
     )?;
     let refname = format!("refs/heads/{branch_name}");
-    // The empty old value makes the update create-only: it fails rather than
-    // move a branch that already exists. The message is the one `git branch`
-    // writes to the reflog.
+    // The empty old value makes the update create-only, failing rather than moving
+    // a branch that exists; the message is the one `git branch` writes to the reflog.
     run_ref_update(
         repo_path,
         &[
@@ -3010,17 +2691,12 @@ fn run_ref_update(repo_path: &Path, args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// Remove the branch [`add_worktree_new_branch_at`] created once its worktree
-/// add has failed for good, so a failed create leaves no branch behind.
+/// Remove the branch [`add_worktree_new_branch_at`] created once its worktree add
+/// has failed for good, so a failed create leaves no branch behind.
 ///
-/// Kept whenever there is any doubt: while ANY worktree has it checked out
-/// (another process may have checked it out since; a ref update has no such
-/// guard of its own, and deleting it would leave that worktree on a branch
-/// that is gone), when the worktree list cannot be read, and when it no longer
-/// points at the commit it was created at (the old-value guard). `--no-deref`
-/// so a symbolic ref swapped in at that name is removed as itself rather than
-/// followed. A checkout landing between the list and the delete is not caught;
-/// `git branch -D` checks the same way.
+/// Kept whenever there is any doubt: while any worktree has it checked out, when
+/// the worktree list cannot be read, and when it no longer points at the commit
+/// it was created at. `--no-deref` removes a swapped-in symbolic ref as itself.
 fn remove_branch_minted_for_failed_add(repo_path: &Path, refname: &str, created_at: &str) {
     let kept = |why: String| {
         logger::warn(&format!(
@@ -3061,9 +2737,8 @@ fn remove_branch_minted_for_failed_add(repo_path: &Path, refname: &str, created_
 
 fn worktree_add_command(repo_path: &Path, worktree_path: &Path, branch: &str) -> Command {
     let mut command = tree_move(repo_path, TreeMove::WorktreeAdd);
-    // `--` so the commit-ish is read as a REF and never as an option. Without
-    // it `git worktree add <path> --force` obeys the flag and checks out HEAD
-    // instead. Measured on git 2.55.
+    // `--` so the commit-ish is a REF and never an option: without it
+    // `git worktree add <path> --force` obeys the flag (measured on git 2.55).
     command.arg(worktree_path).args(["--", branch]);
     command
 }
@@ -3073,8 +2748,8 @@ type WorktreeAddFault = Box<dyn FnOnce(&mut Command) -> io::Result<std::process:
 
 #[cfg(test)]
 thread_local! {
-    /// Runs in place of the next `git worktree add` on this thread, so a test
-    /// can make that one attempt lose the prune race.
+    /// Runs in place of the next `git worktree add` on this thread, so a test can
+    /// make that one attempt lose the prune race.
     static WORKTREE_ADD_FAULT: std::cell::RefCell<Option<WorktreeAddFault>> =
         std::cell::RefCell::new(None);
 }
@@ -3087,25 +2762,13 @@ fn run_worktree_add(mut command: Command) -> io::Result<std::process::Output> {
     command.output()
 }
 
-/// `git worktree add <path> -- <branch>`, retried ONCE when the attempt lost
-/// the race against a worktree prune.
+/// `git worktree add <path> -- <branch>`, retried ONCE when the attempt lost the
+/// race against a worktree prune: since git 2.54 a detached maintenance run can
+/// delete `.git/worktrees/<name>` between its creation and its `locked` file.
 ///
-/// Since git 2.54 a detached `git maintenance run --auto`, which a fetch,
-/// commit or merge in the repository can start, prunes worktrees. `worktree
-/// add` creates `.git/worktrees/<name>` and only then writes the `locked` file
-/// that keeps a prune off it, so a prune landing in between deletes the folder
-/// and the add dies naming it. dux keeps its own git from starting maintenance
-/// ([`git_without_auto_maintenance`]), but an agent CLI running git in a
-/// sibling worktree still can. Every other failure is returned as it is.
-///
-/// The add only ever attaches a branch that already exists (a new one is
-/// created beforehand by [`add_worktree_new_branch_at`]), so running it again
-/// cannot collide with anything the first attempt made. dux deletes nothing to
-/// make room for the retry: measured on git 2.53 with a loop deleting admin
-/// folders during adds (standing in for the 2.54 prune), git removes the
-/// checkout folder and admin folder it created on its way out, so the retry
-/// runs only when nothing is left at the target path and no registration
-/// names it.
+/// The add only attaches a branch that already exists, so running it again cannot
+/// collide; dux deletes nothing to make room, and the retry runs only when nothing
+/// is left at the target path and no registration names it.
 fn add_worktree_retrying_a_pruned_admin_folder(
     repo_path: &Path,
     worktree_path: &Path,
@@ -3162,24 +2825,13 @@ fn add_worktree_retrying_a_pruned_admin_folder(
     Ok(())
 }
 
-/// [`add_worktree_retrying_a_pruned_admin_folder`], then proof that git can
-/// read the copy it reported as created, with ONE more add when it cannot.
-///
-/// A worktree prune run by another program (the user's own git, an editor's
-/// `git maintenance`) can delete `.git/worktrees/<name>` after git's checkout
-/// step. `worktree add` then exits 0 and leaves a folder whose `.git` file
-/// points at nothing, which every git command inside it answers with "not a
-/// git repository". The folder is removed before the second add only when it
-/// is provably the one dux made: when the path is free, dux creates the empty
-/// folder itself ([`OwnedFolder`]) and git checks out into it, so ownership is
-/// settled before git runs rather than inferred afterwards. A folder that was
-/// already there is never touched. A branch minted for the add stays for the
-/// second attempt, which only attaches it, and the caller rolls it back if
-/// that attempt fails too.
+/// [`add_worktree_retrying_a_pruned_admin_folder`], then proof that git can read the
+/// copy it reported as created, with ONE more add when it cannot: a prune by another
+/// program can delete the admin folder after git's checkout, and the folder is removed
+/// only when it is provably dux's ([`OwnedFolder`]), because dux created it empty.
 fn add_readable_worktree(repo_path: &Path, worktree_path: &Path, branch: &str) -> Result<()> {
-    // Every step works on the path under the folder's canonical parent, so a
-    // symlink in the parent chain retargeted mid-way cannot point the cleanup
-    // at another directory without the parent check in the removal seeing it.
+    // Every step works under the folder's canonical parent, so a symlink retargeted
+    // mid-way cannot point the cleanup at another directory.
     let name = worktree_path
         .file_name()
         .ok_or_else(|| anyhow!("{} does not name a folder", worktree_path.display()))?;
@@ -3260,10 +2912,9 @@ enum AddFolder {
     AlreadyThere,
 }
 
-/// Run the add, into an empty folder dux creates first when `folder` says so, and
-/// hand that folder back once the add has proved to have filled it. A failed
-/// add discards the folder dux made; a folder found swapped after the add
-/// fails it without anything being deleted.
+/// Run the add into an empty folder dux creates first when `folder` says so, and
+/// hand that folder back once the add has filled it; a failed add discards the
+/// folder dux made, and a folder swapped after the add fails it untouched.
 fn add_into_owned_folder(
     repo_path: &Path,
     parent: &Path,
@@ -3307,10 +2958,9 @@ fn add_into_owned_folder(
     Ok(owned)
 }
 
-/// Whether git, run inside `worktree_path`, finds a working copy whose top
-/// level is that very folder. Comparing the top level, not only asking for
-/// success, keeps an enclosing repository that git would walk up to from
-/// passing for the copy.
+/// Whether git, run inside `worktree_path`, finds a working copy whose top level
+/// is that very folder; comparing the top level keeps an enclosing repository from
+/// passing for it.
 fn worktree_is_readable(worktree_path: &Path) -> bool {
     let Some(toplevel) = git_printed_path(worktree_path, &["rev-parse", "--show-toplevel"]) else {
         return false;
@@ -3321,10 +2971,9 @@ fn worktree_is_readable(worktree_path: &Path) -> bool {
     }
 }
 
-/// The one path a git command run in `dir` prints, byte for byte: a folder
-/// name may end in a space or hold bytes that are not UTF-8, so only the
-/// newline git ends the line with is taken off. `None` when git fails or
-/// prints nothing.
+/// The one path a git command run in `dir` prints, byte for byte: only the line
+/// end comes off, because a folder name may end in a space or hold non-UTF-8
+/// bytes; `None` when git fails or prints nothing.
 fn git_printed_path(dir: &Path, args: &[&str]) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     let out = Command::new("git")
@@ -3341,9 +2990,8 @@ fn git_printed_path(dir: &Path, args: &[&str]) -> Option<PathBuf> {
     (!printed.is_empty()).then(|| PathBuf::from(std::ffi::OsStr::from_bytes(printed)))
 }
 
-/// The empty folder dux created for a `worktree add` to fill, pinned by its
-/// device and inode so a cleanup removes that folder and nothing that comes to
-/// stand at its path later.
+/// The empty folder dux created for a `worktree add` to fill, pinned by device
+/// and inode so a cleanup removes that folder and nothing that later stands there.
 struct OwnedFolder {
     /// The canonical folder it was made in.
     parent: PathBuf,
@@ -3353,9 +3001,8 @@ struct OwnedFolder {
 }
 
 impl OwnedFolder {
-    /// Create the folder at `path`, inside the canonical `parent`. Only the
-    /// final component is created, so an occupied path fails rather than being
-    /// adopted.
+    /// Create the folder at `path` inside the canonical `parent`, final
+    /// component only, so an occupied path fails rather than being adopted.
     fn create(parent: &Path, path: &Path) -> io::Result<Self> {
         use std::os::unix::fs::MetadataExt;
         fs::create_dir(path)?;
@@ -3383,9 +3030,8 @@ impl OwnedFolder {
     }
 
     /// After the add: the path still holds this folder, its `.git` file points
-    /// into this repository's `worktrees/` admin folder as git writes it into a
-    /// copy it has just made, and it is still this folder once that file has
-    /// been read.
+    /// into this repository's admin `worktrees/`, and it is still this folder once
+    /// that file has been read.
     fn confirm_checkout(&self, repo_path: &Path) -> Result<(), String> {
         let moved = || "the folder at that path is no longer the one dux made for it".to_string();
         if !self.is_at(&self.path) {
@@ -3408,11 +3054,9 @@ impl OwnedFolder {
         Ok(())
     }
 
-    /// Remove this folder by identity: move whatever is at the path aside to a
-    /// fresh sibling name only dux uses (an atomic rename that never replaces
-    /// anything), then delete it only if what moved is this folder. Anything
-    /// else is moved back and left. The aside name is dux's own, so the delete
-    /// cannot reach a folder another program swapped in at the path.
+    /// Remove this folder by identity: rename whatever is at the path to a fresh
+    /// dux-only sibling name, delete it only if it is this folder, and move
+    /// anything else back, so the delete cannot reach a swapped-in folder.
     fn discard(&self) -> Result<(), String> {
         use rustix::fs::{CWD, RenameFlags, renameat_with};
         use rustix::io::Errno;
@@ -3450,8 +3094,7 @@ impl OwnedFolder {
 }
 
 /// The admin folder a working copy's `.git` file names, read as raw bytes and
-/// never through a symlink. A relative record (git's
-/// `worktree.useRelativePaths`) is resolved against the copy itself.
+/// never through a symlink; a relative record is resolved against the copy.
 fn admin_folder_named_by_dot_git(worktree: &Path) -> Result<PathBuf, String> {
     use std::io::Read as _;
     use std::os::unix::ffi::OsStrExt;
@@ -3493,12 +3136,9 @@ fn admin_worktrees_folders(repo_path: &Path) -> Vec<PathBuf> {
     folders
 }
 
-/// Remove the folder dux made for an add, or say why it was left. It goes only
-/// while git has no registration for it and its parent still resolves to the
-/// canonical folder it was made in, and then only by identity
-/// ([`OwnedFolder::discard`]): anything swapped in since, or reached through a
-/// retargeted symlink, stays. `remove_dir_all` does not follow symlinks inside
-/// the folder.
+/// Remove the folder dux made for an add, or say why it was left: only while git
+/// has no registration for it, its parent still canonicalizes as it did, and it
+/// is still the folder dux made ([`OwnedFolder::discard`]).
 fn remove_unreadable_worktree(repo_path: &Path, owned: &OwnedFolder) -> Result<(), String> {
     match registration_at(repo_path, &owned.path) {
         Ok(false) => {}
@@ -3518,9 +3158,8 @@ fn remove_unreadable_worktree(repo_path: &Path, owned: &OwnedFolder) -> Result<(
 }
 
 /// The repository's `<common dir>/worktrees/` in every form git may print it:
-/// as `rev-parse` reports it (relative to the repository for a main checkout,
-/// which is how `git -C <repo> worktree add` names it), absolute, and
-/// canonical. `None` when git cannot say, and then nothing is retried.
+/// relative to the repository, absolute and canonical; `None` when git cannot
+/// say, and then nothing is retried.
 fn admin_folder_roots(repo_path: &Path) -> Option<Vec<String>> {
     let printed = run_git_capture(
         repo_path,
@@ -3546,13 +3185,10 @@ fn admin_folder_roots(repo_path: &Path) -> Option<Vec<String>> {
     Some(roots)
 }
 
-/// Whether git's stderr reads as an add whose admin folder was taken from
-/// under it: a line naming the repository's admin `worktrees/` folder in one of
-/// the ways git fails to use a folder that is gone, or git's own whole-line
-/// "could not find created worktree". Messages that name no path are never
-/// read as the race. The match is deliberately loose about WHICH admin folder:
-/// the retry deletes nothing and runs only when the target path is still free,
-/// so a false match costs one more harmless attempt.
+/// Whether git's stderr reads as an add whose admin folder was taken from under
+/// it: a line naming the repository's `worktrees/` in one of the ways git fails
+/// on a folder that is gone, or its own "could not find created worktree". The
+/// match is loose because a false one costs only a harmless retry.
 fn lost_the_prune_race(admin_roots: &[String], git_error: &str) -> bool {
     const GONE: [&str; 5] = [
         "could not open '",
@@ -3625,9 +3261,7 @@ pub struct UncommittedCopySummary {
     /// How many paths gone from the source were removed from the new worktree too.
     pub deleted: usize,
     /// Records skipped because the source is not a regular file or symlink:
-    /// dirty submodules (" M dir"), untracked embedded repos ("?? dir/"), and
-    /// non-regular files such as FIFOs, sockets, and devices (which would
-    /// block or fail a byte copy). Relative paths, for the user-facing note.
+    /// submodules, embedded repos and FIFOs, as relative paths for the user note.
     pub(crate) skipped_paths: Vec<String>,
 }
 
@@ -3639,15 +3273,15 @@ struct UncommittedCopyPlan {
 }
 
 /// Copies exactly what `git status --porcelain=v1 -z --untracked-files=all`
-/// reports in `source` into `destination`. Nothing gitignored travels.
-/// PRECONDITION: both worktrees are at the SAME HEAD commit; callers enforce
-/// this with the HEAD-equality guard (`agent_job.rs`), because status deltas
-/// are relative to the HEAD commit's tree.
+/// reports in `source` into `destination`; nothing gitignored travels.
+///
+/// PRECONDITION: both worktrees are at the SAME HEAD commit, which callers
+/// enforce, because status deltas are relative to the HEAD commit's tree.
 ///
 /// # Errors
 ///
-/// Fails when either worktree cannot be resolved, the two are the same folder, git status cannot be
-/// read, or a copy or deletion fails part way.
+/// Fails when either worktree cannot be resolved, the two are the same folder,
+/// git status cannot be read, or a copy or deletion fails part way.
 pub fn copy_uncommitted_changes(
     source: &Path,
     destination: &Path,
@@ -3805,8 +3439,7 @@ fn apply_uncommitted_copies(
 }
 
 /// Best-effort removal of now-empty ancestor directories of `rel` inside
-/// `destination`, walking up toward (never past) `destination` and stopping
-/// at the first non-empty directory. Errors are ignored.
+/// `destination`, stopping at the first non-empty one; errors are ignored.
 fn prune_empty_ancestors(destination: &Path, rel: &Path) {
     let mut ancestor = rel.parent();
     while let Some(dir) = ancestor {
@@ -3821,9 +3454,8 @@ fn prune_empty_ancestors(destination: &Path, rel: &Path) {
     }
 }
 
-/// Create the missing parent directories of `rel` under `destination`,
-/// copying the corresponding source directory's mode when it exists (see the
-/// umask-safety rationale in `sync_entry`), and tolerating races.
+/// Create the missing parent directories of `rel` under `destination`, copying the
+/// source directory's mode when it exists, and tolerating races.
 fn ensure_destination_parents(source: &Path, destination: &Path, rel: &Path) -> Result<()> {
     let Some(parent) = rel.parent() else {
         return Ok(());
@@ -3859,27 +3491,20 @@ fn remove_path_if_exists(path: &Path) -> Result<()> {
     }
 }
 
-/// What a worktree removal did to the branches involved.
-///
-/// Two branches, because an agent's branch can DRIFT: `branch_name` is kept in
-/// step with whatever the worktree is on, while `initial_branch` is the branch
-/// the agent was born on and never moves. Delete only the first and the birth
-/// branch survives the agent, which is how "create foo, delete foo, recreate
-/// foo" ends in "branch already exists".
+/// What a worktree removal did to the branches involved. An agent's branch can
+/// DRIFT, so `initial_branch` is the branch it was born on and never moves;
+/// delete only the first and the birth branch survives the agent.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct RemoveResult {
     /// What happened to the branch the worktree was on.
     pub branch: BranchDeletion,
-    /// What happened to a DISTINCT birth branch, and `None` when there was no
-    /// distinct birth branch to delete (the agent never drifted, or the caller
-    /// passed none).
+    /// What happened to a DISTINCT birth branch, and `None` when there was none
+    /// (the agent never drifted, or the caller passed none).
     pub initial_branch: Option<BranchDeletion>,
 }
 
-/// What `git branch -D` did to one branch.
-///
-/// A failed `git branch -D` is distinct from an absent branch: a branch checked
-/// out in another worktree is refused and remains present.
+/// What `git branch -D` did to one branch: a refusal is distinct from an absent
+/// branch, because a branch checked out elsewhere is refused and remains.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub enum BranchDeletion {
     /// git deleted the branch here.
@@ -3906,11 +3531,9 @@ impl BranchDeletion {
     }
 }
 
-/// The recovery sentence for a branch git REFUSED to delete: what happened, why
-/// in git's own words, and the two ways out. Shared so the TUI status line and
-/// the web toast say the same thing, which both need because a surviving branch
-/// makes recreating an agent under the same name fail far from the deletion that
-/// caused it.
+/// The recovery sentence for a branch git REFUSED to delete: what happened, git's
+/// own reason, and the two ways out, shared so the TUI status line and the web
+/// toast say the same thing.
 pub(crate) fn branch_refusal_note(branch: &str, reason: &str) -> crate::status_text::StatusText {
     let reason = clean_git_reason(reason);
     crate::status_text![
@@ -3922,18 +3545,15 @@ pub(crate) fn branch_refusal_note(branch: &str, reason: &str) -> crate::status_t
     ]
 }
 
-/// The command a status tells the user to run to remove a branch by hand, as
-/// one string so it can travel as one name (the web draws it as a single chip).
-/// The branch is single-quoted, because a branch name can come from a pull
-/// request somebody else opened and the user is being invited to paste this.
+/// The command a status tells the user to run to remove a branch by hand, as one
+/// string so it can travel as one name; the branch is single-quoted because it
+/// can come from a pull request somebody else opened.
 pub(crate) fn branch_delete_command(branch: &str) -> String {
     format!("git branch -D {}", crate::shell_quote::single_quote(branch))
 }
 
-/// git's stderr line, tidied for a status message: the "error: " prefix dropped,
-/// since the sentence around it already says something went wrong, and a full
-/// stop added when git did not end with one. An empty reason becomes a plain
-/// statement rather than a dangling colon.
+/// git's stderr line, tidied for a status message: the `error:` prefix dropped,
+/// a full stop added when missing, and an empty reason turned into a statement.
 fn clean_git_reason(reason: &str) -> String {
     let trimmed = reason.trim();
     let trimmed = trimmed
@@ -3961,11 +3581,9 @@ impl RemoveResult {
                 .is_some_and(|deletion| deletion.refused_reason().is_some())
     }
 
-    /// A sentence naming what happened to the agent's ORIGINAL branch, for the
-    /// status message. `None` when the agent never drifted, so the message says
-    /// nothing extra rather than mentioning a branch the user never saw.
-    ///
-    /// Lives here so the TUI status line and the web toast say the same thing.
+    /// A sentence naming what happened to the agent's ORIGINAL branch for the
+    /// status message, or `None` when it never drifted; shared so the TUI status
+    /// line and the web toast say the same thing.
     pub(crate) fn initial_branch_note(
         &self,
         initial_branch: &str,
@@ -3992,15 +3610,9 @@ impl RemoveResult {
 }
 
 /// Force-delete one branch, best effort, reporting which of the three things
-/// happened.
-///
-/// `--` so the name is read as a REF and never as an option: without it a ref
-/// that plumbing created as `--delete` is parsed as the flag and survives the
-/// cleanup (measured on git 2.55). A failure is then disambiguated with PLUMBING
-/// rather than by reading git's prose: `show-ref --verify` answers whether the
-/// ref is still there. `--end-of-options` guards that positional too (MEASURED:
-/// `show-ref` accepts it), belt and braces over a fully qualified
-/// `refs/heads/...` that cannot lead with a dash anyway.
+/// happened. `--` so the name is a REF and never an option (measured on git 2.55:
+/// without it a ref named `--delete` is parsed as the flag), and a failure is
+/// disambiguated with `show-ref --verify` rather than by reading git's prose.
 fn delete_branch_force(repo_path: &Path, branch_name: &str) -> Result<BranchDeletion> {
     let output = Command::new("git")
         .args([
@@ -4029,21 +3641,15 @@ fn delete_branch_force(repo_path: &Path, branch_name: &str) -> Result<BranchDele
 }
 
 /// Force-delete a branch dux minted moments ago and then failed to build the
-/// agent around, best effort.
-///
-/// It covers the one window the worktree rollback cannot: a branch that exists
-/// while its worktree does not, so there is nothing for [`remove_worktree`] to
-/// remove. It routes through `delete_branch_force`, sharing the `--` guard and
-/// the plumbing disambiguation, and discards the outcome: the caller is already
-/// reporting a failure and a stubborn ref is not a second thing to say.
+/// agent around: the window its worktree rollback cannot cover. The outcome is
+/// discarded, because the caller is already reporting a failure.
 pub(crate) fn delete_created_branch_best_effort(repo_path: &Path, branch_name: &str) {
     let _ = delete_branch_force(repo_path, branch_name);
 }
 
 /// The object id `refs/heads/<branch_name>` points at, `None` when there is no
-/// such branch. Read with `for-each-ref`, whose pattern is fully qualified (so
-/// a dash-leading name is a ref) and whose answer is matched on the exact ref
-/// name, because a pattern also matches the refs below it.
+/// such branch; the pattern is fully qualified and the answer is matched on the
+/// exact ref name, because a pattern also matches the refs below it.
 ///
 /// # Errors
 ///
@@ -4084,8 +3690,8 @@ pub enum KeptBranchDeletion {
     /// It points somewhere else than when the folder was left behind, so it
     /// was kept: what is on it now is not what the user was shown.
     Moved,
-    /// git refused (or another worktree has it checked out), and the branch
-    /// is still there. git's reason, or dux's.
+    /// git refused (or another worktree has it checked out) and the branch is
+    /// still there, with git's reason, or dux's.
     Refused {
         /// Why.
         reason: String,
@@ -4108,14 +3714,9 @@ pub fn branch_checked_out_in(repo_path: &Path, branch_name: &str) -> Result<Opti
 }
 
 /// Delete a branch kept with a left-over folder, only while it still points at
-/// `kept.oid`: `update-ref -d` with the old value, so a branch somebody moved
-/// since is kept. A branch another worktree has checked out is refused first,
-/// as `git branch -D` would; a checkout landing between that look and the
-/// delete is not caught, which is `git branch -D`'s own gap too, so the two run
-/// back to back. `--no-deref`, so a symbolic ref swapped in at the name is
-/// removed as itself and its target is never followed. The ref is fully
-/// qualified and after `--`, so a dash-leading name is read as a ref (measured
-/// on git 2.53).
+/// its recorded commit; a branch another worktree has checked out is refused
+/// first, as `git branch -D` would. `--no-deref` removes a swapped-in symbolic
+/// ref as itself, and the fully qualified ref follows `--`.
 ///
 /// # Errors
 ///
@@ -4163,19 +3764,16 @@ pub fn delete_kept_branch(repo_path: &Path, kept: &KeptBranch) -> Result<KeptBra
     })
 }
 
-/// Delete the branches a left-over folder kept, once the folder itself is
-/// gone, each only while it still points at its recorded commit: factory
-/// reset's own cleanup, which deletes the folder as its last resort and must
-/// not leave dux's branches behind. Best effort.
+/// Delete the branches a left-over folder kept, once the folder itself is gone,
+/// each only while it still points at its recorded commit; best effort.
 pub fn delete_kept_branches_after_folder(repo_path: &Path, leftover: &LeftoverWorktreeFolder) {
     for kept in &leftover.kept_branches {
         let _ = delete_kept_branch(repo_path, kept);
     }
 }
 
-/// Whether `refs/heads/<branch_name>` still resolves. Best effort: a git that
-/// cannot answer is read as "gone", which keeps the old behaviour rather than
-/// inventing a refusal nobody can act on.
+/// Whether `refs/heads/<branch_name>` still resolves; best effort, so a git that
+/// cannot answer reads as "gone".
 fn branch_still_exists(repo_path: &Path, branch_name: &str) -> bool {
     Command::new("git")
         .args([
@@ -4191,29 +3789,17 @@ fn branch_still_exists(repo_path: &Path, branch_name: &str) -> bool {
         .is_ok_and(|out| out.status.success())
 }
 
-/// Remove a worktree from disk and from git's registry, and DO NOT touch its
-/// branch.
+/// Remove a worktree from disk and from git's registry, and do NOT touch its
+/// branch, the half of [`remove_worktree`] for callers not asked to delete one.
 ///
-/// The half of [`remove_worktree`] for callers who were NOT asked to delete a
-/// branch. `git branch -D` force-deletes even a branch holding commits that
-/// exist nowhere else, so it happens only where the user answered for it: a
-/// worktree manager's confirmation carries a checkbox, and the agent-delete path
-/// routes to one of the two halves on the branch's recorded provenance and on
-/// the delete dialog's answer, in either direction.
-///
-/// `--force`, so a worktree with uncommitted work is removed anyway: every
-/// caller must confirm with the user first.
-///
-/// One attempt. A failure git may get past on a second try (the worktree is
-/// still registered and still there) is a [`RemovalWorthRetrying`]; the
-/// caller retries, and only after looking at the folder again, because a
-/// retry made on the strength of the first look could delete something that
-/// walked in since.
+/// `--force` removes a worktree with uncommitted work, so every caller confirms
+/// with the user first. A failure git may get past on a second try (registered
+/// and still there) is a [`RemovalWorthRetrying`]; the caller retries only after
+/// looking at the folder again.
 ///
 /// # Errors
 ///
-/// Fails when git cannot be run or `git worktree remove` fails; a failure worth a second try is a
-/// [`RemovalWorthRetrying`].
+/// Fails when git cannot be run or `git worktree remove` fails.
 pub fn remove_worktree_keep_branch(repo_path: &Path, worktree_path: &Path) -> Result<()> {
     let output = run_worktree_remove(repo_path, worktree_path)?;
     if output.status.success() {
@@ -4236,10 +3822,8 @@ pub fn remove_worktree_keep_branch(repo_path: &Path, worktree_path: &Path) -> Re
 pub(crate) const WORKTREE_REMOVAL_RETRY_PAUSE: std::time::Duration =
     std::time::Duration::from_secs(1);
 
-/// `git worktree remove --force` failed while git still lists the worktree
-/// and its folder is still there: a transient refusal (something writing into
-/// it a moment ago) a second attempt may get past, once the folder has been
-/// looked at again.
+/// `git worktree remove --force` failed while git still lists the worktree and
+/// its folder is still there: a transient refusal a second attempt may get past.
 #[derive(Debug)]
 pub struct RemovalWorthRetrying {
     /// git's own error text from the failed removal.
@@ -4262,34 +3846,26 @@ fn run_worktree_remove(repo_path: &Path, worktree_path: &Path) -> Result<std::pr
             "worktree",
             "remove",
             "--force",
-            // `--` so a worktree path that begins with a dash is read as a
-            // POSITIONAL and never as an option (the refname rule in `AGENTS.md`).
+            // `--` so a dash-leading path is a positional, never an option.
             "--",
             worktree_path.to_string_lossy().as_ref(),
         ])
         .output()?)
 }
 
-/// What a failed `git worktree remove --force` leaves, said. A failure is
-/// usually the "Directory not empty" case when something is still writing
-/// into the folder. git deletes the files, finds the folder refilled, and
-/// fails its last `rmdir`; by then it has ALREADY dropped the worktree's
-/// registration (it carries on to the admin directory whatever the work tree
-/// did), so the same command a second time can only answer "is not a working
-/// tree". The folder is then reported with a [`LeftoverWorktreeFolder`]
-/// saying exactly that: dux never deletes the folder on its own. The worktree
-/// manager lists it, and deletes it only once the user confirms a dialog that
-/// names it.
+/// What a failed `git worktree remove --force` leaves, said. Usually "Directory
+/// not empty": git deletes the files, finds the folder refilled, fails its last
+/// `rmdir`, and has ALREADY dropped the registration, so the same command again
+/// can only answer "is not a working tree". The folder is reported with a
+/// [`LeftoverWorktreeFolder`] and deleted only once the user confirms.
 fn finish_failed_removal(
     repo_path: &Path,
     worktree_path: &Path,
     output: &std::process::Output,
 ) -> Result<()> {
     if !worktree_path.exists() {
-        // The worktree is already gone from disk. Forget THIS registration, if
-        // git still has one, and nothing else: a bare `git worktree prune` is
-        // repository-wide and severs any sibling whose directory happens to be
-        // unreachable at this moment (see `forget_missing_worktree_registration`).
+        // The worktree is gone from disk: forget THIS registration only, because a
+        // bare `git worktree prune` is repository-wide and severs a sibling.
         if let Err(err) = forget_missing_worktree_registration(repo_path, worktree_path) {
             crate::logger::warn(&format!(
                 "removed worktree {} is gone from disk, but its registration could not be \
@@ -4320,9 +3896,7 @@ fn finish_failed_removal(
 pub(crate) const LEFTOVERS_NAMED: usize = 5;
 
 /// Whether git lists `worktree_path` among the repository's worktrees, as a
-/// question that can fail: a git that cannot answer is an error, never "not
-/// registered", because the caller is about to delete the folder on the
-/// strength of the answer.
+/// question that can fail: the caller is about to delete the folder on the answer.
 ///
 /// # Errors
 ///
@@ -4336,10 +3910,8 @@ pub(crate) fn worktree_registration_checked(
         .any(|entry| same_worktree_path(&entry.path, worktree_path)))
 }
 
-/// Whether git still lists `worktree_path` among the repository's worktrees.
-/// Read from `worktree list --porcelain -z`, the machine-stable form, through
-/// the same parser and path comparison the targeted forget uses. A git that
-/// cannot answer reads as "not registered", which only skips the retry.
+/// Whether git still lists `worktree_path` among the repository's worktrees; a git
+/// that cannot answer reads as "not registered", which only skips the retry.
 pub(crate) fn worktree_is_registered(repo_path: &Path, worktree_path: &Path) -> bool {
     let Ok(output) = Command::new("git")
         .args([
@@ -4360,9 +3932,8 @@ pub(crate) fn worktree_is_registered(repo_path: &Path, worktree_path: &Path) -> 
             .any(|entry| same_worktree_path(&entry.path, worktree_path))
 }
 
-/// Up to `limit` of what is left in a folder git could not finish deleting,
-/// as relative paths, innermost first (an empty directory names itself), plus
-/// how many more there are.
+/// Up to `limit` of what is left in a folder git could not finish deleting, as
+/// relative paths innermost first, plus how many more there are.
 pub(crate) fn list_leftovers(folder: &Path, limit: usize) -> (Vec<String>, usize) {
     let mut leaves: Vec<String> = walkdir::WalkDir::new(folder)
         .follow_links(false)
@@ -4387,12 +3958,9 @@ pub(crate) fn list_leftovers(folder: &Path, limit: usize) -> (Vec<String>, usize
     (leaves, more)
 }
 
-/// A worktree removal git could only half finish: the registration is gone,
-/// the folder is not, because something kept writing into it while git was
-/// deleting it. dux does not finish the job on its own: the message says what
-/// is left, and the worktree manager offers a confirmed delete of the folder.
-/// The branches the removal was asked to delete are KEPT, because the folder
-/// still holds their files.
+/// A worktree removal git could only half finish: the registration is gone but
+/// the folder is not. The branches the removal was asked to delete are KEPT,
+/// because the folder still holds their files.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeftoverWorktreeFolder {
     /// The worktree folder that was left behind.
@@ -4508,13 +4076,9 @@ impl std::fmt::Display for LeftoverWorktreeFolder {
 
 impl std::error::Error for LeftoverWorktreeFolder {}
 
-/// Whether the worktree has anything uncommitted: staged changes, unstaged
-/// changes, or untracked files. Untracked files count deliberately, because
-/// `git worktree remove --force` deletes them along with the directory and they
-/// exist in no commit anywhere.
-///
-/// Uses `--porcelain=v1 -z`, the machine-stable form; only the presence of the
-/// records is read, never the paths.
+/// Whether the worktree has anything uncommitted: staged, unstaged or untracked.
+/// Untracked files count because `git worktree remove --force` deletes them and
+/// they exist in no commit; only the presence of records is read.
 pub(crate) fn worktree_is_dirty(worktree_path: &Path) -> Result<bool> {
     // A scan that only reads: it never takes the index lock.
     let output = Command::new("git")
@@ -4540,31 +4104,25 @@ pub(crate) fn worktree_is_dirty(worktree_path: &Path) -> Result<bool> {
     Ok(!output.stdout.is_empty())
 }
 
-/// How many files in the worktree are not committed: modified, staged,
-/// deleted, renamed, or untracked, which is what `git worktree remove --force`
-/// destroys with the directory. Ignored files do not count. A renamed or
-/// copied file is one file, though its record carries two paths. A worktree
-/// directory that is not there has nothing to lose, so it counts 0.
+/// How many files in the worktree are not committed: modified, staged, deleted,
+/// renamed or untracked, one per file, which is what `git worktree remove
+/// --force` destroys; ignored files do not count, and a missing directory is 0.
 ///
-/// It shells out to git, so callers run it in a background worker. Immune to
-/// user config: `--porcelain=v1 -z` is the machine-stable form, every flag
-/// that config could change (`status.showUntrackedFiles`, `status.renames`,
-/// `diff.ignoreSubmodules`) is passed explicitly, and only the records'
-/// status columns are read, never their paths.
+/// Callers run it off the UI thread, and every flag the user's config could
+/// change is passed explicitly.
 ///
 /// # Errors
 ///
 /// Fails when git cannot be run, `git status` fails, or it does not answer
-/// within [`UNCOMMITTED_COUNT_TIMEOUT`] (then with "git timed out").
+/// within [`UNCOMMITTED_COUNT_TIMEOUT`].
 pub fn uncommitted_file_count(worktree_path: &Path) -> Result<u32> {
     uncommitted_file_count_within(worktree_path, UNCOMMITTED_COUNT_TIMEOUT)
 }
 
-/// How long one worktree's uncommitted-file count waits for `git status`
-/// before giving up. A delete dialog and `dux projects rm --delete-worktrees`
-/// ask it once per worktree, so a wedged filesystem or lock must cost a failed
-/// count, said as "dux could not look", rather than holding the question.
-/// Longer than the ref probes' bound, because a status walks the whole tree.
+/// How long one worktree's uncommitted-file count waits for `git status`: a
+/// wedged filesystem must cost a failed count, said as "dux could not look",
+/// rather than holding the dialog. Longer than the ref probes because a status
+/// walks the whole tree.
 pub(crate) const UNCOMMITTED_COUNT_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(15);
 
@@ -4612,9 +4170,8 @@ fn uncommitted_file_count_within(
     Ok(count_status_records(&output.stdout))
 }
 
-/// The number of files in `git status --porcelain=v1 -z` output: one per
-/// record, where a rename or copy record's second path is part of the same
-/// file and is skipped.
+/// The number of files in `git status --porcelain=v1 -z` output, one per record,
+/// where a rename or copy record's second path is part of the same file.
 fn count_status_records(stdout: &[u8]) -> u32 {
     let mut records = stdout.split(|byte| *byte == 0).filter(|r| !r.is_empty());
     let mut count: u32 = 0;
@@ -4630,17 +4187,10 @@ fn count_status_records(stdout: &[u8]) -> u32 {
     count
 }
 
-/// Remove a worktree and delete the branches the agent owned.
-///
-/// `branch_name` is the branch the worktree is on NOW. `initial_branch` is the
-/// branch the agent was born on, and is deleted too when it differs, because a
-/// birth branch left behind makes recreating an agent under its old name fail
-/// with "branch already exists". Pass `None` when the two are the same by
-/// construction.
-///
-/// Both deletions are BEST EFFORT: a branch git will not delete is reported in
-/// the [`RemoveResult`] for the status message, never as an error. Only the
-/// worktree removal itself can fail this call.
+/// Remove a worktree and delete the branches the agent owned: `branch_name` is
+/// the branch it is on now, and `initial_branch` the one it was born on, deleted
+/// too when distinct because a birth branch left behind breaks recreating the
+/// agent. Both deletions are BEST EFFORT, reported in the [`RemoveResult`].
 ///
 /// # Errors
 ///
@@ -4654,10 +4204,8 @@ pub fn remove_worktree(
     // The worktree half is shared with `remove_worktree_keep_branch`; only the
     // branch deletions below are this function's own.
     if let Err(err) = remove_worktree_keep_branch(repo_path, worktree_path) {
-        // git let go of the worktree but its folder is left, still holding
-        // the branches' files: they are KEPT, each recorded at the commit it
-        // points at now, so the worktree manager's later delete of the folder
-        // can remove them only while they still point there.
+        // git let go of the worktree but the folder is left, still holding the
+        // branches' files: they are kept, each recorded at the commit it is on now.
         return Err(match err.downcast::<LeftoverWorktreeFolder>() {
             Ok(mut leftover) => {
                 for name in [Some(branch_name), initial_branch]
@@ -4720,15 +4268,13 @@ pub struct WorktreeFileList {
     pub truncated: bool,
 }
 
-/// Walk the worktree's filesystem and return every file path (worktree-relative)
-/// except the contents of `.git/objects/` and `.git/logs/`, excluded for
-/// performance. The rest of `.git/` is included so the editor can open
-/// `.git/config`, `.git/HEAD` and hooks read-only. Symlinked directories are NOT
-/// recursed (`follow_links(false)`) and appear as leaf entries.
+/// Walk the worktree's filesystem and return every file path relative to it,
+/// excluding `.git/objects/` and `.git/logs/` for performance but keeping the
+/// rest of `.git/` so the editor can open `config`, `HEAD` and hooks read-only;
+/// symlinked directories are not followed and appear as leaf entries.
 ///
-/// This feeds the web editor's file-SEARCH index, not its tree ([`list_dir`]
-/// backs that). Returns at most `max_files` entries and sets `truncated` if more
-/// exist; `max_files == 0` disables the cap entirely.
+/// This feeds the editor's file-search index, not its tree. Returns at most
+/// `max_files` entries, setting `truncated` if more exist; 0 disables the cap.
 ///
 /// # Errors
 ///
@@ -4740,18 +4286,11 @@ pub fn worktree_files(worktree_path: &Path, max_files: usize) -> Result<Worktree
 /// The same flat walk for a root that is NOT a worktree: the directory a
 /// terminal was spawned in, backing a terminal-rooted editor's search box.
 ///
-/// It differs from [`worktree_files`] in pruning dot DIRECTORIES, which is the
-/// reason it exists. A worktree's are the project's own (`.github`, and `.git`
-/// itself, which the editor opens read-only); a terminal routinely roots in a
-/// home directory, where they are caches and application state that can dwarf
-/// the walk. Plain dotFILES are kept, because a `.bashrc` is what someone opens.
-///
-/// The prune is NOT containment or privacy: such a root may legally be `/`, the
-/// fallback when the home directory cannot be resolved, and pruning does nothing
-/// about `/proc` or `/sys`. What bounds the walk is the same
-/// `[server] search_index_max_files` cap every other walk gets, plus the
-/// single-tenant trusted-access model: a client that reaches this can already
-/// browse the filesystem.
+/// It prunes dot DIRECTORIES, unlike [`worktree_files`], because a terminal
+/// routinely roots in a home directory where they are caches and state that can
+/// dwarf the walk; plain dotFILES are kept, because a `.bashrc` is what someone
+/// opens. The prune is not containment: what bounds the walk is the same
+/// `search_index_max_files` cap and the trusted-access model.
 ///
 /// # Errors
 ///
@@ -4760,9 +4299,8 @@ pub fn rooted_files(root: &Path, max_files: usize) -> Result<WorktreeFileList> {
     Ok(walk_files(root, max_files, DotDirectories::Pruned))
 }
 
-/// Whether a flat walk descends into directories whose name starts with a dot.
-/// Named rather than a bare bool so the two call sites read as the decision they
-/// are; see [`rooted_files`] for why the two roots answer differently.
+/// Whether a flat walk descends into directories whose name starts with a dot;
+/// named rather than a bare bool so the call sites read as the decision they are.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DotDirectories {
     Walked,
@@ -4800,7 +4338,7 @@ fn walk_files(
                         || r.starts_with(".git/logs/")
                 });
                 if pruned {
-                    return false; // don't descend into this directory
+                    return false;
                 }
             }
             true
@@ -4810,15 +4348,14 @@ fn walk_files(
         let entry = match entry {
             Ok(e) => e,
             Err(e) => {
-                // Permission error, broken symlink, etc. Skip and continue;
-                // a broken entry should not blank the entire listing.
+                // Permission error, broken symlink, etc.: skip and continue, so
+                // one broken entry cannot blank the entire listing.
                 logger::warn(&format!("worktree_files: skipping entry: {e}"));
                 continue;
             }
         };
-        // Only emit leaf paths: directories are structural, not files.
-        // Symlinked dirs appear as Symlink (follow_links=false), so they ARE
-        // emitted here (the symlink target is not recursed).
+        // Only leaf paths: directories are structural. A symlinked dir appears as
+        // a Symlink (follow_links=false), so it is emitted and not recursed.
         if entry.file_type().is_dir() {
             continue;
         }
@@ -4835,34 +4372,29 @@ fn walk_files(
     WorktreeFileList { files, truncated }
 }
 
-/// One entry in a single-directory listing for the web editor's lazy file tree.
-/// Produced by [`list_dir`]; unlike [`worktree_files`] this never recurses and
-/// never caps: it reflects exactly one directory's children as they are on disk.
+/// One entry in a single-directory listing for the web editor's lazy file tree,
+/// produced by [`list_dir`]; it never recurses and never caps.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct DirEntryInfo {
     /// The child's own name (final path segment), never a full path.
     pub name: String,
     /// The child's worktree-relative path (`parent_rel/name`, or `name` at root).
     pub path: String,
-    /// True when the entry is a directory (a real dir, OR a symlink that
-    /// resolves to a directory that is still inside the worktree; those are
-    /// expandable).
+    /// True when the entry is a directory (a real dir, or a symlink resolving to
+    /// one still inside the worktree; those are expandable).
     pub is_dir: bool,
-    /// True when the entry is a symlink (of any kind). The UI may badge it; a
-    /// symlinked dir that escapes the worktree is reported with `is_dir = false`
-    /// and `expandable = false` so it can never be walked out of the tree.
+    /// True when the entry is a symlink of any kind; a symlinked dir escaping the
+    /// worktree is reported with `is_dir = false` and `expandable = false`.
     pub is_symlink: bool,
-    /// True when the UI may request this entry's children via [`list_dir`].
-    /// False for files and for symlinked dirs whose target is outside the
-    /// worktree.
+    /// True when the UI may request this entry's children via [`list_dir`]; false
+    /// for a file or a symlinked dir whose target is outside the worktree.
     pub expandable: bool,
 }
 
-/// List exactly one directory of the worktree for the web editor's lazy file
-/// tree: a single `read_dir`, no recursion, no cap. `rel_dir` is worktree
-/// relative; `""` lists the worktree root. Containment reuses the
-/// read-permissive resolver (`.git/` is listable; traversal, absolute paths,
-/// and symlinks that escape the worktree are refused).
+/// List exactly one directory of the worktree for the web editor's lazy file tree:
+/// a single `read_dir`, no recursion, no cap. `rel_dir` is worktree relative, and
+/// `""` lists the root; traversal, absolute paths and symlinks escaping the
+/// worktree are refused, while `.git/` is listable.
 ///
 /// # Errors
 ///
@@ -4910,8 +4442,7 @@ pub fn list_dir(worktree: &Path, rel_dir: &str) -> Result<Vec<DirEntryInfo>> {
             let target_is_dir = std::fs::metadata(entry.path()).is_ok_and(|m| m.is_dir());
             if target_is_dir {
                 // Expandable only when the resolved target stays inside the
-                // worktree: an escaping symlinked dir is shown but can never
-                // be walked out of the tree.
+                // worktree; an escaping symlinked dir is shown but never walked.
                 let in_tree = crate::worktree_file::resolve_worktree_path_for_read(worktree, &path)
                     .is_ok_and(|(_, _, is_outside)| !is_outside);
                 (in_tree, in_tree)
@@ -4968,10 +4499,9 @@ fn rename_source(status: char, source: Option<&String>) -> Option<String> {
     }
 }
 
-/// The changed files as the Changes views show them: a submodule the
-/// repository's `.gitmodules` or config says to ignore is left out, as `git
-/// status` leaves it out. For rendering only; anything that decides from the
-/// listing asks [`changed_files_for_decisions`].
+/// The changed files as the Changes views show them: a submodule the repository's
+/// `.gitmodules` or config says to ignore is left out, as `git status` does; for
+/// rendering only, so decisions ask [`changed_files_for_decisions`].
 ///
 /// # Errors
 ///
@@ -4986,10 +4516,8 @@ pub fn changed_files_for_display(
     )
 }
 
-/// [`changed_files_for_display`], taking the index lock only as `locks` says.
-/// The caller owns the lane: [`crate::changes_lane::poll_changed_files`] and
-/// [`crate::changes_lane::request_changed_files`] pick the mode from the turn
-/// they got.
+/// [`changed_files_for_display`], taking the index lock only as `locks` says; the
+/// caller owns the lane, whose turn picks the mode.
 ///
 /// # Errors
 ///
@@ -5002,26 +4530,21 @@ pub fn changed_files_for_display_with(
     changed_files_with(worktree_path, Submodules::AsConfigured, locks)
 }
 
-/// Which of a listing's git children may take the worktree's `index.lock`.
-/// `git status` and `git diff` take it to write refreshed file times back,
-/// which is what spares the next read from hashing a file whose content did
-/// not change, and a change git is asked for meanwhile is refused.
+/// Which of a listing's git children may take the worktree's `index.lock`:
+/// `git status` and `git diff` take it to write refreshed file times back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListingLocks {
     /// Every child as git runs it: the listing holds the lane's turn.
     Refresh,
-    /// A poll holding the turn: `git status` takes no lock, which on a clean
-    /// tree leaves the index untouched, and the unstaged numstat still writes
-    /// back the file times of files only touched, so they are hashed once.
+    /// A poll holding the turn: `git status` takes no lock, which leaves a clean
+    /// tree's index untouched, and the unstaged numstat still writes file times.
     Poll,
     /// Read while somebody else holds the turn: nothing takes the lock.
     LockFree,
 }
 
-/// The changed files for a decision (a discard's classification, the commit
-/// preflight, which paths a stage, unstage or discard may touch): every
-/// submodule change, whatever `.gitmodules` or the config says to ignore, so
-/// the decision agrees with what git itself would act on.
+/// The changed files for a decision: every submodule change, whatever
+/// `.gitmodules` or the config says, so the decision agrees with what git acts on.
 ///
 /// # Errors
 ///
@@ -5041,9 +4564,8 @@ enum Submodules {
     All,
 }
 
-/// Sort `git status --porcelain=v1 -z` output into the staged rows, the unstaged
-/// rows (untracked ones included, a whole untracked folder as one row), and the
-/// untracked folders, whose files are counted afterwards.
+/// Sort `git status --porcelain=v1 -z` output into staged rows, unstaged rows
+/// (untracked included, a whole folder as one row), and untracked folders.
 fn sort_status_entries(stdout: &[u8]) -> (Vec<ChangedFile>, Vec<ChangedFile>, Vec<String>) {
     let mut staged = Vec::new();
     let mut unstaged = Vec::new();
@@ -5202,9 +4724,8 @@ fn status_porcelain(
         "status",
         "--porcelain=v1",
         "-z",
-        // git's own default: a folder with nothing tracked inside it is ONE
-        // entry, `dir/`, rather than one entry per file. `all` listed a
-        // 30,000-file `node_modules` as 30,000 rows; see `folding`.
+        // git's own default: an untracked folder with nothing tracked inside it is
+        // ONE entry, `dir/`; `all` listed a 30,000-file `node_modules` as 30,000 rows.
         "--untracked-files=normal",
     ]);
     if submodules == Submodules::All {
@@ -5229,13 +4750,9 @@ fn list_changed_files(
     let status = status_porcelain(worktree_path, submodules, locks)?;
     let (staged, mut unstaged, untracked_folders) = sort_status_entries(&status);
 
-    // What each folded folder holds. A count git could not produce fails the
-    // read rather than claiming an empty folder.
-    // One budget for every untracked file this read opens, folders' files and
-    // loose ones alike: folding must not make a listing read more than it did.
-    // Loose files are served first, exactly as before folding, and folders
-    // share only what they leave, so a file beside a large folder keeps its
-    // count.
+    // What each folded folder holds, a count git could not produce failing the
+    // read. Loose files are served first and folders share what is left, so a
+    // file beside a large folder keeps its count within one read budget.
     let loose_untracked = unstaged
         .iter()
         .filter(|file| file.status == "?" && !file.is_folder())
@@ -5248,26 +4765,16 @@ fn list_changed_files(
     }
     let mut staged = folding::fold_added_directories(worktree_path, staged, &unstaged);
 
-    // The tracked diff and the untracked counting are two independent sources,
-    // so the git call's answer is resolved to a map FIRST and the loop runs
-    // whatever came back. A failed `git diff` yields an empty map, which costs
-    // tracked rows their line counts and nothing else; running the loop inside
-    // the call's `Ok` would take the untracked files' in-process counts with it.
+    // Resolve the git call's answer to a map FIRST, so a failed `git diff` costs
+    // tracked rows their line counts and not the untracked files' in-process counts.
     let tracked_stats = unstaged_numstat(wt.as_ref(), locks);
-    // A folder staged whole carries its files' line sums, read within the
-    // same budget the unstaged side reads under: numstat reads every blob it
-    // is not told to skip, so only the folders whose files fit what is left
-    // are read, in listing order, and the rest are skipped and carry no lines
-    // (a 30,000-file folder is exactly the read the skip exists to avoid).
+    // A folder staged whole carries its files' line sums, read only while they fit
+    // what is left of the budget; the rest are skipped and carry no lines.
     let staged_stats = staged_stats_with_folder_sums(wt.as_ref(), &mut staged);
 
-    // git prints `-\t-` for a path the repository excludes from diffs in
-    // .gitattributes exactly as it prints it for a real binary, so numstat
-    // alone cannot tell the two apart. One batched `check-attr` over the
-    // countless rows narrows it down, and only those rows: the question is not
-    // asked at all in the ordinary case where every path has a number. The
-    // attribute is not the whole answer (see `paths_excluded_from_diffs`), so
-    // each candidate's own bytes settle it, per side.
+    // `-\t-` means a binary to numstat and an excluded path alike, so one batched
+    // `check-attr` over the countless rows narrows it down, and each candidate's
+    // own bytes settle it (see `paths_excluded_from_diffs`).
     let attribute_unset = paths_excluded_from_diffs(
         wt.as_ref(),
         &countless_paths(&[&tracked_stats, &staged_stats]),
@@ -5302,19 +4809,13 @@ fn list_changed_files(
     Ok((staged, unstaged))
 }
 
-/// Per-path line counts for the tracked, unstaged changes in `worktree`.
+/// Per-path line counts for the tracked, unstaged changes in `worktree`, or an
+/// empty map when the git call could not run or exited non-zero, because the
+/// untracked counting is an independent source that still has something to say.
 ///
-/// A git call that could not be run, or that exited non-zero, answers with an
-/// empty map rather than an error: it is one of two independent sources feeding
-/// the unstaged rows, and the other one still has something to say.
-///
-/// `git diff` takes the index lock to write refreshed file times back, so a
-/// [`ListingLocks::LockFree`] read asks the plumbing `git diff-files` instead,
-/// which never does. Plumbing reads none of the configuration that changes
-/// what `git diff` counts, so the two settings that do (`diff.algorithm`,
-/// which can move lines between hunks, and `diff.renames`, which pairs a file
-/// added with intent-to-add with the one it replaced) are read and handed to it
-/// as flags, and both forms count the same.
+/// `git diff` takes the index lock, so a [`ListingLocks::LockFree`] read asks the
+/// plumbing `git diff-files` instead; the two config settings that change what it
+/// counts, `diff.algorithm` and `diff.renames`, are passed to it as flags.
 fn unstaged_numstat(worktree: &str, locks: ListingLocks) -> HashMap<String, DiffStat> {
     let mut command = Command::new("git");
     command.args(["-C", worktree]);
@@ -5330,9 +4831,8 @@ fn unstaged_numstat(worktree: &str, locks: ListingLocks) -> HashMap<String, Diff
         .map_or_default(|ns| parse_numstat(&ns.stdout))
 }
 
-/// The flags that make a plumbing diff in `worktree` count what `git diff`
-/// counts there: the configured `diff.algorithm`, and rename detection as
-/// `diff.renames` sets it (on unless it says otherwise, as `git diff` has it).
+/// The flags that make a plumbing diff in `worktree` count what `git diff` counts:
+/// the configured `diff.algorithm`, and rename detection as `diff.renames` sets it.
 fn porcelain_diff_flags(worktree: &str) -> Vec<String> {
     let mut command = Command::new("git");
     command.args([
@@ -5368,16 +4868,12 @@ fn porcelain_diff_flags(worktree: &str) -> Vec<String> {
         .collect()
 }
 
-/// Per-path line counts for the staged changes in `worktree`. Answers with an
-/// empty map on a failed call, for the same reason [`unstaged_numstat`] does.
+/// Per-path line counts for the staged changes in `worktree`, or an empty map on
+/// a failed call for the same reason [`unstaged_numstat`] does.
 ///
-/// `skip` names the folders staged whole, whose rows carry a file count rather
-/// than line counts: their blobs are left unread, which on a 30,000-file folder
-/// is most of the time this call takes. Each is an `exclude` pathspec with the
-/// `literal` magic, so a folder named like a glob excludes only itself, and all
-/// of them follow `--`, so one named like an option is a name. Past a few
-/// hundred folders the command line would grow for little gain, so the
-/// exclusion is dropped and everything is counted, which costs time only.
+/// `skip` names folders staged whole whose blobs are left unread; each is a
+/// literal-magic `exclude` pathspec after `--`, and past a few hundred folders
+/// the exclusion is dropped and everything counted, which costs time only.
 fn staged_numstat(worktree: &str, skip: &[String]) -> HashMap<String, DiffStat> {
     const MAX_SKIPPED_FOLDERS: usize = 256;
     let mut command = Command::new("git");
@@ -5392,10 +4888,8 @@ fn staged_numstat(worktree: &str, skip: &[String]) -> HashMap<String, DiffStat> 
         .map_or_default(|ns| parse_numstat(&ns.stdout))
 }
 
-/// Every path git answered `-\t-` for, across the numstat maps of one sweep.
-///
-/// Sorted and deduplicated so the follow-up question is asked once per path and
-/// the command line is reproducible.
+/// Every path git answered `-\t-` for, across the numstat maps of one sweep,
+/// sorted and deduplicated so the follow-up question is asked once per path.
 fn countless_paths(stats: &[&HashMap<String, DiffStat>]) -> Vec<String> {
     let mut paths: Vec<String> = stats
         .iter()
@@ -5408,29 +4902,10 @@ fn countless_paths(stats: &[&HashMap<String, DiffStat>]) -> Vec<String> {
     paths
 }
 
-/// Which of `paths` carry an UNSET `diff` attribute, which is NECESSARY for a
-/// path to be excluded from diffs and not sufficient on its own.
-///
-/// `-diff` in a `.gitattributes` unsets it, and so does the `binary` macro
-/// (`*.png binary` expands to `-diff -merge -text`), which is how repositories
-/// ordinarily declare their real binaries; a `-diff` path may also hold NUL
-/// bytes and be a genuine binary anyway. Both were measured on git 2.55. So
-/// this answers candidates, and the caller settles each one by sniffing its
-/// content the way git does. `unspecified`, `set` and an explicit value (a diff
-/// driver) are not even candidates: those rows stay binary.
-///
-/// The attributes are read from the WORKTREE's `.gitattributes`, for the staged
-/// side too. Reading the index's copy instead would mean `--cached` and a
-/// second batched call for the staged paths alone, and the disagreement it
-/// would resolve (an uncommitted edit to `.gitattributes`) does not change what
-/// the row says: the content sniff is what decides binary from excluded, and it
-/// reads the right side already.
-///
-/// The paths travel on stdin, NUL-delimited, for two reasons: the batch is
-/// bounded by the pipe rather than by `ARG_MAX`, and nothing on the command
-/// line can be read as an option, so a path beginning with a dash is a path.
-/// A call that could not be run answers with an empty set, which leaves every
-/// row saying binary exactly as it did before this question existed.
+/// Which of `paths` carry an UNSET `diff` attribute, necessary but not sufficient
+/// for a path excluded from diffs: `-diff` and the `binary` macro both unset it, and
+/// a `-diff` path may still hold NUL bytes, so this answers candidates and the caller
+/// sniffs each one's content. Attributes come from the WORKTREE's `.gitattributes`.
 fn paths_excluded_from_diffs(worktree: &str, paths: &[String]) -> HashSet<String> {
     if paths.is_empty() {
         return HashSet::new();
@@ -5442,9 +4917,8 @@ fn paths_excluded_from_diffs(worktree: &str, paths: &[String]) -> HashSet<String
         payload.push(0);
     }
 
-    // The input is fed from its own thread: check-attr answers three records
-    // per path, so a large batch can fill the output pipe while dux is still
-    // feeding the input one, and a single-threaded write-then-read deadlocks.
+    // The input is fed from its own thread: check-attr answers three records per
+    // path, so a large batch could fill the output pipe and deadlock the writer.
     let output = listing_child::output_with_input(
         Command::new("git").args(["-C", worktree, "check-attr", "-z", "--stdin", "diff"]),
         payload,
@@ -5477,8 +4951,7 @@ fn parse_check_attr_z(raw: &[u8]) -> HashSet<String> {
 }
 
 /// Which side's bytes answer "is this really text", for a countless row whose
-/// `diff` attribute is unset. The two sides genuinely differ: a staged change
-/// is the index's blob, and the working copy may have moved on since.
+/// `diff` attribute is unset: a staged change is the index's blob.
 #[derive(Clone, Copy)]
 enum ContentSide {
     Worktree,
@@ -5486,13 +4959,8 @@ enum ContentSide {
 }
 
 /// Of the countless rows in `stats` whose attribute is unset, the ones whose
-/// content really is text and which are therefore excluded from diffs rather
-/// than binary.
-///
-/// The sniff is git's own rule, the same one untracked files are counted by: a
-/// NUL byte within the first [`BINARY_SNIFF_BYTES`]. Anything that cannot be
-/// read stays binary, because promising a text diff dux cannot produce is the
-/// worse of the two wrong answers.
+/// content is really text, by git's own NUL-in-the-first-[`BINARY_SNIFF_BYTES`]
+/// rule; anything that cannot be read stays binary.
 fn diff_excluded_rows(
     worktree_path: &Path,
     attribute_unset: &HashSet<String>,
@@ -5513,9 +4981,8 @@ fn diff_excluded_rows(
 /// anything that could not be read at all.
 fn content_looks_like_text(worktree_path: &Path, rel_path: &str, side: ContentSide) -> bool {
     let prefix = match side {
-        // A deleted row has no file on disk any more, and a change git diffed
-        // always has a blob behind it, so the index is the fallback rather than
-        // a second guess.
+        // A deleted row has no file on disk, and a diffed change always has a blob
+        // behind it, so the index is the fallback rather than a second guess.
         ContentSide::Worktree => file_prefix_on_disk(&worktree_path.join(rel_path))
             .or_else(|| index_blob_prefix(worktree_path, rel_path)),
         ContentSide::Index => index_blob_prefix(worktree_path, rel_path),
@@ -5536,16 +5003,12 @@ fn file_prefix_on_disk(path: &Path) -> Option<Vec<u8>> {
     Some(prefix)
 }
 
-/// The first [`BINARY_SNIFF_BYTES`] bytes of a path's INDEX blob, or `None`
-/// when there is no such blob or git could not be run.
-///
-/// `cat-file -p :<path>` is plumbing, so no user configuration can reshape it,
-/// and the revision always starts with a colon, so a dash-leading path can
-/// never be read as an option.
+/// The first [`BINARY_SNIFF_BYTES`] bytes of a path's index blob, or `None` when
+/// there is none or git could not run; `cat-file -p :<path>` is plumbing, and the
+/// leading colon keeps a dash-leading path from reading as an option.
 fn index_blob_prefix(worktree_path: &Path, rel_path: &str) -> Option<Vec<u8>> {
-    // Only the sniff is read: the pipe is dropped after it, and a blob larger
-    // than the sniff gets EPIPE and exits instead of blocking on a reader that
-    // stopped. A listing child, so it is held to the listing's deadline.
+    // Only the sniff is read: the pipe is dropped after it, so a blob larger than
+    // the sniff gets EPIPE and exits; a listing child, held to the listing deadline.
     let output = listing_child::output_prefix(
         Command::new("git").args([
             "-C",
@@ -5558,19 +5021,16 @@ fn index_blob_prefix(worktree_path: &Path, rel_path: &str) -> Option<Vec<u8>> {
         "git cat-file",
     )
     .ok()?;
-    // A blob that fit inside the sniff exits 0; a larger one is killed by
-    // SIGPIPE, which is success as far as this read is concerned. Only an
-    // absent path (a real non-zero exit with nothing read) answers None.
+    // A blob that fit exits 0 and a larger one is killed by SIGPIPE, which is
+    // success here; only an absent path answers None.
     if !output.status.success() && output.stdout.is_empty() {
         return None;
     }
     Some(output.stdout)
 }
 
-/// Put one numstat answer onto its row.
-///
-/// A countless row is either a real binary or a path the repository excludes
-/// from diffs, and `excluded` is the only thing that can tell them apart.
+/// Put one numstat answer onto its row: a countless row is a binary or a path
+/// excluded from diffs, and `excluded` is the only thing that tells them apart.
 fn apply_stat(file: &mut ChangedFile, stat: &DiffStat, excluded: &HashSet<String>) {
     match stat {
         DiffStat::Text(additions, deletions) => {
@@ -5587,18 +5047,12 @@ fn apply_stat(file: &mut ChangedFile, stat: &DiffStat, excluded: &HashSet<String
     }
 }
 
-/// Fill in the line counts of the unstaged rows from the two sources that have
-/// them: `tracked` for anything git diffed, and an in-process read for the
-/// untracked files git has no recorded state for.
+/// Fill in the line counts of the unstaged rows: `tracked` for anything git
+/// diffed, and an in-process read for untracked files git has no state for.
 ///
-/// `tracked` is taken as a plain map rather than computed here, which makes the
-/// independence type-evident: an empty map is what a failed `git diff --numstat`
-/// produces, and the untracked arm below never looks at it.
-///
-/// `excluded` tells a countless tracked row apart from a binary one. The
-/// untracked arm does not consult it: that count is an in-process read of the
-/// bytes rather than a numstat answer, so its binary verdict is git's own
-/// NUL-sniffing rule and not the absence of a number.
+/// `tracked` is a plain map so the independence is type-evident; `excluded` tells
+/// a countless tracked row from a binary one, and the untracked arm ignores it
+/// because its count is an in-process read under git's own NUL rule.
 fn apply_unstaged_stats(
     worktree_path: &Path,
     unstaged: &mut [ChangedFile],
@@ -5627,29 +5081,14 @@ fn apply_unstaged_stats(
     }
 }
 
-/// Line counts for one UNTRACKED file, read in this process.
-///
-/// git has no recorded state to diff a file it has never seen against, and
-/// asking it costs one `git diff --no-index` subprocess PER file: a worktree
-/// holding a few thousand untracked files spawns a few thousand processes every
-/// time the changes panel is read, and a poller reads it. Opening the file and
-/// counting newlines is the same answer for a fraction of the cost.
-///
-/// The rules are git's own, so the numbers do not move: a NUL byte anywhere in
-/// the first [`BINARY_SNIFF_BYTES`] bytes makes the file binary (git's
-/// `buffer_is_binary`), and otherwise every line counts as an addition,
-/// including a last line with no newline after it. Encoding does not enter into
-/// it: a latin-1 file with no NUL in it is text to git and is text here.
-///
-/// `.gitattributes` is deliberately not consulted, so a file marked `-diff`
-/// there is counted as text: the accepted cost of not asking git. The file is
-/// streamed rather than read whole.
+/// Line counts for one UNTRACKED file, read in this process: asking git costs one
+/// `git diff --no-index` subprocess per file, and a poller reads the panel. The rules
+/// are git's own: a NUL within the first [`BINARY_SNIFF_BYTES`] is binary, otherwise
+/// every line counts, and a `-diff` attribute is deliberately not consulted.
 fn untracked_file_stat(path: &Path) -> DiffStat {
-    // Only a regular file is opened. A symlink is counted the way git counts
-    // one: its content is the target path, one line (git adds no newline), and
-    // the file it names is never read. Anything else (a FIFO, a socket, a
-    // device) has no lines to count, and opening a FIFO to read would block
-    // the listing until something wrote to it.
+    // Only a regular file is opened. A symlink is counted as git counts one: its
+    // content is the target path, one line, and the target is never read. A FIFO,
+    // socket or device has no lines, and opening a FIFO would block the listing.
     let Ok(meta) = fs::symlink_metadata(path) else {
         return DiffStat::Text(0, 0);
     };
@@ -5755,33 +5194,21 @@ fn parse_numstat_line(line: &str) -> Option<DiffStat> {
     }
 }
 
-/// The porcelain status codes git reports for ONE worktree-relative path.
-/// Both halves are `None` for a tracked file with nothing pending, which is
-/// how "unmodified" is expressed; an untracked file carries `unstaged: "?"`.
-/// The codes are the raw single-character porcelain v1 codes so the surfaces
-/// can reuse the status vocabulary they already render (`FileStatusIcon` and
-/// `fileStatusMeta` on the web).
+/// The porcelain status codes git reports for one worktree-relative path: both
+/// halves `None` for a tracked file with nothing pending, `unstaged: "?"` for an
+/// untracked one, and raw single-character codes the surfaces already render.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct FileStatusCodes {
     pub staged: Option<String>,
     pub unstaged: Option<String>,
 }
 
-/// Ask git for the status of exactly one path, for the web editor's file-info
-/// panel. `Ok(None)` means the directory is not a git repository at all, which
-/// is a real answer the panel shows rather than an error.
+/// Ask git for the status of exactly one path for the web editor's file-info
+/// panel; `Ok(None)` means the directory is not a git repository at all.
 ///
-/// Two things about the command line are load-bearing:
-///
-/// - The `--` separator, so a path beginning
-///   with a dash (`--force`) is read as a path and not as an option.
-/// - The `:(literal)` pathspec magic, so a name containing a glob
-///   metacharacter (`star[1].txt`) matches ITSELF. Git pathspecs are globs by
-///   default, so without it dux would answer about a different file.
-///
-/// A failure is classified rather than assumed: a second, cheap `rev-parse`
-/// decides whether git failed because there is no repository (answer `None`)
-/// or for some other reason (a real error the caller surfaces).
+/// The `--` separator keeps a dash-leading path from reading as an option, and
+/// the `:(literal)` magic makes a name with a glob character match itself. A
+/// failure is classified: no repository answers `None`, anything else is an error.
 pub(crate) fn file_status(worktree: &Path, rel_path: &str) -> Result<Option<FileStatusCodes>> {
     let wt = worktree.to_string_lossy();
     // No index lock: one file's status, read outside the worktree's lane, must
@@ -5832,20 +5259,13 @@ pub(crate) fn file_status(worktree: &Path, rel_path: &str) -> Result<Option<File
     }))
 }
 
-/// True when `path` sits inside a git working tree. Used only to classify a
-/// failed `git status` (no repository vs. a real failure).
+/// True when `path` sits inside a git working tree; used only to classify a
+/// failed `git status` (no repository versus a real failure).
 ///
-/// A SPAWN failure propagates rather than answering `false`: "git is not
-/// installed" and "this is not a repository" are different facts, and the
-/// info panel renders the second as a sentence the user will believe.
-///
-/// That propagation is deliberate and UNTESTED BY CONSTRUCTION, which is also
-/// deliberate. `Command::new("git")` is hardcoded with no seam, so the only
-/// way to make the spawn fail is a process-global `PATH` change, and the test
-/// binary runs every git test in one process: hiding git for this test hides
-/// it for all of them. A seam added only so a test could exist would put an
-/// injection point on a security-relevant git call site to buy one assertion,
-/// so the trade is refused and the gap is written down instead.
+/// A spawn failure propagates rather than answering `false`, because "git is not
+/// installed" and "not a repository" are different facts. That propagation is
+/// untested by construction: `Command::new("git")` has no seam, and a global `PATH`
+/// change would affect every git test in the one test binary, so no seam is added.
 fn is_inside_work_tree(path: &Path) -> Result<bool> {
     let output = Command::new("git")
         .args([
@@ -5858,22 +5278,13 @@ fn is_inside_work_tree(path: &Path) -> Result<bool> {
     Ok(output.status.success())
 }
 
-/// Which repository owns `dir`, as its top-level working-tree path.
-/// `Ok(None)` means `dir` is in no repository at all; a spawn failure is an
-/// error for the same reason as in [`is_inside_work_tree`].
+/// Which repository owns `dir`, as its top-level working-tree path, `Ok(None)`
+/// for no repository at all and a spawn failure as an error.
 ///
-/// This is how a NESTED repository is told apart from the worktree it happens
-/// to sit inside. It matters because a nested clone or a submodule is opaque
-/// to the outer repository: `git status` in the worktree lists nothing for
-/// anything under it, which is indistinguishable from "clean" unless somebody
-/// asks this question.
-///
-/// The spawn-failure propagation here is untested by construction for the same
-/// reason as [`is_inside_work_tree`], and deliberately so: no seam, and the
-/// only lever is a process-global `PATH` that every other git test shares.
-/// Note what IS covered, so the gap is not mistaken for a wider one: a
-/// non-zero exit (the ordinary "no repository here" answer) is `Ok(None)` and
-/// is tested; only the failure to spawn git at all is not.
+/// This tells a NESTED repository from the worktree it sits in: a nested clone or
+/// submodule is opaque to the outer repository, whose status lists nothing under
+/// it, which is indistinguishable from clean unless somebody asks. The spawn
+/// failure is untested by construction, for the same reason as [`is_inside_work_tree`].
 pub(crate) fn repository_root(dir: &Path) -> Result<Option<PathBuf>> {
     use std::os::unix::ffi::OsStrExt;
     let output = Command::new("git")
@@ -5893,22 +5304,14 @@ pub(crate) fn repository_root(dir: &Path) -> Result<Option<PathBuf>> {
     Ok(Some(PathBuf::from(std::ffi::OsStr::from_bytes(root))))
 }
 
-/// True when `rel_path` is ignored by `worktree`'s ignore rules.
+/// True when `rel_path` is ignored by `worktree`'s ignore rules: an ignored path
+/// appears in no `git status` listing, so without this everything under
+/// `node_modules` would answer "tracked and unmodified".
 ///
-/// An ignored path appears in NO `git status` listing, so without this
-/// question everything under `node_modules`, `target` or `dist` answers
-/// "tracked and unmodified", which is a lie the info panel would print.
-///
-/// The exit status is the whole result: 0 means ignored, 1 means not, and
-/// anything else is a real failure. `--` still guards a dash-leading name, but
-/// the `:(literal)` magic used by [`file_status`] is deliberately absent:
-/// MEASURED on git 2.55, `git check-ignore` rejects pathspec magic outright
-/// ("pathspec magic not supported by this command: 'literal'", exit 128). Its
-/// arguments are plain PATHNAMES rather than pathspecs, so a glob
-/// metacharacter in a name is already matched literally and needs no magic.
-///
-/// `check-ignore` consults the index by default, which is what we want: a
-/// TRACKED file that also matches an ignore rule answers "not ignored".
+/// The exit status is the whole result: 0 ignored, 1 not, anything else a real
+/// failure. The `:(literal)` magic is deliberately absent, because `check-ignore`
+/// rejects pathspec magic and its arguments are plain pathnames already; a tracked
+/// file matching an ignore rule answers "not ignored".
 pub(crate) fn path_is_ignored(worktree: &Path, rel_path: &str) -> Result<bool> {
     let wt = worktree.to_string_lossy();
     let output = Command::new("git")
@@ -5936,13 +5339,11 @@ fn parse_status_porcelain_z(raw: &[u8]) -> Vec<StatusEntry> {
 
         let index_status = char::from(record[0]);
         let worktree_status = char::from(record[1]);
-        // Renames consume an extra NUL-delimited "old path" record. Advance
-        // past it unconditionally so the next record is not misparsed as a
-        // top-level status, even when we end up dropping this entry below.
+        // Renames consume an extra NUL-delimited "old path" record: advance past it
+        // unconditionally, so the next record is not misparsed as a top-level status.
         let is_rename = matches!(index_status, 'R' | 'C') || matches!(worktree_status, 'R' | 'C');
-        // A non-UTF-8 source path is dropped the way a destination one is,
-        // leaving the entry itself intact: the source is extra information
-        // about a change that is reported either way.
+        // A non-UTF-8 source path is dropped the way a destination one is, leaving
+        // the entry intact: the source is extra information about a reported change.
         let renamed_from = if is_rename {
             records
                 .next()
@@ -5953,11 +5354,8 @@ fn parse_status_porcelain_z(raw: &[u8]) -> Vec<StatusEntry> {
             None
         };
 
-        // Strict UTF-8: lossy conversion silently substitutes U+FFFD for any
-        // non-UTF-8 bytes in a path. The resulting "string" is then used as
-        // an identifier for staging/discarding, which would no longer match
-        // the real on-disk path. Skip the entry instead so the user sees one
-        // less file rather than a mislabeled one that fails to act on.
+        // Strict UTF-8: a lossy path would become an identifier for staging or
+        // discarding that no longer matches the disk, so the entry is skipped.
         let path = match std::str::from_utf8(&record[3..]) {
             Ok(s) if !s.is_empty() => s.to_string(),
             Ok(_) => continue,
@@ -5994,9 +5392,8 @@ where
     let stat = parse_numstat_line(std::str::from_utf8(record).ok()?)?;
     let path_bytes = &record[second_tab + 1..];
 
-    // Strict UTF-8 for the same reason as parse_status_porcelain_z: the path
-    // string is the lookup key into the status map, so a U+FFFD-substituted
-    // string would silently fail to associate stats with the right entry.
+    // Strict UTF-8 for the same reason: a U+FFFD-substituted path would fail to
+    // associate the stats with the right entry.
     if !path_bytes.is_empty() {
         let path = std::str::from_utf8(path_bytes).ok()?.to_string();
         return Some((path, stat));
@@ -6012,13 +5409,10 @@ where
 
 /// Stage every named path in one git call.
 ///
-/// Paths are fed on stdin as NUL-delimited records, so a batch is bounded by
-/// the pipe rather than by `ARG_MAX`, and `--literal-pathspecs` makes each
-/// record a name rather than a pathspec: without it a file called `a*b.txt` or
-/// `:!magic.txt` would match, or exclude, its neighbours.
-///
-/// An empty slice is refused: git reads "no pathspec" as "the whole index",
-/// which for [`unstage_files`] means unstaging everything and exiting 0.
+/// Paths are fed on stdin as NUL-delimited records, so a batch is bounded by the
+/// pipe rather than `ARG_MAX`, and `--literal-pathspecs` makes each a name rather
+/// than a pathspec. An empty slice is refused, because git reads "no pathspec" as
+/// "the whole index", which for [`unstage_files`] would unstage everything.
 ///
 /// # Errors
 ///
@@ -6071,14 +5465,10 @@ impl StageReport {
 
 /// Stage `file_paths`, and say what was left out.
 ///
-/// Staging a folder stages exactly what its count covers, its files: `git add`
-/// on a folder would otherwise record every repository inside it (a nested
-/// clone, a worktree of this repository) as a link, which is neither a file nor
-/// what the row promised. Those repositories are found live, from the same
-/// `ls-files --others` records the folder was counted from, and each is left
-/// out with an `exclude` pathspec. A path that is itself a repository keeps its
-/// old behavior (git records it as a link, and the surfaces say so), except a
-/// worktree of this repository, which is refused.
+/// Staging a folder stages exactly its files: `git add` on a folder would record
+/// every repository inside it as a link, so those are found live and left out
+/// with an `exclude` pathspec. A path that is itself a repository keeps git's
+/// link behavior, except a worktree of this repository, which is refused.
 ///
 /// # Errors
 ///
@@ -6107,10 +5497,9 @@ pub struct StagePartition {
     pub refused: Vec<(String, String)>,
 }
 
-/// Stage every path that may be staged and refuse the rest one by one, for a
-/// batch: a folder holding nothing but repositories, or a worktree of this
-/// repository, is refused on its own with its sentence rather than failing
-/// the paths around it. Nothing is staged when every path is refused.
+/// Stage every path that may be staged and refuse the rest one by one, so a
+/// folder holding nothing but repositories is refused with its own sentence
+/// rather than failing the paths around it; nothing is staged when all are refused.
 ///
 /// # Errors
 ///
@@ -6171,9 +5560,8 @@ fn plan_stage(worktree_path: &Path, file_paths: &[String]) -> Result<StagePlan> 
             .map(|(rel, _)| exclude_spec(&rel))
             .collect();
         // Nothing but repositories: the stage would add nothing, so saying it
-        // staged the folder would be the lie. A folder the index already holds
-        // files of is a stage that has already happened, and a tracked change
-        // inside still counts, which only git can answer with a dry run.
+        // staged the folder would be a lie. A folder the index already holds files
+        // of is a stage that has already happened, and only git can answer a dry run.
         if !inside.has_file
             && !index_holds_anything_in(worktree_path, path)?
             && !stages_anything(worktree_path, path, &own)?
@@ -6275,10 +5663,9 @@ fn stages_anything(worktree_path: &Path, path: &str, excludes: &[Vec<u8>]) -> Re
 ///
 /// Fails when the slice is empty, git cannot be run, or `git reset` fails.
 pub fn unstage_files(worktree_path: &Path, file_paths: &[String]) -> Result<()> {
-    // No explicit `HEAD`: `git reset` defaults to it, and only that default
-    // copes with a repository that has no commit yet. Named, it is an unknown
-    // revision there and the batch fails (measured on git 2.53), although the
-    // single-path `reset HEAD -- <path>` is let through.
+    // No explicit `HEAD`: `git reset` defaults to it, and only that default copes
+    // with a repository that has no commit yet, where a named revision is unknown
+    // (measured on git 2.53).
     run_pathspec_batch(
         worktree_path,
         &["reset", "--quiet"],
@@ -6287,10 +5674,9 @@ pub fn unstage_files(worktree_path: &Path, file_paths: &[String]) -> Result<()> 
     )
 }
 
-/// Refuse a worktree-relative path that is not in its plain spelling before it
-/// reaches git or the filesystem. Every path the changed-files listing hands
-/// out is already plain, so this only ever stops a crafted one: `x/..` names
-/// the whole worktree to `git add`, `git reset`, `git checkout` and a delete.
+/// Refuse a worktree-relative path not in its plain spelling before it reaches git
+/// or the filesystem: `x/..` names the whole worktree to `git add`, `reset`,
+/// `checkout` and a delete.
 fn refuse_unplain_path(path: &str, what: &str) -> Result<()> {
     if crate::model::is_lexically_normal_path(path) {
         Ok(())
@@ -6301,9 +5687,8 @@ fn refuse_unplain_path(path: &str, what: &str) -> Result<()> {
     }
 }
 
-/// Why `path` must not be staged, or `None` when it may be. Today that is one
-/// case, a linked worktree of this same repository; a route asks this first so
-/// the refusal reaches the browser as a refusal rather than as a git failure.
+/// Why `path` must not be staged, or `None` when it may be: today a linked worktree
+/// of this same repository, refused so the browser gets a refusal, not a git failure.
 pub fn stage_refusal(worktree_path: &Path, path: &str) -> Option<String> {
     let dir = worktree_path.join(path);
     folding::is_linked_worktree_dir(worktree_path, &dir).then(|| {
@@ -6346,9 +5731,8 @@ enum PathspecMagic {
     PerSpec,
 }
 
-/// Run one git command that changes the index over pathspecs fed on stdin,
-/// read as `magic` says, once another program's index lock has had its wait
-/// (see [`IndexLockWait`]).
+/// Run one git command that changes the index over pathspecs fed on stdin, read as
+/// `magic` says, once another program's index lock has had its wait.
 fn run_pathspecs<P: AsRef<[u8]>>(
     worktree_path: &Path,
     subcommand: &[&str],
@@ -6368,9 +5752,8 @@ fn run_pathspecs<P: AsRef<[u8]>>(
     .map(|_| ())
 }
 
-/// One git command over pathspecs fed on stdin, answering its standard
-/// output. `lock` is the wait a change to the index made, whose note a
-/// refusal carries.
+/// One git command over pathspecs fed on stdin, answering its standard output;
+/// `lock` is the wait a change to the index made, whose note a refusal carries.
 fn run_pathspecs_output<P: AsRef<[u8]>>(
     worktree_path: &Path,
     subcommand: &[&str],
@@ -6402,10 +5785,9 @@ fn run_pathspecs_output<P: AsRef<[u8]>>(
         payload.extend_from_slice(path.as_ref());
         payload.push(0);
     }
-    // Written on a thread of its own: git may answer on stdout before it has
-    // read the whole list, or exit early (the worktree is gone), and a write
-    // ahead of the wait would then block on a full pipe or fail with a broken
-    // pipe, hiding git's own reason and leaving the child unreaped.
+    // Written on a thread of its own: git may answer before reading the whole list,
+    // or exit early (the worktree is gone), and a write ahead of the wait would
+    // block or fail with a broken pipe, hiding git's own reason.
     let writer = std::thread::spawn(move || std::io::Write::write_all(&mut stdin, &payload));
     let output = child.wait_with_output()?;
     let written = writer
@@ -6459,10 +5841,9 @@ pub fn unstage_file(worktree_path: &Path, file_path: &str) -> Result<()> {
     Ok(())
 }
 
-/// Refuse to delete a folder that holds nothing a delete would remove: its
-/// only contents are repositories of their own (which the delete keeps) or
-/// files the repository ignores. Reporting a deletion that did not happen is
-/// the lie this stops.
+/// Refuse to delete a folder that holds nothing a delete would remove: only
+/// repositories of their own (which the delete keeps) or files the repository
+/// ignores, so reporting a deletion that did not happen is what this stops.
 fn refuse_empty_untracked_folder(worktree_path: &Path, dir: &str) -> Result<folding::FolderInside> {
     let inside = folding::folder_inside(worktree_path, dir)?;
     if inside.deletable_files().next().is_some() {
@@ -6481,12 +5862,9 @@ fn refuse_empty_untracked_folder(worktree_path: &Path, dir: &str) -> Result<fold
 /// Delete exactly what an untracked folder's row counted: its untracked,
 /// not-ignored files, and the directories left empty by that.
 ///
-/// `git clean -f -d` without `-x` keeps every ignored file (a local `.env`,
-/// a build cache), which the row never counted and the dialog never named, and
-/// without a second `-f` it does not enter a repository of its own inside the
-/// folder: both measured on git 2.53. A directory that still holds an ignored
-/// file stays, with that file in it. `--literal-pathspecs` and `--` keep a
-/// folder named like a glob or an option to itself.
+/// `git clean -f -d` without `-x` keeps every ignored file, and without a second
+/// `-f` it does not enter a repository of its own inside the folder (both measured
+/// on git 2.53); `--literal-pathspecs` and `--` keep a glob-like name to itself.
 fn clean_untracked_folder(
     worktree_path: &Path,
     dir: &str,
@@ -6517,18 +5895,14 @@ fn clean_untracked_folder(
     Ok(())
 }
 
-/// Delete exactly the files a folder holding a bare repository counted, and
-/// then the directories that leaves empty, deepest first.
+/// Delete exactly the files a folder holding a bare repository counted, and then
+/// the directories that leaves empty, deepest first.
 ///
-/// `git clean -d` cannot do this: git lists a bare repository's insides as
-/// untracked files, and it removes an untracked directory whole whatever
-/// exclude pathspec it is given (measured on git 2.53). So the files are the
-/// ones `ls-files --others --exclude-standard` listed (what `git clean -f`
-/// without `-x` would remove), each removed as an entry and never followed
-/// through a symlink, and a directory goes only when nothing is left in it:
-/// an ignored file, a repository of its own or a bare repository keeps it.
-/// An empty directory that held no file to begin with is left alone, which is
-/// the one thing this does more carefully than `git clean -d`.
+/// `git clean -d` cannot: git lists a bare repository's insides as untracked files,
+/// and removes an untracked directory whole whatever exclude pathspec it is given
+/// (measured on git 2.53). Each entry is removed and never followed through a
+/// symlink; a directory goes only when nothing is left in it, and an empty
+/// directory that held no file to begin with is left alone.
 fn delete_counted_files(
     worktree_path: &Path,
     dir: &str,
@@ -6563,17 +5937,15 @@ fn delete_counted_files(
     Ok(())
 }
 
-/// What the user confirmed they were deleting, for a folder row: the dialog is
-/// worded from the row's kind when it opened, and the delete must not do
-/// something else if the folder changed kind before the confirm landed.
+/// What the user confirmed they were deleting for a folder row, so the delete does
+/// not do something else if the folder changed kind before the confirm landed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConfirmedEntry {
     /// One file: deleted when untracked, restored from HEAD when tracked.
     File,
     /// An ordinary folder: its untracked files are cleaned, ignored files and
-    /// repositories inside it kept. `files` is how many files the user was
-    /// told would go: the delete refuses when more would go now, and takes
-    /// fewer without asking again.
+    /// repositories kept; `files` is how many the user was told would go, and the
+    /// delete refuses when more would go now, taking fewer without asking again.
     Folder {
         /// How many files the user was told would go.
         files: usize,
@@ -6582,10 +5954,9 @@ pub enum ConfirmedEntry {
     Repository,
 }
 
-/// A git action refused on purpose, with the sentence that says why: a delete
-/// of an entry that is no longer what the user confirmed, or a folder action
-/// that would do nothing. A refusal rather than a failure, so a route can
-/// answer it as one (a 400 carrying the sentence).
+/// A git action refused on purpose, with the sentence that says why: a delete of an
+/// entry that is no longer what the user confirmed, or a folder action that would
+/// do nothing. A route answers it as a 400 carrying the sentence.
 #[derive(Debug)]
 pub struct Refusal(pub String);
 
@@ -6607,9 +5978,8 @@ pub enum FileTracking {
     Tracked,
 }
 
-/// [`discard_confirmed`] with nothing confirmed, cleared for any path: what
-/// the discard itself decides, for its own tests. Every real caller goes
-/// through a claim and a clearance.
+/// [`discard_confirmed`] with nothing confirmed, cleared for any path, for its own
+/// tests; every real caller goes through a claim and a clearance.
 #[cfg(test)]
 pub(crate) fn discard_file(
     worktree_path: &Path,
@@ -6622,27 +5992,17 @@ pub(crate) fn discard_file(
     .map(|_| ())
 }
 
-/// Discard `file_path`, refusing when a folder is no longer what the user
-/// confirmed.
+/// Discard `file_path`, refusing when a folder is no longer what the user confirmed.
 ///
-/// The kind of an untracked folder is re-derived here, from git, at the moment
-/// of deleting, and compared with `confirmed`: a folder that became a
-/// repository (an agent ran `git init` in it) or a repository that became a
-/// folder is refused with a sentence asking the user to look again, because
-/// the dialog they agreed to described something else. A folder that now
-/// holds more files than the user was told is refused the same way; one that
-/// holds fewer is deleted. With nothing confirmed a plain file is discarded
-/// and any directory refused.
+/// The kind of an untracked folder is re-derived from git at the moment of
+/// deleting and compared with `confirmed`: a folder that became a repository, or
+/// the reverse, is refused with a sentence asking the user to look again, as is
+/// one holding more files than the user was told; fewer is deleted. With nothing
+/// confirmed a plain file is discarded and any directory refused.
 ///
-/// Answers how many files went: one for a file (deleted or restored), the
-/// files actually deleted for a folder, and none for a repository of its own,
-/// which goes whole and was never counted in files.
-///
-/// A folder or a repository is deleted only with a clearance for exactly that
-/// path (see [`crate::destructive`]): `clear` is asked for one once the entry
-/// has been confirmed to be what the user agreed to delete, right before
-/// anything goes, and a refusal comes back as a
-/// [`crate::destructive::Refused`] error.
+/// Answers how many files went. A folder or repository is deleted only with a
+/// clearance for exactly that path (see [`crate::destructive`]), asked for right
+/// before anything goes; a refusal comes back as [`crate::destructive::Refused`].
 ///
 /// # Errors
 ///
@@ -6713,9 +6073,8 @@ pub fn discard_confirmed<'c>(
     Ok(1)
 }
 
-/// The worktree `worktree_path` resolved and the location of the entry
-/// `file_path` names, refusing when that entry is the worktree itself or lies
-/// inside `.git`.
+/// The worktree `worktree_path` resolved and the location of the entry `file_path`
+/// names, refusing when that entry is the worktree itself or lies inside `.git`.
 ///
 /// # Errors
 ///
@@ -6724,16 +6083,9 @@ fn refuse_root_or_git(
     worktree_path: &Path,
     file_path: &str,
 ) -> Result<(Option<PathBuf>, Option<PathBuf>)> {
-    // Whatever the path's text says, a discard never lands on the worktree
-    // itself or on anything inside `.git`, the two targets whose loss takes
-    // every other file (or the whole history) with it.
-    //
-    // The entry itself is what gets deleted or restored, so its location is
-    // what is checked: the parent directory resolved (which is how a symlinked
-    // parent reaching into `.git` is caught) with the entry's own name put back.
-    // Canonicalizing the whole path would follow a link at the end, and an
-    // untracked `self -> .` or `hooks -> .git/hooks` would read as the worktree
-    // or `.git` although deleting it removes only the link.
+    // Whatever the path's text says, a discard never lands on the worktree itself or
+    // on anything inside `.git`. The parent is resolved with the entry's own name put
+    // back, because canonicalizing the whole path would follow a link at the end.
     let entry_location = |path: &Path| -> Option<PathBuf> {
         let name = path.file_name()?;
         let parent = path.parent()?.canonicalize().ok()?;
@@ -6762,14 +6114,14 @@ fn refuse_root_or_git(
     Ok((root, entry))
 }
 
-/// [`discard_confirmed`] for an untracked `file_path`, whose entry resolves to
-/// `entry` in the worktree resolved as `root`: a file or a link is deleted, and
-/// a folder or a repository only as `confirmed` names it.
+/// [`discard_confirmed`] for an untracked `file_path` whose entry resolves to `entry`
+/// in the worktree resolved as `root`: a file or link is deleted, and a folder or
+/// repository only as `confirmed` names it.
 ///
 /// # Errors
 ///
-/// Fails when the entry lies outside the worktree, is not what the user
-/// confirmed, the clearance is refused, or the removal fails.
+/// Fails when the entry lies outside the worktree, is not what the user confirmed,
+/// the clearance is refused, or the removal fails.
 fn discard_untracked<'c>(
     worktree_path: &Path,
     file_path: &str,
@@ -6782,13 +6134,9 @@ fn discard_untracked<'c>(
     >,
 ) -> Result<usize> {
     let full = worktree_path.join(file_path);
-    // Defense-in-depth before a destructive remove: callers classify the
-    // path against live `git status` output (which never yields paths
-    // outside the worktree), but a filesystem delete should not rest on
-    // that invariant alone. The entry's own location (its parent resolved,
-    // so a symlinked parent component that escapes is caught) must lie in
-    // the worktree. A link at the end is not followed: deleting it removes
-    // the link, whatever it points at, even at nothing.
+    // Defence in depth before a destructive remove: the entry's own location (its
+    // parent resolved, so a symlinked parent that escapes is caught) must lie in the
+    // worktree; a link at the end is not followed, so deleting it removes the link.
     let inside = matches!((root, entry), (Some(root), Some(entry)) if entry.starts_with(root));
     if !inside {
         return Err(anyhow!(
@@ -6807,10 +6155,9 @@ fn discard_untracked<'c>(
         return delete_untracked_directory(worktree_path, file_path, confirmed, clear);
     }
     match confirmed {
-        // No confirmation is what an older client sends for a file,
-        // and deleting one file is what it always meant. A symbolic
-        // link is cleared first, judged at its own path: an agent's
-        // folder or a project's repository can be the link itself.
+        // No confirmation is what an older client sends for a file. A symbolic link
+        // is cleared first, judged at its own path: an agent's folder or a project's
+        // repository can be the link itself.
         None | Some(ConfirmedEntry::File) => {
             if meta.file_type().is_symlink() {
                 clear().map_err(anyhow::Error::new)?.require(&full)?;
@@ -6848,9 +6195,8 @@ fn delete_untracked_directory<'c>(
              deleted; refresh the changes and look again before deleting it."
         )))
     };
-    // A directory goes only when the delete names what it is: a file
-    // row that a folder has since replaced, or a request that says
-    // nothing, must not clean a folder nobody was shown.
+    // A directory goes only when the delete names what it is: a request that says
+    // nothing must not clean a folder nobody was shown.
     let (whole_repository, promised) = match confirmed {
         Some(ConfirmedEntry::Folder { files }) => (false, files),
         Some(ConfirmedEntry::Repository) => (true, 0),
@@ -6863,9 +6209,8 @@ fn delete_untracked_directory<'c>(
             ))));
         }
     };
-    // Re-derived now, from git, the way the listing decided it: a
-    // folder that only looks like a repository must be cleaned, not
-    // removed whole, or its ignored files go with it.
+    // Re-derived now from git the way the listing decided it: a folder that only
+    // looks like a repository must be cleaned, not removed whole.
     match untracked_directory_kind(worktree_path, file_path)? {
         UntrackedDirectoryKind::LinkedWorktree => Err(anyhow!(
             "\"{file_path}/\" is a worktree of this same repository, not a \
@@ -6911,16 +6256,9 @@ fn delete_untracked_directory<'c>(
 ///
 /// Fails, naming the ancestor, when one is a file or a link.
 fn refuse_ancestors_in_the_way(worktree_path: &Path, file_path: &str) -> Result<()> {
-    // Checked right before git runs, under the caller's hold. `git checkout
-    // -- <path>` makes room for the file by removing whatever stands in its
-    // way, and none of that was confirmed:
-    // - an ANCESTOR that is now a file or a link (git removes it to make the
-    //   folder the file lives in): refused, naming it;
-    // - the path itself as a FOLDER (git deletes it recursively: a standalone
-    //   agent's folder, a project's repository): refused;
-    // - the path itself as a LINK (git removes the link, which an agent's
-    //   folder can be): only with a clearance for the link, judged at the
-    //   link's own path, through the one destructive gate.
+    // Checked right before git runs: `git checkout -- <path>` makes room by removing
+    // whatever stands in its way, and none of that was confirmed: an ancestor that is
+    // now a file or link, or the path as a folder, is refused; a link needs a clearance.
     let mut ancestor = PathBuf::new();
     let components: Vec<_> = Path::new(file_path).components().collect();
     for component in components.iter().take(components.len().saturating_sub(1)) {
@@ -6947,14 +6285,12 @@ fn refuse_ancestors_in_the_way(worktree_path: &Path, file_path: &str) -> Result<
 }
 
 /// Classify a discard request against the worktree's LIVE git status and return
-/// whether the target file is untracked. Discard is destructive (it deletes
-/// untracked files and restores tracked ones from HEAD via [`discard_file`]), so
-/// the tracked vs untracked distinction must be derived from `git status` at the
-/// moment of the action, never trusted from a client flag or a snapshot captured
-/// earlier: a file's tracked/untracked state can change between when a UI decides
-/// to offer the discard and when the user confirms it. A file that is currently
-/// STAGED cannot be discarded (unstage it first), and a file with no working-tree
-/// change has nothing to discard; both are reported as an error.
+/// whether the target file is untracked: the tracked/untracked distinction must
+/// be derived at the moment of the action, never trusted from a client flag or an
+/// earlier snapshot, because it can change between the offer and the confirm.
+///
+/// A staged file cannot be discarded (unstage it first), and one with no
+/// working-tree change has nothing to discard; both are errors.
 ///
 /// # Errors
 ///
@@ -6963,12 +6299,9 @@ fn refuse_ancestors_in_the_way(worktree_path: &Path, file_path: &str) -> Result<
 pub fn discard_classify(worktree_path: &Path, path: &str) -> Result<bool> {
     refuse_unplain_path(path, "discard")?;
     let (staged, unstaged) = changed_files_for_decisions(worktree_path)?;
-    // A path inside a folded folder is answered for by that folder's row: a
-    // file reached by expanding an untracked folder is untracked, and one
-    // inside a folder staged whole is staged. But only a path git itself lists
-    // there is a change: an ignored file, a missing one or one inside a
-    // repository of its own must not be reached through the folder, so a child
-    // path is confirmed with git before the folder's row may answer for it.
+    // A path inside a folded folder is answered for by that folder's row, but only
+    // a path git itself lists there is a change: an ignored, missing or nested-repo
+    // child must not be reached through the folder, so git confirms it first.
     let asked = [path.to_string()];
     let confirmed = |files: &[crate::model::ChangedFile], side| -> Result<bool> {
         Ok(rows_answering(worktree_path, files, side, &asked)?.contains(path))
@@ -6985,9 +6318,8 @@ pub fn discard_classify(worktree_path: &Path, path: &str) -> Result<bool> {
         Some(row) if row.path != path && !confirmed(&unstaged, ChangesSide::Unstaged)? => None,
         other => other,
     };
-    // A file inside a repository's git directory (a bare repository in a
-    // folded folder) is one git lists as a plain file, and a folder delete
-    // keeps it: it is not discarded through the folder either.
+    // A file inside a bare repository's git directory is listed as a plain file and
+    // a folder delete keeps it, so it is not discarded through the folder either.
     if under_a_folder
         && let Some(repository) =
             folding::git_directory_above(worktree_path, path, &mut HashMap::new())
@@ -7003,9 +6335,8 @@ pub fn discard_classify(worktree_path: &Path, path: &str) -> Result<bool> {
              repository of its own, so there is nothing to discard."
         );
     }
-    // Reject when the file is staged (and has no separate unstaged change). The
-    // TUI and web both surface "Unstage the file first to discard changes." for
-    // this case.
+    // Reject a staged file with no separate unstaged change; both surfaces say
+    // "Unstage the file first to discard changes." for this case.
     if staged_row.is_some() && unstaged_row.is_none() {
         anyhow::bail!("Unstage the file first to discard changes.");
     }
@@ -7015,18 +6346,15 @@ pub fn discard_classify(worktree_path: &Path, path: &str) -> Result<bool> {
     }
 }
 
-/// The typed outcome of [`commit_preflight`]: the single decision both surfaces
-/// share for whether a commit may proceed. The refusal reasons are stable CODES,
-/// not user-facing strings, so each surface renders its own copy (the TUI status
-/// line vs the web 400 body) without the wording being pinned in core.
+/// The typed outcome of [`commit_preflight`], the one decision both surfaces share:
+/// stable CODES rather than user-facing strings, so each surface renders its own
+/// copy without the wording being pinned in core.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommitPreflight {
     /// The message is empty or whitespace-only.
     EmptyMessage,
-    /// The message is fine but nothing is staged (live `git status` has no staged
-    /// entry), so `git commit` would fail. Checked against LIVE status rather than
-    /// a cached changed-files list so the decision matches the worktree as it is
-    /// at commit time, not when the commit UI was last refreshed.
+    /// The message is fine but nothing is staged, checked against LIVE status so the
+    /// decision matches the worktree at commit time.
     NothingStaged,
     /// A real message and at least one staged change: safe to commit.
     Ready,
@@ -7040,71 +6368,33 @@ pub fn commit_preflight(worktree_path: &Path, message: &str) -> CommitPreflight 
     }
     match changed_files_for_decisions(worktree_path) {
         Ok((staged, _unstaged)) if staged.is_empty() => CommitPreflight::NothingStaged,
-        // A git-status error is not a preflight refusal: fall through to Ready and
-        // let the actual `git commit` surface the underlying error. Treating a
-        // transient status failure as "nothing staged" would wrongly block a valid
-        // commit.
+        // A status error is not a preflight refusal: fall through and let `git commit`
+        // surface it, rather than wrongly blocking a valid commit.
         _ => CommitPreflight::Ready,
     }
 }
 
-/// Replace the worktree's absolute path with `.` wherever it appears in text
-/// bound for a user-facing message.
+/// Replace the worktree's absolute path with `.` wherever it appears in text bound
+/// for a user-facing message, so a browser on another machine reads the actionable
+/// part; the full text still goes to `dux.log`.
 ///
-/// git names files by absolute path in a lot of its diagnostics, and on the web
-/// the reader is a browser that may be on a different machine entirely, where
-/// the server's directory layout is noise at best. Stripping the prefix keeps
-/// the part that is actually actionable (which file, which hook, what it said)
-/// and drops the part that is not. The full untouched text still goes to
-/// `dux.log` for the operator.
+/// The match is literal but must land on a path boundary, preceded by the start of
+/// the text, whitespace, a quote or path-opening punctuation, and followed by a
+/// separator, the opening quote, or the end: agent worktrees are siblings like
+/// `proj/agent` and `proj/agent-2`, and a plain replace renders the second as
+/// `.-2/f.rs`, an invented path rather than a hidden one.
 ///
-/// The match is LITERAL but must land on a path BOUNDARY, meaning the prefix is
-/// followed by a separator or by the end of the path. A plain `str::replace`
-/// was not enough, and the case is not hypothetical: agent worktrees are
-/// siblings under one project root, so `.../proj/agent` and `.../proj/agent-2`
-/// coexist by construction, and a mention of the second one rendered as
-/// `.-2/f.rs`. That is a WRONG path rather than a hidden one, which is worse,
-/// because nothing tells the reader it is not real. A path this function
-/// declines to shorten is still shown in full, which is the same harmless
-/// degradation a miss always had.
-///
-/// The string compared is the one git was handed as `-C`, so it matches what
-/// git echoes back. A trailing separator on it is ignored rather than producing
-/// a doubled slash.
-///
-/// What counts as a boundary depends on whether the path is QUOTED, and it has
-/// to, which was found by a `dux-web` test rather than reasoned about: git
-/// writes `fatal: cannot change to '/wt/proj/agent': No such file or
-/// directory`, a message that names the server's path and nothing else, and a
-/// rule accepting only a separator or the end of the text would leave it in
-/// full. So when the match is immediately preceded by `'` or `"`, the matching
-/// quote closes the path too.
-///
-/// The boundary set is deliberately no wider than that. A space or a comma
-/// cannot join it, because a filename may contain either: with a sibling
-/// worktree named `agent 2`, treating a space as a boundary would shorten
-/// `/wt/proj/agent 2/f.rs` to `./2/f.rs`, which is the exact class of invented
-/// path this rule exists to prevent. Inside a quoted run the quote is safe for
-/// the same reason it is safe to git, since the opening quote is what says a
-/// quoted path is being read at all.
-///
-/// The match must START a path too: it is preceded by the start of the text,
-/// whitespace, a quote, or punctuation that opens a path in prose (`(`, `[`,
-/// `<`, `=`, `:`). Found inside a longer path (`/var/x` in `/private/var/x/a`)
-/// it is a different path, and shortening it would read `/private./a`.
-///
-/// This strips only the path as given. git often prints the RESOLVED one, so a
-/// worktree reached through a symlink (`/var` on macOS) needs
-/// [`redact_resolved_worktree_path`] with its canonical form as well.
+/// A space or comma is not a boundary because a filename may contain either, and a
+/// trailing separator on the worktree path is ignored rather than doubled. This
+/// strips only the path as given; [`redact_resolved_worktree_path`] also strips
+/// the resolved one.
 pub fn redact_worktree_path(text: &str, worktree_path: &Path) -> String {
     redact_resolved_worktree_path(text, worktree_path, None)
 }
 
-/// [`redact_worktree_path`] that also strips `canonical`, the worktree's
-/// resolved path, so git's text reads `./` whether git printed the path it was
-/// given or the one it resolved. Resolving it is filesystem I/O, so the caller
-/// does that off the UI and engine threads (on the worker that ran git) and
-/// passes the answer, `None` when it could not be resolved.
+/// [`redact_worktree_path`] that also strips `canonical`, the worktree's resolved
+/// path, so git's text reads `./` either way; resolving is filesystem I/O, so the
+/// caller does it off-thread and passes the answer, `None` when it could not.
 pub fn redact_resolved_worktree_path(
     text: &str,
     worktree_path: &Path,
@@ -7140,10 +6430,8 @@ fn strip_path(text: &str, wt: &str) -> String {
             c.is_whitespace() || matches!(c, '\'' | '"' | '(' | '[' | '<' | '=' | ':')
         });
         let next = after.chars().next();
-        // A boundary is a separator, the closing quote, or the end of the text.
-        // Anything else means this is a DIFFERENT path that merely starts with
-        // the same characters, and shortening it would invent one that does not
-        // exist.
+        // A boundary is a separator, the closing quote, or the end; anything else
+        // means a DIFFERENT path that merely starts the same, which must stay whole.
         let at_boundary = match next {
             None | Some('/') => true,
             Some(c) => Some(c) == opening_quote,
@@ -7171,13 +6459,9 @@ const INDEX_LOCK_POLL: std::time::Duration = std::time::Duration::from_millis(50
 /// a git program that is still running.
 const LEFTOVER_LOCK_AGE: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Where git takes `worktree`'s index lock, resolved by git itself so a linked
-/// worktree's lives in its own admin folder. `None` when git cannot say.
-///
-/// git answers with the resolved path, so a lock inside the worktree is
-/// re-rooted onto `worktree` as given: the sentences that name it then read
-/// `./` once the worktree's path is stripped, whether it was given through a
-/// symlink (`/var` on macOS) or not.
+/// Where git takes `worktree`'s index lock, resolved by git so a linked worktree's
+/// lives in its own admin folder, `None` when git cannot say; a lock inside the
+/// worktree is re-rooted onto `worktree` as given, so the sentences read `./`.
 fn index_lock_path(worktree: &Path) -> Option<PathBuf> {
     let path = git_index_lock_path(worktree)?;
     let inside = fs::canonicalize(worktree)
@@ -7207,15 +6491,12 @@ fn git_index_lock_path(worktree: &Path) -> Option<PathBuf> {
     (!path.as_os_str().is_empty()).then_some(path)
 }
 
-/// The wait a change to the index makes before it runs, and what its lock
-/// means if git refuses anyway.
+/// The wait a change to the index makes before it runs, and what its lock means if
+/// git refuses anyway.
 ///
-/// dux's own reads and changes take their turns in the worktree's lane, so a
-/// lock found here belongs to another program: the agent's own git, a
-/// terminal, an editor. The change waits up to [`INDEX_LOCK_WAIT`] for it to
-/// go and then runs git exactly once, whatever it found. It never runs git a
-/// second time after a refusal: a hook, a signing program or an fsmonitor
-/// may already have run, and running them again is not dux's to decide.
+/// dux's own work takes its turn in the worktree's lane, so a lock found here is
+/// another program's; the change waits up to [`INDEX_LOCK_WAIT`] and then runs git
+/// exactly once, never again after a refusal, because a hook may already have run.
 pub(crate) struct IndexLockWait {
     lock: Option<PathBuf>,
 }
@@ -7254,9 +6535,8 @@ impl IndexLockWait {
         }
     }
 
-    /// The sentence a change git refused adds when the lock is there right
-    /// after: another program is using the worktree, or, once the lock is over
-    /// a minute old, it may be left over from a crash.
+    /// The sentence a change git refused adds when the lock is there right after:
+    /// another program is using the worktree, or the lock may be a crash's leftover.
     fn refusal_note(&self) -> Option<String> {
         let path = self.lock.as_ref()?;
         let meta = fs::symlink_metadata(path).ok()?;
@@ -7274,9 +6554,8 @@ impl IndexLockWait {
         })
     }
 
-    /// The leftover-lock sentence, only for a lock over a minute old: after a
-    /// listing was stopped, a fresh lock may be the one its own git left, so
-    /// nothing is said about it.
+    /// The leftover-lock sentence, only for a lock over a minute old: after a listing
+    /// was stopped, a fresh lock may be the one its own git left.
     fn leftover_note(&self) -> Option<String> {
         let path = self.lock.as_ref()?;
         let age = fs::symlink_metadata(path)
@@ -7288,9 +6567,8 @@ impl IndexLockWait {
         (age > LEFTOVER_LOCK_AGE).then(|| leftover_lock_sentence(path))
     }
 
-    /// `error` with the refusal note appended, when there is one. `redact`
-    /// is the worktree whose path git's own text had stripped, so the lock's
-    /// path reads the same way.
+    /// `error` with the refusal note appended, when there is one; `redact` is the
+    /// worktree whose path git's own text had stripped, so it reads the same way.
     pub(crate) fn explain(&self, error: anyhow::Error, redact: Option<&Path>) -> anyhow::Error {
         let Some(note) = self.refusal_note() else {
             return error;
@@ -7307,9 +6585,8 @@ impl IndexLockWait {
     }
 }
 
-/// What to do about an index lock over a minute old, which may be left over
-/// from a crash. dux never deletes it: whether a git program still runs is the
-/// user's to know.
+/// What to do about an index lock over a minute old, which may be a crash's leftover;
+/// dux never deletes it, because whether a git program still runs is the user's to know.
 fn leftover_lock_sentence(path: &Path) -> String {
     format!(
         "The lock file has been there for over a minute, so it may be left over from a git \
@@ -7318,22 +6595,10 @@ fn leftover_lock_sentence(path: &Path) -> String {
     )
 }
 
-/// Build the error for a failed git subprocess, carrying BOTH streams.
-///
-/// stderr alone is not enough, and the reason is worth writing down because the
-/// obvious reason is wrong. It is often said that hook frameworks like
-/// `pre-commit` and `lint-staged` print their reports to stdout and are
-/// therefore lost by an stderr-only capture. That was MEASURED on git 2.55 and
-/// is NOT what happens: git redirects a hook's stdout onto its own stderr, so a
-/// rejecting hook's report arrives on stderr either way.
-///
-/// What IS lost is git's own reporting. Measured on git 2.55, `git commit`
-/// writes "nothing to commit, working tree clean" and "no changes added to
-/// commit (use \"git add\"...)" to STDOUT with stderr completely EMPTY, exiting
-/// 1, so an stderr-only capture produced the error "git commit failed: " with
-/// no reason in it at all. The unmerged-files case splits across both streams
-/// (`error: Committing is not possible...` on stderr, `U <file>` on stdout).
-/// Taking both is the only capture that always carries the reason.
+/// Build the error for a failed git subprocess, carrying BOTH streams: a hook's
+/// stdout is redirected to git's stderr, but git's own "nothing to commit" and
+/// "no changes added to commit" arrive on STDOUT with stderr empty (measured on
+/// git 2.55), and the unmerged case splits across both.
 fn git_failure(what: &str, worktree_path: &Path, output: &std::process::Output) -> anyhow::Error {
     let mut detail = String::new();
     for stream in [&output.stdout, &output.stderr] {
@@ -7380,12 +6645,13 @@ pub fn commit(worktree_path: &Path, message: &str) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-/// Pushes the checked-out branch to `origin`, setting it as the upstream, and returns git's report.
+/// Pushes the checked-out branch to `origin`, setting it as the upstream, and
+/// returns git's report; `timeout` bounds the network call.
 ///
 /// # Errors
 ///
-/// Fails when HEAD is detached, git cannot be run, the push fails (with git's own reason), or it
-/// does not finish within `timeout` (`[git] network_timeout_seconds`; `None` is no limit).
+/// Fails when HEAD is detached, git cannot be run, the push fails, or it does not
+/// finish within `timeout` (`[git] network_timeout_seconds`; `None` is no limit).
 pub fn push(
     worktree_path: &Path,
     timeout: Option<std::time::Duration>,
@@ -7396,11 +6662,9 @@ pub fn push(
             "HEAD is detached; check out a branch before pushing"
         ));
     };
-    // `--` so the branch is read as a REFSPEC and never as an option. Without
-    // it, a checkout whose HEAD points at a ref named `--all` pushes EVERY
-    // branch to the remote. Measured on git 2.55. The fully qualified form,
-    // because a refspec's leading `+` means force and a branch may be called
-    // `+feature`: as a bare refspec that force-pushes `feature` instead.
+    // `--` so the branch is a REFSPEC and never an option: without it a HEAD at a
+    // ref named `--all` pushes every branch (measured on git 2.55). Fully qualified,
+    // because a refspec's leading `+` means force and a branch may be called `+feature`.
     let refspec = format!("refs/heads/{branch}");
     let output = network_git(
         worktree_path,
@@ -7415,9 +6679,8 @@ pub fn push(
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
 
-/// Return the contents of a file as raw bytes as it exists at HEAD, or `None`
-/// for new (untracked) files. Uses the plumbing command `cat-file` which is
-/// immune to user configuration.
+/// The contents of a file as raw bytes at HEAD, or `None` for a new file; the
+/// plumbing `cat-file` is immune to user configuration.
 ///
 /// # Errors
 ///
@@ -7439,10 +6702,8 @@ pub fn file_bytes_at_head(worktree_path: &Path, path: &str) -> Result<Option<Vec
     Ok(Some(output.stdout))
 }
 
-/// Return the size in bytes of a file's blob at HEAD via the plumbing command
-/// `cat-file -s` (which reads the object header WITHOUT inflating the whole
-/// blob), or `None` for new (untracked) files. Lets a caller cap a diff/read by
-/// size before buffering the full HEAD content into memory.
+/// The size in bytes of a file's blob at HEAD via `cat-file -s`, which reads the
+/// object header without inflating it, or `None` for a new file.
 pub(crate) fn blob_size_at_head(worktree_path: &Path, path: &str) -> Result<Option<u64>> {
     let output = Command::new("git")
         .args([
@@ -7457,10 +6718,8 @@ pub(crate) fn blob_size_at_head(worktree_path: &Path, path: &str) -> Result<Opti
         // Not present at HEAD (new/untracked file).
         return Ok(None);
     }
-    // A successful `cat-file -s` always prints just the decimal byte size. A parse
-    // failure here means genuinely unexpected output (corrupt store, a wrapper
-    // injecting text); propagate it rather than collapsing it into the `None`
-    // ("absent at HEAD") sentinel, which would silently skip the caller's size cap.
+    // A successful `cat-file -s` prints only a decimal size, so a parse failure is
+    // genuinely unexpected output and must not collapse into the "absent" sentinel.
     let raw = String::from_utf8_lossy(&output.stdout);
     let size = raw.trim().parse::<u64>().map_err(|e| {
         anyhow!(
@@ -7471,10 +6730,8 @@ pub(crate) fn blob_size_at_head(worktree_path: &Path, path: &str) -> Result<Opti
     Ok(Some(size))
 }
 
-/// Return at most `limit` bytes of a file's blob at HEAD, or `None` when the
-/// path is absent at HEAD. Streams `cat-file -p` and stops reading at the
-/// limit, so a hundred-megabyte blob costs a few kilobytes of memory: the
-/// caller only wants enough of the head to classify the content.
+/// At most `limit` bytes of a file's blob at HEAD, or `None` when the path is absent:
+/// streams `cat-file -p` and stops at the limit, so a huge blob costs little memory.
 pub(crate) fn file_prefix_at_head(
     worktree_path: &Path,
     path: &str,
@@ -7482,9 +6739,8 @@ pub(crate) fn file_prefix_at_head(
 ) -> Result<Option<Vec<u8>>> {
     use std::io::Read as _;
 
-    // Presence is answered by the object header, not by the streaming read's
-    // exit status: closing the pipe early kills git with SIGPIPE, which would
-    // otherwise read as "absent at HEAD".
+    // Presence is answered by the object header, not the streaming read's exit status:
+    // closing the pipe early kills git with SIGPIPE, which would read as "absent".
     if blob_size_at_head(worktree_path, path)?.is_none() {
         return Ok(None);
     }
@@ -7505,9 +6761,8 @@ pub(crate) fn file_prefix_at_head(
             .take(crate::numeric::usize_to_u64(limit))
             .read_to_end(&mut prefix)
     });
-    // Drop the pipe so a blob larger than the limit gets EPIPE and exits
-    // instead of blocking forever on a reader that stopped. The child is
-    // reaped before a failed read is answered.
+    // Drop the pipe so a blob larger than the limit gets EPIPE and exits instead of
+    // blocking; the child is reaped before a failed read is answered.
     drop(child.stdout.take());
     let _ = child.wait();
     read?;
@@ -7522,31 +6777,19 @@ pub fn is_under(base: &Path, candidate: &Path) -> bool {
     }
 }
 
-/// The single security boundary for client-supplied worktree-relative paths.
-/// Resolves `rel_path` to its on-disk location under `worktree`, rejecting empty
-/// or absolute paths, any `..`/`.`/root/prefix component, the `.git` directory,
-/// and (for paths that exist) symlinks whose realpath escapes the worktree. A
-/// literal `.` (`Component::CurDir`) component is rejected even though it is
-/// lexically harmless on its own: after a symlink component, POSIX resolves `.`
-/// against the symlink's TARGET directory, so `symlink_metadata` on a path
-/// ending in `.` dereferences the preceding symlink and `Path::parent()` on that
-/// path strips the symlink component entirely, letting a parent-containment
-/// check run against the always-safe worktree root instead of the symlink's
-/// real (possibly escaping) location. UI-supplied paths never legitimately need
-/// `.`, so it is refused outright rather than specially handled. Returns
-/// the joined path, which may not yet exist; existence/file-kind is the caller's
-/// concern.
+/// The single security boundary for client-supplied worktree-relative paths:
+/// resolves `rel_path` under `worktree`, rejecting empty or absolute paths, any
+/// `..`/`.`/root/prefix component, the `.git` directory, and — for a path that
+/// exists — a symlink whose realpath escapes the worktree.
 ///
-/// A DANGLING symlink is checked on its own branch: `exists()` FOLLOWS the link
-/// and so answers false for one, so it would skip the containment checks and
-/// let an escaping link through purely because its target is gone. Its
-/// destination is resolved through the link's canonicalized directory and
-/// normalized textually, and an escaping or `.git`-bound one is refused
-/// exactly as a live link's is.
+/// A literal `.` is refused even though it is lexically harmless: after a symlink
+/// POSIX resolves `.` against the link's target, and `Path::parent()` strips the
+/// symlink, so a containment check could run against the worktree root instead of
+/// the link's real location. A DANGLING symlink is checked on its own branch,
+/// because `exists()` follows it and would skip the containment checks.
 ///
-/// Used by every surface that reads or writes a file from a client path (the
-/// diff engine, the web editor endpoints) so the escape check lives in one
-/// tested place and cannot drift between call sites.
+/// Used by every surface that reads or writes a file from a client path, so the
+/// escape check lives in one tested place.
 ///
 /// # Errors
 ///
@@ -7561,20 +6804,14 @@ pub fn resolve_worktree_path(worktree: &Path, rel_path: &str) -> anyhow::Result<
                 Component::ParentDir | Component::Prefix(_) | Component::RootDir
             )
         })
-        // `Path::components()` normalizes away a non-leading `.` segment (per its
-        // own docs: "Occurrences of `.` are normalized away, except if they are
-        // at the beginning of the path"), so `a/./b` and `a/.` do NOT surface a
-        // `Component::CurDir` above even though the raw string contains one.
-        // Check the raw, unnormalized string instead so every `.` segment,
-        // anywhere in the path, is caught.
+        // `Path::components()` normalizes a non-leading `.` away, so check the raw
+        // string instead, catching every `.` segment anywhere in the path.
         || rel_path.split('/').any(|seg| seg == ".")
     {
         anyhow::bail!("invalid worktree path: {rel_path}");
     }
-    // Never touch a git metadata directory. Reject `.git` as ANY path component,
-    // not just the first: editing is gated by containment alone, so a NESTED
-    // repo's `.git` (a vendored dep, a submodule) must be unreachable too.
-    // Case-insensitive for case-folding filesystems (e.g. default macOS).
+    // Never touch a git metadata directory: `.git` is rejected as ANY component,
+    // because a nested repo's `.git` must be unreachable too; case-insensitively.
     if rp
         .iter()
         .any(|c| c.to_str().is_some_and(|c| c.eq_ignore_ascii_case(".git")))
@@ -7582,11 +6819,8 @@ pub fn resolve_worktree_path(worktree: &Path, rel_path: &str) -> anyhow::Result<
         anyhow::bail!("refusing to access the git directory: {rel_path}");
     }
     let joined = worktree.join(rel_path);
-    // The literal checks above block `..` and `.git` names, but a symlink inside
-    // the worktree could still point outside it, OR a symlinked directory could
-    // resolve INTO a `.git` dir (sidestepping the literal name check). For paths
-    // that exist, resolve and refuse anything whose realpath escapes the worktree
-    // or lands inside a `.git` directory.
+    // A symlink inside the worktree could point outside it or into a `.git` dir, so
+    // a path that exists is resolved and refused when its realpath escapes or lands there.
     if joined.exists() {
         if !is_under(worktree, &joined) {
             anyhow::bail!("path escapes worktree: {rel_path}");
@@ -7595,13 +6829,9 @@ pub fn resolve_worktree_path(worktree: &Path, rel_path: &str) -> anyhow::Result<
             anyhow::bail!("refusing to access the git directory: {rel_path}");
         }
     } else if std::fs::symlink_metadata(&joined).is_ok_and(|m| m.file_type().is_symlink()) {
-        // A DANGLING symlink. `exists()` FOLLOWS the link, so it answers false
-        // and the containment checks above never ran, which let an escaping
-        // link through purely because its target had been removed: the info
-        // panel then described `secret -> /root/.ssh/id_ed25519` in full,
-        // target string included. `canonicalize` cannot answer for a target
-        // that is not there, so resolve it as far as the filesystem allows and
-        // normalize the missing tail textually.
+        // A DANGLING symlink: `exists()` follows the link and answers false, so the
+        // checks above never ran, which let an escaping link through because its
+        // target was removed. Resolve as far as the filesystem allows, then textually.
         match dangling_link_destination(&joined) {
             Some(target) => {
                 let root = worktree
@@ -7620,20 +6850,17 @@ pub fn resolve_worktree_path(worktree: &Path, rel_path: &str) -> anyhow::Result<
                     Err(_) => anyhow::bail!("path escapes worktree: {rel_path}"),
                 }
             }
-            // The link cannot be read, or its own directory cannot be
-            // resolved: refuse rather than guess, since the only alternative
-            // is to answer about a location we could not establish.
+            // The link or its directory cannot be resolved: refuse rather than answer
+            // about a location that could not be established.
             None => anyhow::bail!("path escapes worktree: {rel_path}"),
         }
     }
     Ok(joined)
 }
 
-/// Where a DANGLING symlink points, resolved as far as the filesystem allows:
-/// the link's own directory is canonicalized (so every real component on the
-/// way to it is followed), and only the target, whose tail does not exist, is
-/// normalized textually. `None` when the link cannot be read or its directory
-/// cannot be canonicalized.
+/// Where a DANGLING symlink points, resolved as far as the filesystem allows: the
+/// link's directory is canonicalized and only the missing target tail is normalized
+/// textually; `None` when the link or its directory cannot be read.
 fn dangling_link_destination(link: &Path) -> Option<PathBuf> {
     let target = std::fs::read_link(link).ok()?;
     let joined = if target.is_absolute() {
@@ -7644,10 +6871,8 @@ fn dangling_link_destination(link: &Path) -> Option<PathBuf> {
     Some(lexically_normalize(&joined))
 }
 
-/// Collapse `.` and `..` segments textually. Only sound for a path whose
-/// existing prefix has already been canonicalized (see
-/// [`dangling_link_destination`]); on a raw path a `..` after a symlink means
-/// something else entirely.
+/// Collapse `.` and `..` segments textually; only sound for a path whose existing
+/// prefix has been canonicalized (see [`dangling_link_destination`]).
 fn lexically_normalize(path: &Path) -> PathBuf {
     use std::path::Component;
     let mut out = PathBuf::new();
@@ -7666,10 +6891,7 @@ fn lexically_normalize(path: &Path) -> PathBuf {
 }
 
 /// True when `candidate`'s realpath lies inside a `.git` directory under the
-/// worktree: a literal nested `.git`, or one reached through a symlinked
-/// directory (which the literal component check can't see). Used to close the
-/// symlink-into-`.git` gap on read/write and on file creation (where the
-/// parent dir is checked). Returns false if either path can't be canonicalized.
+/// worktree, a nested one or one reached through a symlinked directory.
 pub(crate) fn resolves_into_git_dir(worktree: &Path, candidate: &Path) -> bool {
     match (worktree.canonicalize(), candidate.canonicalize()) {
         (Ok(wt), Ok(c)) => c.strip_prefix(&wt).is_ok_and(|rel| {
@@ -7683,11 +6905,9 @@ pub(crate) fn resolves_into_git_dir(worktree: &Path, candidate: &Path) -> bool {
     }
 }
 
-/// Shorten `path` for display by stripping a leading `base` directory when
-/// `path` sits under it, returning the remainder relative to `base` (no leading
-/// slash). Matching is boundary-safe: `base = /home/pat` does NOT strip
-/// `/home/patrick/x`. Returns `path` unchanged when `base` is `None`/empty, when
-/// `path` is not under `base`, or when `path` IS exactly `base`.
+/// Shorten `path` for display by stripping a leading `base` directory, boundary-safe
+/// so `/home/pat` does not strip `/home/patrick/x`; `path` unchanged when `base` is
+/// `None`, empty, not its prefix, or `path` itself.
 pub fn display_path_relative_to(path: &str, base: Option<&str>) -> String {
     let Some(base) = base else {
         return path.to_string();
@@ -7707,20 +6927,14 @@ pub fn display_path_relative_to(path: &str, base: Option<&str>) -> String {
     path.to_string()
 }
 
-/// Upper bound on how long a single `git branch -m` may run before the
-/// rename worker gives up and kills the child. `git branch -m` is normally
-/// instantaneous; a multi-second wait means the process is wedged (a stale
-/// `.git/index.lock`, an NFS stall, etc.). Without this bound a hung child
-/// never posts `BranchRenameCompleted`, so the session's in-flight marker and
-/// `rename_expected` stay set for the process's lifetime, permanently
-/// blocking further renames and deferring drift detection.
+/// Upper bound on one `git branch -m`: normally instantaneous, and a multi-second
+/// wait means the process is wedged, which would otherwise leave the rename
+/// worker's in-flight marker set for the process's lifetime.
 const RENAME_BRANCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Wait for `child` to exit, killing it and returning an error if `timeout`
-/// elapses first. Polls `try_wait` on a short interval rather than blocking on
-/// `wait`/`output`, so a wedged process cannot hang the caller forever. On
-/// timeout the child is killed and reaped before the error is returned so no
-/// zombie is left behind. `what` names the operation for the error message.
+/// Wait for `child` to exit, killing it and returning an error when `timeout` first
+/// elapses; polls `try_wait` so a wedged process cannot hang the caller, and reaps
+/// the child before returning so no zombie is left. `what` names it in the error.
 fn wait_child_or_kill(
     child: &mut std::process::Child,
     timeout: std::time::Duration,
@@ -7743,9 +6957,8 @@ fn wait_child_or_kill(
     }
 }
 
-/// Rename a git branch inside a worktree. Runs `git branch -m <old> <new>`
-/// from within the worktree directory, bounded by [`RENAME_BRANCH_TIMEOUT`]
-/// so a wedged git invocation can't strand the rename worker forever.
+/// Rename a git branch inside a worktree with `git branch -m`, bounded by
+/// [`RENAME_BRANCH_TIMEOUT`] so a wedged git cannot strand the rename worker.
 ///
 /// # Errors
 ///
@@ -7758,18 +6971,16 @@ pub fn rename_branch(worktree_path: &Path, old_name: &str, new_name: &str) -> Re
             worktree_path.to_string_lossy().as_ref(),
             "branch",
             "-m",
-            // `--` so the two names are read as REFS and never as options.
-            // Measured on git 2.55: `git branch -m --force renamed` obeys the
-            // flag, renames the CURRENT branch forcibly, leaves the requested
-            // branch untouched and exits 0.
+            // `--` so the two names are REFS and never options (measured on git 2.55:
+            // `git branch -m --force renamed` obeys the flag, renames the current
+            // branch forcibly, leaves the requested one untouched and exits 0).
             "--",
             old_name,
             new_name,
         ])
         .stdout(Stdio::null())
-        // `git branch -m` writes only a short line to stderr on failure, well
-        // under the pipe buffer, so leaving it undrained until the child exits
-        // cannot deadlock. Read it after the wait for the error message.
+        // `git branch -m` writes only a short line to stderr on failure, so leaving it
+        // undrained until the child exits cannot deadlock; read it after the wait.
         .stderr(Stdio::piped())
         .spawn()?;
     let status = wait_child_or_kill(&mut child, RENAME_BRANCH_TIMEOUT, "git branch rename")?;
@@ -7785,17 +6996,11 @@ pub fn rename_branch(worktree_path: &Path, old_name: &str, new_name: &str) -> Re
 }
 
 /// The display name a STANDALONE agent gets: the typed name when the user gave
-/// one, and otherwise the folder's own name converted into a valid agent name.
+/// one, otherwise the folder's own name as a valid agent name.
 ///
-/// The invariant this exists to hold is that the result is NEVER EMPTY. Every
-/// row label in both surfaces falls back through the branch name when there is
-/// no title, and a standalone agent has no branch, so an empty title would
-/// render a nameless row.
-///
-/// A standalone agent creates no branch, but its name follows the same
-/// [`is_valid_agent_name`] rules as every other agent's. The typed name comes
-/// back trimmed and is NOT checked here: refusing it is the create's job, with
-/// the sentence every other create gives ([`invalid_agent_name_refusal`]).
+/// The result is never empty, because every row label falls back through the
+/// branch name and a standalone agent has none. A typed name comes back trimmed
+/// and unchecked: refusing it is the create's job ([`invalid_agent_name_refusal`]).
 pub fn standalone_agent_title(typed: &str, folder: &Path) -> String {
     let typed = typed.trim();
     if !typed.is_empty() {
@@ -7804,16 +7009,12 @@ pub fn standalone_agent_title(typed: &str, folder: &Path) -> String {
     standalone_agent_name_from_folder(folder)
 }
 
-/// A folder's own name converted into a valid agent name, for a standalone
-/// agent nobody named or whose name was cleared.
+/// A folder's own name converted into a valid agent name, for a standalone agent
+/// nobody named: every run of characters a name cannot hold becomes one `-`, and
+/// separators are trimmed, falling back to a fixed name when nothing is left.
 ///
-/// Folder names legally contain spaces, dots, punctuation and non-ASCII text
-/// an agent name cannot, so every run of such characters becomes one `-`, and
-/// separators are trimmed off both ends so the result starts with a letter or
-/// digit. When nothing usable is left (the filesystem root, a name of only
-/// punctuation or non-ASCII text) it falls back to a fixed name rather than an
-/// empty one. The web's `standaloneAgentDefaultName` is its twin, pinned by
-/// shared vectors, because the create dialog promises this name.
+/// The web's `standaloneAgentDefaultName` is its twin, pinned by shared vectors,
+/// because the create dialog promises this name.
 pub(crate) fn standalone_agent_name_from_folder(folder: &Path) -> String {
     let raw = folder
         .file_name()
@@ -7865,19 +7066,12 @@ pub fn docker_style_name() -> String {
     petname::petname(2, "-").expect("petname generation should not fail")
 }
 
-/// Whether git accepts `name` as a branch name: the rules of
-/// `git check-ref-format --branch`, checked without running git because
-/// every keystroke in a name field asks.
+/// Whether git accepts `name` as a branch name, by `git check-ref-format --branch`
+/// without running git, because every keystroke in a name field asks.
 ///
-/// An agent's name becomes its branch, so a name is exactly as free as a
-/// branch name, which is what lets any pull request's head branch name its
-/// agent. Non-ASCII text is allowed because git allows it. The web's
-/// `isValidAgentName` is its twin; both read the shared
-/// `agent_name_cross_language.json` vectors, which a test also puts to git.
-///
-/// Two names git takes are refused on purpose: `@`, which git commands also
-/// read as `HEAD`, and any name carrying a bidirectional control, which would
-/// make the name draw as something it does not say ([`crate::bidi`]).
+/// An agent's name becomes its branch, which is what lets a pull request's head
+/// branch name its agent. The web's `isValidAgentName` is its twin, pinned by
+/// shared vectors. `@` and any bidirectional control are refused on purpose.
 #[expect(
     clippy::case_sensitive_file_extension_comparisons,
     reason = "git refuses a ref component ending in exactly .lock, a case-sensitive rule"
@@ -7908,24 +7102,15 @@ fn never_in_an_agent_name(ch: char) -> bool {
         || crate::bidi::is_bidi_control(ch)
 }
 
-/// The folder a NEW agent's worktree is named from its name: every character
-/// other than a letter, a digit (in any script), `-` and `_` becomes `-`, so
-/// `dependabot/cargo/tray-icon-0.26.1` lands in
-/// `dependabot-cargo-tray-icon-0-26-1`. The branch keeps its real name.
+/// The folder a NEW agent's worktree is named from its name: every character other
+/// than a letter, digit (any script), `-` and `_` becomes `-`, so
+/// `dependabot/cargo/tray-icon-0.26.1` lands in `dependabot-cargo-tray-icon-0-26-1`.
 ///
-/// A flat folder keeps a name's slashes from nesting one agent's folder inside
-/// another's, and keeps every other character a branch allows out of the path.
-/// Two names that flatten alike want the same folder, and the second create is
-/// refused because the folder is already there. An existing agent's folder is
-/// the one its record holds, never derived from its name again.
-///
-/// A name with any non-ASCII character always ends in `-` and a short hash of
-/// the WHOLE raw name: macOS treats canonically equivalent spellings of a
-/// name as one folder, and dux has no normalizer to see that, so two
-/// different names must never even look alike. A folder name past
-/// [`AGENT_FOLDER_MAX_UNITS`] is cut, on a character boundary, and gets the
-/// same hash, so it fits the filesystem's limit on one name and two long names
-/// that share their start still get folders of their own.
+/// A flat folder keeps slashes from nesting agents and other characters out of the
+/// path; two names that flatten alike want the same folder and the second create is
+/// refused. A non-ASCII name ends in a short hash of the WHOLE raw name, because
+/// macOS treats canonically equivalent spellings as one folder, and a name past
+/// [`AGENT_FOLDER_MAX_UNITS`] is cut and gets the same hash.
 pub(crate) fn agent_folder_name(name: &str) -> String {
     use sha2::{Digest, Sha256};
 
@@ -7961,17 +7146,13 @@ pub(crate) fn agent_folder_name(name: &str) -> String {
     format!("{kept}-{hash}")
 }
 
-/// The most a folder name from [`agent_folder_name`] may measure, counting an
-/// ASCII character as 1 and any other as 4. Linux allows 255 bytes in one
-/// file name and HFS+ 255 UTF-16 units of the DECOMPOSED name, where one
-/// character can grow to several; 4 covers both with room to spare.
+/// The most a folder name from [`agent_folder_name`] may measure, counting an ASCII
+/// character as 1 and any other as 4, which covers Linux's 255 bytes and HFS+.
 const AGENT_FOLDER_MAX_UNITS: usize = 200;
 
-/// Input mapper for agent name text fields, for
-/// [`TextInput::with_char_map`]. A space becomes a dash, and a character no
-/// agent name may hold anywhere is refused as it is typed. Everything else
-/// goes in, and [`is_valid_agent_name`] judges the whole name when it is
-/// submitted.
+/// Input mapper for agent name text fields, for [`TextInput::with_char_map`]: a
+/// space becomes a dash and a character no agent name may hold is refused as typed;
+/// [`is_valid_agent_name`] judges the whole name on submit.
 pub fn agent_name_char_map(_text: &str, _cursor: usize, ch: char) -> Option<char> {
     let ch = if ch == ' ' { '-' } else { ch };
     (!never_in_an_agent_name(ch)).then_some(ch)
@@ -7979,58 +7160,28 @@ pub fn agent_name_char_map(_text: &str, _cursor: usize, ch: char) -> Option<char
 
 #[cfg(test)]
 pub(crate) mod test_support {
-    /// A `git` command that cannot see the developer's own configuration.
+    /// A `git` command that cannot see the developer's own configuration; every
+    /// git-shelling fixture in this crate builds its command here.
     ///
-    /// EVERY git-shelling test fixture in this crate builds its command here.
-    /// A fixture that shells out to git directly reads whatever the developer
-    /// has configured, and then it passes or fails for reasons that belong to
-    /// nobody's code. The concrete hazard is `url.*.insteadOf`, which
-    /// `git remote get-url` APPLIES: a developer with one configured (a common
-    /// setup, and this repository's own author has exactly that) sees a fixture
-    /// remote resolve to a host nobody wrote down. `gh.rs` demonstrates the
-    /// rewrite happening rather than asserting it from memory.
-    ///
-    /// The isolation is PER COMMAND, set through the child's environment, not
-    /// process-wide via `std::env::set_var`, which is unsound in a threaded test
-    /// binary (which is why Rust marks it unsafe) and would also be incomplete:
-    /// any fixture that never called the helper could run first or alongside
-    /// it.
-    ///
-    /// Per-command isolation cannot reach a git command spawned by PRODUCTION
-    /// code, which inherits the test process's environment. That is deliberate
-    /// and is not worked around here: a test whose behaviour depends on git's
-    /// configuration composes the two halves itself, running the git command
-    /// through this helper and handing the output to the pure parser, which is
-    /// the same composition production performs. Production is left alone on
-    /// purpose. dux WANTS `insteadOf` rewrites applied when it runs for real,
-    /// because the rewritten URL is the one git would actually contact; do not
-    /// "fix" production by isolating it from the user's configuration.
-    ///
-    /// Hiding the global file from the FIXTURE's commands does not stop the
-    /// production git commands a test runs inside that fixture from reading it,
-    /// so the repositories this helper creates also come from the fixture
-    /// template (see [`crate::test_git`]) and refuse to sign on their own.
+    /// A fixture that shells out directly reads whatever the developer configured,
+    /// and `url.*.insteadOf` in particular is APPLIED by `git remote get-url`, so a
+    /// fixture remote resolves to a host nobody wrote down. Isolation is per
+    /// command, through the child's environment, which a threaded test binary needs.
+    /// Production keeps the user's configuration, because the rewritten URL is the
+    /// one git actually contacts.
     pub(crate) fn git_command() -> std::process::Command {
         let mut command = crate::test_git::fixture_git();
         isolate_git_config(&mut command);
         command
     }
 
-    /// Applies the isolation to an already-built command, which is what makes
-    /// it testable: the removals below have to come AFTER anything that sets
-    /// the variables, exactly as they do for a variable the test process
-    /// inherited.
+    /// Applies the isolation to an already-built command, so the removals land AFTER
+    /// anything that sets the variables, exactly as for one the test process inherited.
     ///
-    /// Git reads configuration from FILES and, separately, from the
-    /// ENVIRONMENT. Pointing the file lookups at `/dev/null` says nothing about
-    /// the environment channel, and the environment channel carries the same
-    /// hazard: `GIT_CONFIG_COUNT=1` with `GIT_CONFIG_KEY_0`/`GIT_CONFIG_VALUE_0`
-    /// installs an `url.*.insteadOf` rewrite just as a global config file
-    /// would, and `GIT_CONFIG_PARAMETERS` (git's own transport for `git -c`) is
-    /// a second, independent channel that a zero count does NOT neutralise.
-    /// Both were measured, not assumed. Both are removed: with no
-    /// `GIT_CONFIG_COUNT` git reads no numbered pair at all, so a stray
-    /// `GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n` needs no enumerating.
+    /// Git reads configuration from FILES and separately from the ENVIRONMENT, and the
+    /// environment carries the same hazard: `GIT_CONFIG_COUNT` with a numbered key and
+    /// value installs an `url.*.insteadOf`, and `GIT_CONFIG_PARAMETERS` is a second,
+    /// independent channel a zero count does not neutralise (both measured).
     pub(crate) fn isolate_git_config(command: &mut std::process::Command) {
         command
             // Refuses `/etc/gitconfig` on every git version.
@@ -8133,25 +7284,19 @@ impl GitHubRemote {
     }
 }
 
-/// What reading a worktree's `origin` concluded. THREE outcomes, not two,
-/// because a caller that can only see "resolved" and "nothing" cannot tell an
-/// address it may not ask about from an address it could not read, and those
-/// two want opposite handling.
+/// What reading a worktree's `origin` concluded: THREE outcomes, because a caller
+/// that can only see "resolved" and "nothing" cannot tell an address it may not ask
+/// about from one it could not read, and they want opposite handling.
 ///
-/// The distinction is load-bearing in the PR poller: an unresolved address may
-/// fall back to the host remembered with the agent's last known pull request,
-/// because nothing is known about where this agent pushes. A DENIED one may
-/// not. Collapsing them sent dux to the remembered host, which is a host this
-/// agent's address does not name, and the eligibility gate after the choice
-/// could not recover because the live address was already gone by then.
+/// The distinction is load-bearing in the PR poller: an unresolved address may fall
+/// back to the host remembered with the last pull request, a denied one may not.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RemoteResolution {
     /// git could not read an `origin`, or what it read is not an address dux
     /// can parse into a host and an `owner/repo`.
     Unresolved,
-    /// A readable address whose host the policy does not allow. dux knows where
-    /// this agent pushes and knows it may not ask about it, so the answer is to
-    /// ask nothing rather than to ask elsewhere.
+    /// A readable address whose host the policy does not allow: dux knows where this
+    /// agent pushes and may not ask about it, so the answer is to ask nothing.
     Denied,
     /// A readable address on a host dux may name when it calls `gh`.
     Allowed(GitHubRemote),
@@ -8273,19 +7418,12 @@ pub(crate) fn classify_github_remote(
     }
 }
 
-/// The parse half of [`remote_github_repo`]: git's raw stdout for
-/// `git remote get-url` in, a GitHub remote out.
+/// The parse half of [`remote_github_repo`]: git's raw stdout for `git remote
+/// get-url`, minus exactly the one record terminator git put there, never trimmed.
 ///
-/// This is the ONLY place a byte is allowed off the end of a remote, and the
-/// only byte it takes off is the one git put there: a single output record
-/// terminator. Everything else git printed is part of the remote and reaches
-/// the parser intact, because a remote really can hold edge whitespace and a
-/// remote with a space in its host is not a GitHub remote.
-///
-/// Invalid UTF-8 is refused rather than lossily substituted. `U+FFFD` is
-/// neither a control character nor whitespace, so a replacement character used
-/// to survive every later check and travel into a `gh --repo` argument as part
-/// of a name nobody wrote.
+/// Invalid UTF-8 is refused rather than lossily substituted, because U+FFFD is
+/// neither a control character nor whitespace and would travel into a `gh --repo`
+/// argument as part of a name nobody wrote.
 #[cfg(test)]
 pub(crate) fn github_remote_from_git_output_with(
     stdout: &[u8],
@@ -8294,88 +7432,53 @@ pub(crate) fn github_remote_from_git_output_with(
     resolve_remote_from_git_output(stdout, policy).allowed()
 }
 
-/// [`github_remote_from_git_output_with`] under the legacy name rule, for the
-/// tests that are about GIT OUTPUT HANDLING rather than about which hosts
-/// qualify. See the shim on [`parse_github_remote`].
+/// [`github_remote_from_git_output_with`] under the legacy name rule, for tests
+/// about git output handling rather than about which hosts qualify.
 #[cfg(test)]
 pub(crate) fn github_remote_from_git_output(stdout: &[u8]) -> Option<GitHubRemote> {
     github_remote_from_git_output_with(stdout, &crate::gh::GithubHostPolicy::LegacyNameRule)
 }
 
-/// Removes exactly one trailing `\n`. Nothing else, and in particular not a
-/// carriage return in front of it.
-///
-/// This project targets macOS and Linux only and assumes Unix throughout, so
-/// git never terminates an output record with CRLF here and there is no CRLF
-/// case to preserve. What a trailing `\r\n` really means on these platforms is
-/// a remote whose own value ends in a carriage return, with git having appended
-/// only the `\n`: an `url.*.insteadOf` replacement ending in one produces
-/// exactly that, and the bytes were measured rather than assumed. Taking the
-/// `\r` off as well would DELETE a byte of the remote and answer confidently
-/// for an address nobody wrote. Left in place it is simply another control
-/// character, which the parser already refuses.
+/// Removes exactly one trailing `\n`, and in particular not a carriage return in
+/// front of it: on macOS and Linux a trailing `\r\n` means a remote whose own value
+/// ends in a carriage return, and taking the `\r` off would delete a byte of it. Left
+/// in place it is another control character, which the parser already refuses.
 fn strip_git_record_terminator(text: &str) -> &str {
     text.strip_suffix('\n').unwrap_or(text)
 }
 
-/// Extracts `"owner/repo"` from a GitHub remote URL.
+/// Extracts `"owner/repo"` from a GitHub remote URL: the scp-like SSH shorthand
+/// (`[user@]github.com:owner/repo.git`, whose colon precedes any slash) and
+/// scheme-qualified URLs with optional credentials and port. A value with neither
+/// is a relative local path to git, so `github.com/owner/repo` is refused.
 ///
-/// Handles the two spellings that can name a GitHub repository git could reach:
-/// the scp-like SSH shorthand (`[user@]github.com:owner/repo.git`, whose colon
-/// must precede any slash) and scheme-qualified URLs (`ssh://`, `git://`,
-/// `git+ssh://`, `ssh+git://`, `http://`, `https://`, with optional credentials
-/// and port). A value with neither is a relative local path to git, not an
-/// address, so `github.com/owner/repo` is refused.
-///
-/// Those are the two spellings dux handles, not the whole of git's grammar. Git
-/// also reads the deprecated `ftp`/`ftps` schemes, `<helper>::<address>` for an
-/// explicit remote helper, and the tilde-expanded ssh path forms. None of them
-/// is a way dux can read reliably, so each is refused deliberately rather than
-/// overlooked.
+/// Git's deprecated `ftp`/`ftps`, `<helper>::<address>` and tilde-expanded ssh forms
+/// are refused deliberately rather than overlooked.
 #[cfg(test)]
 fn parse_github_owner_repo(url: &str) -> Option<String> {
     parse_github_remote(url).map(|remote| remote.owner_repo)
 }
 
-/// The transport schemes a git remote URL may use, spelled exactly as git
-/// spells them. Anything else is refused, and the comparison is CASE SENSITIVE
-/// because git's is: see the check site in `parse_github_remote`.
-///
-/// This is the set dux handles, not the full set git understands: the
-/// deprecated `ftp`/`ftps` and any `<helper>::` remote helper are refused on
-/// purpose, since neither names GitHub. Beyond that, the table is the second
-/// line of defence against a scp-like remote: `github.com:owner/repo.git` parses "successfully" as a URL
-/// whose *scheme* is `github.com`, and it would be rejected here even if the
-/// scp-like branch below were ever bypassed.
-///
-/// `git+ssh` and `ssh+git` are spellings of `ssh` and invoke the same transport;
-/// they are accepted and handled identically. `ftp`/`ftps` stay refused.
+/// The transport schemes a git remote URL may use, exactly as git spells them, case
+/// sensitively; anything else is refused. The deprecated `ftp`/`ftps` and any
+/// `<helper>::` remote helper are refused on purpose, since neither names GitHub.
+/// It is also the second line of defence against an scp-like remote, whose host
+/// would parse as a URL scheme.
 const GIT_URL_SCHEMES: [&str; 6] = ["ssh", "git", "git+ssh", "ssh+git", "http", "https"];
 
-/// The schemes for which git decodes the whole address BEFORE it separates host
-/// from path, which is what lets a percent escape in the authority move that
-/// boundary. Everything git runs over ssh, plus its native protocol; `http` and
-/// `https` are deliberately absent, because curl splits first and decodes
-/// afterwards. See the decision site in `parse_github_remote` for the
-/// measurements behind the split.
+/// The schemes for which git decodes the whole address BEFORE separating host from
+/// path, so a percent escape in the authority can move that boundary: everything git
+/// runs over ssh plus its native protocol; http and https split first, then decode.
 const PERCENT_MOVES_THE_BOUNDARY: [&str; 4] = ["ssh", "git+ssh", "ssh+git", "git"];
 
-/// The scheme spellings git actually runs over ssh, matched case sensitively
-/// like the table above. Git's native protocol is deliberately absent: it is a
-/// different transport on a different port, not an ssh spelling.
-///
-/// This exists for one host. GitHub documents `ssh.github.com` for SSH and only
-/// for SSH, so the acceptance of that name is scoped to these three schemes;
-/// see `github_host`.
+/// The scheme spellings git runs over ssh, matched case sensitively; the native
+/// protocol is absent because it is a different transport. Scoping exists for one
+/// host: GitHub documents `ssh.github.com` for SSH and only for SSH.
 const SSH_TRANSPORT_SCHEMES: [&str; 3] = ["ssh", "git+ssh", "ssh+git"];
 
-/// [`parse_github_remote_with`] under the legacy name rule (`github.com` or
-/// `github.*`).
-///
-/// It exists for the grammar tests below. WHICH SPELLINGS PARSE and WHICH HOSTS
-/// QUALIFY are two separate questions: pinning the tests to the legacy policy
-/// keeps them about the grammar alone, so a change to the host policy cannot
-/// quietly widen or narrow the address grammar under them.
+/// [`parse_github_remote_with`] under the legacy name rule, for the grammar tests:
+/// which spellings parse and which hosts qualify are separate questions, and pinning
+/// these tests keeps them about the grammar alone.
 #[cfg(test)]
 fn parse_github_remote(url: &str) -> Option<GitHubRemote> {
     parse_github_remote_with(url, &crate::gh::GithubHostPolicy::LegacyNameRule)
@@ -8390,35 +7493,22 @@ fn parse_github_remote_with(
     classify_github_remote(url, policy).allowed()
 }
 
-/// Parse a git remote address into the host and `owner/repo` it names.
-///
-/// This is the GRAMMAR and only the grammar: what is an address at all, and
-/// what repository it names. Whether dux may hand the host to `gh` is a
-/// separate question, asked once by [`classify_github_remote`], because a
-/// caller has to be able to tell "this is not an address" from "this is an
-/// address on a host that is not allowed". Folding the policy in here made the
-/// two indistinguishable.
+/// Parse a git remote address into the host and `owner/repo` it names: the GRAMMAR
+/// only, because a caller has to tell "this is not an address" from "this is an
+/// address on a host that is not allowed", which [`classify_github_remote`] answers.
 pub(crate) fn parse_remote_address(url: &str) -> Option<GitHubRemote> {
-    // The input is consumed EXACTLY, with no trimming of any kind. Trimming
-    // would MANUFACTURE matches out of values that are not GitHub remotes:
-    // `" ssh://github.com/o/r "` and a value with a trailing tab both became
-    // `github.com` `o/r`. A git remote can hold edge whitespace, and what git
-    // would then contact is a host with a space in it. Git's own record
-    // terminator is removed at the process boundary, in
-    // `github_remote_from_git_output`, and nowhere else.
+    // The input is consumed EXACTLY, with no trimming: trimming would MANUFACTURE
+    // matches out of values that are not GitHub remotes, since a remote can hold edge
+    // whitespace and git would contact a host with a space in it.
 
-    // 0. Refuse anything the URL parser would silently rewrite rather than
-    //    read. This has to come first, because the rewriting happens inside
-    //    `Url::parse` and is invisible afterwards.
+    // 0. Refuse anything the URL parser would silently rewrite rather than read.
     if !remote_input_is_literal(url) {
         return None;
     }
 
-    // 1. The scp-like SSH shorthand, `[user@]host:path`. Git's documented rule
-    //    is that this is SSH whenever the colon appears before any slash, and
-    //    the user part is optional. It is not a URL, so it is parsed by hand,
-    //    and it is tried FIRST because `github.com:owner/repo` would otherwise
-    //    be read as a URL whose scheme is the hostname.
+    // 1. The scp-like SSH shorthand, `[user@]host:path`: SSH whenever the colon
+    //    precedes any slash. Parsed by hand and tried FIRST, because it would
+    //    otherwise be read as a URL whose scheme is the hostname.
     if let Some((authority, path)) = split_scp_like(url) {
         // The scp-like spelling is ssh by definition, so GitHub's documented
         // port-443 ssh host is legitimate here.
@@ -8430,87 +7520,32 @@ pub(crate) fn parse_remote_address(url: &str) -> Option<GitHubRemote> {
             .map(|owner_repo| GitHubRemote { host, owner_repo });
     }
 
-    // 2. Everything with a real scheme goes through the URL parser, which
-    //    already separates credentials, ports and IPv6 literals correctly and
-    //    rejects a malformed authority (an out-of-range or non-numeric port is
-    //    a parse error) instead of guessing at one.
+    // 2. A real scheme goes through the URL parser, which separates credentials,
+    //    ports and IPv6 literals and rejects a malformed authority.
     if let Ok(parsed) = Url::parse(url) {
-        // The scheme is matched AS WRITTEN, case sensitively, because that is
-        // how git matches it: it compares the literal text before the `://`
-        // against its own lowercase table, and anything else it takes as the
-        // name of a remote helper to run. MEASURED, git 2.55.0, with a stub
-        // `GIT_SSH_COMMAND` printing its argv and a `.invalid` host:
-        // `ssh://git@nonexistent-host.invalid/o/r` reaches ssh as
-        // `git@nonexistent-host.invalid git-upload-pack '/o/r'`, while
-        // `SSH://git@nonexistent-host.invalid/o/r` fails with "git:
-        // 'remote-SSH' is not a git command" and "remote helper 'SSH' aborted
-        // session". `Ssh://`, `HTTPS://`, `GIT://` and `Git+SSH://` fail the
-        // same way, each naming its own missing helper.
-        //
-        // `parsed.scheme()` cannot be used for this: the `url` crate lowercases
-        // the scheme, so it says `ssh` for `SSH://` too, and checking it there
-        // is what made dux answer host `github.com`, repository `o/r` for an
-        // address git cannot connect with. The HOST is a different matter and
-        // stays case insensitive below, because git really does ignore host
-        // case (`ssh://NONEXISTENT-HOST.INVALID/o/r` reaches ssh unchanged).
-        //
-        // Reading the raw scheme also keeps the scp-like second line of
-        // defence: `github.com:owner/repo.git` parses as a URL whose scheme is
-        // the hostname, and it has no `://` at all, so it stops here.
+        // The scheme is matched AS WRITTEN, case sensitively, as git does: anything but
+        // its lowercase table is a remote helper's name (measured on git 2.55). The HOST
+        // stays case insensitive, and `host:o/r` has no `://` and stops here.
         let raw_scheme = url.split_once("://")?.0;
         if !GIT_URL_SCHEMES.contains(&raw_scheme) {
             return None;
         }
-        // The authority is read RAW as well, because two things about it can
-        // only be seen before the parser has split it up.
+        // The authority is read RAW too: a percent in it can move the boundary git
+        // splits on, because the ssh transports decode first (measured on git 2.55)
+        // while http and https split first; the web schemes allow a percent as a password.
         let raw_authority = raw_url_authority(url)?;
-        // A percent in the authority can move the boundary git splits on, but
-        // only for some of the transports, and the split the parser has
-        // already performed cannot show it. The asymmetry below is MEASURED,
-        // and it is not an oversight.
-        //
-        // For the ssh-style transports and the native protocol, git decodes a
-        // scheme-qualified address and separates host from path AFTERWARDS, in
-        // that order, so the encoding is gone by the time the cut is made.
-        // `ssh://user%2Fx@host/o/r` reaches ssh as host `user` with the path
-        // `/x@host/o/r` (measured with a stub GIT_SSH_COMMAND that prints what
-        // git hands ssh), and `git://us%2Fer@host/o/r` makes git look up the
-        // host `us` on port 9418 (measured with GIT_TRACE). The crate applies
-        // the generic URL grammar, which splits first, and so reports the
-        // written host for both. Reproducing git's ordering from output that
-        // has already been split would mean reimplementing git's parser, and
-        // no legitimate GitHub remote percent-encodes its authority, so these
-        // are refused rather than guessed at.
-        //
-        // For http and https the same shape does NOT move the boundary. Git
-        // hands those to curl, which separates the authority from the path
-        // first and decodes each piece afterwards, the opposite order:
-        // `https://user%2Fx@host/o/r` and `https://u:p%40ss@host/o/r` both
-        // reach `https://host/o/r/`, the host and path the address names,
-        // which is what the crate reports too. The userinfo there is
-        // credentials and is already dropped as credentials. So a percent is
-        // allowed under the web schemes, and refusing it would refuse an
-        // ordinary remote whose password contains an escaped character.
         if PERCENT_MOVES_THE_BOUNDARY.contains(&parsed.scheme()) && raw_authority.contains('%') {
             return None;
         }
-        // Git's native protocol has no user component, unlike its ssh URL
-        // syntax, so a `user@` here is part of the HOST:
-        // `git://user@github.com/o/r.git` sends git looking up
-        // `user@github.com` on port 9418 (measured with GIT_TRACE), not
-        // github.com. The crate applies the generic URL grammar and discards
-        // the user, which would answer for a repository on a host the remote
-        // never names. `ssh`, `git+ssh` and `ssh+git` are ssh, where a user is
-        // legitimate; under http(s) userinfo is legitimate credentials and is
-        // correctly dropped as such. Only the native protocol lacks it.
+        // Git's native protocol has no user component, unlike its ssh URL syntax, so a
+        // `user@` here is part of the HOST: git looks up `user@github.com` on port 9418,
+        // measured, and the crate would discard the user and answer for another host.
         if parsed.scheme() == "git" && raw_authority.contains('@') {
             return None;
         }
-        // The ssh port belongs to the ssh service rather than to the host's
-        // API, and credentials must never reach a log line or a `gh` argument;
-        // taking only the host drops both. For a non-special scheme the parser
-        // leaves the host's case alone, so lowercase it explicitly: hostnames
-        // are case-insensitive and this value is handed to `gh`.
+        // The ssh port belongs to the ssh service rather than the host's API, and
+        // credentials must never reach a log line or a `gh` argument, so only the host is
+        // taken; it is lowercased explicitly because a non-special scheme keeps its case.
         let written_host = parsed.host_str()?.to_ascii_lowercase();
         let host = remote_api_host(
             &written_host,
@@ -8520,28 +7555,17 @@ pub(crate) fn parse_remote_address(url: &str) -> Option<GitHubRemote> {
                 RemoteTransport::NotSsh
             },
         );
-        // An ssh or git port is the transport service's port and has nothing to
-        // do with the host's API, so dropping it is right. An http(s) port is part
-        // of the server endpoint, and `gh` cannot express one: it refuses a
-        // colon in a hostname and builds fixed API URLs. Keeping the host and
-        // discarding the port would send the query to a different server than
-        // the remote names, so it is refused instead. A port written out that is
-        // the scheme's own default names no other server; the `url` crate has
-        // already normalised those away, so `port()` is `None` for them.
+        // An ssh or git port is the transport's and is dropped; an http(s) port is part
+        // of the server endpoint, and `gh` builds fixed API URLs, so keeping the host
+        // would query a different server and it is refused instead.
         if matches!(parsed.scheme(), "http" | "https") && parsed.port().is_some() {
             return None;
         }
-        // The path is taken from the RAW input, not from `Url::path()`. The
-        // parser canonicalises `.` and `..` segments away, which git does not
-        // do, so `Url::path()` can name a repository the remote never mentioned
-        // (`/o/../r/z` becomes `/r/z`). The parser is used for the authority,
-        // which it gets right, and for nothing else.
+        // The path comes from the RAW input, not `Url::path()`, which canonicalises `.`
+        // and `..` away and can name a repository the remote never mentioned.
         let raw_path = raw_url_path(url)?;
-        // The SYNTACTIC slashes at the boundaries come off BEFORE decoding:
-        // exactly the one leading slash the URL grammar puts there, and one
-        // trailing slash if it is written. Trimming slash characters after
-        // decoding instead erased DECODED separators at those boundaries, so
-        // `/%2Fo/r` (three components, the first empty) answered `o/r`.
+        // The SYNTACTIC boundary slashes come off BEFORE decoding: decoding first
+        // erased decoded separators, so `/%2Fo/r` (three components) answered `o/r`.
         let raw_path = strip_boundary_slashes(raw_path);
         // Git percent-decodes the path of a URL, so `%2E` really is a dot. A
         // decoded SLASH is refused outright rather than counted as a separator.
@@ -8549,50 +7573,16 @@ pub(crate) fn parse_remote_address(url: &str) -> Option<GitHubRemote> {
         return owner_repo_from_path(&path).map(|owner_repo| GitHubRemote { host, owner_repo });
     }
 
-    // 3. There is no third form. Git's grammar for a remote that leaves the
-    //    machine is a scheme-qualified URL or the scp-like `[user@]host:path`,
-    //    and the scp-like one REQUIRES its colon before any slash. A value with
-    //    neither a scheme nor such a colon is a RELATIVE LOCAL PATH.
-    //
-    //    A bare `github.com/owner/repo` is therefore not accepted: git runs
-    //    `git-upload-pack 'github.com/owner/repo'` LOCALLY against a directory
-    //    of that name and never resolves the host (measured with git 2.55.0,
-    //    isolated `HOME`, `GIT_CONFIG_NOSYSTEM=1`, a stub `GIT_SSH_COMMAND` and
-    //    a `.invalid` host). The scp-like `host:o/r` instead reaches ssh as
-    //    `host git-upload-pack 'o/r'`. Accepting the bare form would report a
-    //    folder on disk as a GitHub repository.
+    // 3. There is no third form: a value with neither a scheme nor the scp-like colon
+    //    before any slash is a RELATIVE LOCAL PATH, so a bare `github.com/o/r` is refused
+    //    (git runs git-upload-pack in a local folder, measured on 2.55).
     None
 }
 
-/// Whether a remote URL can be read literally, which is the only way it can be
-/// read truthfully.
-///
-/// The `url` crate implements the WHATWG URL spec, which DELETES every embedded
-/// tab, newline and carriage return before it parses anything, and strips
-/// leading and trailing C0 controls. Git does neither: to git those bytes are
-/// part of the host or of the path. So `ssh://git<LF>hub.com/o/r` parses to the
-/// host `github.com`, which would MANUFACTURE a GitHub match out of a remote
-/// that is not GitHub at all and send `gh` after somebody else's repository.
-/// There is no way to detect that after the fact, so any input carrying an
-/// ASCII control character (C0 or DEL) is refused up front.
-///
-/// `?` and `#` are refused for the same class of reason: `Url::path()` excludes
-/// the query and the fragment, but to git they are ordinary characters in the
-/// repository path, so keeping the parser's answer would name a different
-/// repository. Neither character can appear in a GitHub owner or repository
-/// name, so nothing legitimate is lost by declining to guess.
-///
-/// A raw backslash is refused for the third variation of the same theme. Under
-/// http and https the `url` crate treats `\` as a path separator, so for
-/// `https://github.com\ignored/o/r` the crate reported the host `github.com`
-/// while the raw-path scan below skipped `\ignored` and answered `o/r`: two
-/// parsers disagreeing about where a component begins, which is exactly the
-/// hazard this parser exists to remove. No GitHub owner or repository name can
-/// contain one, so it is refused wherever it appears rather than reconciled.
-///
-/// Edge whitespace is refused too: the value is not trimmed, so
-/// `" ssh://github.com/o/r "` is not a GitHub remote (git would look up a host
-/// with a space in it).
+/// Whether a remote URL can be read literally, the only way it can be read truthfully:
+/// the `url` crate DELETES embedded tab, newline and carriage return and strips edge
+/// controls, so `ssh://git<LF>hub.com/o/r` would manufacture a GitHub match. Any ASCII
+/// control, `?`, `#`, a raw backslash, or edge whitespace is refused up front.
 fn remote_input_is_literal(url: &str) -> bool {
     if url.is_empty() {
         return false;
@@ -8604,10 +7594,9 @@ fn remote_input_is_literal(url: &str) -> bool {
         .any(|b| b < 0x20 || b == 0x7f || b == b'?' || b == b'#' || b == b'\\')
 }
 
-/// The authority of a scheme-qualified remote, sliced out of the ORIGINAL input:
-/// everything between the `://` and the `/` that ends it, or the whole remainder
-/// when no slash follows. Read raw because the `url` crate has already decoded
-/// and split it, and both of those steps can hide where git would have cut.
+/// The authority of a scheme-qualified remote, sliced from the ORIGINAL input between
+/// the `://` and the `/` that ends it, because the `url` crate has already decoded
+/// and split it and both steps can hide where git would have cut.
 fn raw_url_authority(url: &str) -> Option<&str> {
     let after_scheme = url.split_once("://")?.1;
     Some(match after_scheme.find('/') {
@@ -8616,27 +7605,21 @@ fn raw_url_authority(url: &str) -> Option<&str> {
     })
 }
 
-/// The path of a scheme-qualified remote, sliced out of the ORIGINAL input so
-/// no normalisation can reach it. Userinfo and an IPv6 literal cannot contain an
-/// unescaped `/`, so the first `/` after the `://` starts the path. `None` when
-/// there is no path, which is not a repository either way.
+/// The path of a scheme-qualified remote, sliced from the ORIGINAL input so no
+/// normalisation reaches it; the first `/` after `://` starts it, since userinfo and
+/// an IPv6 literal cannot hold an unescaped `/`.
 fn raw_url_path(url: &str) -> Option<&str> {
     let after_scheme = url.split_once("://")?.1;
     let slash = after_scheme.find('/')?;
     Some(&after_scheme[slash..])
 }
 
-/// Whether a decoded owner or repository name can be handed to `gh` as part of
-/// a `--repo` argument.
+/// Whether a decoded owner or repository name can be handed to `gh` in `--repo`.
 ///
-/// Deliberately a rejection list rather than an allow-list. GitHub names use
-/// letters, digits, `-`, `_` and `.`, and an enterprise host is free to differ,
-/// so a strict identifier allow-list would refuse names that really exist. What
-/// is refused is what cannot be a name and can do harm: an empty component,
-/// `.` and `..` (path navigation, not a repository), and any control character
-/// (C0, DEL and the C1 block, all of Unicode's `Cc`) or whitespace, since these
-/// survive percent-decoding and travel straight into a command argument and
-/// into log lines.
+/// Deliberately a rejection list, because an enterprise host may use names a strict
+/// allow-list would refuse. Refused: an empty component, `.` and `..`, and any control
+/// character or whitespace, since those survive percent-decoding into a command
+/// argument and a log line.
 fn remote_component_is_usable(component: &str) -> bool {
     !component.is_empty()
         && component != "."
@@ -8646,9 +7629,8 @@ fn remote_component_is_usable(component: &str) -> bool {
             .any(|c| c.is_control() || c.is_whitespace())
 }
 
-/// Splits `[user@]host:path` into its authority and path when the string is
-/// git's scp-like SSH shorthand: a colon that appears before any slash, and is
-/// neither the `://` of a scheme nor the `::` of an explicit remote helper.
+/// Splits `[user@]host:path` into its authority and path for git's scp-like SSH
+/// shorthand: a colon before any slash that is neither `://` nor the `::` of a helper.
 fn split_scp_like(url: &str) -> Option<(&str, &str)> {
     let colon = url.find(':')?;
     let (authority, rest) = url.split_at(colon);
@@ -8656,32 +7638,9 @@ fn split_scp_like(url: &str) -> Option<(&str, &str)> {
     if authority.is_empty() || authority.contains('/') || rest.starts_with("//") {
         return None;
     }
-    // A SECOND colon right after the first is git's explicit remote-helper
-    // syntax, `<transport>::<address>`, which takes precedence over everything
-    // else and is not the scp-like shorthand at all. MEASURED, git 2.55.0, same
-    // stub ssh and `.invalid` host: `nonexistent-host.invalid::o/r` and
-    // `nonexistent-host.invalid::` both fail with "git:
-    // 'remote-nonexistent-host.invalid' is not a git command" and "remote helper
-    // 'nonexistent-host.invalid' aborted session", never touching ssh, while the
-    // single-colon `nonexistent-host.invalid:o/r` reaches ssh as
-    // `nonexistent-host.invalid git-upload-pack 'o/r'`. So the double-colon
-    // form is not an scp-like remote: reading `github.com::o/r` as one would
-    // answer host `github.com` and repository `:o/r`, a host git never
-    // contacts.
-    //
-    // The `user@` spelling is refused here too, for a measurably different
-    // reason worth writing down: git requires a helper name to be made of
-    // URL-scheme characters and `@` is not one, so
-    // `git@nonexistent-host.invalid::o/r` is NOT a helper invocation, it reaches
-    // ssh as `git@nonexistent-host.invalid git-upload-pack ':o/r'`. That path is
-    // still not `o/r` and `:o` is not an owner, so it is wrong either way.
-    //
-    // The test is on the byte after the FIRST colon, deliberately, rather than a
-    // blunt "the input contains `::`": a scheme-qualified IPv6 literal such as
-    // `ssh://[::1]/o/r` contains `::` and is an ordinary ssh remote (measured:
-    // it reaches ssh as `::1 git-upload-pack '/o/r'`). Such an address is
-    // already ended by the `//` check above and must stay refused only by the
-    // host check, which is the one reason that applies to it.
+    // A SECOND colon right after the first is git's remote-helper syntax,
+    // `<transport>::<address>`, measured on git 2.55 to fail without touching ssh, so
+    // `github.com::o/r` must not read as scp-like; `ssh://[::1]/o/r` still does.
     if rest.starts_with(':') {
         return None;
     }
@@ -8698,44 +7657,18 @@ fn strip_remote_userinfo(authority: &str) -> &str {
     }
 }
 
-/// Removes the SYNTACTIC slashes at the two ends of a remote's path: at most
-/// one at each end, never more.
-///
-/// It has to be at most one, and it has to run before any percent-decoding.
-/// Trimming every slash character erased a DECODED separator sitting at a
-/// boundary along with the syntactic one, so `/%2Fo/r` lost the empty first
-/// component the decode had just produced and answered `o/r`, and a trailing
-/// `%2F` was erased the same way. The leading slash is the URL grammar's; the
-/// trailing one is a spelling git tolerates and so does dux.
+/// Removes the SYNTACTIC slashes at the two ends of a remote's path: at most one at
+/// each end, never more, and before any percent-decoding, because trimming every slash
+/// erased a decoded separator and made `/%2Fo/r` answer `o/r`.
 fn strip_boundary_slashes(path: &str) -> &str {
     let path = path.strip_prefix('/').unwrap_or(path);
     path.strip_suffix('/').unwrap_or(path)
 }
 
-/// Percent-decodes a remote's path one raw segment at a time, refusing the
-/// whole path if any segment decodes to something containing a slash.
-///
-/// Git percent-decodes a URL's path, so the decoding has to happen; what must
-/// not happen is a decoded slash being read as a separator. A GitHub owner name
-/// and a repository name can never contain one, so a decoded slash always means
-/// the address names something other than what it appears to name.
-/// `https://github.com/octocat%2FHello-World.git` is a single path segment, and
-/// the real service was asked: `git ls-remote` for that address answers "Not
-/// Found", while `octocat/Hello-World` exists. Answering `octocat/Hello-World`
-/// for it sent `gh` after a repository the remote does not address. The
-/// position of the encoded slash makes no difference and neither does the
-/// scheme, so it is refused everywhere.
-///
-/// A slash is the only decoded character that can restructure the path this
-/// way. A decoded dot is legitimate inside a repository name and stays working
-/// (`%2Egit` is still a `.git` suffix); `.` and `..` as whole components are
-/// refused by [`remote_component_is_usable`], as are decoded control characters
-/// and whitespace. A raw backslash is refused by [`remote_input_is_literal`],
-/// but for a reason a percent-encoded one does not share: the `url` crate reads
-/// a RAW backslash as a path separator under http(s) and so disagrees with the
-/// raw-path scan about where a component begins. An encoded one is invisible to
-/// that crate and is not a separator to git either, so it changes no structure
-/// and is left to the component checks.
+/// Percent-decodes a remote's path one raw segment at a time, refusing the whole path
+/// if any segment decodes to something containing a slash: a GitHub name never holds
+/// one, so `octocat%2FHello-World` names a single segment and answering
+/// `octocat/Hello-World` would send `gh` after a repository the remote never named.
 fn decode_remote_path(raw_path: &str) -> Option<String> {
     let mut decoded: Vec<String> = Vec::new();
     for segment in raw_path.split('/') {
@@ -8748,18 +7681,10 @@ fn decode_remote_path(raw_path: &str) -> Option<String> {
     Some(decoded.join("/"))
 }
 
-/// Takes `owner/repo` from a remote's path, which its caller has already
-/// stripped of its boundary slashes, tolerating a `.git` suffix on the
-/// repository name.
-///
-/// EXACTLY two components, for every family of remote. To git the whole path is
-/// the repository path, so a third segment means git addresses a repository
-/// that is not `owner/repo`, and answering `owner/repo` would send `gh`
-/// somewhere git never goes. No family tolerates extra segments, even though
-/// an http(s) URL doubles as the one a user copies out of a browser, where
-/// `/tree/main` is a web route layered on the repository path: this function's
-/// input comes only from `git remote get-url`, never from an address bar, so
-/// tolerating a browser route would only produce wrong answers.
+/// Takes `owner/repo` from a remote's path, already stripped of boundary slashes,
+/// tolerating a `.git` suffix; EXACTLY two components, because to git the whole path is
+/// the repository path and a third segment names something else, which answering
+/// `owner/repo` would hide. The input is never an address bar, so no browser route.
 fn owner_repo_from_path(path: &str) -> Option<String> {
     let mut segments = path.split('/');
     let owner = segments.next()?;
@@ -8790,32 +7715,10 @@ enum RemoteTransport {
     NotSsh,
 }
 
-/// The host to ASK ABOUT for a remote, which is not always the host written in
-/// the remote.
-///
-/// `transport` says whether git would run this address over ssh, which
-/// matters for exactly one hostname and is passed rather than inferred so the
-/// two call sites have to state it.
-///
-/// `ssh.github.com` is normalised to `github.com`, because this value is handed
-/// to the `gh` command line as the host to query and `gh` knows `github.com` as
-/// an API host; it has no idea what `ssh.github.com` is. Returning the name as
-/// written would turn one silent refusal into a failing lookup, which is not an
-/// improvement.
-///
-/// This function answers "which host is this really" and nothing else. Whether
-/// dux may hand that host to `gh` is the policy's answer, asked once, by
-/// [`classify_github_remote`]; asking it here too would make a denied host
-/// indistinguishable from an unparseable address.
-///
-/// That normalisation is deliberately the ONLY widening here. It is not a
-/// general "any `ssh.` prefix" rule: it is one hostname GitHub documents, and
-/// it is matched exactly, so `sshgithub.com`, `x.ssh.github.com` and
-/// `ssh.github.com.attacker.example` are all refused. There is no enterprise
-/// counterpart either, because GitHub Enterprise Server publishes no equivalent
-/// endpoint and inventing one would be guessing at an address on somebody
-/// else's network. And it applies only over ssh, the transport it is documented
-/// for: `https://ssh.github.com/...` is not an endpoint GitHub offers.
+/// The host to ASK ABOUT for a remote, which is not always the host written in it:
+/// `ssh.github.com` becomes `github.com`, because `gh` knows it as an API host. It
+/// applies only over ssh and is matched exactly, so `x.ssh.github.com` is refused;
+/// whether dux may hand the host to `gh` is [`classify_github_remote`]'s answer.
 fn remote_api_host(host: &str, transport: RemoteTransport) -> String {
     // `gh` has never heard of `ssh.github.com`, so the name that has to be
     // checked against the policy, and handed onwards, is `github.com`.
@@ -8845,9 +7748,8 @@ fn sync_entry(source: &Path, destination: &Path) -> Result<()> {
         ));
     }
 
-    // Regular file: copy contents through an explicitly-moded handle so the
-    // destination never exists with default umask permissions, and so a
-    // symlink swapped in between checks can't redirect the write.
+    // Copy through an explicitly-moded handle so the destination never exists with
+    // default umask permissions, and a symlink swapped in between checks cannot redirect.
     if let Ok(destination_meta) = fs::symlink_metadata(destination) {
         let dest_type = destination_meta.file_type();
         if dest_type.is_dir() || dest_type.is_symlink() {

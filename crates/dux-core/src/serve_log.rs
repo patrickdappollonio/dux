@@ -1,19 +1,6 @@
-//! The one line model behind the web server's console, shared by every surface
-//! that shows it.
-//!
-//! `dux server` prints its log to stdout and the `start-web-server` flip shows
-//! the same log in its status screen. Both read the lines built here, so a line
-//! is worded once: the producer (`dux-web`'s console) builds a [`LogLine`] from
-//! segments, stdout renders it with [`LogLine::render`] (ANSI or plain words),
-//! and the flip's viewer draws the same segments through its theme. A segment
-//! carries a [`LogRole`] that says what it is (a timestamp, a tone marker, a
-//! URL), never a color, so each surface styles it in its own palette.
-//!
-//! The rich spelling of a line, [`LogLine::text`], is what the colored console
-//! prints with its escapes stripped and what the viewer shows. A tone always
-//! has a glyph in it (`➜`, `⚠`), so the viewer never carries tone on color
-//! alone. Only stdout with color off swaps the glyphs for plain words, so a
-//! redirected log stays ASCII.
+//! The line model behind the web server's console, shared by the surface that
+//! prints it and the one that shows it in a frame: a line is built once from
+//! segments, each carrying a role, and each surface styles it in its own palette.
 
 use std::fmt::Display;
 use std::io::IsTerminal;
@@ -27,9 +14,8 @@ const CYAN: &str = "\x1b[36m";
 const GREEN: &str = "\x1b[32m";
 const YELLOW: &str = "\x1b[33m";
 const RED: &str = "\x1b[31m";
-/// Black on bright white, for a QR code: the one place the log picks a
-/// background, because a code must be dark on light whatever the terminal's own
-/// colors are, and no scanner is obliged to read one the other way round.
+/// Black on bright white, the one colored background in the log: a QR code must be
+/// dark on light whatever the terminal's own colors are.
 const QR_COLORS: &str = "\x1b[30;107m";
 
 /// Indent of every QR row, matching the banner's listener rows.
@@ -102,10 +88,8 @@ pub enum LogRole {
     Method,
     /// An access line's status code, styled by its class.
     Status(u16),
-    /// Part of a QR code. Its rich spelling is drawn dark on light (stdout in
-    /// color forces black on bright white, the flip's viewer uses the darker
-    /// and the lighter of its theme's text and background); its plain spelling
-    /// is drawn for a dark terminal with no colors at all.
+    /// Part of a QR code: the rich spelling is drawn dark on light, the plain one
+    /// for a dark terminal with no colors.
     QrCode,
     /// Spacing, separators and anything else with no meaning of its own.
     Plain,
@@ -158,8 +142,7 @@ impl LogSegment {
     }
 }
 
-/// The status-class color of an access line's code: 2xx green, 3xx cyan, 4xx
-/// yellow, 5xx red, anything else unstyled.
+/// The status-class color of an access line's code; other codes are unstyled.
 fn status_ansi(status: u16) -> Option<&'static str> {
     match status {
         200..=299 => Some(GREEN),
@@ -191,9 +174,8 @@ impl LogLine {
         }
     }
 
-    /// One access-log line: `<hms> <METHOD> <path> <status> <latency>ms`. The
-    /// path is printed verbatim; the caller strips the query string, which can
-    /// carry secrets.
+    /// One access-log line: `<hms> <METHOD> <path> <status> <latency>ms`; the path
+    /// is printed verbatim, so the caller strips the query string.
     pub fn access(hms: &str, method: &str, path: &str, status: u16, latency_ms: u128) -> Self {
         Self {
             segments: vec![
@@ -269,9 +251,8 @@ impl LogLine {
     }
 }
 
-/// One labeled, bound listener row in the startup banner. A new kind of address
-/// (a `MagicDNS` name, say) is one more row: the banner renders every row the same
-/// way on every surface.
+/// One labeled, bound listener row. Every kind of address is one of these, so the
+/// banner renders each the same way.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListenerRow {
     /// The label for this leg (e.g. `Local (loopback)`, `Tailscale`).
@@ -324,9 +305,8 @@ impl Banner {
     }
 }
 
-/// Listener rows as the banner draws them, for addresses that become known after
-/// the banner was printed (this machine's `MagicDNS` name, a `tailscale serve`
-/// route), so they read exactly like the rows above them.
+/// Listener rows as the banner draws them, for addresses a serve learns after the
+/// banner was printed, so they read like the rows above them.
 pub fn listener_lines(rows: &[ListenerRow]) -> Vec<LogLine> {
     rows.iter()
         .map(|row| LogLine {
@@ -342,16 +322,9 @@ pub fn listener_lines(rows: &[ListenerRow]) -> Vec<LogLine> {
         .collect()
 }
 
-/// QR codes for `urls` (the Tailscale IP URL, then the `MagicDNS` one), laid out
-/// by [`crate::qr::layout`] in `columns` columns, side by side when they fit and
-/// stacked when they do not, each with its URL under it, after a caption. A
-/// blank line sits between the caption and the codes and another after the URLs,
-/// so neither the caption nor the next log line touches a code. Empty when there
-/// is nothing to draw.
-///
-/// Each code segment carries both spellings: the rich one drawn dark on light,
-/// and the plain one drawn for a dark terminal, so stdout with color off still
-/// shows a code a camera reads.
+/// QR codes for `urls`, laid out by [`crate::qr::layout`] in the available columns,
+/// each with its URL under it, between blank lines that keep a code off the caption
+/// and the next log line. Each code carries both a rich and a plain spelling.
 pub fn qr_lines(hms: &str, urls: &[String], columns: usize) -> Vec<LogLine> {
     let refs: Vec<&str> = urls.iter().map(String::as_str).collect();
     let available = columns.saturating_sub(QR_INDENT.len());
@@ -386,11 +359,8 @@ pub fn qr_lines(hms: &str, urls: &[String], columns: usize) -> Vec<LogLine> {
     out
 }
 
-/// What a serve learned before it bound: warnings to print first, the
-/// best-effort bind failures for the banner, and whether a Tailscale address was
-/// found at all (which is what tells "waiting for the interface" from "the
-/// address would not bind"). `dux server` fills it in its own startup; the flip
-/// fills it in the terminal UI's pre-flight and hands it across.
+/// What a serve learned before it bound: warnings to print first, best-effort bind
+/// failures for the banner, and whether a Tailscale address was found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StartupNotes {
     /// Warnings raised before binding, printed as timestamped warning lines
@@ -431,23 +401,14 @@ impl StdStreams {
     }
 
     /// Whether warning and error lines are also written to stderr: only when
-    /// stdout went somewhere a person is not reading (a file, a pipe) while
-    /// stderr is still the terminal, and the two are not one file. Anything
-    /// else would print the same line twice into one place: both to the
-    /// journal under a service manager, both into one file under `2>&1`.
-    ///
-    /// Accepted: `dux server | tee log` echoes, because stdout is a pipe and
-    /// stderr the terminal, so the terminal shows a warning twice (once through
-    /// `tee`, once on stderr).
+    /// stdout went somewhere a person is not reading while stderr is still the
+    /// terminal, and the two are not one file.
     pub fn echo_warnings(&self) -> bool {
         !self.stdout_is_terminal && self.stderr_is_terminal && !self.same_file
     }
 
-    /// Whether the no-login alarm is printed to stderr the moment it is known,
-    /// ahead of the log: whenever stdout is not a terminal and stderr is another
-    /// place, so a redirected or piped stdout cannot hide it. On an interactive
-    /// terminal the log line is enough (and a start that fails before the log
-    /// opens prints it then).
+    /// Whether the no-login alarm is printed to stderr ahead of the log: whenever
+    /// stdout is not a terminal, so a redirected or piped stdout cannot hide it.
     pub fn early_alarm_on_stderr(&self) -> bool {
         !self.stdout_is_terminal && !self.same_file
     }
@@ -467,9 +428,8 @@ fn same_file(a: BorrowedFd<'_>, b: BorrowedFd<'_>) -> bool {
     matches!((id(a), id(b)), (Some(x), Some(y)) if x == y)
 }
 
-/// The warning shown when the best-effort Tailscale listener cannot bind
-/// because something else holds that address. Names the address, the cause and
-/// both remedies. One wording for every serving mode.
+/// The warning shown when the best-effort Tailscale listener cannot bind because
+/// something else holds the address; it names the address, the cause and the remedies.
 pub fn tailscale_bind_warning(addr: SocketAddr, err: &dyn Display) -> String {
     tailscale_bind_warning_text(addr, err).into()
 }

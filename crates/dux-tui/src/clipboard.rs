@@ -5,10 +5,8 @@ use dux_core::engine::{Final, StatusUpdate, status_op};
 
 use crate::app::WorkerEvent;
 
-/// Request sent from the main thread to the clipboard worker. Carries the
-/// op's success and failure finals (already keyed by the `StatusOp` minted at
-/// the call site), so the worker can ship back the resolved `status` without
-/// the engine having to know the per-call label.
+/// Request from the main thread to the clipboard worker. The op is already keyed
+/// at the call site, so the worker resolves the status without knowing the label.
 struct CopyRequest {
     text: String,
     label: String,
@@ -16,10 +14,8 @@ struct CopyRequest {
     worker_tx: mpsc::Sender<WorkerEvent>,
 }
 
-/// Handle for sending clipboard copy requests to a long-lived background
-/// thread. The background thread owns the `arboard::Clipboard` instance so
-/// it stays alive for the entire app lifetime. This is required on X11
-/// where the clipboard owner must remain running to serve paste requests.
+/// Handle for sending copy requests to a long-lived worker thread that owns the
+/// `arboard::Clipboard`: on X11 the clipboard owner must stay running to serve paste requests.
 pub(crate) struct Clipboard {
     tx: mpsc::Sender<CopyRequest>,
 }
@@ -38,22 +34,14 @@ impl Clipboard {
         Self { tx }
     }
 
-    /// Send a clipboard copy request. Returns immediately with the keyed
-    /// pending [`StatusUpdate`] for the busy spinner; the matching final
-    /// arrives later as a `WorkerEvent::ClipboardCopyCompleted` carrying the
-    /// resolved status. Callers that want the spinner apply the returned
-    /// pending; fire-and-forget callers can drop it.
-    ///
-    /// `label` is the human-readable success message shown in the status bar
-    /// when the copy completes.
+    /// Sends a copy request without waiting. The returned pending status drives
+    /// the busy spinner; the final is `WorkerEvent::ClipboardCopyCompleted`, whose message is `label`.
     pub(crate) fn copy_text(
         &self,
         text: &str,
         label: &str,
         worker_tx: &mpsc::Sender<WorkerEvent>,
     ) -> Result<StatusUpdate> {
-        // Declare the loading→final states together. The success message is the
-        // label; the failure message matches the engine's prior wording.
         let success_label = label.to_string();
         let op = status_op("Copying to the clipboard\u{2026}")
             .on_success(move |(): &()| Final::info(success_label.clone()))

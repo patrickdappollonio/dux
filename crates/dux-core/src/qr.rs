@@ -1,31 +1,16 @@
 //! QR codes for the tailnet addresses `dux server` and the start-web-server flip
 //! show, so a phone can open dux without anyone typing a URL.
-//!
-//! One renderer for both surfaces: `dux server` prints the rows to its console,
-//! and the flip's status screen draws the same rows inside its frame. Each code
-//! is drawn with Unicode half blocks, two modules per character cell, so a
-//! typical tailnet URL fits in about 37 columns and 19 rows.
-//!
-//! The rows keep the code apart from the words around it ([`Segment`]), because
-//! the two surfaces color only the code: a terminal draws it black on white
-//! where it can, and the flip's status screen draws it in its theme's colors.
 
-/// Light modules drawn around every code. The QR standard asks for four; two is
-/// what phone cameras read comfortably off a screen, and it saves four columns
-/// a code, which is the difference between two codes side by side and stacked
-/// on an 80-column terminal.
+/// Light modules drawn around every code: the standard asks for four, two is what
+/// phone cameras read off a screen, and it fits two codes side by side on 80 columns.
 pub(crate) const QUIET_ZONE: usize = 2;
 
 /// Columns between two codes drawn side by side, wide enough that a camera
 /// framing one does not catch the edge of the other.
 pub(crate) const COLUMN_GAP: usize = 4;
 
-/// Which modules are drawn as filled blocks.
-///
-/// A terminal draws a block in its foreground color, so the right choice
-/// depends on what is behind the code: on a light background the DARK modules
-/// are the blocks, on a dark background the LIGHT ones are, which keeps the
-/// code dark-on-light either way, the way the standard and every scanner want it.
+/// Which modules are drawn as filled blocks: the terminal's background decides,
+/// keeping the code dark-on-light either way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Polarity {
     /// For a code drawn in a dark foreground on a light background.
@@ -69,16 +54,8 @@ pub fn row_width(row: &[Segment]) -> usize {
         .sum()
 }
 
-/// One code with its quiet zone, as half-block rows of equal width. `None`
-/// when `text` is too long for any QR code.
-///
-/// Error correction is the LOW level: a code on a screen is not going to be
-/// scuffed or folded, and the lower level keeps a typical tailnet URL a size
-/// smaller, which is what lets two codes sit side by side on 80 columns.
-///
-/// A code is an odd number of modules wide, so the last row's lower half falls
-/// outside it; it is drawn as quiet zone, which only makes the bottom margin
-/// half a module taller.
+/// One code with its quiet zone, as half-block rows of equal width; `None` when
+/// `text` is too long. Error correction is LOW to keep a tailnet URL small.
 pub(crate) fn code_rows(text: &str, polarity: Polarity) -> Option<Vec<String>> {
     let code =
         qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::L).ok()?;
@@ -117,9 +94,7 @@ pub(crate) enum Arrangement {
     Stacked,
 }
 
-/// Side by side when every column (a code or its label, whichever is wider)
-/// fits in `available` columns with [`COLUMN_GAP`] between them, stacked
-/// otherwise.
+/// Side by side when every column plus the gaps fits in `available`, stacked otherwise.
 pub(crate) fn arrangement(column_widths: &[usize], available: usize) -> Arrangement {
     let gaps = COLUMN_GAP * column_widths.len().saturating_sub(1);
     let needed: usize = column_widths.iter().sum::<usize>() + gaps;
@@ -131,8 +106,7 @@ pub(crate) fn arrangement(column_widths: &[usize], available: usize) -> Arrangem
 }
 
 /// Lay out one code per URL, each labelled with its URL under it, side by side
-/// when they fit in `available` columns and stacked when they do not. A URL too
-/// long for a QR code is left out.
+/// when they fit in `available` columns and stacked when they do not.
 pub fn layout(urls: &[&str], available: usize, polarity: Polarity) -> Vec<Row> {
     let panels: Vec<Panel> = urls
         .iter()

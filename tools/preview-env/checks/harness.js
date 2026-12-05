@@ -356,12 +356,9 @@ const described = (s) => `/${s.name}/ (${s.selector || "button,[role=menuitem]"}
 // Where a press or a hover on the element a spec names would land, once that
 // element has held still and nothing lies over it. A sheet or a menu slides in,
 // and a screen still loading shifts its rows, so the point is read again until
-// it has held still for three readings in a row: a tap on where an item was a
-// moment ago lands on something else (measured: the phone editor's tree moved a
-// file's row 16px after it was first drawn, and the tap's click went to the
-// row's container). A control that never holds still, or that something lies
-// over, fails the check: a toast over it is exactly the kind of bug a check is
-// for, so it is not closed here.
+// it has held still for three readings. A control that never holds still, or
+// that something lies over, fails the check: a toast over it is exactly the bug a
+// check is for, so it is not closed here.
 async function aim(dev, spec, verb, { timeout = 5000 } = {}) {
   stopIfHalted()
   const s = specOf(spec)

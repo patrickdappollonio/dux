@@ -1,9 +1,8 @@
 //! Renaming an agent: the one implementation both surfaces call.
 //!
 //! [`Engine::prepare_branch_rename`] decides and writes the title;
-//! [`Engine::rename_agent`] turns that decision into the status the user reads
-//! and, when the git branch is renamed too, runs `git branch -m` on a
-//! background worker whose completion lands as `BranchRenameCompleted`.
+//! [`Engine::rename_agent`] applies it and runs the git branch rename on a
+//! background worker.
 
 use std::path::Path;
 
@@ -37,10 +36,6 @@ pub fn branch_rename_refusal(rejection: &BranchRenameRejection) -> &'static str 
 }
 
 /// The line under the rename dialog's "Also rename the git branch" box.
-///
-/// Renaming moves the branch on this machine only, so when the branch has an
-/// open pull request or a pushed copy, the line says which of them stays on the
-/// old name; otherwise it only says what the box does.
 pub fn rename_branch_note_prose(branch: &str, open_pr: Option<u64>, pushed: BranchPushed) -> Prose {
     let pushed = pushed == BranchPushed::Pushed;
     let lead = Prose::new().text("Renames ").name(branch);
@@ -104,12 +99,11 @@ impl Engine {
     }
 
     /// Rename an agent, and its git branch when `rename_branch` is set and the
-    /// agent has one. An empty `name` resets the label to the branch name (a
-    /// standalone agent's to its folder's name).
+    /// agent has one. An empty `name` resets the label to the branch or folder name.
     ///
-    /// Answers with the reaction to apply: a final for a rename that is already
-    /// done, or the keyed busy of the branch rename now running. A refusal is an
-    /// error carrying the sentence to show.
+    /// Answers with the reaction to apply: a final for a rename already done, or
+    /// the keyed busy of the branch rename now running; a refusal is an error
+    /// carrying the sentence to show.
     ///
     /// # Errors
     ///
@@ -184,8 +178,6 @@ impl Engine {
                         " again."
                     ]
                 } else {
-                    // A standalone agent has no branch to fall back to; its
-                    // label falls back to its folder's name instead.
                     let label = self
                         .sessions
                         .iter()
@@ -199,18 +191,15 @@ impl Engine {
                 }
             }
         };
-        // Loud on both surfaces: a rename lands on one row's label in a long
-        // list, which can sit outside the visible scroll area, and a reset lands
-        // on a fallback the user did not type and only this sentence names.
+        // Info: the new label can sit off-screen, and a reset's fallback name is named only here.
         Ok(EventReaction::Multi(vec![
             EventReaction::RebuildLeftItems,
             EventReaction::Status(StatusUpdate::info(status).with_scope(scope)),
         ]))
     }
 
-    /// Run the git half of a rename the engine already prepared: a keyed busy,
-    /// `git branch -m` off the engine thread, and `BranchRenameCompleted` with
-    /// the final. A worker that never starts unwinds the optimistic title.
+    /// Run the git half of a rename the engine already prepared; a worker that
+    /// never starts unwinds the optimistic title.
     fn dispatch_branch_rename(
         &mut self,
         dispatch: BranchRenameDispatch,
@@ -248,9 +237,8 @@ impl Engine {
         let op_key = op.key().to_string();
         let pending = self.begin_status_op(&op).with_scope(scope.clone());
 
-        // The panic path synthesises the same completion, so the title is
-        // reverted and the in-flight marker and expectation are cleared even
-        // when the worker unwinds.
+        // The panic path synthesises the same completion, so an unwinding worker
+        // still reverts the title and clears the in-flight marker.
         let panic_sid = session_id.clone();
         let panic_old = old_branch.clone();
         let panic_new = new_branch.clone();
@@ -289,8 +277,7 @@ impl Engine {
             },
         );
         if spawned != BackgroundSpawn::Spawned {
-            // No completion will ever land, so nothing would answer the busy,
-            // revert the title or release the expectation: do all of it here.
+            // No completion will land, so undo the busy, title and expectation here.
             if let Some(key) = pending.key.as_deref() {
                 self.retire_status_key(key);
             }
@@ -345,10 +332,8 @@ mod tests {
         all.remove(0)
     }
 
-    /// The whole branch rename through the one implementation: a keyed busy
-    /// scoped to whoever asked, `git branch -m` on a worker, and a completion
-    /// that moves the branch, leaves no custom title behind and answers the
-    /// busy under the same key and scope.
+    /// The whole branch rename through the one implementation: a keyed busy,
+    /// `git branch -m` on a worker, and a completion that moves the branch.
     #[test]
     fn renaming_the_branch_runs_git_and_leaves_the_label_following_it() {
         let (mut engine, tmp) = test_engine();

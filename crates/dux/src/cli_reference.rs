@@ -1,6 +1,5 @@
-//! The command-line reference page of the docs site, rendered from the
-//! command tree's own definitions, and the test that keeps the committed page
-//! equal to it.
+//! The docs site's command-line reference page, rendered from the command
+//! tree's own definitions, and the test keeping the committed page equal.
 
 use std::fmt::Write as _;
 
@@ -76,12 +75,10 @@ fn exit_code_table(page: &mut String) {
     }
 }
 
-/// Whether clap made `command` itself: the `help` subcommand.
 fn is_generated(command: &Command) -> bool {
     command.get_name() == "help"
 }
 
-/// Whether clap made `arg` itself: `--help` and `--version`.
 fn is_generated_arg(arg: &Arg) -> bool {
     matches!(arg.get_id().as_str(), "help" | "version")
 }
@@ -207,7 +204,6 @@ fn help_of(arg: &Arg) -> String {
         .map_or_default(ToString::to_string)
 }
 
-/// An argument's help with the sentences about its values after it.
 fn described(arg: &Arg) -> String {
     format!("{}{}", sentence(cell(&help_of(arg))), values(arg))
 }
@@ -257,7 +253,6 @@ fn option_row(page: &mut String, arg: &Arg) {
     );
 }
 
-/// The sentences naming the values an argument takes and its default.
 fn values(arg: &Arg) -> String {
     if !arg.get_action().takes_values() {
         return String::new();
@@ -367,11 +362,10 @@ enum Runner {
     /// CI, which only ever checks the page, so a regenerate variable left in
     /// a workflow cannot turn the check into a rewrite.
     Ci,
-    /// Anywhere else.
     Local,
 }
 
-/// Hold the page at `path` to `rendered`.
+/// Compare the page at `path` with `rendered`, writing it when asked to.
 fn reconcile(
     path: &std::path::Path,
     rendered: &str,

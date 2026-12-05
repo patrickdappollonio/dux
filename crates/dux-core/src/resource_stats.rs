@@ -1,37 +1,14 @@
-//! Resource statistics for the resource-monitor overlay. Uses `sysinfo` to
-//! sample CPU/RSS per process tree.
-//!
-//! A stateful collector rather than a free function: `sysinfo` derives
-//! per-process CPU from the delta between two refreshes of the same `System`, and
-//! a freshly built one has no baseline, so its first refresh reports exactly
-//! `0.0` for every process. [`ResourceCollector`] keeps the `System` alive across
-//! samples so each sample's delta spans the caller's natural poll interval (one
-//! process walk per sample), and self-baselines when it has no usable previous
-//! refresh.
-//!
-//! Every CPU figure is a share of the whole machine, in the cores dux can use:
-//! 100% means all of them fully busy. `sysinfo` reports percent of one core, so
-//! the collector divides by the core count once, per process, and every row,
-//! child and the total scale together. The figures are not clamped: a tree can
-//! legitimately read past 100% when the core count undercounts what it runs on
-//! (the standard library rounds a fractional CPU quota down, so a tree under a
-//! 1.5-core quota can read 150%, and short bursts under a quota can go over
-//! too), besides plain sampling noise.
-//!
-//! Callers must sample from a background thread: a self-baselining sample sleeps
-//! for [`sysinfo::MINIMUM_CPU_UPDATE_INTERVAL`]. The TUI samples from its
-//! resource-stats worker thread; the web samples inside `spawn_blocking`.
+//! Resource statistics for the resource-monitor overlay: `sysinfo` CPU/RSS per
+//! process tree, as a share of the whole machine, sampled from a stateful
+//! collector that must be driven from a background thread.
 
 use std::time::{Duration, Instant};
 
 use crate::worker::{ProcessInfo, ResourceStats};
 pub use crate::worker::{ResourceKind, ResourceTarget};
 
-/// How old the previous refresh may be before a sample re-baselines instead of
-/// diffing against it. Both surfaces poll at roughly one second, so a gap beyond
-/// this means the monitor was closed and reopened: diffing against a minutes-old
-/// refresh would report the average CPU since then (near zero for a bursty
-/// agent), which is worse than paying for a fresh baseline.
+/// How old the previous refresh may be before a sample re-baselines: a longer gap
+/// means the monitor was closed and reopened, and diffing across it would lie.
 const STALE_BASELINE: Duration = Duration::from_secs(5);
 
 /// Samples CPU/RSS for dux and a set of target process trees, holding the
@@ -46,18 +23,8 @@ pub struct ResourceCollector {
     cores: usize,
 }
 
-/// The number of cores the figures are a share of, from the best source that
-/// answers.
-///
-/// 1. The standard library's available parallelism: the cores this process may
-///    run on after CPU affinity and a cgroup quota (a fractional quota is
-///    rounded down), so under a limit the figures are shares of what dux was
-///    given rather than of the host.
-/// 2. The CPUs `sysinfo` sees: the logical CPUs the operating system lists,
-///    ignoring any limit. It is the host's size, an overcount under a quota,
-///    which beats pretending the machine has one core.
-/// 3. One, only when neither can say, which makes the figures percent of one
-///    core.
+/// The number of cores the figures are a share of: the process's available
+/// parallelism when it can say, else `sysinfo`'s CPU count, else one.
 fn usable_cores() -> usize {
     pick_cores(
         std::thread::available_parallelism()
@@ -71,9 +38,7 @@ fn usable_cores() -> usize {
     )
 }
 
-/// The order of [`usable_cores`] over the sources' answers: the first non-zero
-/// one wins, `sysinfo` is asked only when the standard library could not say,
-/// and one is the floor. Pure so the order is tested without the host.
+/// The order of [`usable_cores`]: the first non-zero answer, and one as the floor.
 fn pick_cores(parallelism: Option<usize>, sysinfo_cpus: impl FnOnce() -> usize) -> usize {
     parallelism
         .filter(|&n| n > 0)
@@ -88,15 +53,9 @@ fn machine_share(percent_of_one_core: f32, cores: usize) -> f32 {
     percent_of_one_core / cores
 }
 
-/// A CPU figure as one decimal and a percent sign. A figure above zero that
-/// would round to `0.0` prints as `<0.1%`, so a small load never reads as none;
-/// exactly zero prints `0.0%`.
-///
-/// The figure is rounded from its shortest decimal spelling (`0.15`, as the
-/// browser receives it in JSON), half up on that text, and never from the
-/// binary value, whose exact expansion would round `0.15` and `0.25` the other
-/// way from what the browser can see. The browser's `formatCpu` runs the same
-/// steps on the same text, and `cpu_percent_cross_language.json` pins them.
+/// A CPU figure as one decimal and a percent sign; a positive figure that would
+/// round to zero prints `<0.1%`, and zero prints `0.0%`. Rounding works on the
+/// shortest decimal spelling, which the browser's `formatCpu` shares.
 pub fn format_cpu_percent(percent: f32) -> String {
     if !percent.is_finite() || percent <= 0.0 {
         return format!("{percent:.1}%");
@@ -107,10 +66,8 @@ pub fn format_cpu_percent(percent: f32) -> String {
     format!("{}%", round_decimal_to_tenth(&percent.to_string()))
 }
 
-/// Rounds a plain positive decimal such as `12.15` to one decimal place, half
-/// up, working on the digits so no binary value is involved: `12.15` is
-/// `12.2`, `0.25` is `0.3`. The input has no exponent (`f32`'s `Display`
-/// never writes one).
+/// Rounds a plain positive decimal to one decimal place, half up, on the digits, so
+/// no binary value is involved: `12.15` is `12.2`.
 fn round_decimal_to_tenth(decimal: &str) -> String {
     let (whole, fraction) = decimal.split_once('.').unwrap_or((decimal, ""));
     let mut fraction = fraction.bytes().chain(std::iter::repeat(b'0'));
@@ -144,12 +101,8 @@ impl Default for ResourceCollector {
     }
 }
 
-/// Whether [`ResourceCollector::sample`] must re-establish its CPU baseline:
-/// there was no prior refresh, or the gap since the last one exceeded
-/// [`STALE_BASELINE`]. A back-to-back sample must not re-baseline, because that
-/// resets sysinfo's delta window and can fabricate a near-zero reading for a
-/// process that was busy a moment ago. Pure in `now`, so the decision is
-/// unit-tested without a live process walk.
+/// Whether a sample must re-establish its CPU baseline: no prior refresh, or a gap
+/// past [`STALE_BASELINE`].
 fn needs_baseline(last_refresh: Option<Instant>, now: Instant) -> bool {
     match last_refresh {
         None => true,
@@ -168,7 +121,6 @@ impl ResourceCollector {
         }
     }
 
-    /// One process walk, refreshing CPU and memory for every process.
     fn refresh(&mut self) {
         use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
 
@@ -178,31 +130,17 @@ impl ResourceCollector {
         self.last_refresh = Some(Instant::now());
     }
 
-    /// Sample CPU and memory for dux itself plus each labeled target process
-    /// tree, newest reading wins.
-    ///
-    /// Blocks for [`sysinfo::MINIMUM_CPU_UPDATE_INTERVAL`] when it has to
-    /// establish a baseline (the first sample, or the first after a gap longer
-    /// than [`STALE_BASELINE`]); steady-state samples cost a single walk. Call it
-    /// from a background thread.
-    ///
-    /// Returns `(rows, was_baseline)`. `was_baseline` is `true` exactly when this
-    /// sample had to re-establish its CPU baseline, so its reading spans only the
-    /// short `MINIMUM_CPU_UPDATE_INTERVAL` window: real numbers, noisier because
-    /// they cover less wall-clock time. A surface that marks such a reading (the
-    /// TUI's `~` prefix) must key the marker on this flag rather than on its own
-    /// first sample: a monitor reopened inside [`STALE_BASELINE`] does not
-    /// re-baseline.
+    /// Sample CPU and memory for dux plus each labelled target process tree.
+    /// Blocks for one minimum interval when it establishes a baseline, so call
+    /// from a background thread; `was_baseline` says this sample did.
     pub fn sample(&mut self, targets: &[ResourceTarget]) -> (Vec<ResourceStats>, bool) {
         use sysinfo::Pid;
 
         let needs_baseline = needs_baseline(self.last_refresh, Instant::now());
         if needs_baseline {
-            // Establish the "before" side of the delta, then let enough time pass
-            // for sysinfo to compute a meaningful one.
             self.refresh();
             // On macOS sysinfo records CPU times only from a process's second
-            // refresh, so without this the baseline sample reads 0% there.
+            // refresh, so the baseline needs a second walk to read anything but 0%.
             #[cfg(target_os = "macos")]
             self.refresh();
             std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
@@ -212,7 +150,6 @@ impl ResourceCollector {
         let sys = &self.sys;
         let mut rows = Vec::new();
 
-        // Row: dux itself.
         let self_pid = Pid::from_u32(std::process::id());
         if let Some(proc_info) = sys.process(self_pid) {
             rows.push(ResourceStats {
@@ -227,9 +164,8 @@ impl ResourceCollector {
             });
         }
 
-        // Rows: each labeled target (agent tabs and companion terminals). The
-        // target's identity is carried through verbatim so the caller can join
-        // the row back to its spine entity by id.
+        // Each target's id rides through verbatim, so the caller can join the row
+        // back to its spine entity.
         let nodes = proc_nodes(sys, self.cores);
         for target in targets {
             let (cpu, rss, count, children) = aggregate_proc_tree(&nodes, target.pid);
@@ -245,8 +181,7 @@ impl ResourceCollector {
             });
         }
 
-        // Total row: the sum of the rows, in the same share of the machine. Not
-        // clamped, so a sampling-noise overshoot shows as it is.
+        // Not clamped, so a sampling-noise overshoot shows as it is.
         let total_cpu: f32 = rows.iter().map(|r| r.cpu_percent).sum();
         let total_rss: u64 = rows.iter().map(|r| r.rss_bytes).sum();
         let total_procs: usize = rows.iter().map(|r| r.process_count).sum();
@@ -265,25 +200,22 @@ impl ResourceCollector {
     }
 }
 
-/// The per-process facts [`aggregate_proc_tree`] needs, decoupled from
-/// `sysinfo` so the tree logic can be unit-tested against hand-built fixtures
-/// instead of a live, racy process table.
+/// The per-process facts the tree aggregate needs, decoupled from `sysinfo` so the
+/// logic is tested against hand-built fixtures.
 #[derive(Clone, Debug)]
 struct ProcNode {
     pid: u32,
     parent: Option<u32>,
-    /// True for `sysinfo`'s userland/kernel THREAD rows. On Linux each thread
-    /// is listed alongside real processes with `thread_kind() == Some(_)`, and
-    /// it reports the WHOLE process's memory. Real processes are `false`.
+    /// True for `sysinfo`'s thread rows: on Linux each thread is listed beside
+    /// real processes and reports the whole process's memory.
     is_thread: bool,
     cpu_percent: f32,
     rss_bytes: u64,
     name: String,
 }
 
-/// Whether `ancestor` sits above `pid` in the parent chain. Pure and cycle-safe
-/// (bounded depth). `parents` maps a pid to its parent pid (if any); a missing
-/// pid or a parent of `0` (the kernel's "no parent" sentinel) ends the walk.
+/// Whether `ancestor` sits above `pid` in the parent chain, bounded so a cycle
+/// cannot hang; a parent of 0 (the kernel's sentinel) ends the walk.
 fn is_descendant(
     parents: &std::collections::HashMap<u32, Option<u32>>,
     pid: u32,
@@ -300,13 +232,9 @@ fn is_descendant(
     false
 }
 
-/// Aggregate CPU% and RSS across `root` and all its descendants over a plain
-/// list of process nodes. Thread rows are skipped so they are never counted as
-/// processes nor summed as duplicated memory or CPU: a thread shares its
-/// process's address space, so its `rss_bytes` is the whole process's RSS and a
-/// process's own CPU already aggregates its threads. Returns `(total_cpu,
-/// total_rss, process_count, top_children)` with `top_children` the top 10 by RSS
-/// (root included). Pure and deterministic for a fixed input.
+/// Aggregate CPU% and RSS across `root` and its descendants, skipping thread
+/// rows: a thread's RSS is its whole process's and its CPU is already counted.
+/// Returns the totals, the process count, and the top children by RSS, root included.
 fn aggregate_proc_tree(nodes: &[ProcNode], root: u32) -> (f32, u64, usize, Vec<ProcessInfo>) {
     let parents: std::collections::HashMap<u32, Option<u32>> =
         nodes.iter().map(|n| (n.pid, n.parent)).collect();
@@ -336,9 +264,8 @@ fn aggregate_proc_tree(nodes: &[ProcNode], root: u32) -> (f32, u64, usize, Vec<P
     (cpu, rss, count, children)
 }
 
-/// The fields [`aggregate_proc_tree`] needs, snapshotted once per sample out
-/// of the live `sysinfo` table. The `sysinfo` side is the only
-/// nondeterministic part and carries no logic of its own.
+/// The fields the aggregate needs, snapshotted once per sample from the live
+/// `sysinfo` table.
 fn proc_nodes(sys: &sysinfo::System, cores: usize) -> Vec<ProcNode> {
     sys.processes()
         .iter()

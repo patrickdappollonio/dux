@@ -1,9 +1,5 @@
-//! `dux server connections ls` and `dux server logs`: who is connected to the
-//! server, and what its log says.
-//!
-//! Both ask a running dux. The log is also a plain file, so with no dux
-//! running it is read from the file itself, the way `dux config get` reads
-//! `config.toml`.
+//! `dux server connections ls` and `dux server logs`: queries a running dux
+//! for active connections and server logs, falling back to the local log file.
 
 use std::ops::ControlFlow;
 use std::path::PathBuf;
@@ -22,13 +18,10 @@ use crate::file_follow::{LogError, MAX_LINES, open_log};
 /// How many lines `dux server logs` shows when `--lines` does not say.
 pub const DEFAULT_LINES: usize = 100;
 
-/// What a dux answers the log route with when it writes no server log: it is
-/// not serving the web UI, or it could not open the file.
+/// Error sentence returned by the log route when dux is not writing a server log.
 pub const NO_SERVER_LOG: &str = "this dux is not writing a server log right now: it is not \
      serving the web UI, or it could not open the file (dux.log says why)";
 
-/// The path of the log route; `follow` streams, and `lines` is how many of
-/// the last lines to start from.
 const LOG_ROUTE: &str = "/api/v1/server/log";
 
 /// `dux server connections ls`.
@@ -72,8 +65,6 @@ pub fn connections_ls(client: &Client, shape: Shape) -> Result<String, CliError>
     ))
 }
 
-/// The device as a person reads it: the browser and system the `User-Agent`
-/// names, else a word for the kind of client.
 fn device_cell(connection: &ConnectionView) -> String {
     connection
         .device
@@ -85,7 +76,6 @@ fn device_cell(connection: &ConnectionView) -> String {
         })
 }
 
-/// The address, marked when it is only the peer's.
 fn address_cell(connection: &ConnectionView) -> String {
     match (&connection.address, connection.verified) {
         (Some(address), true) => address.clone(),
@@ -94,7 +84,6 @@ fn address_cell(connection: &ConnectionView) -> String {
     }
 }
 
-/// What it streams, each tab or terminal with whether it drives it.
 fn attached_cell(connection: &ConnectionView) -> String {
     if connection.attachments.is_empty() {
         return "-".to_string();
@@ -131,17 +120,11 @@ pub(crate) fn log_tail(
     Ok((read.lines, read.note))
 }
 
-/// The most of an error's body the client keeps, and the longest log line it
-/// reads: a dux that sends more is not one to keep listening to.
 const ERROR_BODY_LIMIT: usize = 64 * 1024;
 const LINE_LIMIT: usize = 1024 * 1024;
 
-/// The last `lines` lines of a running dux's server log, then every line it
-/// writes after, handed to `on_line` as they arrive, until `on_line` breaks.
-///
-/// # Errors
-///
-/// [`Exit::NotRunning`] when the stream ends on its own: dux is stopping, or this sign-in ended.
+/// Streams `lines` tail lines then live lines to `on_line` until it breaks;
+/// returns [`Exit::NotRunning`] if the server ends the stream first.
 pub(crate) fn log_follow(
     client: &Client,
     lines: usize,
@@ -338,8 +321,6 @@ mod tests {
          "since":"2026-10-06T11:30:05Z","driving":false,"attachments":[]}
     ]"#;
 
-    /// A stand-in local dux answering with `handler` beside its build, and a
-    /// client of it.
     fn local_dux(
         dir: &std::path::Path,
         handler: impl Fn(&str) -> Reply + Send + Sync + 'static,
@@ -368,16 +349,12 @@ mod tests {
         (fake, lock, client)
     }
 
-    /// How a followed log's reply ends.
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Ending {
-        /// With its last chunk.
         LastChunk,
-        /// The connection just closes.
         Cut,
     }
 
-    /// A followed log's reply: these lines, `gap` apart, then `ending`.
     fn chunked(lines: &[&str], gap: std::time::Duration, ending: Ending) -> Reply {
         let mut pieces = vec!["HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n".to_string()];
         for line in lines {

@@ -1,23 +1,19 @@
 //! Core-owned projection of how projects and sessions group into the sidebar
-//! tree. Both the TUI and the web render from this single grouping so neither
-//! surface re-derives ordering, partitioning, or orphan handling at the
-//! interface: the surfaces apply only display state (collapse, selection) on
-//! top of it. Kept dependency-light and pure so it is trivially unit-testable.
+//! tree, shared by the TUI and web so neither re-derives ordering or orphans.
 
 use serde::Serialize;
 
 use crate::model::{AgentSession, Project};
 
-/// A project's sessions, grouped for the sidebar. `orphaned` marks a group whose
-/// project record no longer exists. Its sessions outlived a removed project; its
-/// `name` is then a short id slice and it always has agents.
+/// A project's sessions, grouped for the sidebar; `orphaned` marks a group whose
+/// project record is gone, so its `name` is a short id slice.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SidebarGroup {
     /// The project's id.
     pub project_id: String,
     /// The group's heading: the project's name, or a short id slice for an orphaned group.
     pub name: String,
-    /// Whether the project record no longer exists.
+    /// Whether the project record is gone.
     pub orphaned: bool,
     /// Whether the project's path is gone from disk.
     pub path_missing: bool,
@@ -25,11 +21,8 @@ pub struct SidebarGroup {
     pub session_ids: Vec<String>,
 }
 
-/// The ordered sidebar grouping. `groups` lists projects-with-agents first
-/// (orphan groups appended), then, when split, the projects with no agents.
-/// `agentless_start`, when `Some(i)`, is the index in `groups` where the
-/// "projects with no agents" section begins; the surfaces draw a separator
-/// before it. `None` means no split (below the threshold, or nothing to sink).
+/// The ordered sidebar grouping: projects with agents first, orphan groups
+/// appended, then the agentless projects after the `agentless_start` separator.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SidebarModel {
     /// The groups, in display order.
@@ -43,13 +36,8 @@ pub fn short_project_id(id: &str) -> String {
     id.chars().take(8).collect()
 }
 
-/// Build the sidebar grouping: projects in their stored order, and, only when
-/// `empty_separator_min_projects > 0` and the project count meets it, the
-/// projects with no agents sunk below a separator. A project owning a live
-/// project terminal (`projects_with_terminals`) counts as non-empty even with
-/// zero agents, so a project the user is working in never sinks. Sessions whose
-/// project no longer exists become `orphaned` groups appended after the
-/// agent-bearing projects, so neither surface silently drops them.
+/// Build the sidebar grouping in stored order: agentless projects sink below the
+/// separator once the threshold is met, and orphaned groups follow the rest.
 pub fn build_sidebar<S: std::hash::BuildHasher>(
     projects: &[Project],
     sessions: &[AgentSession],
@@ -61,12 +49,7 @@ pub fn build_sidebar<S: std::hash::BuildHasher>(
     let split = empty_separator_min_projects > 0
         && projects.len() >= usize::from(empty_separator_min_projects);
 
-    // Bucket sessions by project id in one O(sessions) pass, preserving engine
-    // order within each project, so the per-project lookups below are O(1) and
-    // the whole function is O(projects + sessions).
-    // A standalone agent belongs to no project, so it joins no group and mints no
-    // orphan group either: the orphan arm is for a session whose project record
-    // vanished, and a project-less agent there would name a phantom project.
+    // A project-less (standalone) agent joins no group and mints no orphan group.
     let mut by_project: HashMap<&str, Vec<String>> = HashMap::new();
     for session in sessions {
         let Some(project_id) = session.project_id() else {
@@ -103,8 +86,6 @@ pub fn build_sidebar<S: std::hash::BuildHasher>(
         }
     }
 
-    // Orphan groups: distinct session.project_id values with no project record,
-    // in first-seen order, appended after the agent-bearing projects.
     let mut seen: HashSet<&str> = HashSet::new();
     for session in sessions {
         let Some(id) = session.project_id() else {
@@ -121,8 +102,6 @@ pub fn build_sidebar<S: std::hash::BuildHasher>(
         }
     }
 
-    // Only sink the agent-less projects below a separator when there is both
-    // something above it and something to sink, matching the TUI's guard.
     let agentless_start = if !agentless.is_empty() && !groups.is_empty() {
         let start = groups.len();
         groups.extend(agentless);

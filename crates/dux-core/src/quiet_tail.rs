@@ -1,21 +1,8 @@
 //! The quiet/inactive-tail search-expansion decision, core-owned and mirrored by
-//! hand in the web's `quietTailForcedOpen` (`flatList.ts`), the two pinned by
-//! shared test vectors.
-//!
-//! The tail auto-expands while a search matches something dormant, so the results
-//! are visible; a user who collapses it while a matching query is active has made
-//! an explicit call, so that dismissal wins until the query changes. The
-//! dismissal is keyed on the normalized query (`agent_search::normalize_query`),
-//! not the raw text, because the filter matches on the normalized query, so a
-//! whitespace-only or case-only variant must not resurrect the tail.
+//! hand in the web's `quietTailForcedOpen` (`flatList.ts`), pinned by shared vectors.
 
-/// Whether the quiet tail should render forced-open for the current search.
-/// `normalized_query` is the trimmed/lowercased query (`None`/empty means no
-/// active search). `dismissed_query` is the normalized query under which the user
-/// last collapsed the search-expanded tail. `quiet_hit` is whether the query
-/// matches at least one dormant row. Forces open when there is an active query
-/// that hits a quiet row AND has not been dismissed for this exact normalized
-/// query.
+/// Whether the quiet tail should render forced-open for the current search: an
+/// active normalized query that hits a quiet row and was not dismissed for it.
 pub fn quiet_tail_forced_open(
     normalized_query: Option<&str>,
     dismissed_query: Option<&str>,

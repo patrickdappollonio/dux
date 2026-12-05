@@ -1,10 +1,5 @@
-//! Asking the running dux on this machine to reload its config, and hearing
-//! how that went.
-//!
-//! `dux config set` writes `config.toml` itself and then asks the dux that
-//! holds `dux.lock` to read it again, over the control socket. The answer is
-//! the reload's own operation record, so what the command says afterwards is
-//! what the running dux really did, not that a request was sent.
+//! Asks the running local dux holding `dux.lock` to reload `config.toml` over
+//! the control socket and reports its operation record.
 
 use std::path::Path;
 use std::time::Duration;
@@ -41,8 +36,7 @@ pub fn ask_to_reload(lock_path: &Path, wait: Duration) -> ReloadAnswer {
     let client = match connect(&Target::Local, lock_path) {
         Ok(client) => client,
         Err(error) => {
-            // A command-line edit of the file holding the lock means no dux is
-            // running: the change applies when one starts, like a free lock.
+            // A lock held by a CLI config edit means no dux is running.
             let config_edit = || {
                 std::fs::read_to_string(lock_path)
                     .is_ok_and(|text| LockFileContents::parse(&text).config_edit)
@@ -56,7 +50,6 @@ pub fn ask_to_reload(lock_path: &Path, wait: Duration) -> ReloadAnswer {
     };
     let started = match client.change(Method::Post, "/api/v1/config/reload", None) {
         Ok(record) => record,
-        // The running dux answered and turned the reload down.
         Err(error) if matches!(error.exit, Exit::Refused | Exit::Failed) => {
             return ReloadAnswer::Refused(error.message);
         }
@@ -94,13 +87,10 @@ mod tests {
         )
     }
 
-    /// A stand-in dux holding the lock and answering on its socket: the
-    /// reload request gets a running record, and reading it gets `outcome`.
     fn running_dux(dir: &Path, outcome: String) -> (FakeDux, crate::lockfile::SingleInstanceLock) {
         running_dux_answering(dir, (202, record("running", "")), outcome)
     }
 
-    /// [`running_dux`], answering the reload request itself with `asked`.
     fn running_dux_answering(
         dir: &Path,
         asked: (u16, String),

@@ -1,27 +1,16 @@
 //! The one place that decides whether whoever is asking may change a row of
 //! the agents list that a device drives.
 //!
-//! A row is an agent with all its tabs and terminals, or one project or
-//! standalone terminal ([`RowKey`]). The device driving a row may always change
-//! it, and so may anybody while nobody drives it; anybody else is refused with
-//! [`RowDriven`], naming the driver. A change is judged once, when a client
-//! asks for it: [`Engine::apply_wire`] judges every [`WireCommand`] through
-//! [`row_change`], and a surface that changes a row some other way asks
-//! [`Engine::admit_row_change`] itself. What the engine does afterwards to
-//! finish an admitted change is never judged again, so a git change or a file
-//! write already let through runs to its end when a take-over lands meanwhile.
+//! The device driving a row may always change it, and so may anybody while
+//! nobody drives it; anybody else is refused with [`RowDriven`], naming the driver.
+//! A change is judged once: what the engine does afterwards to finish an admitted
+//! change is never judged again, so a git change already let through runs to its
+//! end when a take-over lands meanwhile.
 //!
-//! A request is judged for every row it would change, not only the one it
-//! names. [`RowChange`] says what a request is, and [`Engine::rows_changed`]
-//! is the one place that turns that into rows: removing a project is every
-//! agent and terminal in it, a start is also every agent it would stop. A
-//! write to the disk is judged by where it lands as well as by the row it was
-//! sent through: [`Engine::admit_write`] answers the row and hands back the
-//! folder of every agent another device drives ([`DrivenFolders`]), which the
-//! writer checks its destinations against off the engine thread.
-//!
-//! Who is asking comes from [`Engine::dispatch_policy`], as it does for the
-//! attachment guard; with none it is the terminal UI.
+//! A request is judged for every row it would change ([`RowChange`],
+//! [`Engine::rows_changed`]). A write to the disk is judged by where it lands as
+//! well as by the row it was sent through: [`Engine::admit_write`] answers the
+//! folder of every agent another device drives ([`DrivenFolders`]).
 
 use std::path::{Path, PathBuf};
 
@@ -38,8 +27,7 @@ pub enum RowChange {
     Agent(String),
     /// The row this tab or terminal belongs to.
     Pty(String),
-    /// A row of project or standalone terminals, by row id: adding a tab to
-    /// it, reordering its tabs, closing it.
+    /// A row of project or standalone terminals, by row id.
     TerminalRow(String),
     /// A new order for every terminal: the row of each agent whose own
     /// terminals would change places.
@@ -49,9 +37,8 @@ pub enum RowChange {
     StartAgent(String),
     /// Starting this tab: as [`Self::StartAgent`] for the tab's agent.
     StartPty(String),
-    /// Opening a terminal socket on this tab, which starts a tab that is not
-    /// running: [`Self::StartPty`] then, and nothing while it runs or is
-    /// already starting.
+    /// Opening a terminal socket on this tab: [`Self::StartPty`] when it is not
+    /// running, nothing otherwise.
     OpenPty(String),
     /// Removing this project: the row of every agent in it and of each of its
     /// own terminals.
@@ -137,10 +124,7 @@ impl DrivenFolders {
     }
 
     /// The refusal for a write to `path` when it is one of these folders or
-    /// anywhere inside one, under every spelling of both
-    /// ([`crate::worktree_ops::folder_contains`]), so a symbolic link on the way
-    /// changes nothing. Reads the disk: call it off the engine thread and off
-    /// the async runtime.
+    /// anywhere inside one, under every spelling; reads the disk, so call it off-thread.
     pub fn refusal_inside(&self, path: &Path) -> Option<&RowDriven> {
         self.0
             .iter()
@@ -160,8 +144,8 @@ impl DrivenFolders {
     }
 }
 
-/// What `command` would change. Exhaustive, so a new command does not build
-/// until it is given an answer here.
+/// What `command` would change; the exhaustive match makes a new command fail to
+/// build until it is answered here.
 pub fn row_change(command: &WireCommand) -> RowChange {
     match command {
         // Git writes in the agent's working copy.
@@ -218,8 +202,7 @@ pub fn row_change(command: &WireCommand) -> RowChange {
 
         // A fork reads the agent and makes a new row.
         WireCommand::ForkSession { .. }
-        // New rows, which nobody drives yet. A new agent never shares a folder
-        // with another: creation refuses a folder an agent already has.
+        // New rows, which nobody drives yet.
         | WireCommand::CreateAgent { .. }
         | WireCommand::CreateStandaloneAgent { .. }
         | WireCommand::CreateStandaloneAgentInNewFolder { .. }
@@ -287,8 +270,7 @@ fn provider_save_row_change(providers: &[crate::wire::WireProviderEntry]) -> Row
 
 impl Engine {
     /// Who the question is asked as, and whether they said to go ahead over
-    /// everybody. Going ahead over named blockers accepts those attachments
-    /// only, never a driver.
+    /// everybody; that force accepts named blockers only, never a driver.
     fn row_asker(&self) -> (Asker, bool) {
         match &self.dispatch_policy {
             Some(policy) => (
@@ -313,9 +295,8 @@ impl Engine {
         }
     }
 
-    /// Whether whoever is asking may make `change`: yes when no row it touches
-    /// is driven, when the asker drives each one that is, or when the asker
-    /// said to go ahead over everybody.
+    /// Whether whoever is asking may make `change`: yes when no row it touches is
+    /// driven, the asker drives each such row, or the asker forced the change.
     ///
     /// # Errors
     ///
@@ -333,11 +314,9 @@ impl Engine {
         Ok(())
     }
 
-    /// [`Self::admit_row_change`] for a write to the disk sent through
-    /// `through`, answering what the writer still has to check: the folder of
-    /// every agent another device drives, which no destination may be inside
-    /// ([`DrivenFolders::refusal_inside`]). Empty when the asker said to go
-    /// ahead over everybody.
+    /// [`Self::admit_row_change`] for a write to the disk sent through `through`,
+    /// answering the folder of every agent another device drives, which no
+    /// destination may be inside ([`DrivenFolders::refusal_inside`]).
     ///
     /// # Errors
     ///
@@ -366,9 +345,8 @@ impl Engine {
         self.admit_row_change(&row_change(command))
     }
 
-    /// [`Self::admit_row_change`] for a command a surface sends itself: a
-    /// project removal, which the terminal UI sends with no row gating it.
-    /// Any other command is gated at its gesture or finishes an admitted change.
+    /// [`Self::admit_row_change`] for a command a surface sends itself, such as a
+    /// project removal; any other command is gated at its gesture.
     pub(crate) fn admit_command_row_change(
         &self,
         command: &super::Command,

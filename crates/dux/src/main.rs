@@ -117,26 +117,20 @@ fn main() -> Result<()> {
     }
 }
 
-/// Hand back what a serving mode returned once the bounded git, gh and
-/// tailscale calls still running are killed: each runs in a process group of
-/// its own, which the terminal's Ctrl-C and hangup never reach, so a wedged
-/// one would otherwise outlive dux.
+/// Return what a serving mode gave once its bounded git, gh and tailscale calls
+/// are killed: each is in its own process group, beyond the terminal's reach.
 fn killing_live_child_groups(ran: Result<()>) -> Result<()> {
     dux_core::kill_live_child_groups();
     ran
 }
 
-/// A refusal found while checking the command line, before anything starts.
 fn usage_error(message: &str) -> ! {
     client_commands::note(&mut std::io::stderr().lock(), message);
     std::process::exit(2);
 }
 
-/// Default arm: run the TUI, and when it flips to the web server, serve the same
-/// engine in this process until the server stops, then resume the TUI, repeating
-/// until the user quits from either surface. While serving, the terminal shows
-/// [`dux_tui::ServerStatusScreen`], whose keys drive the flip alongside the
-/// SIGINT/SIGTERM handling inside `serve_with_engine`.
+/// Run the TUI; when it flips to the web server, serve the same engine here
+/// until the server stops, then resume the TUI, until the user quits.
 fn run_tui_with_flip() -> Result<()> {
     let mut next = dux_tui::run(Box::new(companion::WebCompanion::new()))?;
     loop {
@@ -148,30 +142,21 @@ fn run_tui_with_flip() -> Result<()> {
                 urls,
                 startup,
             } => {
-                // Read before the engine and listeners move into
-                // `serve_with_engine`. The reachability note is the startup
-                // banner's, which the log viewer pins on top.
+                // Read before the engine and listeners move into `serve_with_engine`.
                 let theme_name = engine.config.ui.theme.clone();
                 let paths = engine.paths.clone();
                 let keys = engine.config.keys.clone();
 
-                // The log buffer is shared between the web console (the
-                // producer, wired in serve_with_engine) and the status screen's
-                // log viewer (the consumer). Created here so both get the same
-                // handle, sized by `[server] log_viewer_lines`.
+                // The log buffer is shared by the web console (producer, in
+                // serve_with_engine) and the status screen's viewer, so both get one handle.
                 let activity = dux_core::activity::ActivityRing::new(
                     dux_core::config::effective_log_viewer_lines(
                         engine.config.server.log_viewer_lines,
                     ),
                 );
 
-                // A failure here (no TTY, a raw-mode error) falls back to a plain
-                // line, because the server must still run. `screen` lives outside
-                // the tick closure so it can be dropped, restoring the terminal,
-                // after serving returns. The `RefCell` is what lets
-                // `serve_with_engine`'s two FnMut callbacks borrow it in turn: they
-                // run one at a time on this thread, but a plain `&mut` capture would
-                // be two simultaneous exclusive borrows.
+                // The `RefCell` lets `serve_with_engine`'s two FnMut callbacks
+                // borrow the screen in turn; a plain `&mut` capture would be two exclusive borrows.
                 let screen = std::cell::RefCell::new(status_screen_or_line(
                     dux_tui::ServerStatusScreen::new(
                         &urls,
@@ -184,9 +169,8 @@ fn run_tui_with_flip() -> Result<()> {
                     &mut std::io::stderr().lock(),
                 ));
 
-                // Only a screen that actually took the terminal has anything to
-                // give back, or keys to read: without one (no TTY) there is no
-                // escape code to send and Ctrl-c is an ordinary signal.
+                // Only a screen that took the terminal has anything to give back
+                // or keys to read; without one, Ctrl-c is an ordinary signal.
                 let hooks = if screen.borrow().is_some() {
                     dux_web::FlipHooks {
                         // A second stop signal mid-shutdown ends the process with
@@ -217,8 +201,7 @@ fn run_tui_with_flip() -> Result<()> {
                         },
                         on_shutdown_wait: || {
                             // The screen holds the terminal in raw mode, so a second
-                            // Ctrl-c during the shutdown wait is a key; it reads its
-                            // keys and redraws on each turn of the wait.
+                            // Ctrl-c during the shutdown wait is a key it reads and redraws on each turn.
                             match screen.borrow_mut().as_mut() {
                                 Some(screen) => screen.shutdown_tick(),
                                 None => false,
@@ -227,18 +210,15 @@ fn run_tui_with_flip() -> Result<()> {
                     },
                 )?;
 
-                // Serving has stopped. Drop the status screen explicitly to
-                // restore the terminal (leave raw mode + alt screen, show the
-                // cursor) BEFORE resuming the TUI (which re-inits ratatui) or
-                // before any final messages on quit.
+                // Serving has stopped: drop the screen to leave raw mode and the
+                // alt screen before the TUI re-inits the terminal or any final message is printed.
                 drop(screen.into_inner());
 
                 match exit {
                     dux_web::ServerExit::QuitProcess => break,
                     dux_web::ServerExit::ForceQuit(handle) => {
-                        // The terminal is the shell's again (the screen was just
-                        // dropped), so the reason lands on its own screen; the
-                        // engine goes first so queued config writes land.
+                        // The screen was just dropped, so the reason lands on the
+                        // shell's screen; the engine goes first so queued config writes land.
                         dux_web::finish_forced_quit(engine, &handle, |code| {
                             dux_core::kill_live_child_groups();
                             std::process::exit(code)
@@ -252,9 +232,8 @@ fn run_tui_with_flip() -> Result<()> {
                     dux_web::ServerExit::ReturnToTui => {
                         next = dux_tui::resume_after_server(
                             Box::new(engine),
-                            // A fresh companion per resumed TUI: the previous
-                            // serve's runtime is gone, and so is anything that
-                            // was holding it.
+                            // A fresh companion per resumed TUI: the previous serve's runtime is gone,
+                            // and so is anything that was holding it.
                             Box::new(companion::WebCompanion::new()),
                         )?;
                     }
@@ -265,9 +244,8 @@ fn run_tui_with_flip() -> Result<()> {
     Ok(())
 }
 
-/// The status screen the flip shows while serving, or, when it could not take the terminal (no
-/// TTY, a raw-mode error), `None` after one plain line on `err` saying where dux serves: the
-/// server must still run.
+/// The status screen, or `None` after one plain line on `err` saying where dux
+/// serves when the screen could not take the terminal; the server still runs.
 fn status_screen_or_line(
     made: Result<dux_tui::ServerStatusScreen>,
     urls: &[String],
@@ -299,7 +277,6 @@ fn server_tick(screen: Option<&mut dux_tui::ServerStatusScreen>) -> dux_web::Ser
     }
 }
 
-/// A `dux server` that cannot start: say why on stderr and end with code 1.
 fn refuse_server_start(reason: &dyn std::fmt::Display) -> ! {
     client_commands::note(
         &mut std::io::stderr().lock(),
@@ -328,10 +305,8 @@ fn init_server_logger(
 fn run_server(overrides: &dux_core::config::ServerCliOverrides) -> Result<()> {
     let paths = dux_core::config::DuxPaths::discover()?;
     create_config_root(&paths)?;
-    // `dux server` never calls `ensure_config`, so without this the bootstrap's
-    // project-sync would create a comment-free config.toml on a first run that
-    // starts in server mode. Registering the TUI's canonical renderer keeps
-    // "the config file is the documentation" true on both entry points.
+    // `dux server` never calls `ensure_config`, so register the TUI's canonical
+    // renderer or a first server-mode run writes a comment-free config.toml.
     dux_tui::install_canonical_renderer();
     // Fails closed: when [server.auth] cannot be read, dux does not serve
     // at all rather than serve with no password.
@@ -346,16 +321,13 @@ fn run_server(overrides: &dux_core::config::ServerCliOverrides) -> Result<()> {
         refuse_server_start(&refusal);
     }
 
-    // Initialize the logger early so every subsequent logger::* call in the server
-    // path (bootstrap, bind) actually reaches dux.log.
-    // OnceLock::set is idempotent, so it is safe if the TUI already initialized it (flip).
+    // Initialize the logger early so later logging reaches dux.log; `OnceLock::set`
+    // is idempotent, so the TUI having initialized it (a flip) is safe.
     init_server_logger(&config.logging, &paths);
     dux_core::logger::info("bootstrapping dux server");
 
-    // Detected up front to feed the Tailscale leg of the bind plan; blocking is fine
-    // at CLI startup and the call is bounded. A failed detection warns and proceeds
-    // on the configured host only, never blocks, and under `auto` the serve path
-    // keeps watching, so the warning says so rather than sounding final.
+    // Detected up front to feed the bind plan; the call is bounded. A failure
+    // warns and proceeds on the configured host only, and `auto` keeps watching.
     let tailscale_mode =
         dux_core::config::effective_tailscale_mode(config.server.tailscale_mode(), overrides);
     // Warnings raised here print as the first lines of the server's log (the
@@ -392,9 +364,8 @@ fn run_server(overrides: &dux_core::config::ServerCliOverrides) -> Result<()> {
         }
     };
 
-    // Worded once the plan says what is being served instead: on a loopback-only
-    // plan these are the flip's exact words for the same situation. It opens the
-    // log, and reaches stderr too whenever stdout is not a terminal.
+    // Worded once the plan says what is served; on a loopback-only plan these are
+    // the flip's own words. It opens the log and echoes to a non-terminal stdout.
     if let Some(reason) = undetected {
         startup_warnings.push(dux_web::StartupWarning {
             text: dux_core::tailscale::undetected_warning(
@@ -406,9 +377,8 @@ fn run_server(overrides: &dux_core::config::ServerCliOverrides) -> Result<()> {
         });
     }
 
-    // Loud warning when binding a non-loopback address with no password set:
-    // anyone who can reach the address can control your agents and worktrees.
-    // Printed before the bind so it is visible even if a bind then fails.
+    // Warn before binding a non-loopback address with no password: anyone who can
+    // reach it can control your agents and worktrees, and the bind may then fail.
     let is_local = |a: &std::net::SocketAddr| a.ip().is_loopback() || Some(a.ip()) == tailscale_ip;
     let alarms: Vec<String> = plan
         .addrs
@@ -426,17 +396,13 @@ fn run_server(overrides: &dux_core::config::ServerCliOverrides) -> Result<()> {
     dux_web::run_server(
         &paths,
         plan,
-        // Same display version as the TUI footer and the web sidebar
-        // ("vX.Y.Z" for release builds, "development" otherwise) so all three
-        // surfaces always show the same thing.
         dux_core::display_version().to_string(),
         &startup_warnings,
     )
 }
 
 /// What a serve without its Tailscale leg is serving on, as the "Tailscale not
-/// detected" warning names it. A loopback-only plan says "loopback", the word
-/// the in-app flip uses for the same situation, so the two logs match.
+/// detected" warning names it: "loopback", the flip's word, or the configured host.
 fn serving_without_tailscale(plan: &dux_core::config::ServerPlan) -> &'static str {
     if plan.addrs.iter().all(|a| a.addr().ip().is_loopback()) {
         "loopback"
@@ -445,13 +411,8 @@ fn serving_without_tailscale(plan: &dux_core::config::ServerPlan) -> &'static st
     }
 }
 
-/// The "NO password" alarms go to stderr at once, before the engine loads, so a
-/// redirected stdout (`dux server > access.log`) or a start that fails while
-/// loading can never hide them; they also open the log itself, the same lines
-/// the flip's viewer would show.
-///
-/// Each prints to stderr exactly once: the log line is marked as already there,
-/// so neither the log's stderr echo nor a failed load prints it again.
+/// Print the "NO password" alarms to stderr at once, before the engine loads,
+/// and queue each for the log marked as already seen so it is echoed once.
 fn raise_security_alarms(
     alarms: &[String],
     streams: dux_core::serve_log::StdStreams,
@@ -479,9 +440,8 @@ fn report_plan_failure(stderr: &mut dyn std::io::Write, warning: Option<&str>, e
     let _ = writeln!(stderr, "error: {error}");
 }
 
-/// The alarm for a listener beyond loopback (and beyond the machine's own
-/// Tailscale address) with no password set, or `None` when a password is set:
-/// every client from the network is then asked for it, whatever `require` says.
+/// The alarm for a listener beyond loopback and the machine's Tailscale address
+/// with no password set; `None` when a password is set, whatever `require` says.
 fn non_loopback_warning(
     addr: std::net::SocketAddr,
     auth: &dux_core::config::ServerAuthConfig,

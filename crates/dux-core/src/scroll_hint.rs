@@ -1,28 +1,8 @@
-//! Whether a scrollable surface has more to show, and in which direction.
-//!
-//! Pure and shared: surfaces own the presentation (a glyph, a scrollbar, a
-//! badge) and the geometry, while which state applies is decided here, so the
-//! degenerate cases (nothing to show, no room to show it in, an offset left over
-//! from a taller viewport) are settled once.
-//!
-//! # Units are the caller's choice, and mixing them lies to the user
-//!
-//! [`scroll_hint`] is unit-agnostic: `offset`, `viewport` and `total` only have
-//! to agree with each other. Two units are in play, and they are not
-//! interchangeable:
-//!
-//! - Wrapped visual lines, for paragraph surfaces. `total` must be the count
-//!   after wrapping: a pre-wrap count reports "at the bottom" while rows are
-//!   still hidden.
-//! - Whole items, for list surfaces. A `ListState` offset counts items and never
-//!   clips a partially visible top item, so all three are item counts.
+//! Whether a scrollable surface has more to show, and in which direction. Pure
+//! and shared, so the degenerate cases are settled once for every surface.
 
-/// The furthest offset that still fills the viewport: everything below is
-/// already on screen at this offset.
-///
-/// The one shared home for `total.saturating_sub(viewport)`, so no surface
-/// hand-rolls it. Saturating, so a viewport taller than the content clamps to 0
-/// instead of underflowing.
+/// The furthest offset that still fills the viewport, saturating at 0 when the
+/// content is shorter than the viewport.
 #[must_use]
 pub(crate) fn max_scroll_offset(viewport: usize, total: usize) -> usize {
     total.saturating_sub(viewport)
@@ -36,7 +16,7 @@ pub enum ScrollHint {
     NotScrollable,
     /// At the top, with content below.
     MoreBelow,
-    /// Somewhere in the middle: content above AND below.
+    /// Somewhere in the middle: content above and below.
     BothWays,
     /// Scrolled to the end, with content above only.
     AtBottom,
@@ -50,19 +30,11 @@ impl ScrollHint {
     }
 }
 
-/// Classify a scrollable surface.
-///
-/// `offset` is the first visible row/item, `viewport` how many fit on screen,
-/// and `total` how many exist, all in the SAME unit (see the module docs).
-///
-/// An `offset` past the last reachable position is treated as
-/// [`ScrollHint::AtBottom`] rather than as an error: renderers clamp the offset
-/// they actually draw with, and a stale offset (the terminal just grew, so the
-/// viewport now reaches further) must agree with what was drawn.
+/// Classify a scrollable surface from `offset`, `viewport` and `total`, all in
+/// one unit: wrapped visual lines for paragraph surfaces, whole items for lists.
+/// An offset past the last position reads as [`ScrollHint::AtBottom`].
 #[must_use]
 pub fn scroll_hint(offset: usize, viewport: usize, total: usize) -> ScrollHint {
-    // No room to render anything, so there is nowhere to put a hint and nothing
-    // it could describe.
     if viewport == 0 || total <= viewport {
         return ScrollHint::NotScrollable;
     }

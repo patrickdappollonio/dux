@@ -6952,11 +6952,9 @@ mod tests {
         let mut app =
             test_app_with_sessions(vec![make_session("s1", "codex", "/tmp/w1")], Vec::new());
         seed_tab(&mut app, "t1", "s1", "claude", 1);
-        // Default is the session-slot tab.
         assert_eq!(app.focused_tab_id("s1"), "s1-slot");
         app.set_focused_tab("s1", "t1");
         assert_eq!(app.focused_tab_id("s1"), "t1");
-        // A stored-but-missing tab clamps back to the slot tab.
         app.focused_tabs
             .insert("s1".to_string(), "gone".to_string());
         assert_eq!(app.focused_tab_id("s1"), "s1-slot");
@@ -6970,7 +6968,6 @@ mod tests {
         app.set_focused_tab("s1", "t1");
         app.clear_focused_tab_for_session("s1");
         assert_eq!(app.focused_tab_id("s1"), "t1");
-        // With no engine memory either, it clamps to the slot tab.
         app.engine.sessions[0].last_focused_tab = None;
         assert_eq!(app.focused_tab_id("s1"), "s1-slot");
     }
@@ -7137,7 +7134,7 @@ mod tests {
         // listeners and URLs stashes the flip and ADVANCES the keyed busy (via
         // `progress`) to the URL-bearing line, still a Busy spinner, same op,
         // which rides until the run loop flips. The op stays stashed (no success
-        // final), byte-identical to today.
+        // final).
         let mut app = test_app_with_sessions(Vec::new(), Vec::new());
         stash_server_flip_op(&mut app);
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
@@ -7307,7 +7304,6 @@ mod tests {
             "an unborn repo must prompt to create the initial commit, got {:?}",
             app.prompt
         );
-        // Nothing is registered until the user confirms.
         assert!(
             app.engine.projects.is_empty(),
             "the project must not be added before the commit is confirmed"
@@ -7348,7 +7344,6 @@ mod tests {
             app.engine.projects[0].leading_branch.as_deref(),
             Some("main")
         );
-        // The per-path serialization gate is released once the worker completes.
         assert!(
             !app.engine
                 .is_in_flight(&dux_core::engine::InFlightKey::InitialCommit(path.clone())),
@@ -7477,8 +7472,8 @@ mod tests {
         id
     }
 
-    /// Site 3 short-circuit (already-leading): the inspection op resolves to a
-    /// clear, and the visible final is the engine's byte-identical info line.
+    /// The inspect op for an already-leading project resolves to a clear, and
+    /// the visible final is the engine's byte-identical info line.
     #[test]
     fn checkout_inspect_op_already_leading_clears_busy_and_shows_engine_message() {
         let project = make_project("project-1", "claude");
@@ -7512,8 +7507,8 @@ mod tests {
         );
     }
 
-    /// Site 3 short-circuit (inspect failed): clears the busy; the engine's
-    /// byte-identical error line shows.
+    /// An inspect failure clears the busy; the engine's byte-identical error
+    /// line shows.
     #[test]
     fn checkout_inspect_op_inspect_failed_clears_busy_and_shows_engine_error() {
         let project = make_project("project-1", "claude");
@@ -7544,11 +7539,12 @@ mod tests {
         );
     }
 
-    /// Site 3 Known case CHAINS into worker 2: the op must SURVIVE the inspection
-    /// completion (the `DispatchProjectDefaultBranchCheckout` reaction keeps it
-    /// alive), with its busy text re-emitted as worker 2's "Checking out…" line on
-    /// the SAME id, one continuous spinner with changing text. Then worker 2's real
-    /// `git switch` completion clears it. Uses a real repo so worker 2 is
+    /// A known default different from the current branch chains the inspection
+    /// into the checkout worker: the op survives the inspection completion (the
+    /// `DispatchProjectDefaultBranchCheckout` reaction keeps it alive), and its
+    /// busy text is re-emitted as the "Checking out…" line on the same id, one
+    /// continuous spinner with changing text. The checkout's real `git switch`
+    /// completion then clears it. Uses a real repo so the checkout worker is
     /// deterministic (no synthetic event racing the spawned worker).
     #[test]
     fn checkout_inspect_op_known_case_keeps_one_spinner_across_the_chain() {
@@ -7579,8 +7575,9 @@ mod tests {
             ),
         );
 
-        // Worker 1 found a Known default different from the current branch; this
-        // chains into worker 2 (spawned by the reaction handler).
+        // The inspection found a known default different from the current
+        // branch; this chains into the checkout worker (spawned by the reaction
+        // handler).
         app.engine
             .worker_tx
             .send(WorkerEvent::CheckoutProjectDefaultBranchInspected {
@@ -7596,8 +7593,8 @@ mod tests {
             .unwrap();
         app.drain_events();
 
-        // The op SURVIVES (the chain handoff owns it now) and the spinner text
-        // advanced to worker 2's busy on the SAME opaque id.
+        // The op survives (the chain handoff owns it now) and the spinner text
+        // advanced to the checkout worker's busy on the same opaque id.
         assert!(
             app.pending_checkout_inspect_ops.contains_key(&id),
             "the op must survive the inspect→switch handoff"
@@ -7608,7 +7605,8 @@ mod tests {
             format!("Checking out \"main\" in {repo_path} for the selected project...")
         );
 
-        // Drain worker 2's real completion (poll briefly; it runs off-thread).
+        // Drain the checkout worker's real completion (poll briefly; it runs
+        // off-thread).
         for _ in 0..200 {
             app.drain_events();
             if !app.pending_checkout_inspect_ops.contains_key(&id) {
@@ -7628,7 +7626,7 @@ mod tests {
         );
     }
 
-    /// Site 1 (checkout-default switch FAILURE): clears the busy; the engine's
+    /// A checkout-default switch failure clears the busy; the engine's
     /// byte-identical error line shows.
     #[test]
     fn checkout_inspect_op_switch_failure_clears_busy_and_shows_engine_error() {
@@ -7659,8 +7657,8 @@ mod tests {
         );
     }
 
-    /// Site 2 (create-agent branch inspection FAILURE): clears the busy; the
-    /// engine's byte-identical error line shows.
+    /// A create-agent branch inspection failure clears the busy; the engine's
+    /// byte-identical error line shows.
     #[test]
     fn create_agent_inspect_op_failure_clears_busy_and_shows_engine_error() {
         let project = make_project("project-1", "claude");
@@ -7808,8 +7806,8 @@ mod tests {
 
     #[test]
     fn combine_flip_warnings_merges_detection_and_bind_failures() {
-        // A best-effort Tailscale BIND failure (the new bug) joins the detection
-        // warning into a single string so both reach the status line.
+        // A best-effort Tailscale bind failure joins the detection warning into
+        // a single string so both reach the status line.
         let detect = Some("detect warning.".to_string());
         let binds = vec!["bind warning A.".to_string(), "bind warning B.".to_string()];
         let combined = combine_flip_warnings(detect, binds).expect("warning present");
@@ -8217,8 +8215,7 @@ mod tests {
         // release-notes fetch). A web-server→TUI flip must show neither, and must
         // not stamp the version: the user may still be looking at that screen in
         // the browser, and stamping here would consume it for both surfaces.
-        // These assertions pass today; they fail the moment `begin_first_load`
-        // moves out of the guard.
+        // They fail the moment `begin_first_load` moves out of the guard.
         assert!(
             matches!(app.prompt, PromptState::None),
             "a resume must not open a first-load screen, got {:?}",
@@ -9785,8 +9782,6 @@ mod tests {
             .expect("channel send");
         app.drain_events();
 
-        // The status should still show the push Busy, not "Worktree removal
-        // finished."
         assert_eq!(
             app.status.tone(),
             crate::statusline::StatusTone::Busy,
@@ -10629,7 +10624,6 @@ mod tests {
             None,
         );
 
-        // Newest created first.
         assert_eq!(terminal_order(&mut app), vec!["term-c", "term-b", "term-a"]);
     }
 

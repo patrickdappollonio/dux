@@ -15,9 +15,7 @@ use crate::storage::SessionStore;
 use dux_core::project_browser::canonical_or_original;
 use dux_core::text::count_of;
 
-// ---------------------------------------------------------------------------
 // CLI dispatch
-// ---------------------------------------------------------------------------
 
 /// Whether the arguments after `dux config` ask for help: `-h` or `--help`
 /// anywhere, except after a literal `--`, where words are a value's.
@@ -55,10 +53,8 @@ enum DiffForm {
     Raw,
 }
 
-/// Standard output, or any writer, carrying a config command's result. A
-/// write it cannot make fails with a [`PrintFailed`] inside, so
-/// [`finish_config`] can tell a result that could not be printed from a
-/// command that failed.
+/// Standard output, or any writer, carrying a config command's result; a write
+/// it cannot make fails with [`PrintFailed`], which [`finish_config`] reports as a print failure.
 pub(crate) struct ResultOut<W>(pub(crate) W);
 
 impl<W: std::io::Write> std::io::Write for ResultOut<W> {
@@ -91,10 +87,8 @@ impl std::fmt::Display for PrintFailed {
 
 impl std::error::Error for PrintFailed {}
 
-/// How a config command ends, the way every other command does: a result that
-/// could not be printed because its reader went away (`| head`) ends it
-/// quietly with its own code, any other failure to print it is said and ends
-/// it as failed, and every other error is the command's own.
+/// How a config command ends: a print failure whose reader went away (`| head`)
+/// ends quietly, any other print failure is said and fails, and every other error is the command's own.
 pub(crate) fn finish_config(result: Result<()>) -> Result<()> {
     let Err(error) = result else {
         return Ok(());
@@ -231,9 +225,7 @@ fn print_config_help(out: &mut dyn std::io::Write) -> Result<()> {
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
 // dux config reset
-// ---------------------------------------------------------------------------
 
 /// A folder or program in the way of the factory reset, and why.
 #[derive(Debug)]
@@ -263,9 +255,8 @@ impl ResetRefused {
         }
     }
 
-    /// The session database could not answer which folders under the
-    /// worktrees root are the user's. Deleting it by hand is the way past,
-    /// once whatever of the user's lives in that root is out of it.
+    /// The session database could not say which folders under the worktrees root
+    /// are the user's; deleting it by hand is the way past once the root holds nothing of the user's.
     fn unreadable_records(
         problem: impl std::fmt::Display,
         paths: &DuxPaths,
@@ -349,7 +340,6 @@ struct ResetReport {
 }
 
 impl ResetReport {
-    /// Standard output and standard error.
     fn terminal() -> Self {
         Self {
             out: Box::new(std::io::stdout()),
@@ -380,7 +370,6 @@ fn report_left_outside(path: &Path, root: &Path, report: &mut ResetReport) {
     ));
 }
 
-/// The reset itself. Reports what it removed as it goes.
 fn run_reset(paths: &DuxPaths, scope: ResetScope, report: &mut ResetReport) -> Result<()> {
     let (log_path, server_log_path) = resolve_reset_log_paths(paths);
 
@@ -399,8 +388,7 @@ fn run_reset(paths: &DuxPaths, scope: ResetScope, report: &mut ResetReport) -> R
         report_left_outside(&log_path, &paths.root, report);
     }
     if is_plainly_inside(&server_log_path, &paths.root) {
-        // A log that will not go is a warning, as for dux.log, never a reason
-        // to keep the config.
+        // A log that will not go is a warning, never a reason to keep the config.
         for copy in logger::rotated_copies_of(&server_log_path)
             .into_iter()
             .chain([server_log_path.clone()])
@@ -418,23 +406,17 @@ fn run_reset(paths: &DuxPaths, scope: ResetScope, report: &mut ResetReport) -> R
     remove_file_with_message(&paths.config_path, report)?;
     prune_empty_ancestors(&paths.config_path, &paths.root)?;
 
-    // The lockfile (`dux.lock`) is left in place: unlinking it while holding
-    // the flock would orphan the inode, letting a new process create and flock
-    // a fresh file at the same path and break the single-instance guarantee.
-    // `remove_root_if_empty` therefore skips the root when the lockfile is the
-    // sole remaining entry.
+    // The lockfile (`dux.lock`) stays: unlinking it while holding the flock would
+    // orphan the inode, so a new process could flock a fresh file at the same path and break single-instance.
     remove_root_if_empty_with_message(&paths.root, report)?;
     report.say(format_args!("reset complete"));
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
 // dux config diff
-// ---------------------------------------------------------------------------
 
-/// Refuse when config.toml is a symbolic link to a file that is gone: that is
-/// not "no config file yet", and reading it as one would print a wrong answer
-/// about a config the user keeps somewhere else.
+/// Refuse when config.toml is a symlink to a file that is gone: that is not "no
+/// config file yet", and reading it as one would answer wrongly about the user's config.
 fn refuse_dangling_config_link(paths: &DuxPaths) -> Result<()> {
     if let Some(target) = dux_core::config::dangling_link_target(&paths.config_path) {
         bail!(
@@ -528,25 +510,9 @@ pub(crate) fn collect_config_changes(current: &Config) -> Vec<String> {
     collect_config_changes_against(current, &Config::default())
 }
 
-/// Every setting whose current value differs from `baseline`, as display lines.
-/// `env` and `projects` are summarized so their values and paths never reach the
-/// output; `--raw` ([`raw_diff_text_against`]) prints `[env]` values and is not
-/// safe to paste into a bug report.
-///
-/// Derived, never hand-maintained: `current` and `baseline` are both
-/// projected to `serde_json::Value` and walked structurally, so a config key
-/// added anywhere in the struct tree is reported without being registered here.
-///
-/// `serde_json` and not `toml` on purpose. TOML has no null and its serializer
-/// omits a `None` struct field, which would make every default-`None` setting
-/// (the optional provider fields) invisible to the comparison. JSON keeps them
-/// as an explicit null.
-///
-/// What is compared is the parsed file against the defaults a first start
-/// writes: neither `load_config` nor `ProvidersConfig::ensure_defaults` runs, so
-/// the summary reports what the file says rather than what dux normalizes it
-/// into, with no value clamping and no shipped provider injected into a config
-/// that does not name it.
+/// Every setting whose current value differs from `baseline`, as display lines,
+/// with `env` and `projects` summarized so their values never reach the output.
+/// Compares `serde_json` projections (TOML omits `None` fields) of the parsed file, not a normalized load.
 fn collect_config_changes_against(current: &Config, baseline: &Config) -> Vec<String> {
     let (Ok(default_json), Ok(current_json)) = (
         serde_json::to_value(baseline),
@@ -555,29 +521,21 @@ fn collect_config_changes_against(current: &Config, baseline: &Config) -> Vec<St
         return Vec::new();
     };
 
-    // Every path is printed through the one formatter, against the file's
-    // own text where the config carries it (for the line a hidden name is
-    // on): this summary is meant to be pasted, so a name that is not a
-    // setting name (a token pasted where a key goes) never reaches it.
+    // Every path is printed through the one formatter against the file's own text,
+    // so the summary, meant to be pasted, never carries a name that is not a setting name.
     let raw = current.source_text.as_str().unwrap_or_default();
     let mut found: Vec<(String, String)> = Vec::new();
     let mut path: Vec<String> = Vec::new();
     diff_node(raw, &mut found, &mut path, &default_json, &current_json);
 
-    // Map iteration order differs by container (`IndexMap` for providers and
-    // macros, `BTreeMap` for env and keys), so the order must be imposed here
-    // rather than inherited. Sorting on the structural path, not on the rendered
-    // line, keeps the ordering a property of the setting and not of its value.
+    // Map iteration order differs by container, so sort here; sorting on the
+    // structural path, not the rendered line, keeps the order a property of the setting.
     found.sort();
     found.into_iter().map(|(_, line)| line).collect()
 }
 
-/// What the differ does with one subtree.
-///
-/// There is deliberately no third "ignore this subtree" policy: a setting dux
-/// reads and never reports is silent drift. Something too sensitive or too
-/// unstable to print is [`Policy::Summarize`]d, which still tells the user that
-/// it changed.
+/// What the differ does with one subtree. A setting dux reads and never reports
+/// is silent drift, so a sensitive subtree is summarized, never ignored.
 enum Policy {
     /// An ordinary settings subtree: descend and report the leaves that differ.
     Recurse,
@@ -595,9 +553,8 @@ enum Summary {
 
 /// How a key present on only one side is reported.
 enum MissingStyle {
-    /// `providers.foo: (added)` / `providers.foo: (removed)`. For a table whose
-    /// entries are whole settings blocks, where printing the block would be
-    /// noise.
+    /// `providers.foo: (added)` / `(removed)`, for entries that are whole
+    /// settings blocks where printing one would be noise.
     Marker,
     /// `keys.quit: (new) -> [ctrl-q]` / `keys.quit: [ctrl-q] -> (removed)`.
     Valued,
@@ -611,16 +568,12 @@ fn policy_for(path: &[String]) -> Policy {
         // Holds API tokens. The value must never reach the terminal, a log, or a
         // pasted bug report, so this reports the fact and nothing else.
         ["env"] => Policy::Summarize(Summary::Changed),
-        // An array index is not a stable identity and `ProjectConfig::id` can be
-        // generated at deserialize time, so there is no honest per-project path
-        // to print. Projects also carry their own `env`, which must stay
-        // unprinted for the reason above.
+        // An array index is not a stable identity and `ProjectConfig::id` can be generated
+        // at deserialize time, so there is no honest per-project path; a project's `env` stays hidden.
         ["projects"] => Policy::Summarize(Summary::Count("project", "projects")),
-        // A macro body is arbitrary user prose, frequently long and multi-line.
-        // Counting them is what this command has always done.
+        // A macro body is arbitrary user prose, often long and multi-line, so count them.
         ["macros"] => Policy::Summarize(Summary::Count("macro", "macros")),
-        // The auth settings no summary prints (the one list the previews
-        // read too): the hash only as changed, the addresses as a count.
+        // The auth settings no summary prints, the list the previews read too.
         _ => match dux_core::config_keys::sensitive_auth_setting(path) {
             Some(SensitiveAuthSetting::PasswordHash) => Policy::Summarize(Summary::Changed),
             Some(SensitiveAuthSetting::BlockedAddresses) => {
@@ -689,9 +642,8 @@ fn diff_node(
                     path.pop();
                 }
             } else {
-                // Every other shape, arrays included, is one value. `terminal.args`
-                // and `server.allowed_hosts` are settings in their own right, not
-                // parents of a `terminal.args.0`.
+                // Every other shape, arrays included, is one value: `terminal.args` and
+                // `server.allowed_hosts` are settings in their own right, not parents of an index.
                 let dotted = dux_core::config::shown_path(raw, path);
                 let line = format!(
                     "{dotted}: {} -> {}",
@@ -740,17 +692,14 @@ fn collection_len(value: &serde_json::Value) -> usize {
     }
 }
 
-/// Render one value the way the summary shows it: through the one value
-/// printer (so a value at or below a key the formatter does not name is
-/// never printed), unquoted, one line, truncated.
+/// Render one value the way the summary shows it: through the one value printer,
+/// so a value under a key the formatter does not name is never printed.
 fn format_value(raw: &str, path: &[String], value: &serde_json::Value) -> String {
     use dux_core::config_keys::{NOT_SHOWN, ValueForm, printed_value};
     if dux_core::config::path_is_hidden(path) {
         return NOT_SHOWN.to_string();
     }
     let rendered = match value {
-        // An absent optional setting. Matches what this command has always
-        // printed for an unset `defaults.start_directory`.
         serde_json::Value::Null => "(unset)".to_string(),
         value => toml::Value::try_from(value)
             .ok()
@@ -760,9 +709,7 @@ fn format_value(raw: &str, path: &[String], value: &serde_json::Value) -> String
     truncate_display(&rendered, 40)
 }
 
-// ---------------------------------------------------------------------------
 // dux config regenerate
-// ---------------------------------------------------------------------------
 
 #[expect(
     deprecated,
@@ -819,12 +766,8 @@ fn run_regenerate(
     Ok(())
 }
 
-/// Fresh defaults have no password, so regenerating a config that has one
-/// opens the web UI to whoever can reach it. Said in words rather than left
-/// to one line of the diff.
-///
-/// Looks at the text itself too, so a password inside a section dux cannot
-/// load (or a file that is not TOML) is still warned about.
+/// Fresh defaults have no password, so a config with one would open the web UI to
+/// anyone who can reach it; the note also catches a hash dux cannot load, or a file that is not TOML.
 fn regenerate_password_note(current: &str) -> Option<&'static str> {
     let loaded = dux_core::config::auth_section_of(current).is_ok_and(|auth| auth.has_password());
     let written = current.lines().any(|line| {
@@ -846,16 +789,10 @@ fn regenerate_password_note(current: &str) -> Option<&'static str> {
     })
 }
 
-// ---------------------------------------------------------------------------
 // dux config restore-docs
-// ---------------------------------------------------------------------------
 
-/// Re-apply the commented template to the existing config, keeping every value.
-///
-/// Non-destructive by default (preview only), mirroring `dux config regenerate`:
-/// `--yes` commits. Unlike `regenerate`, this never falls back to defaults: an
-/// unparseable config is refused outright, because the whole point of the
-/// command is to be the safe alternative to a defaults-based rewrite.
+/// Re-applies the commented template keeping every value; `--yes` commits, and the
+/// default is a preview. An unparseable config is refused, never defaulted.
 fn run_restore_docs(
     paths: &DuxPaths,
     rewrite: ConfigRewrite,
@@ -878,9 +815,8 @@ fn run_restore_docs(
 
     let raw = fs::read_to_string(&paths.config_path).with_context_path(&paths.config_path)?;
 
-    // REFUSE on an unparseable config. Falling through to a defaults-based
-    // regeneration here would destroy exactly the data (projects, macros,
-    // provider commands, env values) this command exists to protect.
+    // Refuse an unparseable config: falling through to a defaults rewrite would destroy
+    // the projects, macros, provider commands and env values this command exists to protect.
     let restored = config::restore_documentation(&raw).map_err(|e| {
         anyhow!(
             "{e:#}\n\n\
@@ -919,11 +855,8 @@ fn run_restore_docs(
     // lock, the backup and the new file are created in it.
     dux_core::file_modes::create_private_dir_all(&paths.root)?;
 
-    // Back up BEFORE committing. The writer below is atomic, which protects
-    // against a torn file, but not against "the result was not what I wanted".
-    // Both happen inside the config write lock, on the file as it is NOW (a
-    // `dux config set` that landed since the preview above included), so the
-    // [server.auth] written is the one the file holds at that moment.
+    // Back up before committing: the atomic writer protects against a torn file,
+    // not against the wrong result, and both happen under the write lock on the file as it is now.
     let (backup_path, restored) =
         dux_core::config_write::replace_config_file(&paths.config_path, |current| {
             let current = current.ok_or_else(|| {
@@ -973,9 +906,8 @@ fn print_restore_report(
             writeln!(out, "  {path}")?;
         }
     }
-    // Not reachable through any config the canonical renderer can produce, and
-    // printed anyway: a key that could not be placed is data loss, and the one
-    // thing worse than losing it is losing it quietly.
+    // Unreachable through any config the canonical renderer produces, and printed
+    // anyway: a key that could not be placed is data loss, and worse is losing it quietly.
     if !restored.unplaceable.is_empty() {
         writeln!(
             out,
@@ -989,12 +921,8 @@ fn print_restore_report(
     Ok(())
 }
 
-/// Write `raw` beside the config as `config.toml.backup-<UTC timestamp>`.
-///
-/// Never overwrites: if a backup with this second-resolution name already
-/// exists, a counter is appended, so repeated runs cannot clobber an earlier
-/// safety copy. Created 0600 like the config itself, since it holds the same
-/// potential secrets.
+/// Writes `raw` beside the config as `config.toml.backup-<UTC timestamp>`, never
+/// overwriting an earlier backup, and owner-only 0600 because it holds the same secrets.
 fn backup_config(config_path: &Path, raw: &str) -> Result<PathBuf> {
     let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
     let base = config_path.file_name().map_or_else(
@@ -1018,13 +946,10 @@ fn backup_config(config_path: &Path, raw: &str) -> Result<PathBuf> {
     Ok(candidate)
 }
 
-// ---------------------------------------------------------------------------
 // Diff helpers
-// ---------------------------------------------------------------------------
 
 /// Truncate a display string, replacing the end with "..." if too long.
 fn truncate_display(s: &str, max: usize) -> String {
-    // For multiline values just show first line.
     let first_line = s.lines().next().unwrap_or(s);
     if first_line.chars().count() > max {
         let truncated: String = first_line.chars().take(max).collect();
@@ -1037,8 +962,7 @@ fn truncate_display(s: &str, max: usize) -> String {
 }
 
 fn render_config_for_diff(config: &Config, bindings: &RuntimeBindings) -> String {
-    // Use the same render_config used for default to ensure comparable output.
-    // This is a re-render of the current config through the canonical renderer.
+    // The same renderer as the default side, so the two outputs are comparable.
     config::render_config_with(config, bindings)
 }
 
@@ -1051,10 +975,8 @@ fn unified_diff(label_a: &str, label_b: &str, a: &str, b: &str) -> String {
     out
 }
 
-/// The user's file `raw` as a preview may print it: every line through the
-/// one value printer's rules (see `config_keys::shown_file_text`), so a
-/// plaintext password is never shown and, while `held_back` masks, nothing below a
-/// hidden key or in `[env]` or `[projects]` either.
+/// The user's file `raw` as a preview may print it: every line through the one
+/// value printer, so no plaintext password appears and, while masking, nothing under a hidden key.
 fn shown_for_preview(raw: &str, held_back: dux_core::config_keys::HeldBack) -> Result<String> {
     dux_core::config_keys::shown_file_text(raw, held_back, &crate::config::binding_is_understood)
 }
@@ -1097,9 +1019,7 @@ pub(crate) fn restore_docs_preview(
     preview("current", "restored", raw, restored, held_back)
 }
 
-// ---------------------------------------------------------------------------
 // Agent data reset
-// ---------------------------------------------------------------------------
 
 /// What the reset reads from the session database before deleting anything.
 struct ResetRecords {
@@ -1114,10 +1034,8 @@ struct ResetRecords {
 }
 
 fn load_reset_records(paths: &DuxPaths) -> Result<ResetRecords> {
-    // Folders a standalone agent occupies: the sweep of the whole worktrees
-    // root below is otherwise indiscriminate, and nothing stops a user pointing
-    // a standalone agent at a directory inside dux's managed area, which dux
-    // did not make.
+    // Folders a standalone agent occupies: the sweep below is otherwise
+    // indiscriminate, and a user may point a standalone agent inside dux's managed area.
     let mut occupied_folders: Vec<PathBuf> = Vec::new();
     // The same folders as recorded (never resolved), for the link rule: a
     // link in the root is kept when one of these is at or through it.
@@ -1152,8 +1070,7 @@ fn load_reset_records(paths: &DuxPaths) -> Result<ResetRecords> {
                 error,
             )
         })?;
-        // A standalone agent's folder is never removed. Filtered on the workspace (the
-        // managed-root check passes one under that root) and collected before any removal.
+        // A standalone agent's folder is never removed, even one under dux's managed root.
         for session in &sessions {
             if session.workspace.as_managed().is_none() {
                 occupied_folders.push(canonical_or_original(Path::new(session.directory())));
@@ -1293,12 +1210,8 @@ fn reset_agent_data(paths: &DuxPaths, report: &mut ResetReport) -> Result<()> {
     Ok(())
 }
 
-/// The folders dux created for standalone agents, those of agents still
-/// recorded and those of agents deleted with their folder whose deletion had
-/// not finished, with the identity each had when dux created it. A folder that
-/// another agent's folder or a project's repository is, or is inside, is kept
-/// with a warning saying why, decided by the occupancy rule an agent delete
-/// asks, and added to `kept`.
+/// The folders dux created for standalone agents, still recorded or pending
+/// deletion; one another agent's folder or a project's repository is, or is inside, is kept.
 fn created_folders_reset_removes(
     sessions: &[dux_core::model::AgentSession],
     pending: &[dux_core::storage::PendingFolderRemoval],
@@ -1339,9 +1252,8 @@ fn created_folders_reset_removes(
     removing
 }
 
-/// Delete the folders dux created for standalone agents, each only while it
-/// is still the directory dux created. A folder that cannot be deleted, in
-/// whole or in part, is a warning, is added to `kept`, and the reset goes on.
+/// Delete the folders dux created for standalone agents, each only while it is
+/// still that directory; one that cannot be fully deleted is warned about and kept.
 fn remove_created_folders(
     folders: &[(PathBuf, dux_core::model::DirectoryIdentity)],
     kept: &mut Vec<(PathBuf, Option<dux_core::model::FolderMark>)>,
@@ -1408,10 +1320,8 @@ fn branches_kept_with_leftovers(
         .collect())
 }
 
-/// Delete the branches left-over folders kept, now that the folders are gone
-/// with the worktrees root, by the rule every unasked delete applies: only a
-/// branch dux created, and only while it still points at the commit recorded
-/// for it. Best effort: a branch that stays is a warning.
+/// Delete the branches left-over folders kept, by the rule every unasked delete
+/// applies: only a branch dux created, still at its recorded commit; a survivor is a warning.
 fn delete_branches_kept_with_leftovers(
     kept: &[(PathBuf, dux_core::leftover_folders::LeftoverFolderRecord)],
     report: &mut ResetReport,
@@ -1460,11 +1370,8 @@ fn last_seen_welcome(paths: &DuxPaths) -> Option<String> {
     store.last_seen_version().ok().flatten()
 }
 
-/// Every folder the reset will remove: each agent's managed worktree under
-/// the worktrees root that holds nothing the user owns, and each entry of the
-/// root itself that holds nothing the user owns (a standalone agent's folder,
-/// a project's repository). Decided once, before anything is ended, so the
-/// processes ended and the folders removed are the same set.
+/// Every folder the reset will remove: each managed worktree under the worktrees
+/// root that holds nothing the user owns, and each such entry of the root itself.
 fn folders_reset_removes(
     paths: &DuxPaths,
     sessions: &[dux_core::model::AgentSession],
@@ -1500,9 +1407,8 @@ fn folders_reset_removes(
     removing
 }
 
-/// The grace a factory reset gives each process before forcing it. A config
-/// dux cannot load still gets a reset: the grace falls back to the default
-/// rather than stopping the reset over an unrelated setting.
+/// The grace a factory reset gives each process before forcing it; a config dux
+/// cannot load falls back to the default rather than stopping the reset.
 fn reset_grace(paths: &DuxPaths, report: &mut ResetReport) -> std::time::Duration {
     let timeout_seconds = match dux_core::config::load_config(paths) {
         Ok(config) => config.shutdown_timeout_seconds,
@@ -1630,10 +1536,8 @@ fn sweep_worktrees_root(
     };
     let mut kept = 0usize;
     for entry in entries.flatten() {
-        // Every entry is judged at its own LEXICAL path. A link is only
-        // unlinked (its target stays), so it is kept only when something is
-        // recorded at or through the link itself, never for what its target
-        // holds.
+        // Every entry is judged at its own lexical path: a link is only unlinked,
+        // so it is kept only when something is recorded at or through the link itself.
         let path = entry.path();
         let link = entry.file_type().is_ok_and(|kind| kind.is_symlink());
         let keep = if link {
@@ -1680,32 +1584,14 @@ fn sweep_worktrees_root(
     Ok(())
 }
 
-/// Whether a managed worktree must be left standing because it IS, or CONTAINS,
-/// a folder a standalone agent occupies.
-///
-/// The same rule [`sweep_worktrees_root`] applies to the root's own
-/// entries, and compared the same way: canonically, so a symlinked spelling
-/// cannot slip past. A worktree strictly INSIDE an occupied folder is not spared
-/// here, deliberately: dux made that worktree and resets what it made, and the
-/// user's folder itself is still standing around it afterwards.
+/// Whether a managed worktree must be left standing because it is, or contains,
+/// a folder a standalone agent occupies, compared canonically; one strictly inside it is not spared.
 fn worktree_holds_occupied_folder(worktree: &Path, occupied: &[PathBuf]) -> bool {
     occupied
         .iter()
         .any(|folder| dux_core::worktree_ops::folder_contains(worktree, folder))
 }
 
-/// Remove one agent's managed worktree during a factory reset. Returns whether
-/// it was actually removed, so the caller's count cannot claim a skip.
-///
-/// It takes a [`ManagedWorkspace`], not a session, and that is the guard: this
-/// function ends in an unconditional `remove_dir_all`, and the managed-root
-/// path check below is not enough on its own, because a standalone agent
-/// pointed at a directory under dux's managed root would pass it.
-///
-/// `occupied` closes the other door: the worktree itself may be, or contain, a
-/// folder a standalone agent occupies, and the `remove_dir_all` would take the
-/// user's folder with it, so the whole removal is skipped and the reason
-/// printed.
 /// The factory reset's stdout summary, counting the worktrees it removed.
 fn removed_worktrees_line(removed: usize) -> String {
     format!("removed {}", count_of(removed, "session worktree"))
@@ -1716,8 +1602,7 @@ type BranchHistories =
     std::collections::HashMap<String, Vec<dux_core::branch_history::BranchHistoryEntry>>;
 
 /// Every branch each managed agent's worktree was on, which decides what the
-/// reset may delete. A list that cannot be read leaves the agent's own two
-/// recorded branches, which keeps more rather than less.
+/// reset may delete; an unreadable list falls back to the agent's recorded branches.
 fn branch_histories(
     store: &SessionStore,
     sessions: &[dux_core::model::AgentSession],
@@ -1743,6 +1628,8 @@ enum SessionWorktreeReset {
     Left(ResetLeftover),
 }
 
+/// Removes one agent's managed worktree during a factory reset. Takes a
+/// [`ManagedWorkspace`], not a session, and skips a worktree that is or holds an occupied folder.
 fn remove_session_worktree(
     paths: &DuxPaths,
     managed: &dux_core::model::ManagedWorkspace,
@@ -1767,15 +1654,11 @@ fn remove_session_worktree(
         return SessionWorktreeReset::Skipped;
     }
 
-    // Route through the shared core removal so the worktree is removed with the
-    // correct `-C <repo>`, the repo's worktree registration is pruned, and the
-    // branch is deleted afterward. Continue-on-error: a factory reset must
-    // press on past any single failure.
+    // Through the shared core removal: it uses the right `-C <repo>`, prunes the
+    // registration, and deletes the branch afterwards; the reset presses on past a single failure.
     if let Some(project_path) = managed.project_path.as_deref() {
-        // The same no-dialog plan the engine's unasked delete runs: only the
-        // branch dux made for the agent goes, pinned and only while git can
-        // prove it is still that branch. A reset must not delete the user's
-        // `develop` because an agent was once on it.
+        // The same no-dialog plan the engine's unasked delete runs: only the branch
+        // dux made, and only while git can prove it is still that branch, so `develop` is never deleted.
         let remove = || {
             dux_core::branch_history::remove_worktree_with_plan(
                 Path::new(project_path),
@@ -1786,9 +1669,8 @@ fn remove_session_worktree(
             .map(|_| ())
         };
         let first = remove();
-        // Belt-and-suspenders for the factory-reset guarantee: ensure the
-        // directory is gone even when git could not remove it. Core removal
-        // never filesystem-deletes, so this stays the CLI's own last resort.
+        // The factory reset guarantees the directory is gone even when git could not
+        // remove it; core removal never deletes files itself, so this is the CLI's last resort.
         if let Some(leftover) = remove_leftover_folder(worktree) {
             return leftover;
         }
@@ -1801,11 +1683,8 @@ fn remove_session_worktree(
         {
             git::delete_kept_branches_after_folder(Path::new(project_path), leftover);
         }
-        // git refused while it still had the worktree registered (a lock, a
-        // transient failure), so its registration, and the branch it was
-        // asked to delete, are still there. With the folder gone, the same
-        // call forgets exactly this registration (never a repository-wide
-        // prune) and deletes the branches provenance allows.
+        // git refused while the worktree was still registered; with the folder gone, the
+        // same call forgets this one registration and deletes what provenance allows.
         if first
             .as_ref()
             .err()
@@ -1842,9 +1721,7 @@ fn remove_leftover_folder(worktree: &Path) -> Option<SessionWorktreeReset> {
     None
 }
 
-// ---------------------------------------------------------------------------
 // File / directory helpers
-// ---------------------------------------------------------------------------
 
 /// Where the config says `dux.log` and `server.log` are, or where they are by
 /// default when there is no config or it does not parse.
@@ -1946,26 +1823,21 @@ fn prune_empty_ancestors(path: &Path, root: &Path) -> Result<()> {
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
 // Convenience extension for anyhow context on paths
-// ---------------------------------------------------------------------------
 
 trait WithContextPath<T> {
     fn with_context_path(self, path: &Path) -> Result<T>;
 }
 
-/// The whole cause chain is printed. Every error routed here is free of
-/// parser text: config parse failures are described by position and kind
-/// before they get this far, never by the line they quote.
+/// The whole cause chain is printed; every error routed here is free of parser
+/// text, which is described by position and kind before it gets this far.
 impl<T, E: std::fmt::Display> WithContextPath<T> for std::result::Result<T, E> {
     fn with_context_path(self, path: &Path) -> Result<T> {
         self.map_err(|e| anyhow!("{}: {e:#}", path.display()))
     }
 }
 
-// ---------------------------------------------------------------------------
 // Tests
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 impl ResetReport {
@@ -3145,8 +3017,8 @@ mod tests {
 
     #[test]
     fn config_diff_reports_the_first_load_screen_opt_outs() {
-        // Both keys are hand-registered in `collect_config_changes`; a key that
-        // is missing there is one `dux config diff` silently ignores.
+        // Both keys must appear in the summary; a key the differ misses is one
+        // `dux config diff` silently ignores.
         let mut config = Config::default();
         config.ui.disable_automated_welcome_screen = true;
         config.ui.disable_release_notes = true;
@@ -3166,9 +3038,7 @@ mod tests {
         assert_eq!(changes.len(), 2, "nothing else should have changed");
     }
 
-    // -----------------------------------------------------------------------
     // dux config diff (summary)
-    // -----------------------------------------------------------------------
 
     /// A string no default value contains, so its presence in the output can
     /// only have come from the fixture that planted it.
@@ -3944,7 +3814,6 @@ mod tests {
 
     #[test]
     fn diff_summary_reports_no_differences_for_defaults() {
-        // Just verify it runs without error on defaults.
         let defaults = Config::default();
         run_diff_summary(&defaults, &defaults, &mut std::io::sink())
             .expect("a sink takes every line");
@@ -3952,7 +3821,6 @@ mod tests {
 
     #[test]
     fn config_path_subcommand() {
-        // Just verify it doesn't error.
         let paths = DuxPaths {
             root: PathBuf::from("/tmp/test"),
             config_path: PathBuf::from("/tmp/test/config.toml"),
@@ -3965,9 +3833,7 @@ mod tests {
         assert!(result.is_ok());
     }
 
-    // -----------------------------------------------------------------------
     // dux config restore-docs
-    // -----------------------------------------------------------------------
 
     fn bare_user_config_fixture() -> String {
         std::fs::read_to_string(concat!(

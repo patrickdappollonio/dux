@@ -1,15 +1,5 @@
-//! What dux says when it cannot read an agent's changed files, and how that
-//! warning goes away again.
-//!
-//! Two pollers ask the same question: the terminal UI's own changed-files
-//! refresh and the web's changes service. They must answer the same way: a
-//! warning raised by only one of them would make the same failing repository
-//! produce two different screens. The streak, the threshold, the key and the
-//! sentence live here, and the engine owns the one instance both pollers feed.
-//!
-//! Feeding one tracker from two pollers is deliberately harmless: the streak
-//! simply climbs faster, the warning is emitted on the one crossing, and it is
-//! withdrawn once.
+//! Failure-streak tracking and keyed warning notices for changed-files reads,
+//! shared by the terminal UI and web pollers through one engine instance.
 
 use std::collections::{HashMap, HashSet};
 
@@ -17,11 +7,8 @@ use crate::engine::StatusUpdate;
 use crate::poller_status::PollerNotice;
 use crate::statusline::StatusTone;
 
-/// Consecutive failures before a warning is raised.
-///
-/// git fails transiently all the time (an index lock held by the agent's own
-/// commit, a directory mid-rename), and a toast per blip is noise. A streak is
-/// the signal that something is actually wrong.
+/// Consecutive failures before a warning is raised, filtering out transient git
+/// errors such as a held index lock.
 pub const ERROR_WARN_THRESHOLD: u32 = 3;
 
 /// How one changed-files read ended, as far as the failure streak cares: git's
@@ -34,9 +21,7 @@ pub enum ReadOutcome {
     Succeeded,
 }
 
-/// What the standing-failure warning says. git's own text is left to dux.log,
-/// where every failed read is written: it is the detail someone debugging
-/// needs, and it is wrong to call every failure a busy repository.
+/// Standing-failure warning; git's own error text stays in `dux.log`.
 pub const CHANGED_FILES_STUCK: &str = "dux cannot list the changed files for this agent right now, so the Changes pane may be out of date. It keeps trying, and the details are in dux.log.";
 
 /// The keyed-status key for one agent's changed-files escalation, which the
@@ -54,9 +39,8 @@ pub struct ChangedFilesFailures {
 }
 
 impl ChangedFilesFailures {
-    /// Record one failed read. Answers with the keyed warning on the crossing
-    /// and with nothing on every other failure, so a blip stays silent and a
-    /// standing failure is reported exactly once.
+    /// Records a failed read, returning the keyed warning only on the failure
+    /// that crosses the threshold.
     pub fn record_failure(&mut self, session_id: &str) -> Option<PollerNotice> {
         let streak = self.streaks.entry(session_id.to_string()).or_insert(0);
         *streak += 1;
@@ -71,10 +55,8 @@ impl ChangedFilesFailures {
         )))
     }
 
-    /// Record one successful read. Answers with the withdrawal of the warning
-    /// ONLY when one was actually shown, so a blip that never raised one has
-    /// nothing to take down. The list filling in again is the news that it
-    /// ended, so nothing is said in its place.
+    /// Records a successful read and withdraws the warning if one was shown.
+    /// No replacement notice is emitted because the refreshed list shows recovery.
     pub fn record_success(&mut self, session_id: &str) -> Option<PollerNotice> {
         self.streaks.remove(session_id);
         self.warned
@@ -138,8 +120,6 @@ mod tests {
         assert!(failures.record_success("s2").is_none(), "once");
     }
 
-    /// Both pollers feed one tracker, so the streak climbs faster and the
-    /// warning still lands exactly once.
     #[test]
     fn two_pollers_feeding_one_tracker_still_warn_once() {
         let mut failures = ChangedFilesFailures::default();

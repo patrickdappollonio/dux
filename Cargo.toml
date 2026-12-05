@@ -8,14 +8,12 @@ members = [
 ]
 resolver = "3"
 
-# Single source of truth for the crate version so the TUI (dux-tui) and the web
-# (dux-core's display_version) can never show different versions.
+# Shared by the TUI and the web (dux-core's display_version), so both show the
+# same version.
 [workspace.package]
 version = "0.1.0"
-# The oldest Rust that builds dux. The workspace tracks current stable (see
-# CONTRIBUTING.md), so this moves up whenever the code starts using something
-# newer; it is here so an older toolchain says which version it needs rather
-# than failing on whichever newer API it meets first.
+# The oldest Rust that builds dux; the workspace tracks current stable (see
+# CONTRIBUTING.md), so an older toolchain names the version it needs.
 rust-version = "1.100"
 
 [workspace.dependencies]
@@ -39,19 +37,16 @@ url = "2.5"
 percent-encoding = "2.3"
 axum = { version = "0.8", features = ["ws"] }
 futures-util = "0.3"
-# The websocket CLIENT the integration tests connect with. Held at the version
-# axum itself depends on, so a test speaks to the server through the same
-# protocol implementation the server is running rather than a second, older one.
-# Bump it whenever axum's does: `cargo tree -p tokio-tungstenite` names both.
+# The websocket client the integration tests connect with, held at axum's own
+# version so tests speak the same protocol (`cargo tree -p tokio-tungstenite` names both).
 tokio-tungstenite = "0.29"
 
 # BeautifulRust lints, shared by every member crate through `[lints] workspace = true`.
-# Lints marked [lib] fit libraries; they are kept on here deliberately.
 [workspace.lints.rust]
-unsafe_op_in_unsafe_fn = "warn"          # each unsafe op needs its own unsafe block
-missing_debug_implementations = "warn"   # every public type implements Debug
-missing_docs = "warn"                    # [lib] document every public item
-unreachable_pub = "warn"                 # pub items that aren't actually exported
+unsafe_op_in_unsafe_fn = "warn"
+missing_debug_implementations = "warn"
+missing_docs = "warn"
+unreachable_pub = "warn"
 rust_2018_idioms = { level = "warn", priority = -1 }
 
 [workspace.lints.clippy]
@@ -62,17 +57,17 @@ pedantic = { level = "warn", priority = -1 }
 # Panics: return errors, and give every intentional panic a reason.
 unwrap_used = "warn"                     # use ?, or expect("why this cannot fail")
 expect_used = "allow"                    # expect with a reason is the sanctioned form
-panic_in_result_fn = "warn"              # a fn returning Result shouldn't also panic
-missing_panics_doc = "warn"              # [lib] document reachable panics under # Panics
-missing_errors_doc = "warn"              # [lib] document failures under # Errors
+panic_in_result_fn = "warn"
+missing_panics_doc = "warn"
+missing_errors_doc = "warn"
 
 # Suppressions must explain themselves and expire when no longer needed.
 allow_attributes = "warn"                # prefer #[expect] over #[allow]
-allow_attributes_without_reason = "warn" # every suppression says why
+allow_attributes_without_reason = "warn"
 
 # Unsafe must be justified.
 undocumented_unsafe_blocks = "warn"      # // SAFETY: comment on every unsafe block
-multiple_unsafe_ops_per_block = "warn"   # one unsafe operation per block
+multiple_unsafe_ops_per_block = "warn"
 
 # API shape.
 fn_params_excessive_bools = "warn"       # bool parameters: use an enum or two methods
@@ -82,8 +77,8 @@ clone_on_ref_ptr = "warn"                # write Rc::clone(&x) so cheap clones a
 # Output and debugging leftovers.
 dbg_macro = "warn"
 todo = "warn"
-print_stdout = "warn"                    # [lib] libraries log, they don't print
-print_stderr = "warn"                    # [lib]
+print_stdout = "warn"                    # libraries log instead of printing
+print_stderr = "warn"
 
 # Casts that silently lose information.
 as_conversions = "warn"                  # prefer From / TryFrom
@@ -95,28 +90,23 @@ module_name_repetitions = "allow"
 must_use_candidate = "allow"
 
 [profile.release]
-opt-level = "z"    # Optimize for size.
-lto = true         # Enable link time optimization.
-codegen-units = 1  # Reduce parallel code generation units.
-debug = 0          # No debug information
-# Strip symbols here, in Cargo, so every release build is small by the same
-# mechanism (CI has no separate strip step). The symbol-keeping path for
-# profilers is [profile.profiling] below.
+opt-level = "z"
+lto = true
+codegen-units = 1
+debug = 0
+# Strip here rather than in a separate CI step, so every release build is small
+# the same way; [profile.profiling] below keeps symbols for profilers.
 strip = "symbols"
 
 [profile.profiling]
 inherits = "release"
-opt-level = 2     # Full speed optimizations (not size-optimized).
+opt-level = 2     # Optimized for speed rather than size.
 debug = 2         # Full debug info for symbols in flamegraphs.
 strip = false     # Keep symbols intact for profilers.
 lto = false       # Disable LTO so builds are faster during profiling.
 
-# The binary the container journeys (crates/dux-journeys) mount into Docker:
-# `cargo build --profile journeys --bin dux` writes target/journeys/dux. Release's
-# own settings (opt-level "z", LTO, one codegen unit) make a build take minutes,
-# and a debug build runs password hashing and PTY streaming slowly enough to
-# shift the timings a journey measures, so this sits between: optimized, but
-# incremental and parallel.
+# The binary crates/dux-journeys mounts: release settings make a build slow and
+# a debug build skews journey timings, so this is optimized and incremental.
 [profile.journeys]
 inherits = "release"
 opt-level = 1
@@ -124,8 +114,8 @@ lto = false
 codegen-units = 256
 incremental = true
 
-# Compile Argon2 hashing optimized in dev and test builds so tests keep the
-# production OWASP cost parameters without paying debug-code hashing overhead.
+# Compile Argon2 and its BLAKE2 optimized in dev and test builds, so tests keep
+# the production OWASP cost parameters without debug-code hashing overhead.
 [profile.dev.package.argon2]
 opt-level = 3
 

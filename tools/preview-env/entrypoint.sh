@@ -8,9 +8,9 @@ export DUX_HOME=/data/dux
 PORT="${DUX_PORT:-8790}"
 
 # --- Seed a valid config on first boot -------------------------------------
-# `dux config regenerate --yes` writes the full canonical default config (all
-# four default providers) headlessly. We then append a fake streaming provider
-# used to exercise the working-state visuals. Idempotent: only on first boot.
+# `dux config regenerate --yes` writes the full canonical default config (every
+# default provider) headlessly. We then append a fake streaming provider used to
+# exercise the working-state visuals. Idempotent: only on first boot.
 if [ ! -f "$DUX_HOME/config.toml" ]; then
   echo "entrypoint: generating fresh dux config at $DUX_HOME"
   dux config regenerate --yes

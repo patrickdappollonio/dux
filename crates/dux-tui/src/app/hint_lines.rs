@@ -746,9 +746,8 @@ fn rebinding_every_action_leaves_no_default_key_in_any_hint() {
                 if surface.fixed.contains(&badge.label.as_str()) {
                     continue;
                 }
-                // One badge can carry two actions' keys (the footer's
-                // `<j/k> move`): every key must be a rebound one, and the
-                // description must be one of theirs.
+                // A badge can carry two actions' keys, as a footer hint like
+                // `<j/k> move` does, so the description belongs to the pair.
                 let actions: Option<Vec<Action>> = badge.label.split('/').map(&action_of).collect();
                 let Some(actions) = actions else {
                     offenders.push(format!(

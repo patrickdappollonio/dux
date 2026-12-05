@@ -56,8 +56,6 @@
     color: white;
   }
 
-  /* Anything clickable gets a pointer. Native buttons default to the arrow
-     cursor, so make every interactive control consistent. */
   button:not(:disabled),
   [role="button"]:not([aria-disabled="true"]),
   summary,
@@ -71,8 +69,7 @@
     cursor: not-allowed;
   }
 
-  /* External-link glyph appended by the link-hardening script. Sized relative
-     to the surrounding text and tinted to the link color via currentColor. */
+  /* External-link glyph appended by the link-hardening script. */
   .ext-icon {
     display: inline-block;
     width: 0.78em;
@@ -83,8 +80,7 @@
     flex-shrink: 0;
   }
 
-  /* Inline code chips for paths/commands in prose. Scoped to NOT touch
-     <pre><code> blocks (those keep their own styling). */
+  /* Inline code chips for paths and commands in prose. */
   :not(pre) > code {
     font-family: var(--font-mono);
     font-size: 0.85em;
@@ -98,15 +94,8 @@
 }
 
 @layer components {
-  /* One width for the whole site, so the homepage and the docs cannot drift.
-     Widened from `max-w-6xl` (1152px) because the docs' three-column layout was
-     squeezing its middle column: 1088px of content minus a 240px sidebar, a
-     208px table of contents and two 40px gutters left the prose about 560px
-     wide, narrower than the sidebar and the contents put together. It went to
-     1280px, then to 1344px, which gives that column about 752px: a reading
-     measure rather than a slot. Past roughly this width the homepage's
-     full-width prose starts running to uncomfortably long lines, so the next
-     step is a second column or shorter copy, not more width. */
+  /* One width for the whole site so the homepage and the docs cannot drift; 84rem
+     keeps the docs' middle column at a reading measure without overlong homepage lines. */
   .container-app {
     @apply mx-auto w-full max-w-[84rem] px-5 sm:px-8;
   }
@@ -124,10 +113,8 @@
     @apply inline-flex items-center gap-2 rounded-full border border-[color:var(--color-border)] bg-[color:var(--color-panel)]/70 px-3 py-1 text-xs font-medium text-[color:var(--color-muted)] backdrop-blur;
   }
 
-  /* A tile-sized derivative of `.pill`: same shape, same tokens, smaller and
-     quieter. Used for the feature grid's Web / Terminal / Both surface markers,
-     where the pill answers a question rather than announcing a section. It
-     carries no colour of its own on purpose: the word is the whole signal. */
+  /* A tile-sized derivative of `.pill`: same shape and tokens, smaller and quieter,
+     with no colour of its own because the word is the whole signal. */
   .pill-xs {
     @apply gap-1 px-2 py-0.5 text-[10px] tracking-wide text-[color:var(--color-dim)];
   }
@@ -202,10 +189,8 @@
     50% { opacity: 0; }
   }
 
-  /* Anchor targets sit on the first content wrapper inside a section, not on
-     the padded section itself, whose top padding would land as an empty band
-     under the header. So this only has to clear the sticky header (h-14,
-     3.5rem, plus its 1px bottom border) and leave a little air. */
+  /* Clears the sticky header (h-14 plus its 1px border) with a little air; anchors sit
+     on a section's first content wrapper, not its padded top. */
   .anchor-offset {
     scroll-margin-top: 4.5rem;
   }
@@ -225,8 +210,7 @@
   .tool-card {
     display: flex;
     flex-direction: column;
-    /* Reset the inherited prose line-height (1.75); the description sets its
-       own below, and the title/subtitle are tightened individually. */
+    /* Reset the inherited prose line-height (1.75); the parts below set their own. */
     line-height: 1.4;
     border: 1px solid var(--color-border);
     background: color-mix(in oklab, var(--color-panel) 80%, transparent);
@@ -239,9 +223,8 @@
     justify-content: space-between;
     gap: 0.5rem;
   }
-  /* Title, tag, and subtitle share one wrapping flex row. The subtitle takes a
-     full line of its own; the tag sits next to the title when there's room and
-     drops below the subtitle when there isn't (see the container query). */
+  /* Title, tag, and subtitle share one wrapping flex row: the subtitle takes its own
+     line and the tag drops below it when the row is too narrow. */
   .tool-card-head-text {
     flex: 1;
     min-width: 0;
@@ -261,15 +244,12 @@
     color: var(--color-dim);
     word-break: break-word;
   }
-  /* Too narrow to fit the tag beside the title: move it below the subtitle
-     rather than wedging it between the title and subtitle. */
   @container (max-width: 400px) {
     .tool-card-tag {
       order: 2;
     }
   }
-  /* No repo subtitle (e.g. a non-GitHub link): keep a fair gap between the
-     title and the description instead of letting them sit too close. */
+  /* No repo subtitle (a non-GitHub link): keep a gap before the description. */
   .tool-card-head:not(:has(.tool-card-repo)) {
     margin-bottom: 0.35rem;
   }
@@ -287,8 +267,7 @@
     align-items: center;
     white-space: nowrap;
     line-height: 1;
-    /* Slightly more top than bottom padding: uppercase has no descenders, so
-       symmetric padding reads top-heavy. This optically centers the caps. */
+    /* More top than bottom padding: uppercase has no descenders, so it would read top-heavy. */
     padding: 0.3em 0.55em 0.2em;
     border-radius: 999px;
     font-size: 0.6rem;
@@ -346,9 +325,8 @@
     background: color-mix(in oklab, var(--color-accent) 6%, transparent);
   }
 
-  /* Markdown docs prose. Styles bare elements emitted by the Markdown
-     renderer, scoped so anything inside a `.not-prose` subtree (e.g. the
-     card grid on the docs index) is left alone. */
+  /* Markdown docs prose: styles the bare elements the Markdown renderer emits, except
+     anything inside a `.not-prose` subtree. */
   .prose-docs {
     color: var(--color-muted);
     font-size: 0.95rem;
@@ -417,8 +395,7 @@
   .prose-docs :where(li):not(:where(.not-prose *))::marker {
     color: var(--color-dim);
   }
-  /* Let long inline paths/commands wrap on narrow screens instead of
-     overflowing (the global chip style sets nowrap). */
+  /* Long inline paths may wrap here, overriding the chip style's nowrap. */
   .prose-docs :where(:not(pre) > code):not(:where(.not-prose *)) {
     white-space: normal;
     overflow-wrap: anywhere;
@@ -444,23 +421,19 @@
     border-top: 1px solid var(--color-border-soft);
     margin: 2.5rem 0;
   }
-  /* GitHub-style admonitions. A `> [!NOTE]` blockquote is rewritten to
-     `<div class="admonition admonition-note">` by src/lib/remark-admonitions.mjs;
-     the per-type accent (mapped to the site's semantic colors below) drives the
-     border, the octicon, and the title. */
+  /* GitHub-style admonitions: a `> [!NOTE]` blockquote becomes
+     `<div class="admonition admonition-note">` via `src/lib/remark-admonitions.mjs`. */
   .prose-docs :where(.admonition):not(:where(.not-prose *)) {
     --admonition-accent: var(--color-accent);
     margin: 1.5rem 0;
     padding: 0.85rem 1.1rem;
-    /* One even border all the way round, in a softened accent: a heavier left
-       edge alone reads as a stripe rather than a box, and the full-strength
-       accent on four sides shouts over the text it frames. */
+    /* A softened accent on all four sides: a left-only stripe reads as a rule, and
+       full strength would shout over the text. */
     border: 3px solid color-mix(in oklab, var(--admonition-accent) 45%, var(--color-border-soft));
     border-radius: 0.6rem;
     background: color-mix(in oklab, var(--admonition-accent) 7%, var(--color-panel));
   }
-  /* Trim the outer margins of the callout's own content so the box hugs its text
-     (the title is the first child; the last paragraph is the last child). */
+  /* Trim the callout content's outer margins so the box hugs its text. */
   .prose-docs :where(.admonition > :first-child):not(:where(.not-prose *)) {
     margin-top: 0;
   }
@@ -511,11 +484,8 @@
     padding: 0.5rem 0.75rem;
     text-align: left;
   }
-  /* A key or command in the first column stays on one line and the
-     description beside it takes the width that is left and wraps; a wide
-     first column scrolls inside the table (it is overflow-x: auto) rather
-     than widening the page. Code in a cell never breaks mid-token, so a key or
-     a value like "network" stays whole while the prose around it wraps. */
+  /* A key or command in a table cell never breaks mid-token; the table scrolls
+     horizontally rather than widening the page. */
   .prose-docs td > code {
     white-space: nowrap;
     overflow-wrap: normal;
@@ -530,18 +500,13 @@
     height: auto;
     border-radius: 0.5rem;
     margin: 1.25rem 0;
-    /* Centered by default: most screenshots are narrower than the column,
-     and a left-hugging image reads as a layout accident. The alignment
-     hashes below still override. */
+    /* Centered by default: most screenshots are narrower than the column, and a
+       left-hugging one reads as an accident. Alignment hashes below override. */
     margin-inline: auto;
     display: block;
 }
-  /* Image layout helpers for prose. The classes are applied from Markdown via
-     a URL-hash convention (`![alt](/img.png#right)`) handled by the
-     rehype-prose-images plugin, never hand-written HTML. `full-width` fills
-     the column; `align-left`/`align-right` float the image so text wraps beside
-     it; `align-center` centers a block. On narrow screens the floats drop to
-     full width so they're never squeezed into an unreadable sliver. */
+  /* Image layout helpers, selected from Markdown by a URL-hash convention
+     (`![alt](/img.png#right)`) in `rehype-prose-images`, not hand-written HTML. */
   .prose-docs img.full-width {
     width: 100%;
   }
@@ -567,15 +532,13 @@
       margin: 1.25rem 0;
     }
   }
-  /* The <picture> wrapper (rehype-prose-images, for webp) is layout-neutral so
-     the alignment/sizing on the inner <img> behaves as if it were in the flow
-     directly. */
+  /* The `<picture>` wrapper from `rehype-prose-images` is layout-neutral so the
+     inner `<img>`'s alignment and sizing apply as if it were in the flow. */
   .prose-docs picture {
     display: contents;
   }
-  /* Clickable "#" appended to each heading by rehype-autolink-headings. The
-     anchor itself is empty; the glyph is drawn here so it stays out of the
-     heading text the table of contents is generated from. */
+  /* The clickable "#" from `rehype-autolink-headings`: an empty anchor whose glyph is
+     drawn in CSS so the table of contents text stays clean. */
   .prose-docs .heading-anchor {
     color: var(--color-dim);
     text-decoration: none;
@@ -593,29 +556,11 @@
     color: var(--color-accent);
   }
 
-  /* ── Graphviz diagrams ────────────────────────────────────────────────────
-     Inline SVG produced at build time from DOT (src/lib/graphviz.mjs), used by
-     both the ```dot fences in the docs and the <Diagram> component on the
-     homepage. Graphviz writes its colors as presentation attributes
-     (fill="lightgrey", stroke="black"), which lose to any CSS rule, so every
-     color a reader sees comes from the tokens below and the DOT sources name
-     no colors at all. Colors ONLY: the CSS here never sets font-family or
-     font-size, because Graphviz measured every box against the metrics it
-     emitted, and a wider face at render time would push labels out of their
-     boxes.
-
-     Sizing: the renderer strips Graphviz's fixed pt width/height, keeps the
-     viewBox, and publishes the intrinsic width as --diagram-width plus a
-     readability floor as --diagram-min-width. The figure scrolls in its own box
-     rather than shrinking labels into nothing on a phone. */
+  /* Graphviz diagrams, built from DOT into inline SVG: every colour is set here
+     because Graphviz's attributes lose to CSS; font metrics stay out because it measured them. */
   .diagram {
-    /* Capped and centred rather than stretched across a full-width section
-       around a thin drawing. The cap is the diagram's OWN intrinsic width where
-       that is smaller, so a narrow vertical topology (around 260px) sits in a
-       card that fits it, while a wide left-to-right one gets the room it needs
-       instead of being squeezed back down by a fixed cap. 46rem is the ceiling
-       for the widest of them; on a phone neither limit applies because the
-       viewport is smaller than both. */
+    /* Capped at the diagram's own intrinsic width where that is smaller, so a narrow
+       vertical topology fits its card while a wide one keeps the room it needs. */
     max-width: min(46rem, max(var(--diagram-width, 34rem), 20rem));
     margin: 1.75rem auto;
     padding: 1.1rem 0.75rem 0.9rem;
@@ -623,20 +568,14 @@
     border-radius: 0.75rem;
     background: color-mix(in oklab, var(--color-panel) 55%, transparent);
   }
-  /* Full bleed within its section, for a diagram that IS the illustration
-     rather than an aside inside prose. The capped card is right in the docs,
-     where a diagram sits between paragraphs and a full-width drawing would
-     break the reading column. On the homepage the section has nothing else in
-     that row, so the cap only made a wide diagram look squished inside an
-     unnecessary box. */
+  /* Full bleed within its section, for a diagram that is the illustration: the capped
+     card suits docs prose, but the homepage row has nothing else and the cap squished it. */
   .diagram--full {
     max-width: none;
   }
 
-  /* The SVG normally stops at its own intrinsic width so a small diagram is not
-     blown up to fill a column. A full-bleed one is the opposite case: it should
-     take the section. Scaling up costs nothing here because it is vector, and
-     the labels get larger rather than fuzzier. */
+  /* The SVG stops at its own intrinsic width so a small diagram is not blown up; a
+     full-bleed one takes the section, and vector scaling makes the labels larger, not fuzzier. */
   .diagram--full .diagram-svg {
     width: 100%;
     max-width: none;
@@ -662,8 +601,7 @@
     color: var(--color-dim);
   }
 
-  /* Nodes: a filled rounded box (Graphviz emits a <path> for rounded corners
-     and a <polygon> for square ones, so both are covered). */
+  /* Nodes: Graphviz emits a `<path>` for rounded corners and a `<polygon>` for square ones. */
   .diagram .node > path,
   .diagram .node > polygon {
     fill: var(--color-panel-2);
@@ -672,10 +610,8 @@
   .diagram .node > text {
     fill: var(--color-text);
   }
-  /* The secondary label line is authored at 9pt in the DOT source and dimmed
-     here. Graphviz gives no per-line hook, and the point size is the one thing
-     it does emit that identifies the line; if a DOT source changes that size,
-     change it here too. */
+  /* The secondary label is authored at 9pt in the DOT source: the point size is the
+     only per-line hook Graphviz emits, so the selector keys on it. */
   .diagram .node > text[font-size="9.00"] {
     fill: var(--color-dim);
   }
@@ -703,10 +639,8 @@
     fill: var(--color-dim);
   }
 
-  /* Semantic node roles. A DOT source picks one of these by class; it never
-     picks a color. `d-outside` is the untrusted side of the boundary,
-     `d-gate` is whatever authenticates, `d-app` is dux itself, and `d-plain`
-     is scenery. */
+  /* Semantic node roles, picked by class from the DOT source: `d-outside` is the
+     untrusted side of the boundary, `d-gate` authenticates, `d-app` is dux itself. */
   .diagram .d-outside > path,
   .diagram .d-outside > polygon {
     fill: transparent;

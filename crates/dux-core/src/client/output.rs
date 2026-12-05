@@ -1,6 +1,5 @@
-//! What a command prints, and the questions it asks before a change: the
-//! three shapes of a list, picking one resource by id or name, confirming a
-//! change, and making a path mean the same thing to the dux that receives it.
+//! CLI output rendering, resource selection by id or name, confirmation
+//! prompts, and target-relative path resolution.
 
 use std::io::{BufRead, Write};
 use std::path::Path;
@@ -29,7 +28,7 @@ pub struct Listing {
     pub rows: Vec<Row>,
 }
 
-/// Which of the three forms a list is printed in.
+/// Output format for a rendered list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {
     /// Aligned columns under a header; an empty list prints the header only.
@@ -60,7 +59,6 @@ impl Shape {
     }
 }
 
-/// The gap between two table columns.
 const GUTTER: &str = "   ";
 
 /// `listing` in `shape`, ending in a line break unless it is empty.
@@ -224,12 +222,8 @@ pub fn confirm(
     }
 }
 
-/// `path` as the dux on the other end should read it: absolute against `cwd` for the local
-/// dux, which does not share this shell's folder.
-///
-/// # Errors
-///
-/// [`Exit::Usage`] for a relative path sent to the remote `remote` names.
+/// Resolves `path` against `cwd` for the local dux; returns [`Exit::Usage`]
+/// for a relative path targeting a remote machine.
 pub(crate) fn path_for_target(
     path: &str,
     remote: Option<&str>,

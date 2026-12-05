@@ -1,23 +1,11 @@
-//! Why a tab's last run ended, kept so the dormant card can say it rather than
-//! only "something went wrong". The case this exists for is a provider that
-//! printed the answer on its way out, such as `codex resume --last` exiting 1 in
-//! a fifth of a second because the same conversation is open in a companion
-//! terminal.
+//! Why a tab's last run ended, so the dormant card can say what happened.
 //!
-//! The engine records a verdict: how the run ended, when, and the last lines it
-//! had on screen. Memory-only, never persisted, cleared when a launch is
-//! dispatched for the tab, and forgotten with the row. A deliberate teardown
-//! clears it too, through `Engine::clear_tab_runtime`, so the prune records its
-//! verdict after that teardown.
-//!
-//! The prose lives here rather than in either surface because both cards say it
-//! in the same words; the browser ports [`humanize_age_ago`] and
-//! [`ending_sentence`] and pins the port in its own tests.
+//! Memory-only, cleared when a launch is dispatched or by a deliberate teardown
+//! through `Engine::clear_tab_runtime`; both surfaces word the card from here.
 
 use std::sync::OnceLock;
 use std::time::Instant;
 
-/// The moment this process first read its run clock.
 static RUN_CLOCK_EPOCH: OnceLock<Instant> = OnceLock::new();
 
 fn run_clock_epoch() -> Instant {
@@ -26,57 +14,41 @@ fn run_clock_epoch() -> Instant {
 
 /// Whole seconds on this process's run clock: monotonic, and meaningful only
 /// against another reading of the same run.
-///
-/// It is how a browser ages a verdict without comparing its clock with the
-/// server's: the verdict carries when it ended on this clock, a value that never
-/// changes, so publishing it moves nothing; each delivery of the document
-/// carries the clock's reading as it was sent, and the browser adds the time
-/// that has passed on its own clock since it received that reading.
 pub fn run_clock_seconds() -> u64 {
     run_clock_epoch().elapsed().as_secs()
 }
 
-/// How many lines of the run's final output the verdict keeps. Small on
-/// purpose: this is the tail a person reads at a glance on a card, not a log.
-/// A provider that dies with a stack trace is not diagnosed here; it is
-/// diagnosed in `dux.log`.
+/// The run's final output is a tail a person reads on a card, not a log; a
+/// stack trace is diagnosed in `dux.log`.
 pub(crate) const VERDICT_EXCERPT_MAX_LINES: usize = 8;
 
-/// How many CHARACTERS (never bytes) of each excerpt line are kept. Wide enough
-/// for an ordinary error sentence, bounded so one pathological line cannot ride
-/// the wire to every connected browser.
+/// Characters, never bytes, so a cut cannot panic inside one. Bounded so a
+/// pathological line cannot ride the wire to every connected browser.
 pub(crate) const VERDICT_EXCERPT_MAX_CHARS: usize = 200;
 
-/// The exhaustive set of ways a tab's run can have ended badly.
-///
-/// Exhaustive rather than a string so a new ending is a compile error in every
-/// place that words one, and so the wire kind has exactly one spelling.
+/// The exhaustive set of ways a tab's run can have ended badly, an enum so a
+/// new ending is a compile error everywhere one is worded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TabRunEnding {
     /// The provider never started: the spawn itself failed, and this is what it
     /// said. Nothing ran, so there is no status and usually no output.
     LaunchFailed {
-        /// What the spawn said.
         error: String,
     },
     /// The child was reaped and its status was non-zero.
     ExitedWithStatus {
-        /// The exit status.
         status: u32,
     },
-    /// The child's PTY ended without dux ever seeing a status (a read error, or
-    /// a child that closed its descriptors and was never reapable). "Exited,
-    /// status unknown" is a genuinely different answer from any number.
+    /// The child's PTY ended without dux seeing a status: a read error, or a
+    /// child that closed its descriptors and was never reapable.
     ExitedUnknownStatus,
-    /// The child exited CLEANLY but was over inside
-    /// [`crate::engine::RAPID_EXIT_WINDOW`] with nobody sending input to
-    /// it, which dux reads as a provider that never came up.
+    /// The child exited cleanly inside [`crate::engine::RAPID_EXIT_WINDOW`] with
+    /// nobody sending input, which dux reads as a provider that never came up.
     RapidCleanExit,
 }
 
 impl TabRunEnding {
-    /// The stable wire spelling. Kept next to the variants so the two cannot
-    /// drift, and matched exhaustively so a new variant must choose one.
+    /// The stable wire spelling, matched exhaustively so a new variant must choose one.
     pub(crate) fn wire_kind(&self) -> &'static str {
         match self {
             TabRunEnding::LaunchFailed { .. } => "launch_failed",
@@ -108,23 +80,17 @@ impl TabRunEnding {
 }
 
 /// What a tab's LAST run did, recorded at the moment the run ended.
-///
-/// `ended_at` is an `Instant` rather than a wall clock for the same reason every
-/// other age in dux is: the card wants "how long ago", and a `SystemTime` can
-/// step backwards under an NTP correction and print a negative age.
 #[derive(Clone, Debug)]
 pub struct TabRunVerdict {
-    /// How the run ended.
     pub ending: TabRunEnding,
+    /// Monotonic: a wall clock can step backwards under an NTP correction.
     pub(crate) ended_at: Instant,
-    /// The last visible non-blank lines the run had on screen, captured ONCE at
-    /// the moment the run ended (the client is gone immediately afterwards) and
-    /// never topped up later.
+    /// The last visible non-blank lines the run had on screen, captured when the
+    /// run ended and never topped up later.
     pub excerpt: Vec<String>,
 }
 
 impl TabRunVerdict {
-    /// A verdict on a run ending now, with the lines it left on screen.
     pub fn new(ending: TabRunEnding, excerpt: Vec<String>) -> Self {
         // Started first, so the run clock cannot begin after a run it dates.
         run_clock_epoch();
@@ -135,7 +101,6 @@ impl TabRunVerdict {
         }
     }
 
-    /// How many whole seconds ago the run ended.
     pub fn ended_seconds_ago(&self) -> u64 {
         self.ended_at.elapsed().as_secs()
     }
@@ -148,12 +113,8 @@ impl TabRunVerdict {
     }
 }
 
-/// The last [`VERDICT_EXCERPT_MAX_LINES`] non-blank lines of a run's visible
-/// output, each cut to [`VERDICT_EXCERPT_MAX_CHARS`] characters.
-///
-/// The tail rather than the head: a CLI that fails says so on its way out, and
-/// the head of a screenful is a banner. Char-based throughout, because provider
-/// output is arbitrary UTF-8 and byte slicing panics inside a character.
+/// The tail of a run's visible output, non-blank and char-cut: a failing CLI says
+/// why on its way out, and provider output is arbitrary UTF-8.
 pub(crate) fn verdict_excerpt(text: &str) -> Vec<String> {
     let lines: Vec<&str> = text
         .lines()
@@ -167,25 +128,14 @@ pub(crate) fn verdict_excerpt(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// How many of the run's LAST excerpt lines a refused resume quotes. Two, not
-/// the whole excerpt: this sentence lands on a status line and in a toast, and
-/// a CLI's refusal says the thing and then says what to do about it.
+/// The sentence lands on a status line or a toast, so the quote keeps the
+/// refusal and its remedy, not the whole excerpt.
 pub(crate) const RESUME_REFUSAL_QUOTED_LINES: usize = 2;
 
-/// The warning both surfaces raise when a RESUME run was refused: the provider
-/// came up, said why it would not resume, and quit at once.
+/// The warning both surfaces raise when a resume run was refused: the provider's
+/// own last lines, quoted, followed by `remedy`, the surface's closing sentence.
 ///
-/// The provider's own words carry the remedy, so dux quotes them rather than
-/// interpreting them. Nothing here knows any provider: a CLI that refuses for a
-/// reason dux has never heard of is reported exactly as well as one that does
-/// not. `None` when there is nothing to quote, which leaves the caller with the
-/// ordinary exit wording rather than an empty pair of words.
-///
-/// `remedy` is the surface's own closing sentence, passed in rather than written
-/// here: what to do next is different on a page you can click and in a terminal
-/// with a keybinding, and a shared sentence would have to be vague enough to fit
-/// both. What must not differ is everything before it, which is why the quote
-/// and its cut marks live here.
+/// `None` when there is nothing to quote.
 pub fn refused_resume_warning(
     agent_label: &str,
     excerpt: &[String],
@@ -201,22 +151,19 @@ pub fn refused_resume_warning(
     if quote.is_empty() {
         return None;
     }
-    // The excerpt caps each LINE; the joined quote is capped again so two full
+    // The excerpt caps each line; the joined quote is capped again so the quoted
     // lines cannot double the budget on their way to a toast.
     let quote = crate::device_label::truncate_chars(&quote, VERDICT_EXCERPT_MAX_CHARS);
-    // Both ends of the quote say whether they are a cut. There were rows before
-    // these ones whenever the excerpt held more than the quoted lines, and the
-    // reader has no other way to know the provider said more.
+    // Both ends of the quote are marked where cut: the reader has no other way
+    // to know the provider said more.
     let head = if excerpt.len() > RESUME_REFUSAL_QUOTED_LINES {
         "\u{2026} "
     } else {
         ""
     };
-    // A quote that ended its own sentence is left exactly as the provider wrote
-    // it; adding a second full stop reads as a typo rather than as a quotation.
-    // Anything else was cut, by a wrapped terminal row or by the character cap,
-    // and an ellipsis is the honest mark for that. A full stop there would be
-    // dux claiming the provider finished a sentence it did not finish.
+    // A quote that ended its own sentence is left as the provider wrote it;
+    // anything else was cut, so dux marks it with an ellipsis rather than
+    // claiming the provider finished.
     let tail = if quote.ends_with(['.', '!', '?', '\u{2026}']) {
         ""
     } else {
@@ -233,12 +180,8 @@ pub fn refused_resume_warning(
     ])
 }
 
-/// "moments ago", "about 2 minutes ago": a coarse, prose-shaped age for a
-/// sentence, deliberately not the compact `2m` the agent list uses.
-///
-/// Coarse on purpose. The card answers "was this just now, or this morning";
-/// a card that claimed "1 minute 43 seconds ago" would be precise about a
-/// number nobody acts on.
+/// A coarse, prose-shaped age ("about 2 minutes ago") for a sentence, not the
+/// compact form the agent list uses.
 pub(crate) fn humanize_age_ago(seconds: u64) -> String {
     const MINUTE: u64 = 60;
     const HOUR: u64 = 60 * MINUTE;
@@ -246,9 +189,7 @@ pub(crate) fn humanize_age_ago(seconds: u64) -> String {
     match seconds {
         s if s < 45 => "moments ago".to_string(),
         s if s < 90 => "about a minute ago".to_string(),
-        // Every boundary is the ROUNDED value's, not the raw one's, or the
-        // rounding walks a value into the next unit's vocabulary: 59.5 minutes
-        // would otherwise print "about 60 minutes ago".
+        // Boundaries use the rounded value, or 59.5 minutes prints "about 60 minutes ago".
         s if s < HOUR - MINUTE / 2 => format!("about {} minutes ago", (s + MINUTE / 2) / MINUTE),
         s if s < 90 * MINUTE => "about an hour ago".to_string(),
         s if s < DAY - HOUR / 2 => format!("about {} hours ago", (s + HOUR / 2) / HOUR),
@@ -257,12 +198,8 @@ pub(crate) fn humanize_age_ago(seconds: u64) -> String {
     }
 }
 
-/// A duration in words, for a sentence: "five seconds", "12 seconds".
-///
-/// The rapid-exit window is a constant, and a sentence that spells it out by
-/// hand goes quietly wrong the day somebody tunes it. Small numbers are spelled
-/// because that is how the rest of dux's prose reads; past ten a digit is
-/// clearer.
+/// A duration in words for a sentence, with small numbers spelled: the rapid-exit
+/// window is a constant, so no sentence spells its value out by hand.
 fn spell_seconds(seconds: u64) -> String {
     const WORDS: [&str; 11] = [
         "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
@@ -277,11 +214,8 @@ fn spell_seconds(seconds: u64) -> String {
     }
 }
 
-/// The one sentence both dormant cards print about how the last run ended.
-///
-/// Deliberately neutral about blame: a non-zero exit is often the user quitting
-/// a CLI in a way it reports as an error, so the sentence says what dux observed
-/// and what dux therefore did NOT do, never that anything crashed.
+/// The one sentence both dormant cards print about how the last run ended,
+/// neutral about blame: dux says what it observed, never that anything crashed.
 pub fn ending_sentence(ending: &TabRunEnding, seconds_ago: u64) -> String {
     let age = humanize_age_ago(seconds_ago);
     match ending {
