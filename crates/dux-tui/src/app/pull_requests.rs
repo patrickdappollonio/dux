@@ -850,7 +850,7 @@ fn first_seen_words(at: Option<&str>) -> String {
 mod tests {
     use super::*;
     use crate::app::FocusPane;
-    use crate::app::test_support::{default_bindings, found_pr, test_app};
+    use crate::app::test_support::{default_bindings, found_pr, screen, test_app};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
@@ -890,19 +890,6 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
         terminal.draw(|frame| app.render(frame)).expect("draw");
         terminal.backend().buffer().clone()
-    }
-
-    fn screen(buf: &Buffer) -> String {
-        let width = usize::from(buf.area.width);
-        buf.content()
-            .chunks(width)
-            .map(|row| {
-                row.iter()
-                    .map(ratatui::buffer::Cell::symbol)
-                    .collect::<String>()
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
     }
 
     fn band_number(app: &App) -> Option<u64> {

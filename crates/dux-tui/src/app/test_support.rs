@@ -905,6 +905,27 @@ fn test_app_cannot_launch_a_real_agent_cli() {
     dux_core::test_provider::assert_fixture_config_is_harmless(&app.engine.config);
 }
 
+/// Draw the whole app once at `width` by `height` and return the painted cells.
+pub(crate) fn render_at(app: &mut App, width: u16, height: u16) -> ratatui::buffer::Buffer {
+    let mut terminal =
+        ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).expect("terminal");
+    terminal.draw(|frame| app.render(frame)).expect("render");
+    terminal.backend().buffer().clone()
+}
+
+/// Every row of `buf` read back as text, top to bottom, joined by newlines.
+pub(crate) fn screen(buf: &ratatui::buffer::Buffer) -> String {
+    let width = usize::from(buf.area.width);
+    buf.content()
+        .iter()
+        .map(|c| c.symbol().to_string())
+        .collect::<Vec<_>>()
+        .chunks(width)
+        .map(<[std::string::String]>::concat)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub(crate) fn finish_ui_jobs(app: &mut App) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while !app.ui_jobs.is_idle() {
