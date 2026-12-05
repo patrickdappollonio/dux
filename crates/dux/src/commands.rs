@@ -565,6 +565,8 @@ pub(crate) enum ProjectsSub {
         /// Where to: `top`, `bottom`, `up`, `down`, or a position counted from 1.
         #[arg(value_name = "TO", value_parser = parse_move_to)]
         to: dux_core::client::workspace::MoveTo,
+        #[command(flatten)]
+        change: ChangeFlags,
     },
 }
 
@@ -683,7 +685,10 @@ pub(crate) enum AgentsSub {
         command: PrsSub,
     },
     /// Place an agent in the sidebar, among the agents and terminal rows a
-    /// person sees. It switches the sidebar's sort to your own manual order.
+    /// person sees. It switches the sidebar's sort to your own manual order; a
+    /// move that changes nothing says so and leaves the sort alone. Positions
+    /// count every row the sidebar shows, and the agents that are not running
+    /// count in their group at the bottom even when you have folded it away.
     Move {
         /// An agent's id or name; a name two agents share is refused with both ids.
         agent: String,
@@ -691,6 +696,8 @@ pub(crate) enum AgentsSub {
         /// among every agent and terminal row the sidebar shows.
         #[arg(value_name = "TO", value_parser = parse_move_to)]
         to: dux_core::client::workspace::MoveTo,
+        #[command(flatten)]
+        guarded: GuardedChangeFlags,
     },
     /// Choose how the sidebar sorts the agents and terminal rows it shows.
     Sort {
@@ -699,6 +706,8 @@ pub(crate) enum AgentsSub {
         /// or `manual` (the order you placed the rows in by hand).
         #[arg(value_enum)]
         mode: AgentSortArg,
+        #[command(flatten)]
+        change: ChangeFlags,
     },
 }
 
@@ -958,6 +967,8 @@ pub(crate) enum TabsSub {
         /// Where to: `top`, `bottom`, `up`, `down`, or a position counted from 1.
         #[arg(value_name = "TO", value_parser = parse_move_to)]
         to: dux_core::client::workspace::MoveTo,
+        #[command(flatten)]
+        guarded: GuardedChangeFlags,
     },
 }
 
@@ -989,7 +1000,11 @@ pub(crate) enum TerminalsSub {
         guarded: GuardedChangeFlags,
     },
     /// Place a project or standalone terminal row in the sidebar, among the
-    /// agents and the other terminal rows.
+    /// agents and the other terminal rows. It switches the sidebar's sort to
+    /// your own manual order; a move that changes nothing says so and leaves
+    /// the sort alone. Positions count every row the sidebar shows, and the
+    /// agents that are not running count in their group at the bottom even
+    /// when you have folded it away.
     Move {
         /// A terminal's id or the label the terminal list shows it under; a
         /// terminal row's id works too, for a row with several tabs.
@@ -997,6 +1012,8 @@ pub(crate) enum TerminalsSub {
         /// Where to: `top`, `bottom`, `up`, `down`, or a position counted from 1.
         #[arg(value_name = "TO", value_parser = parse_move_to)]
         to: dux_core::client::workspace::MoveTo,
+        #[command(flatten)]
+        guarded: GuardedChangeFlags,
     },
 }
 
@@ -1535,6 +1552,27 @@ codes:
         &["agents", "sort", "manual"],
         &["agents", "tabs", "move", "a", "t", "bottom"],
         &["terminals", "move", "t", "top"],
+        &["projects", "move", "p", "top", "--yes"],
+        &["agents", "move", "a", "top", "--yes"],
+        &[
+            "agents",
+            "move",
+            "a",
+            "up",
+            "--dangerously-ignore-connected",
+        ],
+        &["agents", "sort", "manual", "--yes", "--no-wait"],
+        &[
+            "agents",
+            "tabs",
+            "move",
+            "a",
+            "t",
+            "bottom",
+            "--wait-timeout",
+            "5",
+        ],
+        &["terminals", "move", "t", "bottom", "--no-wait"],
     ];
 
     const REFUSED_CHANGES: &[&[&str]] = &[
@@ -1645,6 +1683,19 @@ codes:
                 "{mode} missing from {sort_error}"
             );
         }
+    }
+
+    #[test]
+    fn the_sort_parser_accepts_exactly_the_engine_s_modes() {
+        let engine: Vec<&str> = dux_core::config_effective::AGENT_SORTS
+            .iter()
+            .map(|(name, _)| *name)
+            .collect();
+        let parser: Vec<&str> = AgentSortArg::value_variants()
+            .iter()
+            .map(|mode| mode.as_str())
+            .collect();
+        assert_eq!(parser, engine);
     }
 
     fn strings(args: &[&str]) -> Vec<String> {

@@ -383,14 +383,15 @@ const VETTED: &[(&str, Vetted, &str)] = &[
         "what a surface knows about each agent for the ordering decision, and nothing that reads state",
     ),
     (
-        "dux_core::flat_list::manual_rows",
-        Vetted::Function("crates/dux-core/src/flat_list.rs", "manual_rows"),
-        "orders every agent and terminal row in the stored order",
-    ),
-    (
         "dux_core::flat_list::order_rows",
         Vetted::Function("crates/dux-core/src/flat_list.rs", "order_rows"),
         "orders the agents and terminal rows by the chosen sort mode",
+    ),
+    (
+        "dux_core::wire::SidebarPlacement",
+        Vetted::Data,
+        "where one project or standalone terminal row sits in the sidebar's hand-placed order; it \
+         has no code of its own",
     ),
     (
         "dux_core::model::AgentSession",

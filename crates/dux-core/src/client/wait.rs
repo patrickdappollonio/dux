@@ -104,6 +104,8 @@ pub struct Refused {
     pub error: CliError,
     /// The id of the operation it named as in the way, when it named one.
     pub operation: Option<String>,
+    /// Whether the dux refused it because the list it read changed under it.
+    pub changed: bool,
 }
 
 impl From<CliError> for Refused {
@@ -111,6 +113,7 @@ impl From<CliError> for Refused {
         Self {
             error,
             operation: None,
+            changed: false,
         }
     }
 }
@@ -179,6 +182,7 @@ impl Client {
                 .ok()
                 .and_then(|json| json.get("operation")?.as_str().map(str::to_string));
             return Err(Refused {
+                changed: Client::changed_refusal(&reply),
                 error: self.refusal(&reply),
                 operation,
             });
