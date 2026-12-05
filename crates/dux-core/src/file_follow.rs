@@ -171,6 +171,17 @@ fn capped_note(cap: usize) -> String {
     )
 }
 
+/// Where a read that started at `skip` and took `lines` ends in `total`, and
+/// whether the cap cut it short of the file's end.
+fn end_after(skip: u64, lines: usize, total: u64) -> (u64, bool) {
+    let reached = skip + crate::numeric::usize_to_u64(lines);
+    if reached < total {
+        (reached, true)
+    } else {
+        (total, false)
+    }
+}
+
 /// Read the log at `path`: at most `cap` lines after the cursor `since` (else the
 /// last `tail`), and a follower that carries on from the end of the current file.
 ///
@@ -224,13 +235,10 @@ pub fn open_log(
         Some((generation, line)) if generation == current => {
             let mut scanned = scan(&file, &Want::After { skip: line, cap }).map_err(io)?;
             let lines = std::mem::take(&mut scanned.lines);
-            let reached = line + crate::numeric::usize_to_u64(lines.len());
-            let end = if reached < scanned.total {
+            let (end, capped) = end_after(line, lines.len(), scanned.total);
+            if capped {
                 note = Some(capped_note(cap));
-                reached
-            } else {
-                scanned.total
-            };
+            }
             (lines, format!("{current}:{end}"), scanned)
         }
         Some((generation, line)) => {
@@ -259,14 +267,11 @@ pub fn open_log(
             let room = cap - lines.len();
             let mut scanned = scan(&file, &Want::After { skip: 0, cap: room }).map_err(io)?;
             let fresh = std::mem::take(&mut scanned.lines);
-            let taken = crate::numeric::usize_to_u64(fresh.len());
+            let (end, capped) = end_after(0, fresh.len(), scanned.total);
             lines.extend(fresh);
-            let end = if taken < scanned.total {
+            if capped {
                 note = Some(capped_note(cap));
-                taken
-            } else {
-                scanned.total
-            };
+            }
             (lines, format!("{current}:{end}"), scanned)
         }
     };
@@ -324,12 +329,8 @@ fn kept_copy(
     }
     let mut scanned = scan(&old, &Want::After { skip: line, cap })?;
     let lines = std::mem::take(&mut scanned.lines);
-    let end = line + crate::numeric::usize_to_u64(lines.len());
-    Ok(Some(KeptRead {
-        more: end < scanned.total,
-        end: end.min(scanned.total),
-        lines,
-    }))
+    let (end, more) = end_after(line, lines.len(), scanned.total);
+    Ok(Some(KeptRead { more, end, lines }))
 }
 
 /// Reads `server.log` from where it left off, finishing a rotated-away file
