@@ -8098,6 +8098,18 @@ mod tests {
         dir
     }
 
+    /// A bare `remote.git` inside `repo`, registered as its `origin`; answers the
+    /// remote's path.
+    fn bare_origin(repo: &Path) -> PathBuf {
+        let remote = repo.join("remote.git");
+        run_git(repo, &["init", "--bare", remote.to_string_lossy().as_ref()]);
+        run_git(
+            repo,
+            &["remote", "add", "origin", remote.to_string_lossy().as_ref()],
+        );
+        remote
+    }
+
     fn worktree_git(wt: &Path) -> impl Fn(&[&str]) + '_ {
         move |args: &[&str]| {
             let out = test_support::git_command()
@@ -12789,15 +12801,7 @@ mod tests {
             let ahead = head_commit(repo.path()).unwrap();
             assert_ne!(first, ahead, "test setup must separate the two commits");
 
-            let remote = repo.path().join("remote.git");
-            run_git(
-                repo.path(),
-                &["init", "--bare", remote.to_string_lossy().as_ref()],
-            );
-            run_git(
-                repo.path(),
-                &["remote", "add", "origin", remote.to_string_lossy().as_ref()],
-            );
+            bare_origin(repo.path());
             run_git(
                 repo.path(),
                 &[
@@ -12842,15 +12846,7 @@ mod tests {
         run_git(repo.path(), &["commit", "--allow-empty", "-m", "ahead"]);
         let ahead = head_commit(repo.path()).unwrap();
 
-        let remote = repo.path().join("remote.git");
-        run_git(
-            repo.path(),
-            &["init", "--bare", remote.to_string_lossy().as_ref()],
-        );
-        run_git(
-            repo.path(),
-            &["remote", "add", "origin", remote.to_string_lossy().as_ref()],
-        );
+        bare_origin(repo.path());
         run_git(
             repo.path(),
             &["push", "origin", "refs/heads/main:refs/heads/main"],
@@ -12871,15 +12867,7 @@ mod tests {
     #[test]
     fn push_reads_an_option_looking_branch_as_a_ref_and_pushes_nothing_else() {
         let repo = init_test_repo();
-        let remote = repo.path().join("remote.git");
-        run_git(
-            repo.path(),
-            &["init", "--bare", remote.to_string_lossy().as_ref()],
-        );
-        run_git(
-            repo.path(),
-            &["remote", "add", "origin", remote.to_string_lossy().as_ref()],
-        );
+        let remote = bare_origin(repo.path());
         run_git(repo.path(), &["branch", "unrelated"]);
         // A branch named `--all` reaches `push` through current_branch_opt, and
         // without `--` git reads it as the flag that pushes EVERY branch.
@@ -12911,15 +12899,7 @@ mod tests {
     #[test]
     fn push_reads_a_plus_leading_branch_as_a_ref_and_forces_nothing() {
         let repo = init_test_repo();
-        let remote = repo.path().join("remote.git");
-        run_git(
-            repo.path(),
-            &["init", "--bare", remote.to_string_lossy().as_ref()],
-        );
-        run_git(
-            repo.path(),
-            &["remote", "add", "origin", remote.to_string_lossy().as_ref()],
-        );
+        let remote = bare_origin(repo.path());
         run_git(repo.path(), &["commit", "--allow-empty", "-m", "theirs"]);
         run_git(
             repo.path(),
