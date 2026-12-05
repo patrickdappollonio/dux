@@ -8,12 +8,8 @@ export interface DeleteEntryTarget {
 
 interface DeleteEntryDialogProps {
   target: DeleteEntryTarget | null
-  // True when a save for `target.path` is currently in flight (the caller
-  // computes this from its `savingPaths` set). When true, Delete is disabled
-  // and a blocking note replaces the usual warning copy, mirroring
-  // RenameEntryDialog's `isDirty` gate: deleting a path whose write hasn't
-  // resolved yet would let that in-flight write silently recreate the file
-  // right after the delete lands.
+  /** True while a save for this path is in flight, blocking delete so the
+   * pending write cannot recreate the file after deletion. */
   blockedBySave?: boolean
   /** The entry has left the tree: the dialog closes itself. */
   vanished?: boolean
@@ -24,8 +20,6 @@ interface DeleteEntryDialogProps {
   onConfirm: () => void
 }
 
-// Destructive confirm for deleting a file or folder. Deletion is permanent:
-// there is no trash on the server.
 export function DeleteEntryDialog({
   target,
   blockedBySave = false,

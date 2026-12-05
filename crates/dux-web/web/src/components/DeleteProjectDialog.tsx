@@ -22,14 +22,12 @@ import { sessionsApi } from "@/lib/sessionsApi"
 import { deleteProjectProse } from "@/lib/projectConfirm"
 import { renderProse } from "@/lib/prose"
 
-// A note per worktree the cascade removes with uncommitted files (quiet while git
-// is asked, nothing when clean), asked afresh on every opening; it never holds the confirm.
+// Advisory per-worktree uncommitted-file notes, re-queried on each open without blocking confirm.
 function useProjectWorktreeNotes(
   open: boolean,
   agents: readonly { id: string; name: string }[],
 ) {
-  // Every opening and closing moves `opening`, so answers to an earlier one are
-  // never shown in a later one.
+  // Increments a generation counter on each open/close to discard stale async replies.
   const [seen, setSeen] = useState({ open, opening: 0 })
   if (seen.open !== open) setSeen({ open, opening: seen.opening + 1 })
   const opening = seen.opening
@@ -81,10 +79,7 @@ function useProjectWorktreeNotes(
   })
 }
 
-// The destructive cascade counterpart to `RemoveProjectDialog`: it also deletes
-// every agent's worktree from disk, so the copy spells that out. Offered only for
-// a real project, so its open state goes through the vanish guard and the dialog
-// closes itself rather than acting on a target the ViewModel no longer has.
+// Cascade counterpart to `RemoveProjectDialog` that also deletes every agent's worktree on disk.
 export function DeleteProjectDialog() {
   const { deleteProjectTarget, spine } = useDux()
 
