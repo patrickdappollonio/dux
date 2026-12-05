@@ -1,11 +1,5 @@
 import { useSyncExternalStore } from "react"
 
-// The visual viewport height, which on mobile shrinks when the soft keyboard
-// opens while the layout viewport and innerHeight do not; constraining the
-// terminal screen to it keeps the top bar, terminal and accessory bar above the
-// keyboard. Null where the API is absent, so callers fall back to their default
-// sizing. Read through useSyncExternalStore, so there is no setState-in-effect.
-
 function subscribe(onChange: () => void): () => void {
   const vv = window.visualViewport
   if (!vv) return () => {}
@@ -24,12 +18,12 @@ function getSnapshot(): number | null {
   return vv ? Math.round(vv.height) : null
 }
 
-// Server snapshot: there is no visual viewport without a browser. Returning
-// null keeps SSR/non-DOM renders on the default sizing path.
 function getServerSnapshot(): number | null {
   return null
 }
 
+/** Current visual viewport height in px (tracks mobile soft-keyboard resizing),
+ *  or `null` when `window.visualViewport` is unavailable. */
 export function useVisualViewportHeight(): number | null {
   return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot)
 }

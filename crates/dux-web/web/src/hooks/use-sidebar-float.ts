@@ -1,17 +1,11 @@
 import type * as React from "react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
-// How long a mouse rests on a rail icon before the sidebar floats open, so a
-// pointer sweeping past the rail does not flash it, and how long the pointer may
-// be away from the rail and the panel before it closes.
 const OPEN_DELAY_MS = 150
 const CLOSE_DELAY_MS = 300
 
-// A menu opened from inside the panel (a row's ⋯, the sort control) renders in a
-// portal outside it, so its trigger is how the panel knows one is open: Base UI
-// marks an open trigger with `data-popup-open` (its `aria-expanded` is not a
-// reliable signal). `aria-haspopup` keeps a tooltip trigger, which wears the
-// same mark, from counting.
+// Portaled Base UI menus signal openness on their trigger via data-popup-open
+// (aria-expanded is unreliable); aria-haspopup excludes tooltip triggers.
 const OPEN_MENU = "[aria-haspopup][data-popup-open]"
 
 // An overlay outside the panel that owns its own Escape.
@@ -21,8 +15,6 @@ function menuOpenIn(panel: HTMLElement | null): boolean {
   return panel?.querySelector(OPEN_MENU) != null
 }
 
-// Something inside the panel is in use and must not vanish from under the
-// pointer leaving it: an open menu, or a text field being typed into.
 function panelInUse(panel: HTMLElement | null): boolean {
   if (!panel) return false
   if (menuOpenIn(panel)) return true
@@ -34,22 +26,14 @@ function panelInUse(panel: HTMLElement | null): boolean {
   )
 }
 
-/**
- * The collapsed rail's floating sidebar: the full sidebar shown over the page
- * while a mouse rests on a rail icon, without changing the collapsed state.
- *
- * Only a real mouse opens it (`pointerType === "mouse"`): a tap and the mouse
- * events a browser synthesizes after one carry no such pointer, and a keyboard
- * focus is no pointer at all. `enabled` is false whenever there is no rail to
- * float from (the sidebar expanded, or the phone's sheet).
- */
+/** Floats the expanded sidebar over the page when a mouse hovers the collapsed rail
+ *  or `show` is called, without changing the collapsed state. */
 export function useSidebarFloat(enabled: boolean) {
   const [open, setOpen] = useState(false)
   if (!enabled && open) setOpen(false)
   const openNow = useRef(open)
-  // Opened by a press (`show`): it stays open until a press outside, Escape or
-  // a choice closes it, never because a pointer or focus left it, since the
-  // press that opened it hides the button it landed on.
+  // Opened by press rather than hover: stays open on pointer leave because
+  // opening hides the button that was pressed.
   const pinned = useRef(false)
   useEffect(() => {
     openNow.current = open
@@ -84,7 +68,6 @@ export function useSidebarFloat(enabled: boolean) {
     setOpen(false)
   }, [clearTimers])
 
-  // Opened by a press rather than a hover.
   const show = useCallback(() => {
     clearTimers()
     suppressed.current = false
@@ -118,8 +101,8 @@ export function useSidebarFloat(enabled: boolean) {
     [enabled, cancelOpening],
   )
 
-  // The pointer over the panel, tracked on the DOM element itself: a portaled
-  // menu is outside it, which is what lets an open menu hold the panel open.
+  // Native DOM listeners ignore portaled menus, so leaving into a menu marks
+  // the pointer outside and lets the menu close trigger the leave delay.
   useEffect(() => {
     if (!enabled || !panel) return
     inside.current = false
@@ -142,16 +125,12 @@ export function useSidebarFloat(enabled: boolean) {
       cancelOpening()
       scheduleClose()
     }
-    // Escape cancels an opening still waiting out the delay as well as closing an
-    // open panel. Either way it is the panel's alone: taken at the window in the
-    // capture phase and stopped there, so the focused terminal or compose box
-    // never sees it (a stray ESC can interrupt the agent). An Escape meant for a
-    // menu opened from the panel, or for a dialog, is left to that overlay.
+    // Captured on window and stopped here so Escape never reaches a focused
+    // terminal or compose box (where ESC can interrupt the running agent).
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return
       if (pending.current) {
         cancelOpening()
-        // The pointer is still on the icon; it has to leave and come back.
         suppressed.current = true
       } else if (openNow.current) {
         if (menuOpenIn(panel)) return
@@ -181,9 +160,6 @@ export function useSidebarFloat(enabled: boolean) {
     }
   }, [enabled, panel, scheduleClose, clearTimers, cancelOpening, close])
 
-  // While open: a press outside closes it, unless a menu opened from it is open
-  // (the press is in that menu, or dismisses it first), and once a menu closes or
-  // a field loses focus with the pointer already gone, the leave-delay close runs.
   useEffect(() => {
     if (!open || !panel) return
     const onPointerDown = (event: PointerEvent) => {

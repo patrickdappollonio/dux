@@ -31,8 +31,6 @@ describe("agentRowVisual", () => {
       attention: false,
       typing: false,
     })
-    // Even if a non-active agent somehow reports working, it stays dimmed and
-    // not working; the working cue is gated on the active status.
     expect(agentRowVisual("detached", true)).toEqual({
       working: false,
       dimmed: true,
@@ -61,7 +59,6 @@ describe("agentRowVisual", () => {
       attention: true,
       typing: false,
     })
-    // Attention without streaming.
     expect(agentRowVisual("active", false, true)).toEqual({
       working: false,
       dimmed: false,
@@ -71,7 +68,6 @@ describe("agentRowVisual", () => {
   })
 
   it("exposes typing for an active typing agent and keeps the working cue OFF", () => {
-    // Typing alone: caret cue (typing=true), no pulse (working=false).
     expect(agentRowVisual("active", false, false, true)).toEqual({
       working: false,
       dimmed: false,
@@ -81,7 +77,6 @@ describe("agentRowVisual", () => {
   })
 
   it("suppresses the working cue while typing so the two states stay distinct", () => {
-    // Both flags set: typing wins the visual, the working cue is suppressed.
     expect(agentRowVisual("active", true, false, true)).toEqual({
       working: false,
       dimmed: false,

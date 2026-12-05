@@ -18,8 +18,6 @@ export function useTerminalRow(
   return { rowId, tabs: [...tabs, unlistedTab(terminalId, tabs[0])], unlisted: terminalId }
 }
 
-// What a tab the workspace does not list yet looks like until it does, owned
-// like the row's other tabs.
 function unlistedTab(id: string, sibling: TerminalView): TerminalView {
   return {
     id,

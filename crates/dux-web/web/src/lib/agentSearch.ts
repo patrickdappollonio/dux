@@ -1,6 +1,5 @@
-// Pure search matching for the flat agent/terminal list, shared by the desktop sidebar and
-// the mobile hub. A query matches case-insensitively as a substring against a small set of
-// fields per row kind; an empty or whitespace query matches everything.
+// Agent and terminal list search matching; agent matching and highlight ranges mirror
+// crates/dux-core/src/agent_search.rs (pinned by agent_search_cross_language.json).
 
 import type { PrView, SessionView, TerminalView } from "@/lib/types"
 import { workspaceBranchName, workspaceLocation } from "@/lib/agentWorkspace"
@@ -29,14 +28,11 @@ export interface SearchRepository {
 
 export interface SearchPullRequest extends SearchRepository {
   number: number
-  // The agent keeps it out of sight.
   hidden: boolean
-  // It lives in the agent's own repository, so a sentence names it by its number alone.
   own_repo: boolean
 }
 
-// Everything an agent row is searched by; `prs` holds hidden pull requests too, in the agent's
-// order.
+// `prs` includes hidden pull requests in the agent's order.
 export interface AgentSearchFields {
   title: string | null
   branch: string | null
@@ -54,10 +50,7 @@ export const AGENT_MATCH_RANK: Record<AgentMatch, number> = {
   pull_request_repository: 1,
 }
 
-// What both surfaces say when they refuse to reorder the list because the search shows
-// some agents out of their usual order: a move made there would save an order the person
-// never saw. The same words as `REORDER_REFUSED_DURING_SEARCH` in dux-core's
-// `agent_search.rs`; the shared fixture holds both to them.
+// Mirrors dux_core::agent_search::REORDER_REFUSED_DURING_SEARCH (pinned by shared fixture).
 export const REORDER_REFUSED_DURING_SEARCH =
   "Nothing was reordered, because this search lists some agents out of their usual order. " +
   "Clear the search, then reorder the list."
@@ -66,11 +59,9 @@ export const REORDER_REFUSED_DURING_SEARCH =
 export type MatchReason =
   // Its name, branch or location, or the query is empty.
   | { kind: "fields" }
-  // Its pull requests, by number or address: the first that matched, a shown one before a
-  // hidden one, and how many more matched.
+  // First matching PR (shown before hidden) plus count of additional matches.
   | { kind: "pull_request"; first: SearchPullRequest; more: number }
   | { kind: "own_repository"; repository: SearchRepository }
-  // Only a pull request from this repository.
   | { kind: "pull_request_repository"; repository: SearchRepository }
 
 const isDigits = (text: string) => /^[0-9]+$/.test(text)
@@ -124,20 +115,15 @@ function parseAddress(trimmed: string): Address | null {
   return { kind: "repository", repository }
 }
 
-// How an agent matches a raw query, or null when it does not. Beyond the name, branch and
-// location: `#418` matches pull request numbers starting with 418 and nothing else, plain digits
-// match them too, a pull request address or `owner/repo#418` matches that pull request, a
-// repository address matches that repository, and other text matches part of `owner/repo`.
-// The Rust twin is `match_agent` in dux-core's agent_search.rs, over the shared fixture.
+/** Matches a raw query against an agent's fields, PRs, and repositories;
+ *  mirrors `dux_core::agent_search::match_agent`. */
 export function matchAgent(fields: AgentSearchFields, query: string): AgentMatch | null {
   const reason = matchReason(fields, query)
   if (reason === null) return null
   return reason.kind === "pull_request_repository" ? "pull_request_repository" : "direct"
 }
 
-// Why an agent matches a raw query, by `matchAgent`'s rule, or null when it does not. When
-// several reasons hold, the first of these wins: its name, branch or location, a pull request,
-// its own repository, a pull request's repository. The Rust twin is `match_reason`.
+/** Returns the highest-priority match reason for `query` (mirrors `match_reason`). */
 export function matchReason(fields: AgentSearchFields, query: string): MatchReason | null {
   const trimmed = query.trim()
   if (trimmed === "") return { kind: "fields" }
@@ -168,8 +154,6 @@ export function matchReason(fields: AgentSearchFields, query: string): MatchReas
     : { kind: "pull_request_repository", repository: through }
 }
 
-// The reason naming the first of `prs` that `hit` accepts, a shown one before a hidden one, or
-// null when it accepts none.
 function pullRequestReason(
   prs: SearchPullRequest[],
   hit: (pr: SearchPullRequest) => boolean,
@@ -180,18 +164,13 @@ function pullRequestReason(
   return { kind: "pull_request", first, more: matched.length - 1 }
 }
 
-// The extra line an agent row shows when the search found it through a pull request or a
-// repository: the words, and the characters of their plain text the search lights up.
 export interface MatchLine {
   prose: Prose
   highlight: { start: number; end: number }
 }
 
-// The line an agent row adds under a search, or null when it needs none: it does not match, or
-// it matched by name, branch or location. The highlight sits on the first name the line gives,
-// a pull request's `#N` or a repository: the part the query spells, or all of it when the query
-// named it another way, as an address does.
-// The Rust twin is `match_line` in dux-core's agent_search.rs, over the shared fixture.
+/** Secondary match line for PR/repository hits (null for field hits or misses);
+ *  highlights the matched span on the first chip, or the whole chip for URL matches. */
 export function agentMatchLine(fields: AgentSearchFields, query: string): MatchLine | null {
   const reason = matchReason(fields, query)
   if (reason === null || reason.kind === "fields") return null
@@ -224,9 +203,8 @@ const searchPullRequest = (pr: PrView, hidden: boolean): SearchPullRequest => ({
   own_repo: pr.own_repo !== false,
 })
 
-// How an agent row matches a raw query. `location` is whatever the row's second line shows, so
-// typing part of a path finds a standalone agent. Provider names are deliberately not searched,
-// since "claude"/"codex" would surface almost every agent.
+/** Matches a session row; pass the row's second-line `location` (project name or
+ *  standalone folder). Provider names are deliberately excluded from search. */
 export function sessionSearchMatch(
   session: SessionView,
   location: string,
@@ -235,7 +213,6 @@ export function sessionSearchMatch(
   return matchAgent(sessionSearchFields(session, location), query)
 }
 
-// The line an agent row adds under a search; see `agentMatchLine`.
 export function sessionMatchLine(
   session: SessionView,
   location: string,
@@ -265,8 +242,6 @@ export function matchesSessionQuery(
   return sessionSearchMatch(session, location, query) !== null
 }
 
-// Match a terminal row against a raw query: its label, its running foreground command, the
-// owner label, and the project name.
 export function matchesTerminalQuery(
   terminal: TerminalView,
   ownerLabel: string,
@@ -277,13 +252,8 @@ export function matchesTerminalQuery(
   return haystackHas(q, terminal.label, terminal.foreground_cmd, ownerLabel, projectName)
 }
 
-// The code-point range (start inclusive, end exclusive) of the first case-insensitive
-// occurrence of `query` in `field`, or null when the query is empty or does not occur. It
-// applies the exact normalization the filter does, so what highlights is what matched.
-// Code points, because labels carry emoji and CJK and a byte or UTF-16 index would land a
-// highlight mid-character; lowercasing can expand a code point (ß to ss), so each lowered
-// point records its source index and the range maps back through that.
-// The TS twin of dux-core's `match_char_range`, over shared test vectors.
+/** Code-point `[start, end)` range of the first case-insensitive hit of `query` in `field`,
+ *  mapping multi-char case expansions (e.g. `ß` → `ss`) back to source indices; mirrors `match_char_range`. */
 export function matchCharRange(
   field: string,
   query: string,
@@ -310,10 +280,8 @@ export function matchCharRange(
   return null
 }
 
-/** The location field an agent row shows, and therefore the one its search matches: the
- * project's name for a managed agent, the home-collapsed folder for a standalone one. One
- * helper for the filter and the highlight, so neither can use a field the other does not.
- * The Rust twin is `agent_search_location` in the terminal UI. */
+/** Returns the row's displayed location (project name or standalone folder) so
+ *  filtering and highlighting use the same string; mirrors TUI `agent_search_location`. */
 export function agentSearchLocation(
   session: SessionView,
   projectName: (id: string) => string,

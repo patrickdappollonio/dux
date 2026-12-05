@@ -6,13 +6,8 @@ import {
   type TypingSurface,
 } from "@/lib/typingSurface"
 
-/**
- * The device-local typing-surface choice, live: every open pane re-renders when
- * one of them flips the toggle. Read during render through
- * `useSyncExternalStore`, so there is no initial flash and no synchronous
- * setState in an effect; the server snapshot is "unchosen", which lands on the
- * pointer capability, where a device nobody has touched the toggle on starts.
- */
+/** Subscribes to the device-local typing-surface override, or `null` when unset
+ *  (including on the server snapshot) so callers fall back to pointer capability. */
 export function useTypingSurface(): TypingSurface | null {
   return React.useSyncExternalStore(
     subscribeTypingSurface,

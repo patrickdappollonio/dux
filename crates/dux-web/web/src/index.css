@@ -3,14 +3,8 @@
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/geist";
 
-/* "Dux Blocks": a tiny (~6.4KB) subset of DejaVu Sans Mono covering Basic Latin
-   plus the full Block Elements range (U+2580-259F), bundled so the block-glyph
-   dux wordmark (U+2591/U+2588 art) renders every glyph (blocks, ASCII, and
-   spaces) from ONE font with ONE advance width. Many system monospace fonts
-   lack Block Elements, so the browser substitutes those glyphs from a different
-   fallback font with a different advance and the art shears device-dependently
-   (seen on Android). See src/assets/fonts/dux-blocks.LICENSE for provenance.
-   font-display: block, because briefly showing nothing beats flashing sheared art. */
+/* Single-advance DejaVu Sans Mono subset for the block-art wordmark (see
+   src/assets/fonts/dux-blocks.LICENSE); font-display: block avoids sheared fallback art. */
 @font-face {
     font-family: "Dux Blocks";
     src: url("./assets/fonts/dux-blocks.woff2") format("woff2");
@@ -19,19 +13,8 @@
     font-display: block;
 }
 
-/* "Dux Mono" and "Dux Mono Symbols": the first two faces of the bundled web
-   terminal font stack ("Dux Mono Fill", declared below, is the third).
-   "Dux Mono" is Roboto Mono, used for ordinary text glyphs. "Dux Mono Symbols"
-   is a small subset of JetBrains Mono Nerd Font Mono covering the ranges a TUI
-   actually draws with: arrows, box drawing, block elements, braille, misc
-   symbols/dingbats, and Powerline glyphs. See src/assets/fonts/dux-mono.LICENSE
-   for provenance and the exact reproduction commands.
-
-   The symbols face is listed BEFORE the text face in the terminal font stack
-   (see lib/terminalFont.ts) so structural glyphs always come from a verified
-   single-cell-advance font, never from whatever fallback the browser happens
-   to pick; the text face carries no box drawing, block, or braille glyphs of
-   its own, so it never competes for those code points. */
+/* Terminal font stack: symbols subset precedes text face in lib/terminalFont.ts so
+   box/braille/powerline glyphs stay single-cell (see src/assets/fonts/dux-mono.LICENSE). */
 @font-face {
     font-family: "Dux Mono Symbols";
     src: url("./assets/fonts/dux-mono-symbols.woff2") format("woff2");
@@ -57,30 +40,8 @@
     font-display: swap;
 }
 
-/* "Dux Mono Fill": the last-resort backstop, a subset of Adwaita Mono Regular
-   holding the symbol-block glyphs the two faces above lack, restricted to the
-   same 0.60 cell advance ratio. Without it a code point neither bundled face
-   carries falls through to the system tail, and a device with no suitable
-   installed font draws tofu. Measured: a Linux desktop with Adwaita Mono and
-   Noto Sans Symbols 2 installed renders them, an Android phone with neither
-   does not.
-
-   The motivating code points are ones agent CLIs really do emit, read off the
-   permission-mode and status icon table in the Claude Code 2.1.226 bundle:
-   U+23F5 is the accept-edits/bypass/auto mode symbol, U+23F8 the manual/plan
-   mode symbol, and U+2714 the check marker.
-
-   It is listed AFTER both curated faces in the terminal font stack (see
-   lib/terminalFont.ts) so it can only ever catch what the faces ahead of it
-   lack.
-
-   Known trade, measured, accepted rather than fixed: the symbols face draws
-   Block Elements (U+2580-259F) on a 1.320 em cell box while this face draws
-   Symbols for Legacy Computing (U+1FB00-1FBFF, 247 glyphs, kept deliberately)
-   on 1.250 em. Art mixing the two blocks, for example chafa sextant output
-   sitting next to U+2588, therefore shows a seam of about 0.77 px at a 14 px
-   font size. Those code points stay, because a hairline seam beats the tofu
-   they produced before. */
+/* Last-resort 0.60-advance symbol backstop listed last in lib/terminalFont.ts;
+   keeps U+1FB00-1FBFF despite a slight height mismatch vs U+2580-259F to avoid tofu. */
 @font-face {
     font-family: "Dux Mono Fill";
     src: url("./assets/fonts/dux-mono-fill.woff2") format("woff2");
@@ -103,10 +64,6 @@ input, textarea, .allow-select, .xterm, .xterm * { user-select: text; }
 @theme inline {
     --font-heading: var(--font-sans);
     --font-sans: 'Geist Variable', sans-serif;
-    /* The block-art wordmark's font stack (`font-blocks`): the bundled
-       "Dux Blocks" subset first (see the @font-face above), system mono only
-       as a fallback. Scoped to the art on purpose: the app-wide --font-mono
-       is deliberately untouched. */
     --font-blocks: "Dux Blocks", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
     --color-sidebar-ring: var(--sidebar-ring);
     --color-sidebar-border: var(--sidebar-border);
@@ -139,56 +96,15 @@ input, textarea, .allow-select, .xterm, .xterm * { user-select: text; }
     --color-card: var(--card);
     --color-foreground: var(--foreground);
     --color-background: var(--background);
-    /* The "typing" state color: a soft violet matching the dux TUI's bundled
-       dark-theme typing hue (`#c586e0`). Used for the agent/terminal row's
-       "Typing" state word and the typing caret. The one new semantic token this
-       feature adds; its value lives in :root/.dark below. */
     --color-dux-typing: var(--dux-typing);
-    /* The standalone agent's location tone: a soft slate blue matching the dux
-       TUI's bundled dark-theme standalone-location hue (`#7d96a0`). Used for
-       the row's standalone star and folder label. This is an IDENTITY color
-       ("this agent lives in your folder"), never a state color, so it stays on
-       line two and must read quieter than the working/typing/attention cues.
-       Its value lives in :root/.dark below. */
     --color-dux-standalone: var(--dux-standalone);
-    /* The marker for a file the repository excludes from diffs (`-diff` in a
-       .gitattributes), matching the dux TUI's bundled dark-theme excluded
-       hue (`#8c8c8c`). Quiet on purpose: nothing is wrong with the file,
-       git just will not count its lines. Its value lives in :root/.dark
-       below. */
     --color-dux-diff-excluded: var(--dux-diff-excluded);
-    /* The search-match highlight: the text a search matched, on every web
-       search (the agents list, Settings, projects, files, branches, changed
-       files, macros), drawn only by the shared `MatchHighlight`. A yellow
-       tint with a pale yellow text, so it reads as "found" and never as a
-       state color. Its values live in :root/.dark below. */
     --color-dux-search-match: var(--dux-search-match);
     --color-dux-search-match-foreground: var(--dux-search-match-foreground);
-    /* The warning tone: something the user should know before acting (a pull
-       request left on an old branch name, uncommitted changes, a file changed
-       on disk), and the warning toast's icon. Paired with an icon wherever it
-       is used, so color is never the only signal. Its value lives in
-       :root/.dark below. */
     --color-dux-warning: var(--dux-warning);
-    /* The amber STATE colors, each its own token because each is a state and
-       not a warning: a detached agent (the state word, the badge and the status
-       dot), the connection indicator while a socket is being made or remade,
-       and the git marker for a modified or type-changed file. They share the
-       warning's amber today; a theme may part them. Their values live in
-       :root/.dark below. */
     --color-dux-detached: var(--dux-detached);
     --color-dux-connecting: var(--dux-connecting);
     --color-dux-git-modified: var(--dux-git-modified);
-    /* The green and red STATE colors, each a token for the same reason:
-       working, the state word of a busy agent ("Working") or terminal
-       ("Running"); active, a live agent session's status dot, badge and the
-       vitals tooltip's status line; added and deleted, the changed-files line
-       counts and file markers (an untracked file counts as added); success,
-       the success toast's icon and a connected socket's dot; error, the dot of
-       a connection that gave up; and a pull request's open, merged and closed
-       states, each with the brighter text its icon takes on hover and the
-       deeper shade its banner and hover chip are tinted from. Their values live in
-       :root/.dark below. */
     --color-dux-working: var(--dux-working);
     --color-dux-active: var(--dux-active);
     --color-dux-added: var(--dux-added);
@@ -215,13 +131,7 @@ input, textarea, .allow-select, .xterm, .xterm * { user-select: text; }
     --radius-2xl: calc(var(--radius) * 1.8);
     --radius-3xl: calc(var(--radius) * 2.2);
     --radius-4xl: calc(var(--radius) * 2.6);
-    /* The one working cue: the glyph and the state word breathe together while
-       the agent or terminal is busy. The period and the floor are
-       `dux_core::working_cue`'s WORKING_CUE_PERIOD_MS and PULSE_FLOOR, so the
-       browser and the terminal UI pulse on one clock; a test pins them equal.
-       Opacity only, so it rides the compositor. On the glyph a stop eases back
-       to full from wherever the dip was (`useWorkingCue`), rather than
-       freezing or snapping. */
+    /* Period and floor match dux_core::working_cue (pinned by test). */
     --animate-working-pulse: working-pulse 1.6s ease-in-out infinite;
     /* The glyph's half of the cue: the pulse above on the icon, plus this
        bounce on a frame around it, four bounces per pulse
@@ -233,37 +143,13 @@ input, textarea, .allow-select, .xterm, .xterm * { user-select: text; }
        glyph rests exactly at translateY(0). The tests titled "USER-LOCKED:
        working glyph bounces with the pulse and settles at rest" pin it. */
     --animate-working-bounce: working-bounce 0.4s ease-in-out infinite;
-    /* The ellipsis that runs after the state word: four states over the SAME
-       period, one every ELLIPSIS_STEP_MS, held rather than tweened. It rides in
-       a slot the width of three dots, so the row behind it never shifts.
-
-       It uncovers real dots with `clip-path` rather than animating `content`,
-       which WebKit does not animate at all: on the phone browser this UI is
-       most used from, the content technique left a permanently blank slot and
-       nothing said so. `clip-path` animates everywhere and degrades to the
-       fully-clipped first frame, which is the same empty-and-correctly-sized
-       slot reduced motion asks for. */
+    /* Period matches dux_core::working_cue. Uses clip-path instead of animating
+       content because WebKit does not animate content. */
     --animate-working-dots: working-dots 1.6s steps(1, end) infinite;
-    /* The "needs attention" dot rhythm: two quick pulses, then a steady hold,
-       then repeat. Faster and more insistent than Tailwind's stock 2s
-       `animate-pulse` (which this replaced), because the whole point of the dot
-       is to be noticed from the corner of your eye. Pure opacity so reduced
-       motion can drop it wholesale (`motion-reduce:animate-none` on the dot).
-       The period and the keyframes are `lib/attentionPulse.ts`'s, and a test
-       pins them equal; the favicon's blink keeps the period and the two-dip
-       shape with longer dips of its own. */
+    /* Period and keyframes match lib/attentionPulse.ts (pinned by test). */
     --animate-attention-pulse: attention-pulse 2s ease-in-out infinite;
-    /* One-shot fade for the row's state word (Working / Idle / Detached / …) so
-       it transitions on change instead of snapping. Replayed by keying the span
-       on the label, which remounts it each time the state changes. A FADE and
-       nothing else: line two is baseline-aligned, so any vertical motion drops
-       the word below the rest of the line for a frame, and a busy agent
-       changes state often enough that a screenshot will catch it. */
+    /* Opacity-only swap: vertical motion shifts baseline-aligned row metadata. */
     --animate-state-word: state-word-swap 0.28s ease-out;
-    /* The typing caret's slow blink. Pure opacity so reduced motion can drop it
-       wholesale (`motion-reduce:animate-none` on the caret, which then rests
-       fully opaque). Slower than a text-cursor blink so it reads as a quiet
-       "typing" cue rather than an editable field. */
     --animate-typing-caret: typing-caret 1.1s steps(1) infinite;
 }
 
@@ -290,9 +176,6 @@ input, textarea, .allow-select, .xterm, .xterm * { user-select: text; }
     75% { transform: translateY(10%); }
 }
 
-/* Discrete by design: the dots appear and disappear, they never fade. The
-   overlay holds all three and is clipped from the right in exact thirds, so the
-   four states are three dots, two, one, none. */
 @keyframes working-dots {
     0% { clip-path: inset(0 100% 0 0); }
     25% { clip-path: inset(0 66.667% 0 0); }
@@ -301,11 +184,8 @@ input, textarea, .allow-select, .xterm, .xterm * { user-select: text; }
     100% { clip-path: inset(0 100% 0 0); }
 }
 
-/* The reserved ellipsis slot after a working state word. Its width is MEASURED
-   rather than declared: a hidden but laid-out "..." sizes the box in the row's
-   own font, so the count and the trailing text behind it stay exactly where they
-   are through all four states and the slot is never wider than the dots it
-   holds. `pre` keeps the dots from being collapsed. */
+/* Hidden ::before reserves the exact rendered width of "..." so trailing text
+   never shifts; white-space: pre keeps the dots from collapsing. */
 .working-dots {
     position: relative;
     display: inline-block;
@@ -317,11 +197,7 @@ input, textarea, .allow-select, .xterm, .xterm * { user-select: text; }
     visibility: hidden;
 }
 
-/* The dots the reader actually sees, stacked over that reserved box and fully
-   clipped at rest. With no animation (reduced motion, or an engine that cannot
-   animate clip-path) the slot keeps its width and shows nothing, which is the
-   state the cue is meant to degrade to: the word alone says the agent is
-   working. */
+/* Clipped at rest so reduced motion degrades cleanly to an empty reserved slot. */
 .working-dots::after {
     content: "...";
     position: absolute;
@@ -335,33 +211,15 @@ input, textarea, .allow-select, .xterm, .xterm * { user-select: text; }
     }
 }
 
-/* Two quick dips (~0.35s each), then the dot holds at full opacity for the rest
-   of the cycle. No trailing fade: with one, the recovering fade-in reads like a
-   third half-blink right before the next pair and the rhythm feels off. Starts
-   and ends at full opacity so the loop is seamless. */
+/* Two quick dips then a steady hold; a trailing fade reads like a third blink. */
 @keyframes attention-pulse {
     0%, 36%, 100% { opacity: 1; }
     9%, 27% { opacity: 0.25; }
     18% { opacity: 1; }
 }
 
-/* The text spinner's slot (the glyph kind of components/Spinner.tsx), which
-   cycles six arc frames, U+25DC-U+25E1.
-
-   MEASURED: none of the UI font (Geist), "Dux Mono" (Roboto Mono) or "Dux
-   Blocks" carries a single one of those six code points, so the browser drew
-   every frame from whatever fallback it picked. Those substituted glyphs have
-   no common advance width, so the label beside the spinner shifted sideways
-   each time the frame changed. "Dux Mono Fill" is the one bundled face whose
-   subset covers all six, at a single 600/1000em advance (pinned by
-   lib/terminalFonts.test.ts), so naming it first ends the substitution.
-
-   The 1em slot with centered text makes the width independent of the glyph
-   anyway, which is what keeps the label still during the face's own load (the
-   face is `font-display: swap`, so a fallback really does draw first) and on
-   any device where even the bundled face somehow does not arrive. `flex: none`
-   because every caller drops this into a flex row, where a shrinkable item is
-   not a fixed slot. */
+/* U+25DC-U+25E1 come from "Dux Mono Fill" (pinned by terminalFonts.test.ts);
+   fixed 1em / flex: none prevents label jitter while font-display: swap loads. */
 .glyph-spinner {
     display: inline-block;
     flex: none;
@@ -371,13 +229,7 @@ input, textarea, .allow-select, .xterm, .xterm * { user-select: text; }
     font-family: "Dux Mono Fill", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
-/* Status indicator icons (StatusBadge dots) rest slightly transparent so they
-   read as quiet metadata. `--on` (the active dot while the agent works) PULSES,
-   breathing its opacity between faint and fully opaque so it reads as a live
-   heartbeat. When work stops the class is removed and the opacity reverts to the
-   resting value; the `transition` on the base eases that change, so the dot
-   settles back to rest instead of freezing at the faint part of the pulse (the
-   same "settle, don't snap" idea as the row's working pulse). */
+/* Transition eases opacity back to 0.6 when --on stops pulsing. */
 .agent-status-dot {
     opacity: 0.6;
     transition: opacity 400ms ease-out;
@@ -437,53 +289,26 @@ input, textarea, .allow-select, .xterm, .xterm * { user-select: text; }
     --sidebar-accent-foreground: oklch(0.205 0 0);
     --sidebar-border: oklch(0.922 0 0);
     --sidebar-ring: oklch(0.708 0 0);
-    /* Typing state color, matching the dux TUI bundled dark theme's soft violet
-       (`#c586e0`). Constant across light/dark since the web app is dark-only. */
+    /* Semantic tokens matching the TUI dark theme and Tailwind palette (mirrored in .dark). */
     --dux-typing: #c586e0;
-    /* Standalone-location identity color, the oklch reading of the dux TUI
-       bundled dark theme's soft slate blue (`#7d96a0`). Identity, not state.
-       Constant across light/dark since the web app is dark-only. */
     --dux-standalone: oklch(0.657 0.032 224);
-    /* Diff-excluded marker color, matching the dux TUI bundled dark theme's
-       muted grey (`#8c8c8c`). Constant across light/dark since the web app
-       is dark-only. */
     --dux-diff-excluded: #8c8c8c;
-    /* Search-match highlight, Tailwind's yellow-400 at 38% under yellow-50
-       text. Constant across light/dark since the web app is dark-only. */
     --dux-search-match: rgba(250, 204, 21, 0.38);
     --dux-search-match-foreground: #fefce8;
-    /* Warning tone, the amber the dialogs and banners have always shown
-       (Tailwind's amber-500), which reads clearly on the dark background.
-       Constant across light/dark since the web app is dark-only. */
     --dux-warning: oklch(0.769 0.188 70.08);
-    /* The amber state colors (see the theme block above), Tailwind's amber-500
-       as they have always been drawn, matching the TUI's detached yellow.
-       Constant across light/dark since the web app is dark-only. */
     --dux-detached: oklch(0.769 0.188 70.08);
     --dux-connecting: oklch(0.769 0.188 70.08);
     --dux-git-modified: oklch(0.769 0.188 70.08);
-    /* The green and red state colors (see the theme block above), the
-       Tailwind shades they have always been drawn in: green-500 for working,
-       active, added, success and an open pull request; red-500 for deleted
-       and error; red-400 for a closed pull request; green-400 and red-300 for
-       the pull request icon's hover; green-600 and red-600 for the pull
-       request tints; purple-400 for a merged pull request, with purple-300
-       for its hover and purple-600 for its tints. Constant across light/dark
-       since the web app is dark-only. */
     --dux-working: oklch(72.3% 0.219 149.579);
     --dux-active: oklch(72.3% 0.219 149.579);
     --dux-added: oklch(72.3% 0.219 149.579);
     --dux-deleted: oklch(63.7% 0.237 25.331);
     --dux-success: oklch(72.3% 0.219 149.579);
-    /* Tailwind's sky-400, the info tone (a toast's icon and its countdown bar). */
     --dux-info: oklch(74.6% 0.16 232.661);
     --dux-error: oklch(63.7% 0.237 25.331);
     --dux-pr-open: oklch(72.3% 0.219 149.579);
     --dux-pr-open-hover: oklch(79.2% 0.209 151.711);
     --dux-pr-open-tint: oklch(62.7% 0.194 149.214);
-    /* GitHub's draft gray: its fg-muted for text on a dark surface and its
-       neutral emphasis for tinted surfaces, with its lighter gray as the
-       hover. */
     --dux-pr-draft: #8b949e;
     --dux-pr-draft-hover: #b1bac4;
     --dux-pr-draft-tint: #6e7781;
@@ -493,11 +318,8 @@ input, textarea, .allow-select, .xterm, .xterm * { user-select: text; }
     --dux-pr-closed: oklch(70.4% 0.191 22.216);
     --dux-pr-closed-hover: oklch(80.8% 0.114 19.571);
     --dux-pr-closed-tint: oklch(57.7% 0.245 27.325);
-    /* The phone action flap's OPAQUE body color: the tab strip's translucent
-       `bg-muted/30` composited over the app background, written out as one
-       opaque value. The flap grows out of the strip, so the two have to be the
-       same pixel color; an alpha composite of the same mix lands one 8-bit step
-       away from the opaque value and reopens the seam between them. */
+    /* Opaque equivalent of bg-muted/30 over --background; alpha compositing
+       rounds one 8-bit step away and leaves a visible seam against the tab strip. */
     --dux-flap-bg: color-mix(in srgb, var(--muted) 30%, var(--background));
 }
 
@@ -533,22 +355,15 @@ input, textarea, .allow-select, .xterm, .xterm * { user-select: text; }
     --sidebar-accent-foreground: oklch(0.985 0 0);
     --sidebar-border: oklch(1 0 0 / 10%);
     --sidebar-ring: oklch(0.556 0 0);
-    /* Typing state color (see :root above). */
     --dux-typing: #c586e0;
-    /* Standalone-location identity color (see :root above). */
     --dux-standalone: oklch(0.657 0.032 224);
-    /* Diff-excluded marker color (see :root above). */
     --dux-diff-excluded: #8c8c8c;
-    /* Search-match highlight (see :root above). */
     --dux-search-match: rgba(250, 204, 21, 0.38);
     --dux-search-match-foreground: #fefce8;
-    /* Warning tone (see :root above). */
     --dux-warning: oklch(0.769 0.188 70.08);
-    /* The amber state colors (see :root above). */
     --dux-detached: oklch(0.769 0.188 70.08);
     --dux-connecting: oklch(0.769 0.188 70.08);
     --dux-git-modified: oklch(0.769 0.188 70.08);
-    /* The green and red state colors (see :root above). */
     --dux-working: oklch(72.3% 0.219 149.579);
     --dux-active: oklch(72.3% 0.219 149.579);
     --dux-added: oklch(72.3% 0.219 149.579);
@@ -568,18 +383,11 @@ input, textarea, .allow-select, .xterm, .xterm * { user-select: text; }
     --dux-pr-closed: oklch(70.4% 0.191 22.216);
     --dux-pr-closed-hover: oklch(80.8% 0.114 19.571);
     --dux-pr-closed-tint: oklch(57.7% 0.245 27.325);
-    /* The phone action flap's opaque body color (see :root above). */
     --dux-flap-bg: color-mix(in srgb, var(--muted) 30%, var(--background));
 }
 
-/* Slim the xterm scrollbar so it doesn't dominate the terminal column. xterm 6
-   draws a CUSTOM DOM scrollbar sized via the Terminal's overviewRuler.width
-   option (TerminalPane reads this same var for it), so the visible bar matches
-   --xterm-scrollbar-width; the terminal-pane button overlay reserves exactly
-   this width so the buttons never sit on top of the scrollbar. The ::-webkit /
-   scrollbar-width rules below slim the native viewport scrollbar defensively:
-   xterm 6 virtualizes the viewport so it usually shows no thumb, but they cost
-   nothing and guard against a fat native bar if a browser ever surfaces one. */
+/* Shared with TerminalPane (overviewRuler.width and button overlay offset);
+   native viewport rules below are a fallback if a browser shows a real bar. */
 :root {
   --xterm-scrollbar-width: 8px;
 }
@@ -596,12 +404,8 @@ input, textarea, .allow-select, .xterm, .xterm * { user-select: text; }
   background: var(--border);
   border-radius: 9999px;
 }
-/* Sizing the scrollbar via overviewRuler.width also instantiates an overview-
-   ruler canvas; dux registers no decorations, so it's always empty. xterm sets
-   this canvas's `display` INLINE on every buffer switch (block on the normal
-   buffer), so !important is required. Without it the canvas reappears as an
-   empty foreground-colored streak in the gutter every time an agent exits an
-   alt-screen TUI (vim, a pager, a full-screen provider UI) back to the shell. */
+/* xterm sets display: block inline on buffer switch when overviewRuler.width is set;
+   !important keeps the unused canvas hidden after leaving alt-screen TUIs. */
 .xterm .xterm-decoration-overview-ruler {
   display: none !important;
 }
@@ -618,21 +422,7 @@ input, textarea, .allow-select, .xterm, .xterm * { user-select: text; }
     }
 }
 
-/* ===========================================================================
-   THE PHONE ACTION CLUSTER'S DETACH FLIGHT.
-
-   Entering theater on a phone does not swap one control for another: the
-   docked flap tears off the tab strip and FLIES to the floating pill's dock as
-   one object, and leaving theater flies it home and re-attaches it. The
-   translation itself is applied inline by the choreography (it is measured, so
-   it cannot be a stylesheet value); everything here is the part that is the
-   same on every flight, which is exactly the part that belongs in CSS.
-
-   Kept out of Tailwind on purpose: these are keyframes and descendant rules
-   driven by a phase class on the pill's root, which utility classes cannot
-   express, and the phase class is what keeps the choreography readable in one
-   place rather than scattered across a dozen conditional `cn()` arms.
-   =========================================================================== */
+/* Phone action cluster detach/return flight (phase classes driven by theaterFlightParts.ts). */
 
 /* The theater toggle stacks both icons in one cell; `aria-pressed` picks the
    settled one, and the press rotates one out while the other rotates in. */
@@ -642,45 +432,22 @@ input, textarea, .allow-select, .xterm, .xterm * { user-select: text; }
 .dux-ic-min {
   opacity: 0;
 }
-/* Scoped to the swap itself. Unscoped, any pressed control anywhere in the app
-   claimed these class names, which is a rule waiting for the next component to
-   pick the same word. */
+/* Scoped to .dux-icswap so unrelated aria-pressed controls cannot match. */
 [aria-pressed="true"] .dux-icswap .dux-ic-min {
   opacity: 1;
 }
 [aria-pressed="true"] .dux-icswap .dux-ic-max {
   opacity: 0;
 }
-/* The press turns one glyph out while the other turns in. It is driven with
-   the Web Animations API rather than keyframes on a class, because a mode
-   flipped back mid-swap has to run the glyphs back from the frame on screen,
-   and a keyframe animation swapped by a class restarts from its first frame
-   instead (see `theaterFlightParts.ts`). */
 
-/* THE FLOATING PILL WEARS THE BAND'S COLOUR, opaque, docked and floating
-   alike. The fill is whatever the flap published for the band it hangs from
-   (the tab strip's composited tone, or the plain app background), which the
-   flight writes onto the pill as `--dux-flap-fill`; a computer has no flap, so
-   the fallback is the strip's tone, which is the band its pane header wears.
-   Declaring it here rather than as an inline style is what lets the flight's
-   own imperative writes clear back to it. */
+/* CSS fallback so imperative flight writes to --dux-flap-fill clear back to
+   the tab strip's opaque tone (--dux-flap-bg). */
 .dux-pill-surface {
   background-color: var(--dux-flap-fill, var(--dux-flap-bg));
 }
 
-/* THE GRIP SLOT IS THE WIDTH THE CLUSTER GAINS IN FLIGHT. The docked flap has
-   no grip and reserves no blank space for one, so the pill starts the detach
-   gripless (its box then equals the flap's, which is what makes the FLIP a pure
-   translation) and the slot widens on the travel's own clock.
-
-   At zero width the grip is still its two 1px borders, and the negative margin
-   swallows those along with the row's 2px gap, so a collapsed grip advances the
-   row by nothing. The border itself never changes: it is the solid half of the
-   keyboard focus ring, and a border width in flight is snapped to whole device
-   pixels, so it would sit at one device pixel per side and then hop. Width and
-   margin are lengths with no such snap and open on the one clock together. At a
-   fractional device pixel ratio the border and the margin round differently,
-   so the collapsed slot is exact only at whole-number ratios. */
+/* Collapsed margin-right (-4px) absorbs the two 1px borders and 2px row gap;
+   border width stays fixed because browsers snap border transitions to device pixels. */
 .dux-pill-grip {
   transition:
     width 320ms cubic-bezier(0.2, 0, 0, 1),
@@ -692,18 +459,8 @@ input, textarea, .allow-select, .xterm, .xterm * { user-select: text; }
   padding: 0;
   overflow: hidden;
 }
-/* The grip fades in and out with the slot, driven from the choreography for
-   the same reason as the theater glyphs above. */
 
-/* The flap's concave fillets, reproduced on the travelling pill as the same
-   arcs the docked flap draws, so the shape the flight leaves and the shape it
-   re-forms are one object. They shrink away right at pull-off; on the way back
-   they appear only AFTER the capsule has arrived, so the return reads
-   travel-then-snap and never a tab shape flying through the air.
-
-   Offsets are measured from the pill's padding box, one border width inside
-   the box the flap's arcs hang from, so each carries the pill's 1px border:
-   without it the arcs land a pixel low and a pixel in at the swap. */
+/* Concave flap fillets; offsets include the pill's 1px border from the padding box. */
 .dux-pill-fillet {
   position: absolute;
   top: -1px;
@@ -718,35 +475,21 @@ input, textarea, .allow-select, .xterm, .xterm * { user-select: text; }
   right: -13px;
   transform-origin: 0 0;
 }
-/* In every flight stage they are in the box, and faded out (an inline
-   opacity) unless the choreography is animating them: shrinking off the band
-   at pull-off, growing back in the snap, and never growing in the air
-   (see `theaterFlightParts.ts`). Which stage it is does not decide whether
-   they show; the fade does. */
+/* Shown in layout during all flight stages; theaterFlightParts.ts drives their opacity. */
 .dux-flight-out .dux-pill-fillet,
 .dux-flight-in .dux-pill-fillet,
 .dux-flight-attach .dux-pill-fillet {
   display: block;
 }
-/* A viewer who asked for less motion never reaches a flight at all: the phase
-   machine collapses every stage to an instant swap, so no phase class is ever
-   applied. The grip's own transition is the one rule that is live outside a
-   flight, so it is the one that has to be cut here. */
+/* Flights already instant-swap under reduced motion; only the grip transition stays live. */
 @media (prefers-reduced-motion: reduce) {
   .dux-pill-grip {
     transition: none;
   }
 }
 
-/* Projects sidebar: render the nested rows as an actual tree instead of just an
-   indented list. The parent SidebarMenuSub drops its flat left border
-   (`border-l-0`) and each row draws its own guide: a vertical segment that
-   bridges the inter-row gap down to the next sibling, plus a short horizontal
-   tick into the row. The LAST child stops its vertical at the row centre, so the
-   branch terminates in an elbow (└) rather than a line running off the bottom.
-   Applied to both nesting levels (agents under a project, terminals under an
-   agent). Geometry is tuned to the h-7 (28px) sub-row and the sub-list's 0.625rem
-   (px-2.5) left inset and 0.25rem (gap-1) row gap. */
+/* Tree connector lines for nested sidebar rows; geometry assumes h-7 rows,
+   px-2.5 (0.625rem) left inset, and gap-1 (0.25rem) row spacing. */
 .dux-tree > li {
   position: relative;
 }
@@ -771,26 +514,8 @@ input, textarea, .allow-select, .xterm, .xterm * { user-select: text; }
   width: 0.75rem;
   border-top: 1px solid var(--sidebar-border);
 }
-/* ALL-DELETE diff (a deleted or truncated-to-empty file): hide Monaco's
-   phantom trailing "1 +" inserted line. An empty modified TextModel still has
-   one line (Monaco models cannot have zero), so the diff computer reports a
-   real insertion for it (measured on monaco 0.55.1: original [1,N) →
-   modified [1,2) for every original shape), and git reports zero added lines
-   for the same change, so the green row is false content. The marker class is
-   set by EditorBody exactly when isAllDeleteDiff holds; DiffViewer's
-   allDeleteDiffOptions handles the halves CSS cannot (the current-line border
-   on the blanked row, and the overview ruler's canvas-drawn green speck).
-   These four rules blank the insertion DECORATIONS: line background, margin
-   background, char overlay (the empty-range marker rides it), and the +
-   sign. The sign needs the `.monaco-editor` prefix because Monaco ships its
-   own `.monaco-editor .insert-sign { display: flex !important }`, and a bare
-   class rule loses that !important tie on specificity; this form matches it
-   and wins as the later sheet. The final rule hides the phantom row's line
-   number. It MUST scope to `.editor.modified`: the deleted rows' numbers are
-   ORDINARY `.line-numbers` elements too, in the sibling `.editor.original`'s
-   margin (they are not view-zone content: that was measured wrong once and
-   hid them), so an unscoped rule always matches all of them. The modified
-   editor's sole line number in an all-delete diff is the phantom row's. */
+/* Monaco 0.55.1 always gives an empty modified model 1 line, creating a phantom
+   insertion on all-delete diffs; .monaco-editor and !important match Monaco's rules. */
 .dux-diff-all-delete .line-insert {
   display: none !important;
 }
@@ -803,27 +528,14 @@ input, textarea, .allow-select, .xterm, .xterm * { user-select: text; }
 .dux-diff-all-delete .monaco-editor .insert-sign {
   display: none !important;
 }
-/* The `.editor.modified` scope does double duty. It picks WHICH line numbers
-   to hide (only the modified editor's, since the deleted rows' numbers live in the
-   sibling `.editor.original` and must survive), and it is also the LOAD-ORDER
-   guard: Monaco's own `.monaco-editor .margin-view-overlays .line-numbers`
-   rule (display: inline-block, no !important) ships inside the lazy
-   DiffViewer chunk, so it loads AFTER this sheet and wins any specificity tie
-   on source order. This selector out-specifies it (0,4,0 vs 0,3,0) and wins
-   regardless of load order, with no !important needed. (The four rules above
-   DO need their !important, because Monaco's counterparts carry it.) */
+/* Scoped to .editor.modified to spare .editor.original's line numbers and
+   out-specify (0,4,0 vs 0,3,0) Monaco's lazy-loaded rule regardless of load order. */
 .dux-diff-all-delete .editor.modified .margin-view-overlays .line-numbers {
   display: none;
 }
 
-/* Toast countdown (`ToastCountdown` in components/ui/sonner.tsx). Both parts are
-   absolutely placed against the toast itself, which sonner positions. They sit
-   inside its description slot, below the toast's direct children, which keeps
-   them clear of sonner's reduced-motion rule (it removes every animation on the
-   toast and on its direct children).
-
-   The clip box covers the toast's padding box, so the 2px strip at its foot is
-   cut by the toast's own rounded corners. */
+/* Toast countdown clip box (sonner.tsx); sits inside the description slot to
+   avoid sonner's reduced-motion rule on direct toast children. */
 .dux-toast-drain {
   position: absolute;
   inset: 0;
@@ -853,19 +565,15 @@ input, textarea, .allow-select, .xterm, .xterm * { user-select: text; }
   to { transform: scaleX(0); }
 }
 
-/* Held exactly when sonner holds its timers: the stack is expanded (sonner's
-   own attribute), a pointer is down on it, or the page is hidden (the last two
-   mirrored by the Toaster). Held only: a hovered toast looks exactly as it does
-   unhovered, so nothing here changes how the bar is drawn. */
+/* Mirrors sonner's timer pause conditions (expanded stack, pointer down, hidden page). */
 [data-sonner-toast][data-expanded="true"] .dux-toast-drain-fill,
 [data-dux-pressed] .dux-toast-drain-fill,
 [data-dux-hidden] .dux-toast-drain-fill {
   animation-play-state: paused;
 }
 
-/* A mouse or pen press on a toast is a selection, never a swipe (see `Toaster`):
-   sonner still marks the toast swiped on the first move, and its own rule for
-   that state would switch the text's selection off under the drag. */
+/* Counteracts sonner disabling text selection when a mouse/pen drag triggers
+   data-swiped="true" (see Toaster in sonner.tsx). */
 [data-dux-selecting] [data-sonner-toast][data-swiped="true"] {
   user-select: text;
 }
@@ -877,31 +585,8 @@ input, textarea, .allow-select, .xterm, .xterm * { user-select: text; }
   }
 }
 
-/* A list in a `ScrollList` (components/ui/scroll-list.tsx) dissolves at its
-   top edge while rows are hidden above it and at its bottom edge while more of
-   it is hidden below, rather than being cut flat against whatever sits there;
-   in the middle of a long list both edges fade. The attributes are on the box
-   that scrolls, which is the list's own or, for a list inside a modal's body or
-   a scroll area, that box. It is a mask on the scroll
-   container (with the scrollbar's strip and a focus ring's edges added back
-   opaque, so neither fades), not an overlay painted over it: the mask fades the rows to
-   transparent, so what shows through is whatever surface the list sits on (the
-   sidebar's on a computer, the app background on the phone hub, a dialog's
-   card) with no colour named here, nothing sits between a pointer and the
-   rows, and the scroll height is untouched. The mask box is the container's own
-   box, so it stays put while the content scrolls under it.
-
-   Each edge's fade depth is a registered length so it can transition; at an
-   edge with nothing past it the depth is zero, and with both at zero the mask
-   is fully opaque.
-
-   A row brought into view (the selected row, or a search pick walked past an
-   edge) must land clear of the fade, so the full depth is also the container's
-   scroll padding, which scrolling an element into view (and a page step)
-   honours and a wheel, a drag or a scrollbar does not, so those still reach
-   the very top and bottom. Where there is
-   nothing past an edge, the padding there clamps against it and leaves no gap.
-   The selected-row reveal reads the same padding back as the depth. */
+/* Registered <length> properties so ScrollList edge fades can transition;
+   mask fades rows without naming a background color, and scroll-padding clears the fade. */
 @property --dux-list-fade-top {
   syntax: "<length>";
   inherits: false;
@@ -920,9 +605,8 @@ input, textarea, .allow-select, .xterm, .xterm * { user-select: text; }
   --dux-list-fade-bar: 0px;
   --dux-list-fade-ring: 0px;
   scroll-padding-block: var(--dux-list-fade-depth);
-  /* Layer 1 is the fade over everything but the scrollbar; the rest are opaque
-     and add back what must not fade: the scrollbar's strip, and, while the box
-     holds keyboard focus, the four edges its inset focus ring is drawn in. */
+  /* Layer 1 fades rows; the opaque layers restore the scrollbar strip and,
+     while focused, the four edges of the inset focus ring. */
   -webkit-mask-image:
     linear-gradient(
       to bottom,
@@ -975,9 +659,8 @@ input, textarea, .allow-select, .xterm, .xterm * { user-select: text; }
 [data-scroll-list-flush] {
   scroll-padding-block: 0;
 }
-/* The viewport eases its own ring in (`transition-[color,box-shadow]`), and an
-   unlayered rule above would replace that list, so it is spelled out with the
-   fade's two. */
+/* Unlayered transition-property above overrides Tailwind's transition-[color,box-shadow]
+   on the viewport, so repeat both here alongside the fade properties. */
 [data-scroll-list-fade][data-slot="scroll-area-viewport"] {
   transition-property: --dux-list-fade-top, --dux-list-fade-bottom, color, box-shadow;
   transition-duration:
