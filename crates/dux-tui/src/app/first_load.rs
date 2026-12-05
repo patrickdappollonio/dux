@@ -1,26 +1,5 @@
 //! The two first-load screens: the first-run welcome and the post-upgrade
-//! what's-new. They share one modal frame and differ only in text and buttons.
-//!
-//! The gate (which screen, and whether the launch stamps the running version as
-//! seen) is [`dux_core::first_load`]; the content is
-//! [`dux_core::welcome_screen`] and [`dux_core::release_notes`]. Nothing in this
-//! module re-authors prose or re-parses a release body: it only lays the shared
-//! data out for a terminal.
-//!
-//! # The layout
-//!
-//! The braille duck sits in a left column, a ruled vertical divider separates it
-//! from scrollable prose on the right, and exactly two buttons sit at the bottom.
-//! The border is the ordinary rounded overlay border every dux modal already
-//! uses; do not make it heavier.
-//!
-//! The duck takes the theme's leading color (whatever derives from
-//! `accent.primary`), so it belongs to whatever theme the user runs and needs no
-//! new theme token. That deliberately rules out `session_detached`, the theme's
-//! only amber, which carries the warning semantic and would recolor the duck
-//! whenever a theme restyles warnings. The modal border keeps the normal overlay
-//! border color: accenting it too would make it the same hue as the duck and
-//! flatten the composition.
+//! what's new, sharing one modal frame and differing only in text and buttons.
 
 use super::{App, PromptState};
 use crate::logger;
@@ -67,13 +46,6 @@ pub(crate) const ART_WIDTH: u16 = 33;
 
 /// Target modal width in columns. Deliberately wider than a routine dialog
 /// because this one carries the art column plus prose.
-///
-/// Sized from the reading measure rather than picked round: the duck column and
-/// the divider spend a fixed 38 columns, so at 104 the prose column is 63
-/// characters, inside the classic 60-70 band where prose is comfortable to read.
-/// [`centered_rect_exact`] clamps it down, so a narrow window simply gets less,
-/// and below [`shows_art`]'s threshold the duck drops out entirely and the prose
-/// takes the full width.
 pub(crate) const MODAL_COLS: u16 = 104;
 
 /// Below this many columns of prose the art column is dropped entirely: a duck
@@ -86,18 +58,14 @@ const RULE_COLS: u16 = 3;
 /// One column of padding on each side of the art.
 const ART_PADDING: u16 = 2;
 
-/// Whether the art column fits alongside a readable prose column.
-///
-/// 33 art + 2 padding + 3 divider + 30 minimum prose = 68 columns of INNER
-/// width. Under that the duck is dropped and the prose takes the whole width
-/// rather than both being squeezed.
+/// Whether the art column fits alongside a readable prose column: the art, its
+/// padding, the divider, and the minimum prose width together.
 pub(crate) fn shows_art(inner_width: u16) -> bool {
     inner_width >= ART_WIDTH + ART_PADDING + RULE_COLS + MIN_PROSE_COLS
 }
 
-/// Char-safe greedy word wrap. Never slices by byte offset: release prose and
-/// config paths are full of multi-byte punctuation, CJK, and emoji, and byte
-/// slicing would panic mid-character.
+/// Char-safe greedy word wrap: multi-byte prose and paths would panic under byte
+/// slicing.
 pub(crate) fn wrap(text: &str, width: usize) -> Vec<String> {
     if width == 0 {
         return Vec::new();
@@ -135,8 +103,8 @@ pub(crate) enum FirstLoadButton {
 }
 
 impl FirstLoadButton {
-    /// Tab / Shift-Tab / arrows all move between exactly two buttons, so one
-    /// toggle covers every direction.
+    /// Focus moves between exactly two buttons, so one toggle covers every
+    /// direction.
     pub(crate) fn toggled(self) -> Self {
         match self {
             Self::Primary => Self::Secondary,
@@ -157,26 +125,18 @@ impl FirstLoadButton {
 pub(crate) enum FirstLoadScreen {
     /// First ever launch. Content from [`dux_core::welcome_screen`].
     Welcome(WelcomeScreen),
-    /// The recorded version differs from the running one. Content from a fetched
-    /// [`ReleaseNotes`]. Boxed because `ReleaseNotes` is much larger than the
-    /// welcome variant and `PromptState` is moved around by value.
+    /// The recorded version differs from the running one; content from a fetched
+    /// [`ReleaseNotes`], boxed because it dwarfs the welcome variant.
     WhatsNew(Box<ReleaseNotes>),
 }
 
-/// The first-load modal's state.
 #[derive(Clone, Debug)]
 pub(crate) struct FirstLoadPrompt {
     pub(crate) screen: FirstLoadScreen,
     pub(crate) scroll: u16,
     pub(crate) focus: FirstLoadButton,
-    /// Whether DISMISSING this screen should record the running version as seen.
-    ///
-    /// Carried from [`dux_core::first_load::FirstLoadPlan::mark_seen`] and acted
-    /// on at dismissal, never when the plan was computed: that timing is the
-    /// core module's binding contract, and it is what lets the same shared SQLite
-    /// row serve a long-lived web server too. A screen the user opened
-    /// deliberately (a palette command) carries `false`: an explicit look must
-    /// not consume a pending upgrade's notes.
+    /// Whether dismissing this screen records the running version as seen; the
+    /// stamp happens at dismissal, so an explicit palette look carries `false`.
     pub(crate) mark_seen: bool,
 }
 
@@ -207,9 +167,8 @@ impl FirstLoadPrompt {
         }
     }
 
-    /// The modal title. The what's-new screen names the version the user is
-    /// actually ON, taken from the fetched release's own tag (falling back to the
-    /// running build's version if a release payload somehow carried no tag).
+    /// The modal title; the what's-new screen names the fetched release's own
+    /// tag, falling back to the running build's version.
     pub(crate) fn title(&self) -> String {
         match &self.screen {
             FirstLoadScreen::Welcome(_) => " Welcome to dux ".to_string(),
@@ -224,12 +183,8 @@ impl FirstLoadPrompt {
         }
     }
 
-    /// Exactly two buttons per screen; the first is the primary.
-    ///
-    /// Both screens' SECONDARY is "Close": a way out has to be visible on the
-    /// first screen a new user ever sees, exactly as it already is on the
-    /// what's-new screen. The welcome screen's old secondary opened the website,
-    /// which left the modal with no visible way to leave at all.
+    /// Exactly two buttons per screen; the first is the primary, and the
+    /// secondary always leaves the screen.
     pub(crate) fn buttons(&self) -> [&'static str; 2] {
         match &self.screen {
             FirstLoadScreen::Welcome(_) => ["Add a project", "Close"],
@@ -237,8 +192,8 @@ impl FirstLoadPrompt {
         }
     }
 
-    /// Where the what's-new screen's primary button goes. Never rendered as
-    /// text: the button IS the link (see [`Self::footer_link`]).
+    /// Where the what's-new screen's primary button goes. Not rendered as text:
+    /// the button is the link (see [`Self::footer_link`]).
     pub(crate) fn link(&self) -> String {
         match &self.screen {
             FirstLoadScreen::Welcome(_) => dux_core::urls::WEBSITE.to_string(),
@@ -246,14 +201,8 @@ impl FirstLoadPrompt {
         }
     }
 
-    /// The address shown right-aligned and dimmed next to the buttons, or
-    /// nothing.
-    ///
-    /// Only the welcome screen carries one, as plain text: nothing on that
-    /// screen opens the site, and a new user should be able to read where dux
-    /// lives. The what's-new screen shows none, because its "Open full notes"
-    /// button is the link and a release URL does not fit beside the buttons at
-    /// common terminal sizes.
+    /// The address shown right-aligned and dimmed next to the buttons, or nothing:
+    /// only the welcome screen carries one.
     pub(crate) fn footer_link(&self) -> Option<String> {
         match &self.screen {
             FirstLoadScreen::Welcome(_) => Some(dux_core::urls::WEBSITE.to_string()),
@@ -262,8 +211,8 @@ impl FirstLoadPrompt {
     }
 }
 
-/// What a first-load button does when activated. Pure, so the mapping from
-/// (screen, focused button) to behavior is testable without an `App`.
+/// What a first-load button does when activated. Pure, so the mapping is
+/// testable without an `App`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum FirstLoadAction {
     /// Dismiss the screen and open the project browser.
@@ -274,7 +223,6 @@ pub(crate) enum FirstLoadAction {
     Dismiss,
 }
 
-/// What activating the focused button should do.
 pub(crate) fn button_action(prompt: &FirstLoadPrompt) -> FirstLoadAction {
     match (&prompt.screen, prompt.focus) {
         (FirstLoadScreen::Welcome(_), FirstLoadButton::Primary) => FirstLoadAction::AddProject,
@@ -288,17 +236,8 @@ pub(crate) fn button_action(prompt: &FirstLoadPrompt) -> FirstLoadAction {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Content assembly
-// ---------------------------------------------------------------------------
-
 /// The semantic colors this modal paints with, all resolved from the active
 /// [`Theme`] so no visual value is hardcoded here.
-///
-/// `accent` is the theme's LEADING color (`dux.title_focused`, which derives
-/// from `accent.primary` exactly like `dux.selection_bg`,
-/// `dux.help_section_header_fg`, and `dux.project_icon`), and `on_accent` /
-/// `accent_fill` are the selection pair used for anything filled with it.
 pub(crate) struct FirstLoadColors {
     accent: Color,
     accent_fill: Color,
@@ -332,17 +271,16 @@ impl FirstLoadColors {
     }
 }
 
-/// The welcome screen's body: the tagline, the prose paragraphs (which name this
-/// machine's resolved config path), then the three NUMBERED steps.
+/// The welcome screen's body: the tagline, the prose paragraphs, then the
+/// numbered steps.
 pub(crate) fn welcome_lines(
     screen: &WelcomeScreen,
     width: u16,
     colors: &FirstLoadColors,
 ) -> Vec<Line<'static>> {
     let w = usize::from(width.saturating_sub(1));
-    // The tagline WRAPS. The gallery renders it as one unwrapped span, which
-    // would clip it at the prose column's edge (the tagline is 71 columns and
-    // the prose column at the 90-column target is 50), so it is wrapped here.
+    // Wrapped: the tagline is wider than the prose column, and one unwrapped
+    // span would clip at its edge.
     let mut lines: Vec<Line<'static>> = wrap(screen.tagline, w)
         .into_iter()
         .map(|l| {
@@ -367,8 +305,8 @@ pub(crate) fn welcome_lines(
 
     for (i, step) in screen.steps.iter().enumerate() {
         lines.push(Line::from(vec![
-            // The number is CARRIED by the core step, not derived from the
-            // index, so the numbering is the same on both surfaces.
+            // Carried by the core step rather than derived from the index, so
+            // both surfaces number the steps the same.
             Span::styled(format!(" {} ", step.number), colors.filled()),
             Span::raw(" "),
             Span::styled(
@@ -395,7 +333,7 @@ pub(crate) fn welcome_lines(
 pub(crate) const IN_THIS_RELEASE: &str = "In this release";
 
 /// The what's-new screen's body: the headline, the intro paragraphs, then the
-/// feature titles under an "In this release" label.
+/// feature titles under the release label.
 pub(crate) fn whats_new_lines(
     notes: &ReleaseNotes,
     width: u16,
@@ -404,8 +342,8 @@ pub(crate) fn whats_new_lines(
     let w = usize::from(width.saturating_sub(1));
     let mut lines = Vec::new();
     if !notes.headline.trim().is_empty() {
-        // Wrapped for the same reason as the welcome tagline: a release headline
-        // is authored for a web page and routinely outruns the prose column.
+        // Wrapped like the welcome tagline: a release headline is authored for a
+        // web page and outruns the prose column.
         for l in wrap(&notes.headline, w) {
             lines.push(Line::from(Span::styled(
                 l,
@@ -417,11 +355,8 @@ pub(crate) fn whats_new_lines(
         lines.push(Line::from(""));
     }
 
-    // A release whose body had nothing the parser could read gets an explanation
-    // and stops here. The guard is `has_renderable_body`, not `lines.is_empty()`:
-    // a headline alone leaves `lines` non-empty with a blank body, which is the
-    // shape the appended `## What's Changed` and `## Installation` sections
-    // produce. See `dux_core::release_notes` for the format a body must follow.
+    // `has_renderable_body`, not an empty `lines`: a lone headline leaves the
+    // pane blank, which is the shape an appended release section produces.
     if !notes.has_renderable_body() {
         lines.push(Line::from(Span::styled(
             dux_core::release_notes::NO_NOTES_EXPLANATION.to_string(),
@@ -474,10 +409,7 @@ pub(crate) fn content_lines(
     }
 }
 
-/// Where each of the two one-row pill buttons sits inside `row`.
-///
-/// The pills are `" Label "`, laid out left to right with a two-column gap,
-/// exactly as the layout renders them. Returned so the renderer and the
+/// Where each of the two pill buttons sits inside `row`, so the renderer and the
 /// mouse hit-test share one geometry.
 pub(crate) fn button_rects(row: Rect, labels: [&str; 2]) -> [Rect; 2] {
     let primary_w = u16::try_from(labels[0].chars().count() + 2).unwrap_or(u16::MAX);
@@ -503,11 +435,8 @@ pub(crate) fn button_rects(row: Rect, labels: [&str; 2]) -> [Rect; 2] {
     [primary, secondary]
 }
 
-/// The button row: two pills (the focused one takes the accent fill, mirroring
-/// the app's confirm-button treatment) plus, when the screen carries a footer
-/// address AND the column is wide enough for it, that address, right-aligned
-/// and dimmed. A screen with no footer address (the what's-new screen, whose
-/// primary button is the link) renders the pills alone at every width.
+/// The button row: two pills, the focused one taking the accent fill, plus the
+/// footer address right-aligned and dimmed when it fits.
 pub(crate) fn button_row(
     labels: [&str; 2],
     focus: FirstLoadButton,
@@ -542,29 +471,16 @@ pub(crate) fn button_row(
     Line::from(spans)
 }
 
-// ---------------------------------------------------------------------------
-// Rendering
-// ---------------------------------------------------------------------------
-
-/// Rows the modal spends on chrome: the border ring (2), the blank the content
-/// pane naturally leaves, the button rule (1), and the button row (1), plus a
-/// row of breathing space.
+/// Rows the modal spends on chrome: the border ring, the blank at the content
+/// pane's end, the button rule and row, and breathing space.
 const CHROME_ROWS: u16 = 6;
 
-/// Rows the body wants, and what actually sets the modal's height.
-///
-/// The duck (15 rows) must not set the height: the resulting 17-row prose pane
-/// opens both screens already scrolled, with the welcome's closing steps below
-/// the fold. 24 rows shows appreciably more of both before any scrolling. It is
-/// a target, not a demand: [`centered_rect_exact`] clamps to the terminal, so a
-/// short window simply gets less and the scroll marker says so.
+/// Rows the body wants, and what sets the modal's height: the duck floors it but
+/// must not decide it, or both screens open already scrolled.
 const MIN_BODY_ROWS: u16 = 24;
 
-/// Where the modal sits. Deliberately one function so the renderer and any test
-/// asking "did the duck fit?" agree on the geometry.
-///
-/// The height is the taller of the body target and the duck, so the art can
-/// never be clipped by a body that wants fewer rows than the duck occupies.
+/// Where the modal sits: one function so the renderer and any test agree, and the
+/// height is the taller of the body target and the duck.
 pub(crate) fn modal_area(area: Rect) -> Rect {
     let duck_rows = u16::try_from(DUCK.len()).unwrap_or(u16::MAX);
     let height = duck_rows.max(MIN_BODY_ROWS).saturating_add(CHROME_ROWS);
@@ -582,14 +498,8 @@ pub(crate) struct FirstLoadRender {
     pub(crate) content_lines: u16,
 }
 
-/// Paint the shared modal: the duck in a left column, a ruled vertical divider,
-/// scrollable content on the right, and exactly two buttons at the bottom.
-///
-/// A free function rather than an `App` method so the caller can keep its
-/// `&self.prompt` borrow alive while writing the measured geometry back into its
-/// own (disjoint) fields. `close_key` is the RESOLVED label for
-/// `Action::CloseOverlay`; the binding is looked up by the caller, which has the
-/// `RuntimeBindings` this function deliberately does not take.
+/// Paint the shared modal. A free function so the caller keeps its `&self.prompt`
+/// borrow while writing the geometry back; `close_key` is the resolved close label.
 pub(crate) fn render_modal(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -599,12 +509,8 @@ pub(crate) fn render_modal(
 ) -> FirstLoadRender {
     let colors = FirstLoadColors::from_theme(theme);
 
-    // The ordinary rounded overlay border, in the ordinary overlay border color.
-    // Only the TITLE takes the accent: coloring the border too would make it the
+    // Only the title takes the accent: coloring the border too would make it the
     // same hue as the duck and flatten the composition.
-    //
-    // The bottom title is the house Report-modal hint (Agent Info's idiom): both
-    // screens say how to leave, on the border row, so the frame costs no rows.
     let hint = modal_hint_line(
         theme,
         &[Hint::key(close_key, "close").pinned()],
@@ -625,8 +531,6 @@ pub(crate) fn render_modal(
     let inner = block.inner(area);
     block.render(area, frame.buffer_mut());
 
-    // On a narrow terminal the duck is dropped and the prose takes the whole
-    // width, rather than both being squeezed.
     let right = if shows_art(inner.width) {
         let [art_col, rule_col, right] = Layout::default()
             .direction(Direction::Horizontal)
@@ -670,8 +574,7 @@ pub(crate) fn render_modal(
     let lines = content_lines(prompt, content.width, &colors);
     let total = u16::try_from(lines.len()).unwrap_or(u16::MAX);
     // The shared scroll view: the content pane plus the one-cell indicator in
-    // the modal's border column. These two screens are what it was taken from,
-    // and the pickers wear the same one.
+    // the modal's border column.
     render_scroll_view(
         frame,
         area,
@@ -707,28 +610,20 @@ pub(crate) fn render_modal(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Release-notes worker plumbing
-// ---------------------------------------------------------------------------
-
 /// Why a release-notes fetch was started. The two paths differ in how a failure
 /// is surfaced and in whether the result feeds the startup gate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NotesFetchPurpose {
-    /// The startup gate asked for the notes. A failure is silent (the user did
-    /// not ask for anything, and `after_fetch` decides whether the notes get
-    /// another chance on a later launch).
+    /// The startup gate asked for the notes; a failure is silent, and
+    /// `after_fetch` decides whether the notes get another chance.
     Automatic,
-    /// The user ran the `show-release-notes` palette command. A failure MUST be
-    /// reported, because they asked.
+    /// The user ran the `show-release-notes` palette command; a failure is
+    /// reported because they asked.
     Explicit,
 }
 
-/// What a release-notes worker hands back to the UI thread.
-///
-/// The keyed busy→final status rides the engine's own worker channel as a
-/// [`WorkerEvent::StatusOpCompleted`]; this carries the PAYLOAD, which that
-/// event has no room for.
+/// What a release-notes worker hands back to the UI thread: the payload, since
+/// the keyed status rides the channel as a [`WorkerEvent::StatusOpCompleted`].
 pub(crate) struct NotesFetched {
     /// The notes, or the formatted failure (already rendered to a string so
     /// nothing non-`Send` crosses the channel).
@@ -739,28 +634,19 @@ pub(crate) struct NotesFetched {
     pub(crate) purpose: NotesFetchPurpose,
 }
 
-/// The keyed busy→final status for one release-notes fetch.
-///
-/// Split out of [`App::spawn_release_notes_fetch`] so the failure branch is
-/// testable without a network round trip, and so the ESCALATION flag has one
-/// documented reader. `explicit_waiting` is the shared
-/// `App::notes_fetch_explicit_request`: the closure below is invoked inside the
-/// worker at genuine failure time (`op.resolve`), so it sees a request that
-/// arrived after the spawn.
+/// The keyed busy→final status for one release-notes fetch; the waiting flag is
+/// read inside the worker at failure time, so it sees a request that arrived late.
 fn notes_status_op(
     purpose: NotesFetchPurpose,
     explicit_waiting: Arc<AtomicBool>,
 ) -> dux_core::engine::StatusOp<ReleaseNotes, dux_core::release_notes::FetchError> {
     dux_core::engine::status_op("Fetching the dux release notes from GitHub...")
         .on_success(|_: &ReleaseNotes| {
-            // The modal IS the visible result, so no second message.
+            // The modal is the visible result, so no second message.
             dux_core::engine::Final::clear()
         })
-        // An unsolicited version check fails quietly: an error status would toast
-        // at every launch with no network. The core gate leaves the version
-        // unseen on a transient failure, so the notes reappear, and the reason
-        // reaches dux.log. A fetch the user asked for fails loudly, including
-        // one asked for while an automatic fetch runs (`explicit_waiting`).
+        // An unsolicited check fails quietly, or a toast would fire at every launch
+        // with no network; a fetch the user asked for fails loudly.
         .on_failure(
             move |err: &dux_core::release_notes::FetchError| match purpose {
                 NotesFetchPurpose::Automatic
@@ -768,7 +654,7 @@ fn notes_status_op(
                 {
                     dux_core::engine::Final::clear()
                 }
-                // The user asked, so say what happened.
+                // Explicit, or an automatic fetch the user escalated: they asked.
                 _ => dux_core::engine::Final::error(format!(
                     "Could not load the dux release notes: {err}. Check your network and try the \
                      show-release-notes command again."
@@ -778,11 +664,8 @@ fn notes_status_op(
 }
 
 impl App {
-    /// Record the running version as seen.
-    ///
-    /// A failure here is logged, not surfaced: the only consequence is that the
-    /// screen may appear once more on a later launch, which is far less
-    /// disruptive than an error the user cannot act on.
+    /// Record the running version as seen; a failure is logged rather than
+    /// surfaced, since the only cost is one more screen on a later launch.
     pub(crate) fn mark_first_load_version_seen(&mut self) {
         let version = dux_core::display_version();
         if let Err(err) = self.engine.session_store.set_last_seen_version(version) {
@@ -792,9 +675,8 @@ impl App {
         }
     }
 
-    /// STEP 1 of the gate, at startup. Runs on a cold boot only: the caller
-    /// gates on [`SessionRestore`], so a web-server→TUI flip never re-shows
-    /// either screen.
+    /// The gate's startup half, on a cold boot only: the caller gates on
+    /// [`SessionRestore`], so a web-server→TUI flip never re-shows either screen.
     pub(crate) fn begin_first_load(&mut self) {
         let last_seen = match self.engine.session_store.last_seen_version() {
             Ok(v) => v,
@@ -824,7 +706,7 @@ impl App {
         match plan.screen {
             dux_core::first_load::FirstLoad::Welcome => {
                 // The welcome needs no network: show it now. It stamps on
-                // DISMISSAL, per the core contract.
+                // dismissal, per the core contract.
                 let screen =
                     dux_core::welcome_screen::welcome_screen(&self.engine.paths.config_path);
                 self.prompt = PromptState::FirstLoad(FirstLoadPrompt::welcome(
@@ -837,7 +719,7 @@ impl App {
                 ));
             }
             dux_core::first_load::FirstLoad::WhatsNew => {
-                // The notes BLOCK, so they are fetched on a worker; the plan is
+                // The notes block, so they are fetched on a worker; the plan is
                 // held until the result lands and `after_fetch` folds it in.
                 self.pending_first_load = Some(plan);
                 self.spawn_release_notes_fetch(NotesFetchPurpose::Automatic);
@@ -851,8 +733,8 @@ impl App {
         }
     }
 
-    /// Start the BLOCKING release-notes fetch on a background worker, with a
-    /// keyed busy status that the worker's own final always replaces.
+    /// Start the blocking release-notes fetch on a background worker, with a
+    /// keyed busy status that the worker's own final replaces.
     pub(crate) fn spawn_release_notes_fetch(&mut self, purpose: NotesFetchPurpose) {
         let root = self.engine.paths.root.clone();
         let version = dux_core::display_version().to_string();
@@ -860,7 +742,7 @@ impl App {
         let (tx, rx) = mpsc::channel();
         self.notes_fetch_rx = Some(rx);
         // A fresh flag per fetch, so a request awaited on an earlier fetch can
-        // never escalate this one. An EXPLICIT fetch starts already-escalated.
+        // never escalate this one; an explicit fetch starts already escalated.
         let explicit_waiting = Arc::new(AtomicBool::new(purpose == NotesFetchPurpose::Explicit));
         self.notes_fetch_explicit_request = Arc::clone(&explicit_waiting);
 
@@ -871,11 +753,8 @@ impl App {
             let result = dux_core::release_notes::load_release_notes(&root, &version);
             let outcome = dux_core::release_notes::outcome_of(&result);
             if let Err(err) = &result {
-                // The automatic path is deliberately silent on screen, so this
-                // log line is the operator's only signal, which means the warn
-                // stream must stay actionable. A definitive `NoSuchRelease` is
-                // routine (a dev, local, or CI-tagged build simply has no
-                // published release) and nothing can be done about it.
+                // Info, not warn, for a definitive `NoSuchRelease`: a dev, local, or
+                // CI-tagged build simply has no published release.
                 let line = format!("release-notes fetch failed: {err}");
                 if err.is_definitive() {
                     logger::info(&line);
@@ -898,9 +777,7 @@ impl App {
     /// Fold a finished release-notes fetch into the UI. Called from
     /// `drain_events` each tick.
     pub(crate) fn drain_notes_fetch(&mut self) {
-        // A fetch that landed while the user had another modal open parked its
-        // notes instead of stealing the slot. `drain_events` calls this every
-        // tick, so this is the re-offer point.
+        // Re-offer a fetch that landed while another modal held the prompt slot.
         self.offer_deferred_first_load();
         let Some(rx) = self.notes_fetch_rx.as_ref() else {
             return;
@@ -913,9 +790,8 @@ impl App {
         self.apply_notes_fetch(fetched);
     }
 
-    /// Re-offer a first-load screen whose notes landed while the user had another
-    /// modal open. A no-op until the prompt slot is free, and it never refetches:
-    /// the notes were kept, and the plan was never consumed.
+    /// Re-offer a first-load screen whose notes landed while another modal was
+    /// open; it never refetches, since the notes and the plan were both kept.
     pub(crate) fn offer_deferred_first_load(&mut self) {
         if !matches!(self.prompt, PromptState::None) || self.deferred_first_load_notes.is_none() {
             return;
@@ -946,10 +822,8 @@ impl App {
     /// The pure-ish half of [`Self::drain_notes_fetch`], so the fold is testable
     /// without a worker thread.
     pub(crate) fn apply_notes_fetch(&mut self, fetched: NotesFetched) {
-        // An explicit request that arrived while THIS (automatic) fetch was
-        // already running escalates it: the user asked, so the result is theirs
-        // to see and its failure is theirs to hear. The flag is the same one the
-        // worker's failure closure read.
+        // An explicit request that arrived while this automatic fetch ran
+        // escalates it: the user asked, so the result and its failure are theirs.
         let purpose = if self
             .notes_fetch_explicit_request
             .load(std::sync::atomic::Ordering::SeqCst)
@@ -960,12 +834,8 @@ impl App {
         };
         match purpose {
             NotesFetchPurpose::Automatic => {
-                // PEEK, do not take: a modal the user opened during the fetch
-                // window owns the single `PromptState` slot, and replacing it
-                // would throw away in-progress input. Park the notes with the
-                // plan still pending and stamp NOTHING: the stamp belongs to a
-                // dismissal of a screen that was actually shown, and stamping a
-                // never-shown screen would discard this version's notes forever.
+                // A modal the user opened during the fetch owns the single
+                // `PromptState` slot, so park the notes and stamp nothing here.
                 if !matches!(self.prompt, PromptState::None)
                     && self.pending_first_load.is_some()
                     && fetched.result.is_ok()
@@ -994,10 +864,8 @@ impl App {
                         ));
                     }
                     _ => {
-                        // No screen: stamp immediately when the plan says to (a
-                        // definitive 404), and leave the version unmarked when it
-                        // does not (a transient failure), so the notes reappear on
-                        // a launch that can reach GitHub.
+                        // No screen: stamp when the plan says to (a definitive 404)
+                        // and leave the version unmarked on a transient failure.
                         if plan.mark_seen {
                             self.mark_first_load_version_seen();
                         }
@@ -1005,10 +873,8 @@ impl App {
                 }
             }
             NotesFetchPurpose::Explicit => {
-                // An explicitly opened screen never stamps (`mark_seen: false`):
-                // the user asked to LOOK, which must not consume a pending
-                // upgrade's notes. On a failure there is nothing to do here: the
-                // worker's keyed final already carries the reason.
+                // An explicitly opened screen never stamps: the user asked to look,
+                // which must not consume a pending upgrade's notes.
                 if let Ok(notes) = fetched.result {
                     self.prompt =
                         PromptState::FirstLoad(FirstLoadPrompt::whats_new(notes, SeenNote::Skip));
@@ -1017,25 +883,19 @@ impl App {
         }
     }
 
-    /// The `show-welcome-screen` palette command. Works even when
-    /// `disable_automated_welcome_screen` is set: the flag suppresses only what
-    /// dux does on its own.
+    /// The `show-welcome-screen` palette command, which works even when
+    /// `disable_automated_welcome_screen` is set: the flag suppresses only the automatic screen.
     pub(crate) fn show_welcome_screen_command(&mut self) {
         let screen = dux_core::welcome_screen::welcome_screen(&self.engine.paths.config_path);
         self.prompt = PromptState::FirstLoad(FirstLoadPrompt::welcome(screen, SeenNote::Skip));
     }
 
-    /// The `show-release-notes` palette command. Works even when
-    /// `disable_release_notes` is set, and may fetch, because the user asked for
-    /// it. `load_release_notes` already routes a real version to its own tag and
-    /// a development build to the newest release.
+    /// The `show-release-notes` palette command, which works even when
+    /// `disable_release_notes` is set and may fetch, because the user asked for it.
     pub(crate) fn show_release_notes_command(&mut self) {
         if self.notes_fetch_rx.is_some() {
-            // The running fetch may have been dispatched as AUTOMATIC, whose
-            // failure branch is silent. Tell it that someone is waiting, so a
-            // transient failure reports instead of silently dropping this
-            // request. The flag is shared with the worker thread, which is the
-            // only way to reach a decision already baked in by `move` at spawn.
+            // The running fetch may be automatic, whose failure branch is silent;
+            // the flag is shared with its worker, so a transient failure reports.
             self.notes_fetch_explicit_request
                 .store(true, std::sync::atomic::Ordering::SeqCst);
             self.set_info(
@@ -1046,9 +906,8 @@ impl App {
         self.spawn_release_notes_fetch(NotesFetchPurpose::Explicit);
     }
 
-    /// Dismiss the first-load modal, honoring the stamp-on-dismissal contract.
-    /// Every exit path (Esc, either button, the generic overlay dismissal) routes
-    /// here so the stamp can never be skipped by one of them.
+    /// Dismiss the first-load modal, stamping the running version as seen when the
+    /// screen asks for it.
     pub(crate) fn dismiss_first_load_prompt(&mut self) {
         if let PromptState::FirstLoad(prompt) =
             std::mem::replace(&mut self.prompt, PromptState::None)
@@ -1058,20 +917,18 @@ impl App {
         }
     }
 
-    /// Activate the focused button. Returns whether the app should quit (always
-    /// false; the signature matches the other `resolve_*` button handlers so the
-    /// mouse press machinery can call it uniformly).
+    /// Activate the focused button. Always returns false; the signature matches the
+    /// other `resolve_*` button handlers so the mouse press machinery can call it.
     pub(crate) fn activate_first_load_button(&mut self) -> bool {
         let PromptState::FirstLoad(prompt) = &self.prompt else {
             return false;
         };
         let action = button_action(prompt);
         // Which screen is closing decides what the dismissal says, and it has to
-        // be read BEFORE the dismissal clears the state.
+        // be read before the dismissal clears the state.
         let welcome = matches!(prompt.screen, FirstLoadScreen::Welcome(_));
-        // Dismiss FIRST: `PromptState` holds one modal at a time, so opening the
-        // project browser replaces this screen rather than stacking on it, and
-        // the stamp must land before the state is overwritten.
+        // Dismiss first: `PromptState` holds one modal at a time, and the stamp
+        // must land before the state is overwritten.
         self.dismiss_first_load_prompt();
         match action {
             FirstLoadAction::AddProject => {
@@ -1381,11 +1238,9 @@ mod tests {
         assert!(narrow_text.contains("Add a project"));
     }
 
-    /// The what's-new screen's button row carries no URL text at ANY width: its
-    /// "Open full notes" button is the link, so the dimmed address was
-    /// redundant, and measurement showed the ~51-62 character release URL never
-    /// fit beside the buttons at common terminal sizes anyway. The welcome row
-    /// keeps its address under the fit rule (the test above).
+    /// The "Open full notes" button is itself the link, and measurement showed the
+    /// release URL never fits beside the buttons at common terminal sizes; the
+    /// welcome row keeps its address under the fit rule (the test above).
     #[test]
     fn the_whats_new_button_row_renders_no_url_at_any_width() {
         let colors = colors();
@@ -1557,7 +1412,6 @@ mod tests {
         );
     }
 
-    /// Real notes must NOT take the explanation path.
     #[test]
     fn a_release_with_real_notes_never_shows_the_no_notes_explanation() {
         let text = flatten(&whats_new_lines(&sample_notes(), 60, &colors()));
@@ -2256,8 +2110,8 @@ mod tests {
     #[test]
     fn ctrl_c_still_quits_dux_and_is_not_treated_as_a_dismissal() {
         // `Ctrl-c` is a PROCESS-level convention, not a UI gesture. Swallowing the
-        // first press to close a modal reads as dux refusing to exit. Only the
-        // modifier-free quit binding (`q`) dismisses; do not widen this.
+        // first press to close a modal reads as dux refusing to exit; only the
+        // modifier-free quit binding dismisses.
         let mut app = app_with_welcome();
         let quit = app
             .handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
