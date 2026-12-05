@@ -35,6 +35,8 @@ export interface PatchProjectBody {
   env?: Record<string, string>
 }
 
+const projectUrl = (id: string) => `/api/v1/projects/${encodeURIComponent(id)}`
+
 const request = createJsonRequest(
   (message, status) => new ProjectsApiError(message, status),
 )
@@ -71,34 +73,34 @@ export const projectsApi = {
   remove: (id: string, accepted: readonly string[] | null = null) =>
     request<void>(
       "DELETE",
-      `/api/v1/projects/${encodeURIComponent(id)}` + forceConnectedQuery(accepted, true),
+      projectUrl(id) + forceConnectedQuery(accepted, true),
     ),
   deleteWithWorktrees: (id: string, accepted: readonly string[] | null = null) =>
     request<void>(
       "DELETE",
-      `/api/v1/projects/${encodeURIComponent(id)}?delete_worktrees=true` +
+      `${projectUrl(id)}?delete_worktrees=true` +
         forceConnectedQuery(accepted, false),
     ),
   patch: (id: string, body: PatchProjectBody) =>
-    request<void>("PATCH", `/api/v1/projects/${encodeURIComponent(id)}`, body),
+    request<void>("PATCH", projectUrl(id), body),
   reorder: (projectIds: string[]) =>
     request<void>("POST", "/api/v1/projects/reorder", { project_ids: projectIds }),
   pull: (id: string) =>
-    request<void>("POST", `/api/v1/projects/${encodeURIComponent(id)}/pull`),
+    request<void>("POST", `${projectUrl(id)}/pull`),
   checkoutDefault: (id: string) =>
-    request<void>("POST", `/api/v1/projects/${encodeURIComponent(id)}/checkout-default`),
+    request<void>("POST", `${projectUrl(id)}/checkout-default`),
   // Lists branches after a bounded origin fetch; `fetched: false` means origin branches are cached (`fetch_error` explains why).
   branches: (id: string) =>
     request<{
       branches: BranchChoiceView[]
       fetched: boolean
       fetch_error?: string
-    }>("GET", `/api/v1/projects/${encodeURIComponent(id)}/branches`),
+    }>("GET", `${projectUrl(id)}/branches`),
   // Accepted immediately; outcome arrives on the status stream (400 carries the refusal reason).
   changeBaseBranch: (id: string, branch: string) =>
     request<void>(
       "POST",
-      `/api/v1/projects/${encodeURIComponent(id)}/base-branch`,
+      `${projectUrl(id)}/base-branch`,
       { branch },
     ),
   // Older servers omit `leftovers`.
@@ -108,19 +110,19 @@ export const projectsApi = {
       leftovers?: LeftoverFolderWire[]
     }>(
       "GET",
-      `/api/v1/projects/${encodeURIComponent(id)}/worktrees`,
+      `${projectUrl(id)}/worktrees`,
     ),
   // Server returns 404 if not a managed worktree, 409 if held by an agent; reply reports whether `git branch -D` succeeded.
   deleteWorktree: (id: string, worktreePath: string, deleteBranch: boolean) =>
     request<DeleteWorktreeReply>(
       "DELETE",
-      `/api/v1/projects/${encodeURIComponent(id)}/worktrees?path=${encodeURIComponent(worktreePath)}&delete_branch=${deleteBranch}`,
+      `${projectUrl(id)}/worktrees?path=${encodeURIComponent(worktreePath)}&delete_branch=${deleteBranch}`,
     ),
   // Decided outcomes (including refusals) return 200 with details; 404/400 carries a plain reason.
   deleteLeftoverFolder: (id: string, path: string, deleteBranches: string[]) =>
     request<DeleteLeftoverFolderReply>(
       "POST",
-      `/api/v1/projects/${encodeURIComponent(id)}/leftover-folders/delete`,
+      `${projectUrl(id)}/leftover-folders/delete`,
       { path, delete_branches: deleteBranches },
     ),
   worktreeCounts: () =>
@@ -132,13 +134,13 @@ export const projectsApi = {
   startupLogs: (id: string) =>
     request<StartupLogsList>(
       "GET",
-      `/api/v1/projects/${encodeURIComponent(id)}/startup-logs`,
+      `${projectUrl(id)}/startup-logs`,
     ),
   // Omitting `name` returns the newest run in the project.
   startupLogContent: (id: string, name?: string) =>
     request<StartupLogContent>(
       "GET",
-      `/api/v1/projects/${encodeURIComponent(id)}/startup-logs/content${
+      `${projectUrl(id)}/startup-logs/content${
         name ? `?name=${encodeURIComponent(name)}` : ""
       }`,
     ),

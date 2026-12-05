@@ -118,6 +118,8 @@ function parseJsonOrNull(text: string): unknown {
   }
 }
 
+const sessionUrl = (id: string) => `/api/v1/sessions/${encodeURIComponent(id)}`
+
 const request = createJsonRequest(
   (message, status, responseText) =>
     new SessionsApiError(message, status, parseJsonOrNull(responseText)),
@@ -254,7 +256,7 @@ export interface DeleteBranchAnswers {
 export const sessionsApi = {
   // Live tabs for an agent (bypasses workspace snapshot lag); 404 if gone.
   liveTabs: (id: string) =>
-    request<{ tabs: { id: string }[] }>("GET", `/api/v1/sessions/${encodeURIComponent(id)}`),
+    request<{ tabs: { id: string }[] }>("GET", sessionUrl(id)),
   // Returns 201 with `SessionView`, or 202 with `AcceptedOperation` to
   // correlate the outcome on the events socket.
   create: (body: CreateSessionBody) =>
@@ -295,7 +297,7 @@ export const sessionsApi = {
   ) =>
     request<void>(
       "DELETE",
-      `/api/v1/sessions/${encodeURIComponent(id)}?delete_worktree=${deleteWorktree}` +
+      `${sessionUrl(id)}?delete_worktree=${deleteWorktree}` +
         (deleteFolder === null ? "" : `&delete_folder=${deleteFolder}`) +
         forceConnectedQuery(accepted, false),
       branches === null ? undefined : { branches },
@@ -303,7 +305,7 @@ export const sessionsApi = {
   folderFiles: (id: string) =>
     request<FolderFilesReply>(
       "GET",
-      `/api/v1/sessions/${encodeURIComponent(id)}/folder-files`,
+      `${sessionUrl(id)}/folder-files`,
     ),
   newAgentFolder: (name: string) =>
     request<NewAgentFolderReply>(
@@ -313,31 +315,31 @@ export const sessionsApi = {
   branchUnpushed: (id: string) =>
     request<BranchOffer>(
       "GET",
-      `/api/v1/sessions/${encodeURIComponent(id)}/branch-unpushed`,
+      `${sessionUrl(id)}/branch-unpushed`,
     ),
   // How many files in the agent's worktree are not committed, on its own: no
   // branch is read, so asking leaves the delete that follows as it was.
   uncommittedFiles: (id: string) =>
     request<UncommittedFiles>(
       "GET",
-      `/api/v1/sessions/${encodeURIComponent(id)}/uncommitted-files`,
+      `${sessionUrl(id)}/uncommitted-files`,
     ),
   // Whether renaming leaves a pushed remote branch (`null` if git could not tell).
   branchPushed: (id: string) =>
     request<{ pushed: boolean | null }>(
       "GET",
-      `/api/v1/sessions/${encodeURIComponent(id)}/branch-pushed`,
+      `${sessionUrl(id)}/branch-pushed`,
     ),
   patch: (id: string, body: PatchSessionBody) =>
     request<{ provider_change?: string }>(
       "PATCH",
-      `/api/v1/sessions/${encodeURIComponent(id)}`,
+      sessionUrl(id),
       body,
     ),
   reconnect: (id: string, force: boolean, accepted: readonly string[] | null = null) =>
     request<void>(
       "POST",
-      `/api/v1/sessions/${encodeURIComponent(id)}/reconnect` +
+      `${sessionUrl(id)}/reconnect` +
         forceConnectedQuery(accepted, true),
       { force },
     ),
@@ -346,7 +348,7 @@ export const sessionsApi = {
   kill: (id: string, force = false, accepted: readonly string[] | null = null) =>
     request<void>(
       "POST",
-      `/api/v1/sessions/${encodeURIComponent(id)}/kill` +
+      `${sessionUrl(id)}/kill` +
         forceConnectedQuery(accepted, true),
       { force },
     ),
@@ -359,7 +361,7 @@ export const sessionsApi = {
   ) =>
     request<void>(
       "POST",
-      `/api/v1/sessions/${encodeURIComponent(id)}/recreate-working-copy` +
+      `${sessionUrl(id)}/recreate-working-copy` +
         forceConnectedQuery(accepted, true),
       { restart_tabs: restartTabs },
     ),
@@ -367,7 +369,7 @@ export const sessionsApi = {
   attachPullRequest: (id: string, pr: string) =>
     request<{ op_id: string }>(
       "POST",
-      `/api/v1/sessions/${encodeURIComponent(id)}/pull-requests`,
+      `${sessionUrl(id)}/pull-requests`,
       { pr },
     ),
   // Detach one pull request the user attached. Synchronous; the info status
@@ -375,7 +377,7 @@ export const sessionsApi = {
   detachPullRequest: (id: string, pr: PrKeyView) =>
     request<void>(
       "POST",
-      `/api/v1/sessions/${encodeURIComponent(id)}/pull-requests/detach`,
+      `${sessionUrl(id)}/pull-requests/detach`,
       pr,
     ),
   // Hide, show again, sort and move are synchronous too: the final status rides
@@ -383,25 +385,25 @@ export const sessionsApi = {
   hidePullRequest: (id: string, pr: PrKeyView) =>
     request<void>(
       "POST",
-      `/api/v1/sessions/${encodeURIComponent(id)}/pull-requests/hide`,
+      `${sessionUrl(id)}/pull-requests/hide`,
       pr,
     ),
   showPullRequest: (id: string, pr: PrKeyView) =>
     request<void>(
       "POST",
-      `/api/v1/sessions/${encodeURIComponent(id)}/pull-requests/show`,
+      `${sessionUrl(id)}/pull-requests/show`,
       pr,
     ),
   setPullRequestSort: (id: string, mode: "automatic" | "manual") =>
     request<void>(
       "PUT",
-      `/api/v1/sessions/${encodeURIComponent(id)}/pull-requests/sort`,
+      `${sessionUrl(id)}/pull-requests/sort`,
       { mode },
     ),
   movePullRequest: (id: string, pr: PrKeyView, to: "top" | "up" | "down") =>
     request<void>(
       "POST",
-      `/api/v1/sessions/${encodeURIComponent(id)}/pull-requests/move`,
+      `${sessionUrl(id)}/pull-requests/move`,
       { pr, to },
     ),
   // The order a drag left the shown pull requests in. It must name exactly
@@ -409,13 +411,13 @@ export const sessionsApi = {
   reorderPullRequests: (id: string, order: PrKeyView[]) =>
     request<void>(
       "PUT",
-      `/api/v1/sessions/${encodeURIComponent(id)}/pull-requests/order`,
+      `${sessionUrl(id)}/pull-requests/order`,
       { order },
     ),
   pullRequestBranches: (id: string) =>
     request<PrBranchesView>(
       "GET",
-      `/api/v1/sessions/${encodeURIComponent(id)}/pull-requests/branches`,
+      `${sessionUrl(id)}/pull-requests/branches`,
     ),
   // Flat model: reorder every agent as one global list. `sessionIds` must be the
   // complete session set, in the desired order (the server validates strictly).
@@ -427,20 +429,20 @@ export const sessionsApi = {
   rerunStartupCommand: (id: string) =>
     request<void>(
       "POST",
-      `/api/v1/sessions/${encodeURIComponent(id)}/rerun-startup-command`,
+      `${sessionUrl(id)}/rerun-startup-command`,
     ),
   // List the agent's startup-command log files (newest first) with the newest
   // file's contents pre-loaded for immediate display.
   startupLogs: (id: string) =>
     request<StartupLogsList>(
       "GET",
-      `/api/v1/sessions/${encodeURIComponent(id)}/startup-logs`,
+      `${sessionUrl(id)}/startup-logs`,
     ),
   // Read one startup-command log file by name (empty name returns the newest).
   startupLogContent: (id: string, name?: string) =>
     request<StartupLogContent>(
       "GET",
-      `/api/v1/sessions/${encodeURIComponent(id)}/startup-logs/content${
+      `${sessionUrl(id)}/startup-logs/content${
         name ? `?name=${encodeURIComponent(name)}` : ""
       }`,
     ),
