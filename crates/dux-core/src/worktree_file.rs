@@ -916,10 +916,7 @@ fn entry_literal_path(worktree: &Path, rel_path: &str) -> anyhow::Result<PathBuf
     {
         anyhow::bail!("invalid worktree path: {rel_path}");
     }
-    if rp
-        .iter()
-        .any(|c| c.to_str().is_some_and(|s| s.eq_ignore_ascii_case(".git")))
-    {
+    if crate::git::has_git_component(rp) {
         anyhow::bail!("refusing to access the git directory: {rel_path}");
     }
     Ok(worktree.join(rel_path))
