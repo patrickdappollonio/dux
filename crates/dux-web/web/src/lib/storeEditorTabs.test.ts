@@ -191,7 +191,6 @@ describe("editor tabs store slice", () => {
   it("editorOpenFile without an explicit mode preserves an existing tab's mode (tree/search re-click)", async () => {
     const mod = await loadStore()
     mod.openEditor(agentRoot("s1"), "a.ts", "diff")
-    // A tree/search click on the already-open path carries no mode intent.
     mod.editorOpenFile(agentRoot("s1"), "a.ts")
     const tabs = mod.getSnapshot().editorTabs["agent:s1"].tabs
     expect(tabs).toHaveLength(1)
@@ -262,8 +261,6 @@ describe("editor tabs store slice", () => {
     mod.editorOpenFile(agentRoot("s1"), "a.ts")
     const id = mod.getSnapshot().editorTabs["agent:s1"].tabs[0].id
     const before = mod.getSnapshot().editorTabs["agent:s1"]
-    // The freshly-opened tab already starts at dirty: false, so setting it to
-    // false again must not replace the session's tabs-state object.
     mod.editorSetTabDirty(agentRoot("s1"), id, false)
     expect(mod.getSnapshot().editorTabs["agent:s1"]).toBe(before)
   })
@@ -298,7 +295,6 @@ describe("editor tabs store slice", () => {
     const tabs = mod.getSnapshot().editorTabs["agent:s1"]
     expect(tabs.tabs).toEqual([])
     expect(tabs.activeId).toBeNull()
-    // The overlay itself stays open, only the tab list emptied.
     expect(mod.getSnapshot().editorTarget).not.toBeNull()
   })
 
@@ -390,7 +386,6 @@ describe("editor tabs store slice", () => {
     mod.openEditor(agentRoot("s1"), "a.ts")
     expect(mod.getSnapshot().editorTabs["agent:s1"].tabs).toHaveLength(1)
 
-    // Session s1 disappears from a later spine (deleted by this or another client).
     spineBody = makeSpine(["s2"])
     fireSessionsChanged()
     await tick()
@@ -400,7 +395,7 @@ describe("editor tabs store slice", () => {
   })
 })
 
-// (f) drafts survive editor close: the store is what prunes the draft cache
+// Drafts survive editor close: the store is what prunes the draft cache
 // (a tab that no longer exists must take its draft with it, whether or not an
 // EditorBody is mounted) and what arms/disarms the beforeunload guard off the
 // STORE dirty flags (which outlive the component).
@@ -473,7 +468,6 @@ describe("draft cache and unload guard wiring", () => {
     mod.closeEditor()
     expect(removed).not.toContain("beforeunload")
 
-    // The per-tab discard clears the flag with the tab, and the guard drops.
     mod.editorCloseTab(agentRoot("s1"), tabId)
     expect(removed).toContain("beforeunload")
   })

@@ -268,7 +268,7 @@ describe("the reference-first from-PR flow", () => {
     expect(createBodies()).toEqual([])
     const said = toasts.map((t) => t.message).join(" ")
     expect(said).toContain("github.com/acme/unknown")
-    // dux does not clone, and the wording must not imply it might.
+    // Without a clone offer, dux does not clone on its own, and the wording must not imply it might.
     expect(said.toLowerCase()).not.toContain("clone")
     expect(said.toLowerCase()).not.toContain("download")
     expect(mod.getSnapshot().newAgentPickerIntent).toBe("from_pr")
@@ -753,7 +753,6 @@ describe("the offer to clone a repository dux has no project for", () => {
       warned: "busy:#3:fix-thing-review:x",
       agreed: false,
     })
-    // The final still reaches the toast.
     expect(toasts.map((t) => t.tone)).toContain("error")
   })
 
