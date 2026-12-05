@@ -1146,6 +1146,24 @@ fn acquire_ws_permit(
     }
 }
 
+/// The 403 answering a WebSocket upgrade whose `Origin` is not this server's.
+fn cross_origin_upgrade_refused() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        "cross-origin WebSocket upgrade rejected",
+    )
+        .into_response()
+}
+
+/// The 503 answering a WebSocket upgrade whose connection class is at its cap.
+fn too_many_ws_connections() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        "too many WebSocket connections; try again shortly",
+    )
+        .into_response()
+}
+
 /// Which PTY a nested socket streams: an agent session's provider PTY, a companion
 /// terminal's, or an extra tab's.
 enum PtyTarget {
@@ -1340,11 +1358,7 @@ async fn ws_session_pty_upgrade(
     headers: HeaderMap,
 ) -> impl IntoResponse {
     if !same_origin_allowed(&headers) {
-        return (
-            StatusCode::FORBIDDEN,
-            "cross-origin WebSocket upgrade rejected",
-        )
-            .into_response();
+        return cross_origin_upgrade_refused();
     }
     // Validate the session before the upgrade, length-bound first, so a bad id is a clean
     // 404 rather than a socket that opens and closes.
@@ -1364,11 +1378,7 @@ async fn ws_session_pty_upgrade(
         "/ws/sessions/:id/pty",
         "max_websocket_agent_connections",
     ) else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "too many WebSocket connections; try again shortly",
-        )
-            .into_response();
+        return too_many_ws_connections();
     };
     upgrade_pty_socket(
         PtyUpgrade {
@@ -1397,11 +1407,7 @@ async fn ws_terminal_pty_upgrade(
     headers: HeaderMap,
 ) -> impl IntoResponse {
     if !same_origin_allowed(&headers) {
-        return (
-            StatusCode::FORBIDDEN,
-            "cross-origin WebSocket upgrade rejected",
-        )
-            .into_response();
+        return cross_origin_upgrade_refused();
     }
     if !crate::rest_common::id_within_bound(&id) || !crate::rest_common::id_within_bound(&tid) {
         return (StatusCode::NOT_FOUND, "unknown terminal").into_response();
@@ -1420,11 +1426,7 @@ async fn ws_terminal_pty_upgrade(
         "/ws/sessions/:id/terminals/:tid/pty",
         "max_websocket_terminal_connections",
     ) else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "too many WebSocket connections; try again shortly",
-        )
-            .into_response();
+        return too_many_ws_connections();
     };
     upgrade_pty_socket(
         PtyUpgrade {
@@ -1453,11 +1455,7 @@ async fn ws_project_terminal_pty_upgrade(
     headers: HeaderMap,
 ) -> impl IntoResponse {
     if !same_origin_allowed(&headers) {
-        return (
-            StatusCode::FORBIDDEN,
-            "cross-origin WebSocket upgrade rejected",
-        )
-            .into_response();
+        return cross_origin_upgrade_refused();
     }
     if !crate::rest_common::id_within_bound(&id) || !crate::rest_common::id_within_bound(&tid) {
         return (StatusCode::NOT_FOUND, "unknown terminal").into_response();
@@ -1477,11 +1475,7 @@ async fn ws_project_terminal_pty_upgrade(
         "/ws/projects/:id/terminals/:tid/pty",
         "max_websocket_terminal_connections",
     ) else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "too many WebSocket connections; try again shortly",
-        )
-            .into_response();
+        return too_many_ws_connections();
     };
     upgrade_pty_socket(
         PtyUpgrade {
@@ -1510,11 +1504,7 @@ async fn ws_standalone_terminal_pty_upgrade(
     headers: HeaderMap,
 ) -> impl IntoResponse {
     if !same_origin_allowed(&headers) {
-        return (
-            StatusCode::FORBIDDEN,
-            "cross-origin WebSocket upgrade rejected",
-        )
-            .into_response();
+        return cross_origin_upgrade_refused();
     }
     if !crate::rest_common::id_within_bound(&tid) {
         return (StatusCode::NOT_FOUND, "unknown terminal").into_response();
@@ -1530,11 +1520,7 @@ async fn ws_standalone_terminal_pty_upgrade(
         "/ws/terminals/:tid/pty",
         "max_websocket_terminal_connections",
     ) else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "too many WebSocket connections; try again shortly",
-        )
-            .into_response();
+        return too_many_ws_connections();
     };
     upgrade_pty_socket(
         PtyUpgrade {
@@ -1609,11 +1595,7 @@ async fn ws_tab_pty_upgrade(
     headers: HeaderMap,
 ) -> impl IntoResponse {
     if !same_origin_allowed(&headers) {
-        return (
-            StatusCode::FORBIDDEN,
-            "cross-origin WebSocket upgrade rejected",
-        )
-            .into_response();
+        return cross_origin_upgrade_refused();
     }
     if !crate::rest_common::id_within_bound(&id) || !crate::rest_common::id_within_bound(&tab) {
         return (StatusCode::NOT_FOUND, "unknown tab").into_response();
@@ -1629,11 +1611,7 @@ async fn ws_tab_pty_upgrade(
             "/ws/sessions/:id/tabs/:tab/pty",
             "max_websocket_agent_connections",
         ) else {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "too many WebSocket connections; try again shortly",
-            )
-                .into_response();
+            return too_many_ws_connections();
         };
         return upgrade_pty_socket(
             PtyUpgrade {
@@ -1673,11 +1651,7 @@ async fn ws_tab_pty_upgrade(
         "/ws/sessions/:id/tabs/:tab/pty",
         "max_websocket_tab_connections",
     ) else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "too many WebSocket connections; try again shortly",
-        )
-            .into_response();
+        return too_many_ws_connections();
     };
     let context = PtySocketContext::of(&state, peer.ip(), permit, &headers);
     ws.max_message_size(MAX_WS_MESSAGE_SIZE)
@@ -2667,11 +2641,7 @@ async fn ws_events_upgrade(
     headers: HeaderMap,
 ) -> impl IntoResponse {
     if !same_origin_allowed(&headers) {
-        return (
-            StatusCode::FORBIDDEN,
-            "cross-origin WebSocket upgrade rejected",
-        )
-            .into_response();
+        return cross_origin_upgrade_refused();
     }
     let Some(permit) = acquire_ws_permit(
         &state.ws_events_semaphore,
@@ -2679,11 +2649,7 @@ async fn ws_events_upgrade(
         "/ws/events",
         "max_websocket_events_connections",
     ) else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "too many WebSocket connections; try again shortly",
-        )
-            .into_response();
+        return too_many_ws_connections();
     };
     let context = EventsSocketContext {
         engine: state.engine.clone(),
