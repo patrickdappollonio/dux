@@ -2,14 +2,13 @@
 // Each request stamps the connection id so the server routes status back to this client.
 
 import { apiFetch, rethrowAuthInterruption } from "./apiFetch"
-import { getConnectionId } from "./connection"
+import { stampConnectionId } from "./connection"
 import type { ReleaseNotesView } from "./bootstrapApi"
 import { refusalDetail } from "./refusalDetail"
 
 function headers(): Record<string, string> {
   const h: Record<string, string> = { "content-type": "application/json" }
-  const id = getConnectionId()
-  if (id) h["x-connection-id"] = id
+  stampConnectionId(h)
   return h
 }
 

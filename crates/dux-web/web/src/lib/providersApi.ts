@@ -1,6 +1,6 @@
 import { apiFetch, rethrowAuthInterruption } from "./apiFetch"
 import { SetChangedError } from "./configApi"
-import { getConnectionId } from "./connection"
+import { stampConnectionId } from "./connection"
 import type { ProseSegment } from "./prose"
 import { refusalDetail } from "./refusalDetail"
 
@@ -121,8 +121,7 @@ export const providersApi = {
       ? "/api/v1/providers?force_connected=true"
       : "/api/v1/providers"
     const headers: Record<string, string> = { "content-type": "application/json" }
-    const id = getConnectionId()
-    if (id) headers["x-connection-id"] = id
+    stampConnectionId(headers)
 
     let resp: Response
     try {

@@ -2,7 +2,7 @@
 // back to this client, and the server emits `config.changed` on success.
 
 import { apiFetch, rethrowAuthInterruption } from "./apiFetch"
-import { getConnectionId } from "./connection"
+import { stampConnectionId } from "./connection"
 import type { SettingValue } from "./settingsDescriptors"
 import type { MacroView } from "./types"
 import { refusalDetail } from "./refusalDetail"
@@ -64,8 +64,7 @@ async function sendSet(
 
 async function request(method: string, path: string, body: unknown): Promise<Response> {
   const headers: Record<string, string> = { "content-type": "application/json" }
-  const id = getConnectionId()
-  if (id) headers["x-connection-id"] = id
+  stampConnectionId(headers)
   let resp: Response
   try {
     resp = await apiFetch(path, {
@@ -146,8 +145,7 @@ export const configApi = {
     const headers: Record<string, string> = {
       "content-type": "application/json",
     }
-    const id = getConnectionId()
-    if (id) headers["x-connection-id"] = id
+    stampConnectionId(headers)
     let resp: Response
     try {
       resp = await apiFetch("/api/v1/server/tailscale-mode", {

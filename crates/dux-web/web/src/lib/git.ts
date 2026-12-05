@@ -2,7 +2,7 @@
 // The server validates session and path containment; project-scoped operations live in `projectsApi`.
 
 import { apiFetch } from "./apiFetch"
-import { getConnectionId } from "./connection"
+import { stampConnectionId } from "./connection"
 import { isRowDriven } from "./rowDriven"
 import { refusalDetail } from "./refusalDetail"
 
@@ -29,8 +29,7 @@ async function postGit(
   }
   // Scopes async status-stream toasts to this client; absent until the `connected` frame.
   if (opts?.scopeToConnection) {
-    const id = getConnectionId()
-    if (id) headers["x-connection-id"] = id
+    stampConnectionId(headers)
   }
   const resp = await apiFetch(path, {
     method: "POST",

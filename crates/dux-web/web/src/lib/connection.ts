@@ -53,3 +53,7 @@ export function getPreviousConnectionId(): string | null {
 export function getConnectionId(): string | null {
   return connectionId
 }
+
+export function stampConnectionId(headers: Record<string, string>): void {
+  if (connectionId) headers["x-connection-id"] = connectionId
+}
