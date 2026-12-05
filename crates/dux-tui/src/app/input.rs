@@ -24596,6 +24596,31 @@ not_a_real_action = ["x"]
         }
     }
 
+    /// Insert a shell terminal named "shell" as "term-1", owned by session
+    /// `s1`, optionally carrying `foreground_cmd`.
+    fn add_shell_terminal(app: &mut App, foreground_cmd: Option<&str>) {
+        let args: Vec<String> = vec![];
+        app.engine.companion_terminals.insert(
+            "term-1".to_string(),
+            crate::app::CompanionTerminal {
+                owner: dux_core::model::TerminalOwner::Session("s1".to_string()),
+                label: "shell".to_string(),
+                foreground_cmd: foreground_cmd.map(str::to_string),
+                client: PtyClient::spawn(
+                    "/bin/sh",
+                    &args,
+                    std::path::Path::new("."),
+                    24,
+                    80,
+                    1_000,
+                )
+                .expect("spawn terminal"),
+                sort_order: 1,
+                created_at: chrono::Utc::now(),
+            },
+        );
+    }
+
     /// Open the palette with `filter` typed and the cursor on `selected`.
     fn palette_app(filter: &str, selected: usize) -> App {
         let mut app = test_app(default_bindings());
@@ -24626,26 +24651,7 @@ not_a_real_action = ["x"]
         // `terminal` and vanish with the terminal, so a cursor on the last row
         // is left pointing past the end of the list the user can see.
         let mut app = palette_app("terminal", 0);
-        let args: Vec<String> = vec![];
-        app.engine.companion_terminals.insert(
-            "term-1".to_string(),
-            crate::app::CompanionTerminal {
-                owner: dux_core::model::TerminalOwner::Session("s1".to_string()),
-                label: "shell".to_string(),
-                foreground_cmd: None,
-                client: PtyClient::spawn(
-                    "/bin/sh",
-                    &args,
-                    std::path::Path::new("."),
-                    24,
-                    80,
-                    1_000,
-                )
-                .expect("spawn terminal"),
-                sort_order: 1,
-                created_at: chrono::Utc::now(),
-            },
-        );
+        add_shell_terminal(&mut app, None);
         let with_terminal = app.filtered_palette_commands("terminal").len();
         let last = with_terminal - 1;
         app.set_command_palette_selection(last);
@@ -24983,26 +24989,7 @@ not_a_real_action = ["x"]
         // A terminal whose foreground is owned by an app is Running (its spinner
         // and state word animate) even with no output streaming, so the loop
         // must animate for it too, not only for PTY-streaming rows.
-        let args: Vec<String> = vec![];
-        app.engine.companion_terminals.insert(
-            "term-1".to_string(),
-            crate::app::CompanionTerminal {
-                owner: dux_core::model::TerminalOwner::Session("s1".to_string()),
-                label: "shell".to_string(),
-                foreground_cmd: Some("vim".to_string()),
-                client: PtyClient::spawn(
-                    "/bin/sh",
-                    &args,
-                    std::path::Path::new("."),
-                    24,
-                    80,
-                    1_000,
-                )
-                .expect("spawn terminal"),
-                sort_order: 1,
-                created_at: chrono::Utc::now(),
-            },
-        );
+        add_shell_terminal(&mut app, Some("vim"));
         assert!(app.any_row_animating());
     }
 
@@ -25411,26 +25398,7 @@ not_a_real_action = ["x"]
     #[test]
     fn command_palette_shows_terminal_move_commands_with_a_terminal() {
         let mut app = test_app(default_bindings());
-        let args: Vec<String> = vec![];
-        app.engine.companion_terminals.insert(
-            "term-1".to_string(),
-            crate::app::CompanionTerminal {
-                owner: dux_core::model::TerminalOwner::Session("s1".to_string()),
-                label: "shell".to_string(),
-                foreground_cmd: None,
-                client: PtyClient::spawn(
-                    "/bin/sh",
-                    &args,
-                    std::path::Path::new("."),
-                    24,
-                    80,
-                    1_000,
-                )
-                .expect("spawn terminal"),
-                sort_order: 1,
-                created_at: chrono::Utc::now(),
-            },
-        );
+        add_shell_terminal(&mut app, None);
         assert!(!app.filtered_palette_commands("move-terminal-up").is_empty());
     }
 
