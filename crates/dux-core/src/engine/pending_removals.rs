@@ -407,14 +407,7 @@ impl Engine {
             .iter()
             .map(|agent| crate::worktree_manager::BusyFolder {
                 folder: std::path::PathBuf::from(agent.directory()),
-                reason: Occupant::Agent {
-                    id: agent.id.clone(),
-                    label: agent.display_label(),
-                    directory: agent.directory().to_string(),
-                    standalone: agent.workspace.as_managed().is_none(),
-                    exact: false,
-                }
-                .reason(),
+                reason: Occupant::agent(agent, false).reason(),
                 agent_id: Some(agent.id.clone()),
             })
             .collect();
@@ -479,16 +472,13 @@ pub(crate) fn occupant_in(
         .find(|s| s.workspace.as_managed().is_none())
         .or_else(|| agents.first())
     {
-        return Some(Occupant::Agent {
-            id: agent.id.clone(),
-            label: agent.display_label(),
-            directory: agent.directory().to_string(),
-            standalone: agent.workspace.as_managed().is_none(),
-            exact: crate::worktree_ops::spelled_same(
+        return Some(Occupant::agent(
+            agent,
+            crate::worktree_ops::spelled_same(
                 &crate::worktree_ops::path_key(std::path::Path::new(agent.directory())),
                 &crate::worktree_ops::path_key(folder),
             ),
-        });
+        ));
     }
     if let Some((name, path)) = facts
         .projects
@@ -575,13 +565,7 @@ pub(crate) fn link_occupant_in(
         .filter(|s| Some(s.id.as_str()) != removing)
         .find(|s| at(s.directory()))
     {
-        return Some(Occupant::Agent {
-            id: agent.id.clone(),
-            label: agent.display_label(),
-            directory: agent.directory().to_string(),
-            standalone: agent.workspace.as_managed().is_none(),
-            exact: true,
-        });
+        return Some(Occupant::agent(agent, true));
     }
     if let Some((name, path)) = facts.projects.iter().find(|(_, path)| at(path)) {
         return Some(Occupant::Project {
@@ -675,6 +659,18 @@ pub(crate) enum Occupant {
 }
 
 impl Occupant {
+    /// The occupancy an agent session records, with `exact` set when its folder
+    /// is the folder asked about rather than one inside it.
+    pub(crate) fn agent(agent: &crate::model::AgentSession, exact: bool) -> Self {
+        Self::Agent {
+            id: agent.id.clone(),
+            label: agent.display_label(),
+            directory: agent.directory().to_string(),
+            standalone: agent.workspace.as_managed().is_none(),
+            exact,
+        }
+    }
+
     /// What the worktree manager answers: an agent whose own worktree this is
     /// holds it; anything else makes it busy, with what.
     pub(crate) fn manager_outcome(&self) -> crate::worktree_manager::RemovalOutcome {
