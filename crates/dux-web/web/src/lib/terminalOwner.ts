@@ -1,41 +1,21 @@
-// Terminal ownership, defined once and switched on exhaustively.
-//
-// A terminal is owned by exactly one owner and ownership never changes after
-// spawn. The owner is a tagged value the server sends (`TerminalOwnerWire`), and
-// every decision it drives goes through a `switch` whose last statement is
-// `assertNever`, so a new variant is a compile error at every site that has to
-// answer for it. A two-way `owner.kind === "session" ? ... : ...` conditional is
-// the failure this prevents: it keeps compiling for a third kind and treats it
-// as a project.
+// Exhaustive terminal-ownership helpers; ownership is fixed at spawn and every
+// helper ends in `assertNever` so adding a variant fails to compile.
 
 import { assertNever } from "@/lib/assertNever"
 
-// The serialized owner, exactly as it arrives on `TerminalView.owner`. Field
-// names are the server's (snake_case); `TerminalOwnerRef` below is the
-// client-side spelling used by the store and the URL.
+// Server wire spelling on `TerminalView.owner` (snake_case).
 export type TerminalOwnerWire =
   | { kind: "session"; session_id: string }
   | { kind: "project"; project_id: string }
-  // Owned by nothing: a standalone terminal, opened in the user's home
-  // directory. There is no owner id to carry, so it carries what its row names
-  // it by instead: the server-side directory it opened in, already written with
-  // the home directory collapsed to `~`, because the browser is not necessarily
-  // on the same machine.
+  // `cwd_label` is the server-formatted start directory with home collapsed to `~`.
   | { kind: "standalone"; cwd_label: string }
 
-// The client-side owner reference: the same union, in the app's own spelling.
-// It is what the selected target carries, what the deep-link parser produces,
-// and what the REST/websocket URL builders take.
+// Client-side owner reference used by the store, router, and URL builders.
 export type TerminalOwnerRef =
   | { kind: "session"; sessionId: string }
   | { kind: "project"; projectId: string }
-  // No id, because there is no owner. Every standalone terminal shares this one
-  // reference value: the terminal id is what tells two of them apart, and the
-  // address they live at (`#/terminal/<id>`) carries no owner segment either.
   | { kind: "standalone" }
 
-// Wire → client. The one ingestion point for ownership, so nothing downstream
-// reads the server's field names.
 export function ownerRefFromWire(owner: TerminalOwnerWire): TerminalOwnerRef {
   switch (owner.kind) {
     case "session":
@@ -49,18 +29,8 @@ export function ownerRefFromWire(owner: TerminalOwnerWire): TerminalOwnerRef {
   }
 }
 
-// A handler per owner variant, mapped over the union's `kind`. A `switch` inside
-// a helper only protects the helper: `ownerSessionId` below is exhaustive, yet a
-// caller that reduces an owner to that nullable id keeps compiling the day a new
-// variant starts answering null. A consumer whose behaviour depends on the owner
-// takes one of these instead, and the object literal it writes is missing a key
-// the moment a variant is added, which is a compile error where the decision
-// lives.
-//
-// Use `matchOwner`/`matchWireOwner` wherever the owner selects what is rendered,
-// where a row is emitted, or what something is called. Use `ownerSessionId` and
-// the two-bucket grouping only where "is it a session or not" really is the
-// whole question, and say so at the call site.
+// Exhaustive per-kind dispatch table so callers get a compile error when a new
+// owner variant is added.
 export type OwnerMatch<T> = {
   [K in TerminalOwnerRef["kind"]]: (
     owner: Extract<TerminalOwnerRef, { kind: K }>,
@@ -80,9 +50,6 @@ export function matchOwner<T>(owner: TerminalOwnerRef, on: OwnerMatch<T>): T {
   }
 }
 
-// The wire spelling of the same matcher, for consumers holding a
-// `TerminalView.owner` straight off the spine that never need the client
-// spelling.
 export type WireOwnerMatch<T> = {
   [K in TerminalOwnerWire["kind"]]: (
     owner: Extract<TerminalOwnerWire, { kind: K }>,
@@ -105,15 +72,7 @@ export function matchWireOwner<T>(
   }
 }
 
-// The owning session's id, or null when this terminal belongs to something that
-// is not a session. Session-scoped UI (the changes pane, the agent breadcrumb,
-// the session PTY route) hangs off this and already tolerates null, which makes
-// null the right answer rather than a special case at each call site.
-//
-// Lossy on purpose: it collapses every non-session owner into one answer, so use
-// it only where "is it a session or not" is the entire decision, and say so at
-// the call site. Anything that has to say something about the owner (name it,
-// place its row, choose its screen) uses `matchOwner` above instead.
+// Deliberately lossy: collapses all non-session owners to `null` (prefer `matchOwner` otherwise).
 export function ownerSessionId(owner: TerminalOwnerRef): string | null {
   switch (owner.kind) {
     case "session":
@@ -126,8 +85,7 @@ export function ownerSessionId(owner: TerminalOwnerRef): string | null {
   }
 }
 
-// The owning PROJECT's id, or null when this terminal belongs to something that
-// is not a project. Lossy on purpose, on the same terms as `ownerSessionId`.
+// Deliberately lossy: collapses all non-project owners to `null` (prefer `matchOwner` otherwise).
 export function ownerProjectId(owner: TerminalOwnerRef): string | null {
   switch (owner.kind) {
     case "session":
@@ -141,9 +99,6 @@ export function ownerProjectId(owner: TerminalOwnerRef): string | null {
   }
 }
 
-// Whether a wire owner and a client owner reference name the same owner. Used
-// to select a terminal's siblings and to test membership without unpacking the
-// two spellings by hand.
 export function sameOwner(
   wire: TerminalOwnerWire,
   ref: TerminalOwnerRef,
@@ -153,9 +108,7 @@ export function sameOwner(
       return ref.kind === "session" && ref.sessionId === wire.session_id
     case "project":
       return ref.kind === "project" && ref.projectId === wire.project_id
-    // Every standalone terminal has the same owner, so this is a kind test and
-    // nothing more. Two standalone terminals are each other's siblings, which is
-    // what makes `terminalTitle` disambiguate two of them running `vim`.
+    // All standalone terminals share one owner and are siblings for title disambiguation.
     case "standalone":
       return ref.kind === "standalone"
     default:
@@ -163,9 +116,6 @@ export function sameOwner(
   }
 }
 
-// Whether two wire owners name the same owner. Backs the sibling grouping in
-// `assembleFlatTerminals` (a terminal's siblings are the terminals sharing its
-// owner).
 export function sameWireOwner(
   a: TerminalOwnerWire,
   b: TerminalOwnerWire,
@@ -182,18 +132,13 @@ export function sameWireOwner(
   }
 }
 
-// A stable string key for an owner, for grouping terminals by owner in a Map.
-// The `kind` prefix is what keeps a session and a project that happen to share
-// an id from colliding into one group.
+// Stable Map key; the `kind` prefix prevents session/project id collisions.
 export function ownerKey(owner: TerminalOwnerWire): string {
   switch (owner.kind) {
     case "session":
       return `session:${owner.session_id}`
     case "project":
       return `project:${owner.project_id}`
-    // One group for every standalone terminal, which is correct: they all share
-    // the one owner. The `standalone` prefix cannot collide with an id-bearing
-    // key, and the absence of an id after it is the point.
     case "standalone":
       return "standalone"
     default:
