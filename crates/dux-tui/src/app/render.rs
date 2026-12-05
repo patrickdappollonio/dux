@@ -1391,10 +1391,7 @@ pub(super) fn delete_agent_branch_checkbox_prose(branches: &[&str]) -> Prose {
     let mut label = Prose::new();
     match branches {
         [] => {}
-        [branch] => {
-            label.push_text("Also delete the branch ");
-            label.push_name(*branch);
-        }
+        [branch] => label = dux_core::delete_agent_prose::current_branch_label_prose(branch),
         _ => {
             label.push_text("Also delete the branches ");
             for (index, branch) in branches.iter().enumerate() {
@@ -1454,7 +1451,7 @@ pub(super) fn delete_worktree_checkbox_label(branch: Option<&str>) -> String {
 /// [`delete_worktree_checkbox_label`] with the branch marked as a name.
 pub(super) fn delete_worktree_checkbox_prose(branch: Option<&str>) -> Prose {
     match branch {
-        Some(branch) => Prose::new().text("Also delete the branch ").name(branch),
+        Some(branch) => dux_core::delete_agent_prose::current_branch_label_prose(branch),
         None => Prose::new(),
     }
 }
