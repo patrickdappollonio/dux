@@ -3099,7 +3099,11 @@ pub enum MoveTo {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum SidebarRow {
     Agent(String),
-    Terminal { row_id: String, terminal_id: String },
+    Terminal {
+        row_id: String,
+        terminal_id: String,
+        name: String,
+    },
 }
 
 impl SidebarRow {
@@ -3295,6 +3299,7 @@ fn sidebar_plan(state: &SidebarState) -> SidebarPlan {
                 FlatRow::Terminal(index) => SidebarRow::Terminal {
                     row_id: list_terminals[index].row_id.clone(),
                     terminal_id: list_terminals[index].terminal_id.clone(),
+                    name: list_terminals[index].name.clone(),
                 },
             })
             .collect(),
@@ -3302,18 +3307,25 @@ fn sidebar_plan(state: &SidebarState) -> SidebarPlan {
     }
 }
 
-/// The row `query` names, among the agents a sidebar is showing.
-fn select_agent<'a>(sessions: &'a [Agent], query: &str) -> Result<&'a Agent, CliError> {
-    let names: Vec<(String, String)> = sessions
+/// The agent `query` names among the sidebar's rows: its row's index and its
+/// name.
+fn select_sidebar_row_agent(
+    state: &SidebarState,
+    plan: &SidebarPlan,
+    query: &str,
+) -> Result<(usize, String), CliError> {
+    let shown: Vec<(usize, String, String)> = plan
+        .rows
         .iter()
-        .map(|agent| (agent.id.clone(), agent.name()))
+        .enumerate()
+        .filter_map(|(index, row)| {
+            let id = row.agent_id()?;
+            let agent = state.sessions.iter().find(|agent| agent.id == id)?;
+            Some((index, agent.id.clone(), agent.name()))
+        })
         .collect();
-    let found = output::select("agent", query, &names, |name| &name.0, |name| &name.1)?;
-    let index = names
-        .iter()
-        .position(|name| name.0 == found.0)
-        .expect("selected");
-    Ok(&sessions[index])
+    let found = output::select("agent", query, &shown, |row| &row.1, |row| &row.2)?;
+    Ok((found.0, found.2.clone()))
 }
 
 /// The new order after moving the item at `from`, or `None` when it is already
@@ -3532,6 +3544,7 @@ fn sidebar_update(
             SidebarRow::Terminal {
                 row_id,
                 terminal_id,
+                ..
             } => {
                 first_tabs.push(terminal_id.clone());
                 anchors.push((row_id.clone(), terminal_id.clone(), after.clone()));
@@ -3691,6 +3704,7 @@ fn predicted_rows(
             FlatRow::Terminal(index) => SidebarRow::Terminal {
                 row_id: ordered[index].row_id.clone(),
                 terminal_id: ordered[index].terminal_id.clone(),
+                name: ordered[index].name.clone(),
             },
         })
         .collect()
@@ -3786,14 +3800,8 @@ pub fn agents_move(
     if_attached: IfAttached,
 ) -> Result<Planned, CliError> {
     let state = sidebar_state(client)?;
-    let agent = select_agent(&state.sessions, query)?;
-    let name = agent.name();
     let plan = sidebar_plan(&state);
-    let from = plan
-        .rows
-        .iter()
-        .position(|row| row.agent_id() == Some(agent.id.as_str()))
-        .expect("every agent listed is a sidebar row");
+    let (from, name) = select_sidebar_row_agent(&state, &plan, query)?;
     let rows = plan.rows.len();
     let (index, update) = match sidebar_move(
         &state,
@@ -3840,50 +3848,45 @@ pub fn terminals_move(
     if_attached: IfAttached,
 ) -> Result<Planned, CliError> {
     let state = sidebar_state(client)?;
+    let plan = sidebar_plan(&state);
     let named_row = state
         .terminals
         .iter()
-        .filter_map(|terminal| terminal.row.as_ref())
-        .find(|row| row.id == query)
-        .map(|row| row.id.clone());
-    let row_id = if let Some(row_id) = named_row {
-        row_id
-    } else {
-        let terminal = output::select(
+        .find(|terminal| terminal.row.as_ref().is_some_and(|row| row.id == query));
+    let terminal = match named_row {
+        Some(terminal) => terminal,
+        None => output::select(
             "terminal",
             query,
             &state.terminals,
             |terminal| &terminal.id,
             |terminal| &terminal.label,
-        )?;
-        match &terminal.owner {
-            Owner::Session { .. } => {
-                return Err(CliError::new(
-                    Exit::Usage,
-                    format!(
-                        "Terminal {} belongs to an agent, so it has no row of its own in the sidebar: it docks under the agent. Move the agent instead.",
-                        terminal.label
-                    ),
-                ));
-            }
-            Owner::Project { .. } | Owner::Standalone { .. } => terminal
-                .row
-                .as_ref()
-                .map_or_else(|| terminal.id.clone(), |row| row.id.clone()),
-        }
+        )?,
     };
-    let plan = sidebar_plan(&state);
-    let from = plan
+    let row_id = terminal
+        .row
+        .as_ref()
+        .map_or(terminal.id.as_str(), |row| row.id.as_str());
+    let shown = plan
         .rows
         .iter()
-        .position(|row| matches!(row, SidebarRow::Terminal { row_id: id, .. } if id == &row_id))
-        .expect("every project and standalone terminal is a sidebar row");
-    let name = plan
-        .list_terminals
-        .iter()
-        .find(|terminal| terminal.row_id == row_id)
-        .map(|terminal| terminal.name.clone())
-        .expect("every sidebar terminal row is a folded terminal row");
+        .enumerate()
+        .find_map(|(index, row)| match row {
+            SidebarRow::Terminal {
+                row_id: id, name, ..
+            } if id == row_id => Some((index, name.clone())),
+            SidebarRow::Agent(_) | SidebarRow::Terminal { .. } => None,
+        });
+    // Only an agent's own terminals have no row: they dock under the agent.
+    let Some((from, name)) = shown else {
+        return Err(CliError::new(
+            Exit::Usage,
+            format!(
+                "Terminal {} belongs to an agent, so it has no row of its own in the sidebar: it docks under the agent. Move the agent instead.",
+                terminal.label
+            ),
+        ));
+    };
     let rows = plan.rows.len();
     let (index, update) = match sidebar_move(
         &state,
@@ -3924,13 +3927,16 @@ pub fn terminals_move(
 /// project, or `to` is a position past the projects.
 pub fn projects_move(client: &Client, query: &str, to: MoveTo) -> Result<Planned, CliError> {
     let listed = projects(client)?;
-    let project = find_project(&listed, query)?;
+    let indexed: Vec<(usize, &Project)> = listed.iter().enumerate().collect();
+    let &(from, project) = output::select(
+        "project",
+        query,
+        &indexed,
+        |(_, project)| &project.id,
+        |(_, project)| &project.name,
+    )?;
     let name = project.name.clone();
     let ids: Vec<String> = listed.iter().map(|project| project.id.clone()).collect();
-    let from = ids
-        .iter()
-        .position(|id| id == &project.id)
-        .expect("the project was found in this list");
     let Some((moved, index)) = moved(&ids, from, to, past_end_projects)? else {
         return Ok(Planned::nothing(no_move_sentence(
             &project_words(&name),
@@ -3973,12 +3979,22 @@ pub fn tabs_move(
     let agent = find_sidebar_agent(client, query)?;
     let name = agent.name();
     let tab_ids: Vec<String> = agent.tabs.iter().map(|tab| tab.id.clone()).collect();
-    let (tab, label) = find_tab(&agent, tab_query)?;
-    let moved_id = tab.id.clone();
-    let from = tab_ids
+    let labelled: Vec<(usize, &Tab, String)> = agent
+        .tabs
         .iter()
-        .position(|id| id == &moved_id)
-        .expect("the tab was found among the agent's tabs");
+        .zip(agent.tab_labels())
+        .enumerate()
+        .map(|(index, (tab, label))| (index, tab, label))
+        .collect();
+    let (from, tab, label) = output::select(
+        "tab",
+        tab_query,
+        &labelled,
+        |(_, tab, _)| &tab.id,
+        |(_, _, label)| label,
+    )?;
+    let (from, label) = (*from, label.clone());
+    let moved_id = tab.id.clone();
     let Some((order, index)) = moved(&tab_ids, from, to, |position, len| {
         past_end_tabs(&name, position, len)
     })?
@@ -6203,7 +6219,8 @@ mod ordering_tests {
     #[test]
     fn bottom_takes_a_running_agent_to_the_end_of_the_running_rows() {
         let dux = running_around_an_idle_agent();
-        let planned = agents_move(&dux.client, "alpha", MoveTo::Bottom, IfAttached::Refuse).unwrap();
+        let planned =
+            agents_move(&dux.client, "alpha", MoveTo::Bottom, IfAttached::Refuse).unwrap();
         assert_eq!(
             apply(&dux, &planned).unwrap(),
             "Moved agent alpha to position 2 of 3 in the sidebar. The sidebar is now in your own manual order.\n"
@@ -6248,13 +6265,7 @@ mod ordering_tests {
     #[test]
     fn a_position_past_the_last_row_is_refused_before_anything_is_sent() {
         let dux = dux_that_takes(vec![sessions(&two_agents())], &[], "manual");
-        let refused = agents_move(
-            &dux.client,
-            "alpha",
-            at(9),
-            IfAttached::Refuse,
-        )
-        .unwrap_err();
+        let refused = agents_move(&dux.client, "alpha", at(9), IfAttached::Refuse).unwrap_err();
         assert_eq!(refused.exit, Exit::Usage);
         assert_eq!(
             refused.message,
@@ -6523,14 +6534,8 @@ mod ordering_tests {
             &[],
             "manual",
         );
-        let refused = tabs_move(
-            &dux.client,
-            "a1",
-            "a1-slot",
-            at(9),
-            IfAttached::Refuse,
-        )
-        .unwrap_err();
+        let refused =
+            tabs_move(&dux.client, "a1", "a1-slot", at(9), IfAttached::Refuse).unwrap_err();
         assert_eq!(refused.exit, Exit::Usage);
         assert!(
             refused.message.contains("Agent alpha has 1 tab"),

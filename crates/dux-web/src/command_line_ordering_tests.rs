@@ -51,8 +51,12 @@ fn serve(tmp: &Path) -> (axum::Router, PathBuf) {
     }
     std::fs::create_dir_all(tmp.join("worktrees")).unwrap();
     let store = dux_core::storage::SessionStore::open(&tmp.join("sessions.sqlite3")).unwrap();
-    store.upsert_project(&project("p1", &tmp.join("p1"))).unwrap();
-    store.upsert_project(&project("p2", &tmp.join("p2"))).unwrap();
+    store
+        .upsert_project(&project("p1", &tmp.join("p1")))
+        .unwrap();
+    store
+        .upsert_project(&project("p2", &tmp.join("p2")))
+        .unwrap();
     store
         .create_session(&agent("a1", &tmp.join("a1"), now))
         .unwrap();
@@ -205,16 +209,18 @@ async fn each_ordering_command_moves_its_row_through_the_real_routes() {
         (moved, run(client, &again))
     })
     .await;
-    assert_eq!(moved, "Moved project p2 to position 1 of 2 among projects.\n");
+    assert_eq!(
+        moved,
+        "Moved project p2 to position 1 of 2 among projects.\n"
+    );
     assert_eq!(
         again,
         "Project p2 is already first among the projects, so nothing moved.\n"
     );
 
     let (moved, again) = command_line(&lock, |client| {
-        let planned =
-            workspace::tabs_move(client, "a1", "a1-t2", MoveTo::Top, IfAttached::Refuse)
-                .expect("plan the tab move");
+        let planned = workspace::tabs_move(client, "a1", "a1-t2", MoveTo::Top, IfAttached::Refuse)
+            .expect("plan the tab move");
         let moved = run(client, &planned);
         let again = workspace::tabs_move(client, "a1", "a1-t2", MoveTo::Top, IfAttached::Refuse)
             .expect("plan it again");
