@@ -83,6 +83,18 @@ async fn boot_with_repo() -> (
     std::path::PathBuf,
     std::path::PathBuf,
 ) {
+    boot_with_timings(TEST_POLL_TIMINGS).await
+}
+
+/// [`boot_with_repo`] with the changes watcher's cadences chosen by the test.
+async fn boot_with_timings(
+    timings: PollTimings,
+) -> (
+    SocketAddr,
+    dux_core::test_scratch::ScratchDir,
+    std::path::PathBuf,
+    std::path::PathBuf,
+) {
     let tmp = dux_core::test_scratch::ScratchDir::new();
     let root = tmp.path().to_path_buf();
 
@@ -134,7 +146,7 @@ async fn boot_with_repo() -> (
     let mut engine = bootstrap_engine(&paths).expect("bootstrap the test engine");
     dux_core::test_provider::defuse_config(&mut engine.config);
     let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
-    let app = with_poll_timings(TEST_POLL_TIMINGS, || {
+    let app = with_poll_timings(timings, || {
         build_app(handle, axum::Router::new(), RouterParams::plain_http())
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -579,4 +591,73 @@ async fn recreating_one_working_copy_leaves_an_unreachable_sibling_alone() {
         "and its directory still works: {}",
         String::from_utf8_lossy(&status.stderr)
     );
+}
+
+/// The look finds the folder gone before the watcher's poll does, so the watcher
+/// later finds nothing new to say: the look must empty the browser's file list.
+#[tokio::test]
+async fn a_look_that_finds_the_folder_gone_empties_a_browsers_changes_pane() {
+    let slow = Duration::from_secs(600);
+    let (addr, _tmp, worktree, _repo) = boot_with_timings(PollTimings {
+        active: slow,
+        idle: slow,
+        existence: slow,
+    })
+    .await;
+    let client = reqwest::Client::new();
+    let (events, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws/events"))
+        .await
+        .unwrap();
+    let (mut sink, stream) = events.split();
+    sink.send(Message::Text(
+        r#"{"subscribe":["session:s1:changes"]}"#.into(),
+    ))
+    .await
+    .unwrap();
+    let frames = collect_frames(stream);
+
+    std::fs::write(worktree.join("new.txt"), "x\n").unwrap();
+    let changes_url = format!("http://{addr}/api/v1/sessions/s1/changes");
+    let body: serde_json::Value = client
+        .get(&changes_url)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(body["unstaged"].as_array().map(Vec::len), Some(1), "{body}");
+    let before = frames.lock().unwrap().len();
+
+    std::fs::remove_dir_all(&worktree).unwrap();
+    let look = client
+        .get(format!("http://{addr}/api/v1/sessions/s1/working-copy"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(look.text().await.unwrap(), r#"{"missing":true}"#);
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let told = frames.lock().unwrap()[before..]
+            .iter()
+            .any(|f| f["event"] == "session.changes");
+        if told {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the browser was never told the file list changed"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let body: serde_json::Value = client
+        .get(&changes_url)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(body["unstaged"], serde_json::json!([]), "{body}");
 }

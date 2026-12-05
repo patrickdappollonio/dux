@@ -1501,13 +1501,10 @@ async fn session_working_copy(State(state): State<AppState>, Path(id): Path<Stri
     if !id_within_bound(&id) {
         return unknown_session();
     }
-    let Some((_, worktree, known)) = state
-        .engine
-        .managed_working_copies(vec![id.clone()])
-        .await
-        .into_iter()
-        .next()
-    else {
+    let Some(copies) = state.engine.managed_working_copies(vec![id.clone()]).await else {
+        return engine_unavailable();
+    };
+    let Some((_, worktree, known)) = copies.into_iter().next() else {
         return unknown_session();
     };
     let looked = tokio::time::timeout(
@@ -1534,10 +1531,13 @@ async fn session_working_copy(State(state): State<AppState>, Path(id): Path<Stri
         }
     };
     if observed != known {
-        state
+        let applied = state
             .engine
-            .record_managed_worktree_status(id, observed)
+            .record_managed_worktree_status(id.clone(), observed)
             .await;
+        if applied && !observed.changes_panel_works() {
+            state.changes.empty_for_missing_folder(&id).await;
+        }
     }
     axum::Json(WorkingCopyLook {
         missing: observed == dux_core::git::FolderRepoStatus::Missing,
@@ -1945,6 +1945,25 @@ mod tests {
         }
         assert_eq!(answers[0].0, StatusCode::NOT_FOUND, "{answers:?}");
         assert_eq!(answers[1], answers[0]);
+    }
+
+    /// With the engine not answering, the look answers as the recreate route does.
+    #[tokio::test]
+    async fn the_look_answers_engine_unavailable_when_the_engine_is_gone() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let handle = crate::test_support::test_engine_handle(tmp.path());
+        let router = crate::server::router(handle.clone());
+        handle.shutdown().await;
+        let resp = router
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/sessions/s1/working-copy")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[tokio::test]
