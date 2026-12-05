@@ -1312,32 +1312,6 @@ impl WebDragDropPaste {
         }
     }
 
-    /// The warning text for one unrecognized value, or `None` when the value is a
-    /// form dux knows. `at` is the setting as printed, through the one formatter.
-    pub(crate) fn unknown_value_warning(at: &str, s: &str) -> Option<String> {
-        if Self::parse(s).is_some() {
-            return None;
-        }
-        Some(format!(
-            "unknown {at} value {s:?}; falling back to \
-             \"bare\" (valid: bare, single_quoted, double_quoted, backslash_escaped)"
-        ))
-    }
-
-    /// Parse a config string, falling back to [`WebDragDropPaste::Bare`] with a logged
-    /// warning on an unrecognized value. Called at config load and reload, not per
-    /// paste, which uses the non-warning [`WebDragDropPaste::parse`].
-    pub fn from_config_str(provider: &str, s: &str) -> Self {
-        let at = shown_path(
-            "",
-            &key_path(&["providers", provider, "web_dragdrop_paste"]),
-        );
-        if let Some(warning) = Self::unknown_value_warning(&at, s) {
-            crate::logger::warn(&warning);
-        }
-        Self::parse(s).unwrap_or(Self::Bare)
-    }
-
     /// The canonical lowercase name. This is what goes in `config.toml` and what
     /// is projected into the web bootstrap document, so both surfaces agree.
     pub fn as_str(self) -> &'static str {
@@ -1392,16 +1366,6 @@ impl ComposeBarMode {
             "unknown ui.compose_bar value {s:?}; falling back to \"auto\" \
              (valid: auto, always, never)"
         ))
-    }
-
-    /// Parse a config string, falling back to [`ComposeBarMode::Auto`] with a
-    /// logged warning on an unrecognized value. Call this at config load
-    /// (once), not per render.
-    pub fn from_config_str(s: &str) -> Self {
-        if let Some(warning) = Self::unknown_value_warning(s) {
-            crate::logger::warn(&warning);
-        }
-        Self::parse(s).unwrap_or(Self::Auto)
     }
 
     /// The canonical lowercase name, as written in `config.toml` and projected
@@ -1506,15 +1470,6 @@ impl ExtendedKeysMode {
             "unknown ui.extended_keys value {s:?}; falling back to \"auto\" \
              (valid: auto, on, off)"
         ))
-    }
-
-    /// Parse a config string, falling back to [`ExtendedKeysMode::Auto`] with a
-    /// logged warning on an unrecognized value.
-    pub fn from_config_str(s: &str) -> Self {
-        if let Some(warning) = Self::unknown_value_warning(s) {
-            crate::logger::warn(&warning);
-        }
-        Self::parse(s).unwrap_or(Self::Auto)
     }
 
     /// The canonical lowercase name, as written in `config.toml` and projected
@@ -2895,11 +2850,6 @@ impl SourceText {
         self.text.as_deref()
     }
 
-    /// Whether dux wrote the text, rather than read the config from it.
-    pub fn is_written(&self) -> bool {
-        self.written_base.is_some()
-    }
-
     /// For a text dux wrote, the config that write put in the file.
     pub(crate) fn written_base(&self) -> Option<&Config> {
         self.written_base.as_deref()
@@ -4018,17 +3968,9 @@ pub fn install_terminal_ui_migration(migration: TerminalUiMigration) {
 /// What the terminal UI's own `[keys]` migrations make of each `[keys]`
 /// entry in the whole config file `raw` they change, by path, with what the
 /// terminal UI uses instead: a binding folded into the action that replaced
-/// a retired one, or one it drops. Empty when the migrations are not
-/// installed (no terminal UI in this process) or change nothing.
-pub fn terminal_ui_key_corrections(raw: &str) -> Vec<(Vec<String>, String)> {
-    terminal_ui_key_corrections_with_sources(raw)
-        .into_iter()
-        .map(|correction| (correction.path, correction.reason))
-        .collect()
-}
-
-/// [`terminal_ui_key_corrections`], each binding that gained a retired one's
-/// with the path it came from.
+/// a retired one, or one it drops, each with the path it came from. Empty
+/// when the migrations are not installed (no terminal UI in this process) or
+/// change nothing.
 pub(crate) fn terminal_ui_key_corrections_with_sources(raw: &str) -> Vec<LoadCorrection> {
     let Ok(file) = toml::from_str::<toml::Table>(raw) else {
         return Vec::new();
@@ -5782,22 +5724,6 @@ fn terminal_font_size_load_warning(size: u16) -> Option<String> {
          {MIN_TERMINAL_FONT_SIZE}..={MAX_TERMINAL_FONT_SIZE} and is being reset to \
          the default of {DEFAULT_TERMINAL_FONT_SIZE}."
     ))
-}
-
-/// Every warning a load would emit for an unrecognized
-/// `providers.<name>.web_dragdrop_paste`, in config order: exactly one per
-/// misspelled provider, and none at all for a config that is clean. Each names
-/// its setting through the one formatter against the file's text `raw`, so a
-/// provider name that breaks the naming rule is placed by its line.
-pub fn web_dragdrop_paste_warnings(providers: &ProvidersConfig, raw: &str) -> Vec<String> {
-    providers
-        .commands
-        .iter()
-        .filter_map(|(name, provider)| {
-            let at = shown_path(raw, &key_path(&["providers", name, "web_dragdrop_paste"]));
-            WebDragDropPaste::unknown_value_warning(&at, provider.web_dragdrop_paste.as_deref()?)
-        })
-        .collect()
 }
 
 /// Warn once when a `config.toml` still carries the removed
@@ -9650,10 +9576,6 @@ mod agent_tabs_cap_tests {
             config.providers.commands["codex"].resolved_web_dragdrop_paste(),
             WebDragDropPaste::Bare
         );
-        assert_eq!(
-            WebDragDropPaste::from_config_str("codex", "single-quoted"),
-            WebDragDropPaste::Bare
-        );
     }
 
     #[test]
@@ -9722,10 +9644,6 @@ mod agent_tabs_cap_tests {
             toml::from_str("[ui]\ncompose_bar = \"sometimes\"\n").expect("still parses");
         assert_eq!(parsed.ui.compose_bar, "sometimes");
         assert!(compose_bar_load_warning(&parsed).is_some());
-        assert_eq!(
-            ComposeBarMode::from_config_str(&parsed.ui.compose_bar),
-            ComposeBarMode::Auto
-        );
     }
 
     #[test]
@@ -9765,10 +9683,6 @@ mod agent_tabs_cap_tests {
         let parsed: Config =
             toml::from_str("[ui]\nextended_keys = \"kitty\"\n").expect("still parses");
         assert!(extended_keys_load_warning(&parsed).is_some());
-        assert_eq!(
-            ExtendedKeysMode::from_config_str(&parsed.ui.extended_keys),
-            ExtendedKeysMode::Auto
-        );
     }
 
     // `ui.watcher_view` was a real preference for one unreleased arc and is
@@ -9805,68 +9719,6 @@ mod agent_tabs_cap_tests {
         let parsed: Config = toml::from_str("[ui]\nterminal_pane_height_pct = -1\n")
             .expect("a retired key must not fail the whole config load");
         assert_eq!(parsed.ui, UiConfig::default());
-    }
-
-    #[test]
-    fn a_misspelled_web_dragdrop_paste_warns_once_per_load_and_says_what_is_valid() {
-        // The test above asserts only the FALLBACK, and the fallback is the
-        // silent half. Nothing looked at the warning at all, so a degradation
-        // that told the user nothing would have passed just as happily, which is
-        // the failure mode the warning exists to prevent: a typed
-        // `single-quoted` stops quoting paths and nothing anywhere says why.
-        //
-        // The message is asserted directly rather than read back out of the log
-        // file: `logger::init` sets a process-wide `OnceLock`, so whichever test
-        // runs first owns it, and a test that read the file would pass or fail on
-        // ordering. `web_dragdrop_paste_warnings` returns the exact strings
-        // `load_config` hands to the logger, so this pins the text AND the count.
-        let config: Config = toml::from_str(
-            "[providers.claude]\ncommand = \"claude\"\nweb_dragdrop_paste = \"bare\"\n\
-             [providers.codex]\ncommand = \"codex\"\nweb_dragdrop_paste = \"single-quoted\"\n\
-             [providers.opencode]\ncommand = \"opencode\"\nweb_dragdrop_paste = \"file_url\"\n",
-        )
-        .expect("a typo must not fail the whole config load");
-
-        let warnings = web_dragdrop_paste_warnings(&config.providers, "");
-        // ONE per misspelled provider. Not one per provider, and not one per
-        // dropped file.
-        assert_eq!(
-            warnings.len(),
-            2,
-            "expected exactly one warning per misspelled provider, got {warnings:?}"
-        );
-        let joined = warnings.join("\n");
-        assert!(joined.contains("providers.codex.web_dragdrop_paste"));
-        assert!(joined.contains("\"single-quoted\""));
-        assert!(joined.contains("providers.opencode.web_dragdrop_paste"));
-        assert!(joined.contains("\"file_url\""));
-        // The correctly spelled provider is not mentioned at all.
-        assert!(!joined.contains("providers.claude"));
-        // And each warning says what happens instead and what would have worked,
-        // because a warning that only says "unknown" leaves the user guessing.
-        for warning in &warnings {
-            assert!(warning.contains("falling back to \"bare\""), "{warning}");
-            assert!(warning.contains("single_quoted"), "{warning}");
-            assert!(warning.contains("double_quoted"), "{warning}");
-            assert!(warning.contains("backslash_escaped"), "{warning}");
-        }
-
-        // The per-paste path resolves the same value as often as it likes and
-        // produces no warning, which is what "once per load" means: the count is
-        // a function of the config, not of how often the value has been read.
-        for _ in 0..5 {
-            assert_eq!(
-                config.providers.commands["codex"].resolved_web_dragdrop_paste(),
-                WebDragDropPaste::Bare
-            );
-        }
-        assert_eq!(web_dragdrop_paste_warnings(&config.providers, "").len(), 2);
-
-        // A clean config says nothing at all.
-        assert_eq!(
-            web_dragdrop_paste_warnings(&ProvidersConfig::default(), ""),
-            Vec::<String>::new()
-        );
     }
 
     #[test]
