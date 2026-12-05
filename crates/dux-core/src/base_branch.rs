@@ -1,7 +1,6 @@
 //! The git half of "Change base branch": which branches a project folder can be
-//! switched to, and the switch itself. Both run in background workers (the web
-//! route's `spawn_blocking`, the engine's change worker, and the terminal UI's
-//! listing worker), never on a surface's own thread.
+//! switched to, and the switch itself. Both run in background workers, never on
+//! a surface's own thread.
 //!
 //! The engine half (the per-folder lock, saving the base, the messages) lives
 //! in [`crate::engine::Engine::change_project_base_branch`].
@@ -11,10 +10,8 @@ use std::time::Duration;
 
 use crate::git::{self, BranchChoice};
 
-/// How long the listing's `git fetch origin` may run before it is stopped and
-/// the list is built from the refs as last fetched. Long enough for an ordinary
-/// fetch over a slow link, short enough that a dialog waiting on it is not
-/// mistaken for a hang.
+/// How long the listing's `git fetch origin` may run before the list is built
+/// from the refs as last fetched.
 pub const BASE_BRANCH_FETCH_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// How long the listing waits before fetching again after a failed fetch,
@@ -65,11 +62,10 @@ impl BranchListing {
     }
 }
 
-/// Fetch `origin` without running a password program (tried a second time after
-/// a failure other than origin not letting it in, both attempts inside
+/// Fetch `origin` without running a password program, retrying once after a
+/// failure other than origin not letting it in (both attempts inside
 /// `fetch_timeout`), then list the branches of the folder at `repo`. A failed
-/// fetch is recorded in the listing, never fatal; only a failed listing is an
-/// `Err`.
+/// fetch is recorded in the listing; only a failed listing is an `Err`.
 ///
 /// # Errors
 ///
@@ -95,9 +91,7 @@ pub fn load_branch_listing(repo: &Path, fetch_timeout: Duration) -> anyhow::Resu
 }
 
 /// The least a retry is given: with less of the budget left after the pause,
-/// the first failure is reported as it is. A retry squeezed into a sliver
-/// cannot finish a real fetch, and its timeout would only replace the reason
-/// the first attempt gave.
+/// the first failure is reported as it is.
 const BASE_BRANCH_FETCH_RETRY_MIN: Duration = Duration::from_secs(5);
 
 /// Run `fetch` bounded by `budget`, and once more after `pause` if it failed
@@ -167,25 +161,22 @@ pub enum BaseBranchChangeFailure {
         by: BranchHolder,
     },
     /// Creating the local tracking branch or the `git switch` failed; the text
-    /// is git's reason (for the log: the message the user reads is the sticky
-    /// "Couldn't check out" one).
+    /// is git's reason.
     SwitchFailed(String),
 }
 
 /// Whose worktree holds a branch the project folder cannot check out. Each
-/// variant has a different way to free the branch WITHOUT deleting it, and the
+/// variant has a different way to free the branch without deleting it, and the
 /// refusal names exactly that one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BranchHolder {
     /// A managed agent's worktree; the text is the label its row shows.
-    /// Deleting the agent together with its worktree, with the branch box
-    /// unticked, frees the branch and keeps it.
-    /// Holds whether or not the folder is still there: deleting the agent
-    /// with its worktree forgets a registration whose folder is gone too.
+    /// Deleting the agent with its worktree, branch box unticked, frees the
+    /// branch and keeps it, whether or not the folder is still there.
     Agent(String),
     /// A managed worktree several agents share; the labels in the order the
-    /// agents are listed. Only the LAST of them to be deleted is offered the
-    /// worktree box, so freeing the branch means deleting all of them.
+    /// agents are listed. Only the last of them deleted is offered the worktree
+    /// box, so freeing the branch means deleting all of them.
     SharedAgentWorktree(Vec<String>),
     /// A standalone agent's folder; the text is the label its row shows.
     /// Deleting the agent never removes its folder, so it frees nothing.
@@ -194,13 +185,11 @@ pub enum BranchHolder {
     /// worktree manager lists it and can remove it while keeping the branch.
     UnheldManagedWorktree,
     /// A worktree whose folder is gone, which git still counts as holding the
-    /// branch. No agent's (an agent's own is [`Self::Agent`]), and the
-    /// worktree manager does not list it, since there is no folder to classify:
-    /// `git worktree remove` with that one path is what forgets it.
+    /// branch. No agent's, and the worktree manager does not list it;
+    /// `git worktree remove` with that one path forgets it.
     MissingWorktree,
-    /// A worktree folder dux could not look at (permission denied, say): it
-    /// may well exist, so the only ways out offered are picking another
-    /// branch or fixing access, never anything that removes it.
+    /// A worktree folder dux could not look at (permission denied, say): it may
+    /// exist, so the only ways out offered are another branch or fixing access.
     UnreadableWorktree,
     /// A worktree outside dux's managed area, which dux does not remove.
     OtherWorktree,
@@ -225,14 +214,11 @@ pub(crate) struct HolderContext {
 }
 
 impl HolderContext {
-    /// Classify the worktree at `holder`. Touches the filesystem, so it runs
-    /// in the worker.
+    /// Classify the worktree at `holder`; touches the filesystem, so it runs in
+    /// the worker.
     ///
-    /// Paths are compared the way the worktree registry compares them
-    /// ([`crate::worktree_ops::folder_contains`]): resolved as far as they
-    /// exist and spelled on from there. A full canonicalization fails for a
-    /// folder that is gone, and would then read a missing managed worktree, or
-    /// one reached through a symlinked worktrees root, as somebody else's.
+    /// Paths compare the way [`crate::worktree_ops::folder_contains`] does, not by
+    /// full canonicalization, which fails for a folder that is gone.
     pub(crate) fn classify(&self, holder: &Path) -> BranchHolder {
         let agents: Vec<&AgentDirectory> = self
             .agents
@@ -245,9 +231,8 @@ impl HolderContext {
             .filter(|agent| !agent.standalone)
             .map(|agent| agent.label.clone())
             .collect();
-        // A managed agent's way out works whether or not its folder is there.
-        // A standalone agent in the same folder means deleting never removes
-        // it, so none of these applies then.
+        // A managed agent's way out works whether or not its folder is there; a
+        // standalone agent in the same folder is never removed by deleting.
         if standalone.is_none() {
             match managed.len() {
                 0 => {}
@@ -255,10 +240,9 @@ impl HolderContext {
                 _ => return BranchHolder::SharedAgentWorktree(managed),
             }
         }
-        // Every other way out needs the folder, so a gone one says so first.
-        // Gone means git's own answer for a missing path and nothing else: a
-        // folder dux merely could not look at may be full of work, and the
-        // gone verdict's advice would remove it.
+        // Every other way out needs the folder, so a gone one says so first. Only
+        // NotFound counts as gone: an unreadable folder may hold work that the gone
+        // verdict's advice would remove.
         match std::fs::symlink_metadata(holder) {
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -292,12 +276,9 @@ fn same_folder(a: &Path, b: &Path) -> bool {
 }
 
 /// Switch the project folder at `repo` to `branch`, creating the local
-/// tracking branch first when only origin has it.
-///
-/// Validates against the listing rather than trusting the caller: the branch
-/// must still be listed (which also refuses a name git rejects as a branch
-/// name) and must not be held by another worktree. No fetch runs here: the
-/// branch was chosen from a listing that already fetched.
+/// tracking branch first when only origin has it. The branch is checked against
+/// a fresh listing (still listed, not held by another worktree); no fetch runs
+/// here.
 pub(crate) fn switch_to_base_branch(
     repo: &Path,
     branch: &str,

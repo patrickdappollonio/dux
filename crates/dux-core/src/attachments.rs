@@ -7,65 +7,41 @@
 //! browser tab's terminal sockets name the tab's events connection when they
 //! open, so a tab and every terminal it shows are one connection here.
 //!
-//! A change that would end terminals (deleting or stopping an agent, a forced
-//! restart, closing a tab, closing a terminal, removing a project) asks
-//! [`Attachments::reserve`] in one locked step: it either answers who is in
-//! the way, or installs a **reservation** that refuses every new attachment to
-//! what it covers until the change has finished. An attach and a reservation
-//! take the same lock, so of an attach and a reservation racing, exactly one
-//! wins. A change is judged against everybody in the way of any part of the
-//! row ([`Attachments::reserve_judging`]) and reserves only the tab or terminal
-//! it ends. A forced change (`force_connected` on the web's routes) skips the
+//! A change that would end terminals asks [`Attachments::reserve`] in one locked
+//! step: it either answers who is in the way, or installs a **reservation** that
+//! refuses every new attachment to what it covers until the change has finished.
+//! An attach and a reservation take the same lock, so exactly one of two racing
+//! wins. A change is judged against everybody in the way of any part of the row
+//! ([`Attachments::reserve_judging`]) and reserves only the tab or terminal it
+//! ends. A forced change (`force_connected` on the web's routes) skips the
 //! refusal and still installs the reservation.
 //!
-//! A connection is in the way when it can see or type into what it is attached
-//! to, or could a moment ago: when it drives the row, or when it lost its
-//! connection while looking at it (below). Every surface covers a row it does
-//! not drive with the take-over card, so an attachment that does not drive has
-//! nothing of the row on screen and is in nobody's way; it still counts as a
-//! browser in [`Attachments::remote_viewers`] and
-//! [`Attachments::browsers_attached`].
+//! A connection is in the way when it drives the row, or lost its connection
+//! while looking at it. An attachment that does not drive is in nobody's way,
+//! since every surface covers a row it does not drive with the take-over card;
+//! it still counts as a browser in [`Attachments::remote_viewers`] and
+//! [`Attachments::browsers_attached`]. Driving is read from the PTY ownership
+//! record, never from a client. The asker's own attachments are exempt: the
+//! terminal UI deleting what it shows, or the browser tab that sent the request
+//! with every terminal socket of the page the request names, and what their lost
+//! sockets left behind.
 //!
-//! Only the asker's own attachments are exempt: the terminal UI deleting what
-//! it shows, or the browser tab that sent the request, together with every
-//! terminal socket of the page the request names, linked to its events
-//! connection or not, and what that tab's or page's lost sockets left behind.
-//! Driving is read from the PTY ownership record, never from a client.
+//! A terminal socket lost while it drove its row and its page was being looked at
+//! keeps counting for the presence grace from its last beat, even when the tab's
+//! events connection is up. It counts only while the tab has no socket attached
+//! anywhere and nobody else has driven the row since. It ends at once when the
+//! tab attaches anything again (from then on it counts by what its sockets do),
+//! on a deliberate end ([`Ending::Deliberate`]), and on a forced change. A tab is
+//! known by the events connection its sockets named, or by their page, so one that
+//! reconnects under a new connection inherits what the old one counted
+//! ([`Attachments::inherit`]).
 //!
-//! One thing keeps a terminal counted after its socket is gone, and one thing
-//! stops counting a driving socket that is still there:
+//! An attachment whose peer has sent nothing for [`QUIET_DEADLINE`], and whose
+//! page was not being looked at, is not counted, so a socket stuck sending to a
+//! dead peer stops blocking.
 //!
-//! - A terminal socket that was LOST (reaped, timed out, cut off by the
-//!   network) while it drove its row and its page was being looked at (its
-//!   last beat said so) keeps counting for the presence grace from that beat,
-//!   whether or not the tab's events connection is still up: a phone in a
-//!   pocket for minutes still protects the agent its owner is working in.
-//!   Whether it drove is the ownership record's answer, so a client that
-//!   claims to be looked at gains nothing by it. It counts only while the
-//!   tab has no socket attached anywhere, so a tab that is still connected is
-//!   never listed as lost, and only while nobody else has driven the row
-//!   since, so once another device takes the row over it stops counting for
-//!   good, even after that device lets go. It ends at once when the tab
-//!   attaches anything again, on any row: from then on the tab counts by what
-//!   its sockets do, so a tab back on the row is in the way only once its new
-//!   socket drives, and one lost again counts only if it was driving again,
-//!   superseding what it left before on that row.
-//!   It ends too on a deliberate end of the tab or of its part of the row
-//!   ([`Ending::Deliberate`]: a clean close, a sign-out), and on a change
-//!   forced over it. The tab is known by the events connection its sockets
-//!   named, linked or not, or by the page they name, so a socket that comes
-//!   back unlinked, under a connection of its own, is still the tab. A tab
-//!   whose events connection was lost names the old one when it reconnects,
-//!   and its new connection inherits what the old one still counted
-//!   ([`Attachments::inherit`]).
-//! - An attachment whose peer has sent nothing for [`QUIET_DEADLINE`], and
-//!   whose page was not being looked at, is not counted, whatever its socket
-//!   task is doing, so a socket stuck on a send to a dead peer stops blocking
-//!   once the deadline passes (its socket's quiet watchdog then ends it as
-//!   lost).
-//!
-//! In memory only: a restart loses every connection, so it loses every
-//! attachment too, and a stored one would block deletes after a crash.
+//! In memory only: a restart loses every connection, and a stored attachment
+//! would block deletes after a crash.
 
 use std::collections::{BTreeSet, HashMap};
 use std::net::IpAddr;
@@ -121,7 +97,7 @@ pub struct Target {
 /// The random id a browser profile keeps for itself and presents on its
 /// events and terminal sockets, so its tabs count as one browser.
 ///
-/// Untrusted and DISPLAY-ONLY: it feeds the browser counts and the listing's
+/// Untrusted and display-only: it feeds the browser counts and the listing's
 /// grouping and nothing else. No ownership, exemption, auth, presence-grace or
 /// destructive-change decision reads it, because any client can claim any id.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -668,13 +644,12 @@ impl Attachments {
     }
 
     /// Attach a terminal socket to `target`: as part of the events connection
-    /// `link` names when that one is live now from the socket's own
-    /// address in `own_facts` (see [`Self::linkable`]), otherwise as a
-    /// connection of its own, registered here under `own_id` with `own_facts`. Judged and attached in one step,
-    /// so the events connection cannot go in between and leave an attachment
-    /// with no facts, which no count would ever see. The connection registered
-    /// for the socket comes back with the token, for the caller to deregister
-    /// when the socket ends.
+    /// `link` names when that one is live from the socket's own address in
+    /// `own_facts` (see [`Self::linkable`]), otherwise as a connection of its own
+    /// registered under `own_id`. Judged and attached in one step, so the events
+    /// connection cannot go in between and leave an attachment with no facts. The
+    /// connection registered for the socket comes back with the token, for the
+    /// caller to deregister when the socket ends.
     ///
     /// # Errors
     ///
@@ -905,7 +880,8 @@ impl Attachments {
     }
 
     /// In one locked step, reserve `scope` against new attachments for `life`,
-    /// ending the lost terminals still counted there; the id is what [`Self::release`] takes.
+    /// ending the lost terminals still counted there; the id is what
+    /// [`Self::release`] takes.
     ///
     /// # Errors
     ///
@@ -922,9 +898,8 @@ impl Attachments {
 
     /// [`Self::reserve`] for a change judged against more than it ends: it is
     /// refused over anybody attached to `judged`, and reserves only `scope`.
-    /// Closing one of an agent's terminals is the case: somebody with any part
-    /// of the agent's row open is in the way, but the agent's own tabs stay
-    /// open to new attaches while the terminal closes.
+    /// Closing one of an agent's terminals: anybody with any part of the row open
+    /// is in the way, but the agent's own tabs stay open to new attaches.
     ///
     /// # Errors
     ///
@@ -1079,9 +1054,8 @@ impl State {
         if self.reserved(&target) {
             return Err(Reserved);
         }
-        // The tab is back: from here on it counts by what its sockets do, so
-        // whatever it was still counted as attached to after losing a socket
-        // is over, on any row.
+        // The tab is back and counts by what its sockets do from here, so whatever
+        // it still counted as attached to after losing a socket is over, on any row.
         let tab = link.as_deref().unwrap_or(connection);
         self.presences
             .retain(|presence| !presence.left_by(tab, page.as_ref()));

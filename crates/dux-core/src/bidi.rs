@@ -1,14 +1,10 @@
 //! Removing the Unicode controls that reorder how text is displayed from text
 //! dux did not write.
 //!
-//! A pull request title is written by whoever opened the pull request. The
-//! embedding, override and isolate controls (U+202A to U+202E, U+2066 to
-//! U+2069) and the directional marks (U+200E, U+200F, U+061C) make a terminal
-//! or a browser draw characters in an order other than the one they are stored
-//! in, so a crafted title can make the words around it in a dialog read as
-//! something they do not say. dux strips them where such text enters, on both
-//! surfaces: here for the terminal UI and everything the wire carries, and in
-//! the browser's `lib/bidi.ts` where pull request data enters its store.
+//! Text such as a pull request title comes from someone else, and these controls
+//! make a terminal or browser draw it in an order other than the stored one.
+//! dux strips them here for the terminal UI and the wire, and in the browser's
+//! `lib/bidi.ts` where pull request data enters its store.
 
 /// Whether `c` is a bidirectional formatting control or directional mark.
 pub(crate) fn is_bidi_control(c: char) -> bool {

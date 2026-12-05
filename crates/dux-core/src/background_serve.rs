@@ -1,51 +1,35 @@
 //! The seam the terminal UI uses to keep a web server serving in its background.
 //!
-//! The engine is `!Send` and the terminal UI owns it outright, holding borrows
-//! across whole render frames, so the web layer cannot own it, borrow it from
-//! another thread, or be handed it behind a mutex. What it gets is a turn: once
-//! per TUI loop iteration, and once per reaction the TUI drains, the TUI lends
-//! the engine to a companion to do the web layer's share of the work.
+//! The engine is `!Send` and the terminal UI owns it, so once per TUI loop
+//! iteration, and once per drained reaction, the TUI lends it to a companion to
+//! do the web layer's share of the work. The trait lives in `dux-core` because
+//! both `dux-tui` and the `dux` binary see it; the binary implements it over
+//! `dux-web`.
 //!
-//! The trait lives in `dux-core` because that is the one crate both the terminal
-//! UI and the `dux` binary can see. `dux-tui` calls a trait object and never
-//! learns a web layer exists; the binary implements the trait over `dux-web` and
-//! is the only place the two surfaces meet.
-//!
-//! Accepted hazard: the TUI thread services the web layer's engine turns, so a
-//! panic in either surface unwinds the shared process. Background serving is
-//! opt-in.
+//! The TUI thread services the web layer's engine turns, so a panic in either
+//! surface unwinds the shared process. Background serving is opt-in.
 
 use std::sync::Arc;
 
 use crate::engine::{Engine, EventReaction, PrunedPty};
 use crate::pty_owners::PtySizeOwners;
 
-/// What the terminal UI calls itself when it holds a PTY's input.
-///
-/// Every other participant in the ownership registry is a browser connection
-/// recording its raw `User-Agent`; this one has none, so it presents a fixed
-/// label, written as the copy it becomes on a watching browser's take-over card
-/// rather than as an identifier.
-///
-/// One label for the whole terminal UI, not one per agent: a pty is driven by a
-/// device, and this process is one device.
+/// What the terminal UI calls itself when it holds a PTY's input: the copy a
+/// watching browser's take-over card shows. One label for the whole terminal UI,
+/// since this process is one device.
 pub const TUI_DEVICE_LABEL: &str = "the dux TUI";
 
 /// The terminal UI's seat in the PTY-ownership registry, handed to it by the
 /// companion for as long as a background server is serving.
 ///
-/// Cheap to hand out (an `Arc` clone and an integer), so the terminal UI asks for
-/// it per gesture rather than caching it. That is what makes the toggle-off world
-/// byte-identical: nothing is serving, there is no seat, and every gate answers
-/// "allowed" without a registry existing at all.
+/// Cheap to hand out, so the terminal UI asks for it per gesture rather than
+/// caching it. With nothing serving there is no seat and every gate allows.
 #[derive(Clone, Debug)]
 pub struct TuiOwnership {
-    /// The registry this serve built. One per serve: a stop/start cycle makes a
-    /// new one, which is exactly why connection ids are process-global.
+    /// The registry this serve built; a stop/start cycle makes a new one.
     pub owners: Arc<PtySizeOwners>,
-    /// The terminal UI's connection id for this serve, drawn from the same
-    /// process-global counter every browser socket draws from, so the two are
-    /// comparable and can never collide.
+    /// The terminal UI's connection id, drawn from the counter every browser
+    /// socket draws from, so ids never collide.
     pub conn_id: u64,
 }
 
@@ -60,13 +44,11 @@ impl TuiOwnership {
     }
 
     /// Claim `pty_id`'s whole row for the terminal UI if nobody is driving it,
-    /// and hand back the handover to announce for every pty of the row, or
-    /// nothing when nothing changed hands.
+    /// returning the handover to announce for every pty of the row, or nothing
+    /// when nothing changed hands.
     ///
-    /// It never steals: a row another connection holds is left with that
-    /// connection. A row this seat already holds is not a new claim either, so
-    /// there is nothing to announce for it. The pty must already have joined
-    /// its row ([`PtySizeOwners::join_row`]).
+    /// Never steals a row another connection holds. The pty must already have
+    /// joined its row ([`PtySizeOwners::join_row`]).
     pub fn claim_if_free(&self, pty_id: &str) -> Vec<PtyOwnershipEvent> {
         let claim = self
             .owners
@@ -86,15 +68,12 @@ impl TuiOwnership {
             .collect()
     }
 
-    /// Claim every row with a pty running in `engine` that nobody drives, and
-    /// hand back one handover per pty that changed hands, rows in the engine's
-    /// stable order of their first running pty.
+    /// Claim every row with a running pty ([`Engine::running_pty_ids`]) that nobody
+    /// drives, returning one handover per pty that changed hands, rows in the
+    /// engine's stable order of their first running pty.
     ///
-    /// What "running" means is [`Engine::running_pty_ids`]: a dormant tab has
-    /// no process and so no pty, and is never claimed.
-    ///
-    /// Leaves ONE info line in the log: how many it took, and each pty it left
-    /// alone with the connection holding it.
+    /// Logs one info line: how many it took, and each pty it left alone with its
+    /// holder.
     pub fn claim_every_running_pty(&self, engine: &Engine) -> Vec<PtyOwnershipEvent> {
         let running = engine.running_pty_ids();
         for pty_id in &running {
@@ -124,9 +103,8 @@ impl TuiOwnership {
     }
 }
 
-/// The one log line [`TuiOwnership::claim_every_running_pty`] leaves: `claimed`
-/// of `running` ptys taken, and each pty left alone with the connection that
-/// holds it (`None` when the registry records no owner for it).
+/// The log line for [`TuiOwnership::claim_every_running_pty`]; a holder is `None`
+/// when the registry records no owner for the pty.
 fn bulk_claim_log_line(
     claimed: usize,
     running: usize,
@@ -150,13 +128,10 @@ fn bulk_claim_log_line(
     line
 }
 
-/// An ownership fact the terminal UI produced, on its way to the browsers.
-///
-/// The terminal UI can decide these (it holds a seat in the registry) but cannot
-/// announce them: the event bus and the per-PTY grid bus are web-layer types on a
-/// tokio runtime, which `dux-tui` never sees. So a claim, a release and an
-/// applied resize cross the seam as plain data and the binary's companion turns
-/// them into the same broadcasts a browser's own claim would have produced.
+/// An ownership fact the terminal UI produced, on its way to the browsers. It
+/// crosses the seam as plain data because the event and grid buses are web-layer
+/// types `dux-tui` never sees; the companion turns each into the broadcast a
+/// browser's own claim would have produced.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PtyOwnershipEvent {
     /// The terminal UI took (or was handed) input ownership of a pty: the
@@ -168,24 +143,20 @@ pub enum PtyOwnershipEvent {
         conn_id: u64,
         /// The ownership epoch the claim was given.
         epoch: u64,
-        /// The claimer's device label, which for this participant is always
-        /// [`TUI_DEVICE_LABEL`]. Carried rather than assumed so the translation
-        /// on the other side of the seam stays a dumb relay.
+        /// The claimer's device label, always [`TUI_DEVICE_LABEL`]; carried so
+        /// the translation across the seam stays a relay.
         device: String,
     },
     /// The terminal UI let a pty go, and nobody has taken it: the owner-cleared
-    /// `pty.owner`. Without it a watcher's card is a permanent lie about a
-    /// terminal that stopped serving.
+    /// `pty.owner`.
     Released {
         /// The pty let go.
         pty_id: String,
         /// The ownership epoch the release was given.
         epoch: u64,
     },
-    /// A resize the terminal UI owned and APPLIED, stamped with the seq the
-    /// owners lock gave it. Web watchers adopt this grid, which is the whole
-    /// point of the terminal UI joining the registry: one pty, one authoritative
-    /// geometry, whoever is driving.
+    /// A resize the terminal UI owned and applied, stamped with the seq the owners
+    /// lock gave it. Web watchers adopt this grid.
     GridApplied {
         /// The pty resized.
         pty_id: String,
@@ -198,21 +169,16 @@ pub enum PtyOwnershipEvent {
     },
 }
 
-/// The results of the shared maintenance sweeps the DRAINER ran this iteration,
-/// handed to the companion so browsers learn about them too.
-///
-/// The sweeps have exactly one runner per process, and while the background
-/// server is on that runner is the terminal UI. Everything the web layer's own
-/// maintenance would have emitted for them (the agent-exited and terminal-closed
-/// statuses, and the spine bump each implies) therefore travels this way, or a
-/// browser waits for the fingerprint backstop to notice the row is gone.
+/// The results of the shared maintenance sweeps the drainer ran this iteration.
+/// While the background server is on, the terminal UI is the only runner of those
+/// sweeps, so what the web layer's own maintenance would have emitted for them
+/// reaches the companion this way.
 #[derive(Debug, Clone, Default)]
 pub struct DrainedMaintenance {
     /// The PTYs the drainer's `prune_exited_ptys` reaped this iteration.
     pub pruned: Vec<PrunedPty>,
-    /// Whether the drainer's terminal-foreground refresh actually changed a
-    /// `foreground_cmd`. A throttled or unchanged probe is `false` and must not
-    /// reopen the change gate.
+    /// Whether the drainer's terminal-foreground refresh changed a
+    /// `foreground_cmd`; a throttled or unchanged probe is `false`.
     pub foregrounds_changed: bool,
 }
 
@@ -228,20 +194,16 @@ impl DrainedMaintenance {
 pub struct ServiceOutcome {
     /// A request the companion handled this iteration can have changed shared
     /// workspace state: an agent renamed, a project reordered, a terminal closed.
-    ///
-    /// The terminal UI reads this to run its own post-mutation work: rebuild the
-    /// sidebar, clamp the cursors, notice that the selected entity vanished.
+    /// The terminal UI then rebuilds its sidebar and cursors.
     pub mutated: bool,
     /// The companion's request channel closed, or something asked its loop to
-    /// stop. Informational: the terminal UI keeps running either way, and the
-    /// companion is the one that decides what to do about it.
+    /// stop. Informational: the terminal UI keeps running either way.
     pub stopped: bool,
     /// The companion retired itself this iteration: a required listener died, or
     /// its request channel closed, and it has stopped serving on its own.
     ///
-    /// Carries the sentence to show the user, because only the companion knows
-    /// what died and how; the terminal UI puts it on the status line, replacing
-    /// the "serving on ..." message that is by then a lie.
+    /// Carries the sentence for the status line, replacing the "serving on ..."
+    /// message, because only the companion knows what died.
     pub retirement: Option<String>,
     /// The statuses a connectionless client's change (the command line) raised
     /// for every surface, in order, for the terminal UI's status line to show.
@@ -249,7 +211,7 @@ pub struct ServiceOutcome {
 }
 
 impl ServiceOutcome {
-    /// Fold in what a LATER turn did: either turn having mutated or stopped
+    /// Fold in what a later turn did: either turn having mutated or stopped
     /// counts, the first retirement wins, and the statuses keep their order.
     pub fn absorb(&mut self, later: Self) {
         self.mutated |= later.mutated;
@@ -286,9 +248,6 @@ pub trait BackgroundServeCompanion {
 
     /// Emit the companion's share of the shared maintenance sweeps the drainer
     /// just ran: the exit and close notices, and the change gate they open.
-    ///
-    /// A narrow lane rather than a second sweep: the drainer already reaped these
-    /// PTYs and refreshed these foregrounds, so what crosses is the outcome.
     /// Called once per iteration while serving, after the drainer's own sweeps.
     fn note_maintenance(&mut self, maintenance: &DrainedMaintenance);
 
@@ -296,27 +255,24 @@ pub trait BackgroundServeCompanion {
     /// draining. Called once per TUI loop iteration while serving.
     fn service(&mut self, engine: &mut Engine) -> ServiceOutcome;
 
-    /// What a core that has since stopped left this surface to report: the
-    /// changes and statuses of the requests its hand-over finished. [`Self::service`]
-    /// reports them while a core is up; an iteration with no core takes them here,
-    /// so a stop that leaves no core behind still shows them.
+    /// The changes and statuses left by a core that has since stopped, from the
+    /// requests its hand-over finished. [`Self::service`] reports them while a core
+    /// is up; an iteration with no core takes them here.
     fn take_handed_over(&mut self) -> ServiceOutcome;
 
     /// Note that the terminal UI changed engine state this iteration, so the
-    /// companion can open its own change-detection gate. Called with the number of
-    /// commands the engine has applied in total; the companion compares it against
-    /// what it saw last time.
+    /// companion can open its own change-detection gate. `command_applies` is the
+    /// number of commands the engine has applied in total; the companion compares
+    /// it against what it saw last time.
     fn note_engine_activity(&mut self, command_applies: u64);
 
     /// Adopt the `[server]` section the terminal UI has just swapped in, so the
-    /// handful of settings a running listener can honor take effect.
+    /// settings a running listener can honor take effect.
     ///
-    /// Post-apply, unlike [`Self::on_reaction`]: a route answering on the
-    /// incoming caps while the old config is still in force is worse than one
-    /// answering a request late. Called once the new config is in force: the
-    /// apply succeeded, or it failed and the config was adopted anyway. The
-    /// whole config, because the text it was read from is what tells the
-    /// server whether changes it wrote itself are in that text yet.
+    /// Called once the new config is in force: the apply succeeded, or it failed
+    /// and the config was adopted anyway. It takes the whole config because the
+    /// text it was read from tells the server whether changes it wrote itself are
+    /// in that text yet.
     fn note_config_applied(&mut self, config: &crate::config::Config);
 
     /// Whether the web is served right now.
@@ -341,10 +297,8 @@ pub trait BackgroundServeCompanion {
     ///
     /// Browsers, not tabs: every tab of one browser profile counts once, by the
     /// display-only id each browser keeps for itself; a private window or a
-    /// second browser on the same machine counts again.
-    ///
-    /// Read once per rendered frame, so it must stay a cheap load rather than a
-    /// question that takes a lock or a turn.
+    /// second browser on the same machine counts again. Read once per rendered
+    /// frame.
     fn browsers(&self) -> usize;
 
     /// Start serving on `listeners`, which the caller already bound so a bind
@@ -373,9 +327,8 @@ pub trait BackgroundServeCompanion {
     ///
     /// Fire and forget: the answer arrives as a
     /// [`crate::worker::WorkerEvent::TailscaleModeApplied`] on the engine's own
-    /// worker lane, because applying a mode can run a bounded address detection
-    /// and this is called from the terminal UI's run loop. Called only while
-    /// serving; the CONFIG write is the caller's, and happens either way.
+    /// worker lane, since applying a mode can run a bounded address detection.
+    /// Called only while serving; the config write is the caller's.
     fn set_tailscale_mode(&mut self, engine: &Engine, mode: crate::config::TailscaleMode);
 
     /// Stop serving the web and release what the serve owned, back to serving the
@@ -383,20 +336,15 @@ pub trait BackgroundServeCompanion {
     fn stop(&mut self, engine: &mut Engine);
 
     /// The terminal UI's seat in this serve's PTY-ownership registry, or `None`
-    /// when nothing is serving.
-    ///
-    /// `None` is the whole toggle-off contract in one value: no seat, no registry
-    /// consulted, no gate, and the terminal UI types and resizes exactly the way
-    /// it did before any of this existed.
+    /// when nothing is serving: no registry is consulted and no gate applies.
     fn ownership(&self) -> Option<TuiOwnership>;
 
     /// Announce ownership facts the terminal UI produced: a claim, a release, an
     /// applied resize.
     ///
-    /// A relay, not a decision. The registry has already been mutated by the time
-    /// these arrive; what is left is telling the browsers, which only the web
-    /// layer can do. A no-op when nothing is serving, and cheap to call with an
-    /// empty slice.
+    /// The registry is already mutated when these arrive; this only tells the
+    /// browsers. A no-op when nothing is serving, and cheap to call with an empty
+    /// slice.
     fn publish_ownership_events(&mut self, events: &[PtyOwnershipEvent]);
 }
 

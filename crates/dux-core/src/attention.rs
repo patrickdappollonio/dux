@@ -1,74 +1,61 @@
 //! Pure, PTY-independent scanner for the "needs attention" and progress signals
 //! that agent CLIs embed in their raw terminal output.
 //!
-//! The embedded terminal emulator raises an event for the classic bell but has no
-//! event for the richer OSC notification codes (`OSC 9`, `OSC 777`) or the
-//! `OSC 9;4` progress report: those sequences reach its parser and are consumed.
-//! Scanning the raw byte stream here, just before feeding the emulator, is the
-//! only detection path for them. The bell is scanned here too rather than taken
-//! from [`alacritty_terminal::event::Event::Bell`], so one signal set comes from
-//! one mechanism and cannot double-fire.
+//! The terminal emulator consumes `OSC 9`, `OSC 777` and `OSC 9;4` without
+//! raising an event, so scanning the raw byte stream just before the emulator is
+//! the only way to see them. The bell is scanned here too rather than taken from
+//! [`alacritty_terminal::event::Event::Bell`], so one mechanism produces every
+//! signal and none double-fires.
 //!
-//! This module depends on no PTY, terminal, or engine type, so it can be
-//! exhaustively unit-tested at the byte level. It is a small streaming state
-//! machine:
+//! The module depends on no PTY, terminal, or engine type. It is a streaming
+//! state machine that recognises:
 //!
-//! - A bare `BEL` (`0x07`) outside any escape sequence is the classic terminal
-//!   ding ([`AttentionEvent::Bell`]). A `BEL` that terminates an OSC, or that sits
-//!   inside a DCS/tmux envelope, is structural and never a ding.
-//! - `ESC ] 9 ; <message> (BEL | ESC \)` and `ESC ] 777 ; notify ; ...` are
-//!   attention notifications ([`AttentionEvent::Notify`]).
-//! - `ESC ] 9 ; 4 ; <state> ; <pct> (BEL | ESC \)` is a progress report
-//!   ([`AttentionEvent::Progress`]) and is never attention. States 1 (working with
-//!   a value) and 3 (working indeterminate) mean busy; 0 (done/idle) and every
-//!   other state mean idle. `<state>` must be a 1-2 character ASCII-digit token or
-//!   the whole sequence is a Notify; a notification body literally beginning
-//!   `4;<one-or-two-digits>[;...]` is indistinguishable from progress and is
-//!   classified as progress, an ambiguity inherent to the shared OSC 9 prefix.
-//! - Agents running under tmux wrap their escape codes in an outer
-//!   `ESC P tmux ; <payload with every ESC doubled> ESC \` passthrough envelope;
-//!   the scanner unwraps it and scans the inner content.
-//! - A sequence can be split across two reads, so an unterminated trailing
-//!   sequence is carried to the next [`AttentionScanner::scan`] call, bounded by
-//!   [`MAX_CARRY`] so a garbage stream can never grow it without bound. The carry
-//!   remembers how far the terminator search already got, and for which sequence
-//!   kind, so a slow-dripping sequence is scanned once rather than re-scanned from
-//!   the start on every chunk.
+//! - A bare `BEL` (`0x07`) outside any escape sequence: [`AttentionEvent::Bell`].
+//!   A `BEL` ending an OSC, or inside a DCS/tmux envelope, is structural and never
+//!   a ding.
+//! - `ESC ] 9 ; <message>` and `ESC ] 777 ; notify ; ...`, ended by `BEL` or
+//!   `ESC \`: [`AttentionEvent::Notify`].
+//! - `ESC ] 9 ; 4 ; <state> ; <pct>`, ended likewise: [`AttentionEvent::Progress`],
+//!   never attention. States 1 and 3 mean busy; 0 and every other state mean idle.
+//!   `<state>` must be a 1-2 character ASCII-digit token or the whole sequence is a
+//!   Notify; a notification body that begins `4;<one-or-two-digits>` is read as
+//!   progress, an ambiguity inherent to the shared OSC 9 prefix.
+//! - tmux passthrough, `ESC P tmux ; <payload with every ESC doubled> ESC \`:
+//!   unwrapped, and the inner content scanned.
+//! - A sequence split across reads: the unterminated tail is carried to the next
+//!   [`AttentionScanner::scan`] call, bounded by [`MAX_CARRY`], and the terminator
+//!   search resumes where it left off.
 //!
 //! # Trust boundary
 //!
 //! These signals are read from whatever the agent writes to its terminal, so any
 //! content the agent displays (a file it `cat`s, a tool's output) containing these
 //! escape codes can forge or mask a signal. A real terminal would pop the same
-//! desktop notification for the same bytes. The blast radius is bounded by the
-//! attention config switches and by the engine's short progress-authority window.
+//! desktop notification for the same bytes. The attention config switches and the
+//! engine's short progress-authority window bound the effect.
 
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
 
-/// Maximum number of bytes the scanner retains across chunk boundaries while
-/// waiting for an escape sequence to complete. A partial sequence longer than
-/// this is abandoned (its carried prefix dropped) so a stream that looks like an
-/// endless unterminated OSC cannot grow the carry buffer without bound. Real
-/// notification and progress sequences are far shorter than this.
+/// Most bytes retained across chunks while a sequence completes; a longer partial
+/// is dropped so an endless unterminated OSC cannot grow the carry. Real
+/// sequences are far shorter.
 const MAX_CARRY: usize = 4096;
 
 /// A signal extracted from an agent's raw output stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AttentionEvent {
     /// A bare terminal bell (`0x07`) outside any escape sequence: the classic
-    /// ding, config-gated by `attention_on_bell`. This is the ONLY bell path
-    /// (the emulator's own `Event::Bell` is deliberately not handled, see
-    /// `EventProxy::send_event`), so the bell cannot be armed twice for one ding
-    /// and one signal set stays on one mechanism.
+    /// ding, config-gated by `attention_on_bell`. The only bell path (the
+    /// emulator's own `Event::Bell` is not handled, see `EventProxy::send_event`),
+    /// so one ding cannot arm it twice.
     Bell,
     /// An `OSC 9` / `OSC 777` desktop-notification style sequence: the agent is
     /// asking for the user's attention (permission prompt, finished turn, ...).
     Notify,
     /// An `OSC 9;4` progress report. `working` is `true` while the agent reports
-    /// itself busy (states 1 and 3) and `false` when it reports done/idle
-    /// (state 0) or any other state. This feeds the "working" indicator and is
-    /// never treated as an attention request.
+    /// itself busy (states 1 and 3) and `false` when it reports done/idle (state 0
+    /// or any other). Feeds the "working" indicator, never an attention request.
     Progress { working: bool },
 }
 
@@ -88,19 +75,18 @@ pub(crate) enum CapturedKind {
     ClipboardSet,
 }
 
-/// A whitelisted escape sequence captured verbatim (in canonical `ESC ] … ESC \`
-/// form) for forwarding to the host terminal. Distinct from [`AttentionEvent`]:
-/// events drive dux's own in-app attention chrome, captures are the raw bytes
-/// replayed to the host.
+/// A whitelisted escape sequence captured in canonical `ESC ] … ESC \` form for
+/// replay to the host terminal; unlike [`AttentionEvent`], which drives dux's own
+/// attention chrome.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CapturedSeq {
     pub kind: CapturedKind,
     pub bytes: Vec<u8>,
 }
 
-/// Which kind of sequence the scanner is mid-way through when it carries an
-/// incomplete tail across a chunk boundary. Recorded alongside the resume offset
-/// so the offset is only reapplied when the next chunk re-derives the same kind.
+/// The kind of sequence the scanner is mid-way through at a chunk boundary, so
+/// the resume offset is only reapplied when the next chunk re-derives the same
+/// kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CarryKind {
     /// `ESC ]` operating-system-command.
@@ -109,9 +95,9 @@ enum CarryKind {
     Dcs,
 }
 
-/// The resume state for a carried, still-incomplete leading sequence: the kind of
-/// sequence and how many payload bytes (after the two-byte `ESC <kind>` header)
-/// have already been searched for a terminator without finding one.
+/// The resume state for a carried, still-incomplete leading sequence: its kind and
+/// how many payload bytes (after the two-byte `ESC <kind>` header) were already
+/// searched for a terminator.
 #[derive(Debug, Clone, Copy)]
 struct CarryResume {
     kind: CarryKind,
@@ -124,27 +110,25 @@ enum TermScan {
     /// Terminator found: `payload_len` bytes precede it, and it is `term_len`
     /// bytes long.
     Found { payload_len: usize, term_len: usize },
-    /// No terminator yet. `safe_offset` is the payload-relative index from which a
-    /// future search can safely resume (never past a trailing lone `ESC`, which
-    /// may still become `ESC \`).
+    /// No terminator yet. `safe_offset` is the payload-relative index a future
+    /// search can resume from, never past a trailing lone `ESC`, which may still
+    /// become `ESC \`.
     Incomplete { safe_offset: usize },
 }
 
-/// Streaming scanner. One instance lives in each PTY reader loop and is fed every
-/// chunk of raw output in order. It carries an unterminated trailing sequence
-/// across calls so a code split between two reads is still recognized.
+/// Streaming scanner, one per PTY reader loop, fed every chunk of raw output in
+/// order. It carries an unterminated trailing sequence across calls.
 #[derive(Default)]
 pub(crate) struct AttentionScanner {
     /// The tail of the previous chunk that ended in the middle of an escape
     /// sequence, prepended to the next chunk. Bounded by [`MAX_CARRY`].
     carry: Vec<u8>,
     /// Where the terminator search for the carried leading sequence left off, so
-    /// a slow-dripping unterminated sequence is scanned once rather than
-    /// re-scanned from index 0 on every chunk. `None` when there is no carry, or
+    /// a slow-dripping sequence is scanned once. `None` when there is no carry, or
     /// when only a lone `ESC` (kind not yet known) is carried.
     resume: Option<CarryResume>,
-    /// How many times a runaway (over-[`MAX_CARRY`]) partial sequence has been
-    /// dropped. Purely observability: the reader loop reads this to log a drop.
+    /// How many runaway (over-[`MAX_CARRY`]) partial sequences have been dropped;
+    /// the reader loop reads this to log a drop.
     overflow_drops: u64,
 }
 
@@ -170,7 +154,6 @@ impl AttentionScanner {
     ) -> Vec<AttentionEvent> {
         let mut events = Vec::new();
 
-        // Prepend the carried partial (if any) to this chunk.
         let mut buf = std::mem::take(&mut self.carry);
         let resume = self.resume.take();
         buf.extend_from_slice(data);
@@ -178,9 +161,8 @@ impl AttentionScanner {
         let (consumed, carry_state) = scan_buf(&buf, &mut events, resume, capture);
         let tail = &buf[consumed..];
 
-        // Retain the unconsumed tail as the new carry, unless it has grown past
-        // the cap (a runaway unterminated sequence): drop it rather than let it
-        // accumulate. The next real `ESC` will resync the state machine.
+        // Retain the unconsumed tail as the new carry unless it passed the cap (a
+        // runaway unterminated sequence): drop it; the next real `ESC` resyncs.
         if tail.len() <= MAX_CARRY {
             self.carry.clear();
             self.carry.extend_from_slice(tail);
@@ -194,20 +176,17 @@ impl AttentionScanner {
         events
     }
 
-    /// Total number of runaway partial sequences dropped so far. The reader loop
-    /// compares this across calls to log a debug line when a drop happens; the
-    /// scanner itself stays pure and never logs.
+    /// Runaway partial sequences dropped so far; the reader loop compares it across
+    /// calls to log a drop, since the scanner itself never logs.
     pub(crate) fn overflow_drops(&self) -> u64 {
         self.overflow_drops
     }
 }
 
-/// Scan a complete-or-partial buffer, pushing every complete event. `resume`, when
-/// present, describes an incomplete sequence carried from the previous call that
-/// begins at index 0 of `buf`; its terminator search resumes from the recorded
-/// offset (only when the kind still matches). Returns the number of bytes consumed
-/// from the front and, if the tail is an incomplete sequence, the resume state to
-/// carry for it.
+/// Scan `buf` for complete events. `resume`, when present, describes an incomplete
+/// sequence carried from the previous call that begins at index 0 of `buf`.
+/// Returns the bytes consumed from the front and, if the tail is an incomplete
+/// sequence, the resume state for it.
 fn scan_buf(
     buf: &[u8],
     events: &mut Vec<AttentionEvent>,
@@ -216,10 +195,8 @@ fn scan_buf(
 ) -> (usize, Option<CarryResume>) {
     let mut i = 0;
     while i < buf.len() {
-        // A bare BEL outside any sequence is the classic ding. (A BEL that
-        // terminates an OSC is consumed inside `find_osc_terminator`, and a BEL
-        // inside a DCS payload is consumed with the envelope, so neither reaches
-        // this top-level scan.)
+        // A bare BEL outside any sequence is the classic ding; a BEL ending an OSC
+        // or inside a DCS payload is consumed with its sequence and never gets here.
         if buf[i] == BEL {
             events.push(AttentionEvent::Bell);
             i += 1;
@@ -229,7 +206,6 @@ fn scan_buf(
             i += 1;
             continue;
         }
-        // buf[i] == ESC. Need the following byte to know the sequence type.
         let Some(&kind) = buf.get(i + 1) else {
             return (i, None); // incomplete lone ESC: carry, kind unknown.
         };
@@ -273,9 +249,9 @@ fn scan_buf(
                         let inner = &buf[i + 2..i + 2 + inner_len];
                         if let Some(unwrapped) = tmux_unwrap(inner) {
                             // The unwrapped payload is complete (bounded by the DCS
-                            // terminator), so scan it fully and ignore its carry.
-                            // Capture from the unwrapped bytes so what we record is
-                            // canonical/unwrapped (dux re-wraps on forward).
+                            // terminator), so scan it fully and ignore its carry. Capture
+                            // from the unwrapped bytes: what is recorded is canonical, and
+                            // dux re-wraps on forward.
                             scan_buf(&unwrapped, events, None, capture.as_deref_mut());
                         }
                         i += 2 + inner_len + term_len;
@@ -291,18 +267,17 @@ fn scan_buf(
                     }
                 }
             }
-            // Any other escape sequence is irrelevant. Skip just the ESC and keep
-            // scanning; the next iteration resyncs on the following byte.
+            // Any other escape sequence is irrelevant: skip the ESC and resync on
+            // the next byte.
             _ => i += 1,
         }
     }
     (buf.len(), None)
 }
 
-/// The payload-relative offset from which to resume the terminator search for the
-/// sequence at `esc_index`. The carried resume state only applies to the leading
-/// sequence (index 0) and only when its recorded kind matches; otherwise the
-/// search starts fresh at 0.
+/// Where to resume the terminator search for the sequence at `esc_index`: the
+/// carried resume state applies only to the leading sequence, and only when its
+/// kind matches; otherwise 0.
 fn resume_offset(resume: Option<CarryResume>, kind: CarryKind, esc_index: usize) -> usize {
     match resume {
         Some(r) if esc_index == 0 && r.kind == kind => r.searched,
@@ -343,12 +318,10 @@ fn find_osc_terminator(s: &[u8], start: usize) -> TermScan {
     }
 }
 
-/// Locate a String Terminator (`ESC \`) within `s`, used for the DCS/tmux
-/// envelope. Resumes from `start` like [`find_osc_terminator`]. Inside a tmux
-/// passthrough every payload ESC is doubled, so there a doubled ESC is one
-/// escaped byte; in any other DCS it is not. A buffer that so far holds only
-/// part of the `tmux;` prefix holds no ESC, so deciding on what has arrived is
-/// safe.
+/// Locate a String Terminator (`ESC \`) within `s`, for the DCS/tmux envelope;
+/// resumes from `start` like [`find_osc_terminator`]. In a tmux passthrough every
+/// payload ESC is doubled, so a doubled ESC is one escaped byte there and not in
+/// any other DCS.
 fn find_st(s: &[u8], start: usize) -> TermScan {
     let tmux = s.starts_with(b"tmux;");
     let mut j = start.min(s.len());
@@ -361,9 +334,8 @@ fn find_st(s: &[u8], start: usize) -> TermScan {
                         term_len: 2,
                     };
                 }
-                // A doubled ESC is one escaped byte of a tmux payload, so
-                // the pair is stepped over whole: its second ESC cannot open
-                // the envelope's terminator.
+                // A doubled ESC is one escaped byte of a tmux payload: the pair is
+                // stepped over whole, so its second ESC cannot open the terminator.
                 Some(&ESC) if tmux => j += 2,
                 Some(_) => j += 1,
                 None => return TermScan::Incomplete { safe_offset: j },
@@ -377,11 +349,10 @@ fn find_st(s: &[u8], start: usize) -> TermScan {
     }
 }
 
-/// Unwrap a tmux passthrough envelope. `inner` is the DCS content (everything
-/// between `ESC P` and the terminating `ESC \`). tmux passthrough looks like
-/// `tmux;<payload>` with every `ESC` in the payload doubled; this strips the
-/// `tmux;` prefix and un-doubles the escapes. Returns `None` when `inner` is not
-/// a tmux passthrough.
+/// Unwrap a tmux passthrough envelope. `inner` is the DCS content between `ESC P`
+/// and the terminating `ESC \`: `tmux;<payload>` with every payload `ESC` doubled.
+/// Strips the prefix and un-doubles the escapes; `None` when `inner` is not a tmux
+/// passthrough.
 fn tmux_unwrap(inner: &[u8]) -> Option<Vec<u8>> {
     let payload = inner.strip_prefix(b"tmux;")?;
     let mut out = Vec::with_capacity(payload.len());
@@ -407,10 +378,9 @@ fn classify_osc(payload: &[u8]) -> Option<AttentionEvent> {
             let (first, prog_rest) = split_once(rest, b';');
             if first == b"4" {
                 // OSC 9;4 ConEmu progress shares the OSC 9 prefix with plain
-                // notifications. Only treat it as progress when the state field is
-                // a short ASCII-digit token; anything else (a notify body that
-                // merely starts with `4;`, or a bare `9;4` with no state) is a
-                // notification.
+                // notifications: it is progress only when the state field is a short
+                // ASCII-digit token; otherwise (a body that merely starts `4;`, or a
+                // bare `9;4`) it is a notification.
                 match prog_rest.map(|r| split_once(r, b';').0) {
                     Some(state) if is_progress_state(state) => {
                         let working = state == b"1" || state == b"3";
@@ -425,11 +395,9 @@ fn classify_osc(payload: &[u8]) -> Option<AttentionEvent> {
             }
         }
         b"99" => {
-            // OSC 99 is the kitty notification protocol: `99;<metadata>;<body>`
-            // with colon-separated `key=value` metadata. It counts as attention
-            // only for a FINAL notification (`d` absent or `d=1`) whose payload is
-            // displayable text (`p` absent, `p=title`, or `p=body`); continuations
-            // (`d=0`) and control parts (`p=close`/`?`/`icon`/`buttons`) are not.
+            // OSC 99 is the kitty notification protocol: `99;<metadata>;<body>`.
+            // Attention only for a final, displayable notification; see
+            // [`kitty_notify_is_attention`].
             let rest = rest?;
             let (metadata, _body) = split_once(rest, b';');
             kitty_notify_is_attention(metadata).then_some(AttentionEvent::Notify)
@@ -468,19 +436,15 @@ fn kitty_notify_is_query(metadata: &[u8]) -> bool {
     })
 }
 
-/// Classify an OSC payload for host PASSTHROUGH capture. Broader than
+/// Classify an OSC payload for host passthrough capture. Broader than
 /// [`classify_osc`]: it also captures progress reports, clipboard SETs, and every
-/// non-query OSC 99 part (including `d=0` continuations and `p=close`, for protocol
-/// integrity). Returns the canonical `ESC ] <payload> ESC \` bytes to forward.
+/// non-query OSC 99 part (continuations and `p=close` included). Returns the
+/// canonical `ESC ] <payload> ESC \` bytes to forward.
 fn capture_osc(payload: &[u8]) -> Option<CapturedSeq> {
-    // Refuse to capture any payload carrying a C0 control byte (< 0x20). The
-    // canonical bytes are replayed verbatim to the host terminal, so an embedded
-    // CR/LF/ESC could break out of the sequence or reposition the host cursor.
-    // The whitelisted kinds legitimately contain none: progress is digits and
-    // semicolons, clipboard SET is base64, and a real notification body is a
-    // single prose line. A payload with a C0 byte is malformed or hostile, so it
-    // is dropped from passthrough (its in-app attention classification may still
-    // fire; only the raw forward is refused).
+    // Refuse a payload with a C0 control byte (< 0x20): the canonical bytes are
+    // replayed verbatim to the host terminal, so an embedded CR/LF/ESC could break
+    // out of the sequence. Only the forward is refused; in-app classification
+    // still fires.
     if payload.iter().any(|&b| b < 0x20) {
         return None;
     }
@@ -534,9 +498,8 @@ fn capture_osc(payload: &[u8]) -> Option<CapturedSeq> {
     })
 }
 
-/// Rebuild an OSC payload into its canonical `ESC ] <payload> ESC \` byte form,
-/// regardless of the terminator the agent originally used, so forwarded sequences
-/// are uniform.
+/// Rebuild an OSC payload into its canonical `ESC ] <payload> ESC \` form,
+/// whatever terminator the agent used, so forwarded sequences are uniform.
 fn canonical_osc(payload: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(payload.len() + 4);
     out.push(ESC);
@@ -547,10 +510,9 @@ fn canonical_osc(payload: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Wrap raw escape-sequence bytes in a tmux passthrough envelope: the inverse of
-/// [`tmux_unwrap`]. `ESC P tmux ;` + the payload with every `ESC` doubled + `ESC \`.
-/// dux uses this to re-wrap the sequences it captured (and unwrapped) so they pass
-/// through the tmux dux itself runs under.
+/// Wrap raw escape-sequence bytes in a tmux passthrough envelope, the inverse of
+/// [`tmux_unwrap`], so captured sequences pass through the tmux dux itself runs
+/// under.
 pub(crate) fn tmux_wrap(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len() + 9);
     out.extend_from_slice(b"\x1bPtmux;");
@@ -568,8 +530,7 @@ pub(crate) fn tmux_wrap(bytes: &[u8]) -> Vec<u8> {
 }
 
 /// Whether `s` is a well-formed OSC 9;4 progress state: a 1-2 character ASCII-digit
-/// token. This is the structural check that keeps a notification whose free text
-/// begins `4;` from being swallowed as progress.
+/// token, so a notification whose free text begins `4;` is not swallowed as progress.
 fn is_progress_state(s: &[u8]) -> bool {
     (1..=2).contains(&s.len()) && s.iter().all(u8::is_ascii_digit)
 }
@@ -670,8 +631,6 @@ mod tests {
 
     #[test]
     fn osc9_notify_body_starting_four_is_not_progress() {
-        // A notification whose text begins "4;" but whose "state" is non-numeric
-        // must be a Notify, not swallowed as progress.
         assert_eq!(
             scan_once(b"\x1b]9;4;hello there\x07"),
             vec![AttentionEvent::Notify]
@@ -690,15 +649,11 @@ mod tests {
 
     #[test]
     fn osc9_bare_four_no_state_is_notify() {
-        // Documented edge: a bare "9;4" with no state field is not a well-formed
-        // progress report, so it classifies as a notification.
         assert_eq!(scan_once(b"\x1b]9;4\x07"), vec![AttentionEvent::Notify]);
     }
 
     #[test]
     fn osc94_never_emits_notify() {
-        // The 9;4 progress code shares the OSC 9 prefix but must never flag
-        // attention.
         let events = scan_once(b"\x1b]9;4;1;10\x07");
         assert!(!events.contains(&AttentionEvent::Notify));
     }
@@ -731,7 +686,6 @@ mod tests {
 
     #[test]
     fn bell_terminating_osc_does_not_emit_bell() {
-        // The BEL is the OSC terminator, so exactly one Notify (no Bell).
         assert_eq!(scan_once(b"\x1b]9;hi\x07"), vec![AttentionEvent::Notify]);
     }
 
@@ -751,7 +705,6 @@ mod tests {
     #[test]
     fn split_across_two_chunks() {
         let mut scanner = AttentionScanner::new();
-        // Split right in the middle of the payload.
         assert_eq!(scanner.scan(b"\x1b]9;Cla"), vec![]);
         assert_eq!(
             scanner.scan(b"ude needs you\x07"),
@@ -808,15 +761,12 @@ mod tests {
 
     #[test]
     fn garbage_flood_bounds_carry() {
-        // A long unterminated OSC must not grow the carry without bound and must
-        // not panic. The drop is counted for observability.
         let mut scanner = AttentionScanner::new();
         let mut junk = vec![ESC, b']'];
         junk.extend(std::iter::repeat_n(b'x', 100_000));
         assert_eq!(scanner.scan(&junk), vec![]);
         assert!(scanner.carry.len() <= MAX_CARRY);
         assert_eq!(scanner.overflow_drops(), 1);
-        // A real notification after the flood still parses once terminated.
         assert_eq!(
             scanner.scan(b"\x1b]9;after\x07"),
             vec![AttentionEvent::Notify]
@@ -826,7 +776,6 @@ mod tests {
     #[test]
     fn incomplete_sequence_never_double_emits() {
         let mut scanner = AttentionScanner::new();
-        // Feed one byte at a time; the event must fire exactly once.
         let bytes = b"\x1b]9;hi\x07";
         let mut total = Vec::new();
         for b in bytes {
@@ -860,8 +809,6 @@ mod tests {
         assert_eq!(scan_once(b"\x1b]0;my title\x07"), vec![]);
         assert_eq!(scan_once(b"\x1b]11;?\x07"), vec![]);
     }
-
-    // --- OSC 99 (kitty notification protocol) classification ---
 
     #[test]
     fn osc99_bare_body_is_notify() {
@@ -897,8 +844,6 @@ mod tests {
         let bytes = b"\x1bPtmux;\x1b\x1b]99;;wrapped\x07\x1b\\";
         assert_eq!(scan_once(bytes), vec![AttentionEvent::Notify]);
     }
-
-    // --- capture sink ---
 
     fn capture_once(bytes: &[u8]) -> Vec<CapturedSeq> {
         let mut cap = Vec::new();
@@ -953,7 +898,6 @@ mod tests {
 
     #[test]
     fn capture_never_records_clipboard_read() {
-        // OSC 52 read (`?`) must never be captured (a reply would misroute).
         assert_eq!(capture_once(b"\x1b]52;c;?\x07"), Vec::<CapturedSeq>::new());
     }
 
@@ -985,13 +929,11 @@ mod tests {
     fn capture_from_inside_tmux_envelope_is_unwrapped() {
         let caps = capture_once(b"\x1bPtmux;\x1b\x1b]9;msg\x07\x1b\\");
         assert_eq!(caps.len(), 1);
-        // Captured bytes are the canonical unwrapped sequence.
         assert_eq!(caps[0].bytes, b"\x1b]9;msg\x1b\\".to_vec());
     }
 
     #[test]
     fn capture_none_path_matches_scan() {
-        // The capture=None path must be byte-identical to plain scan.
         let mut a = AttentionScanner::new();
         let mut b = AttentionScanner::new();
         let data = b"\x1b]9;hi\x07\x1b]9;4;1;0\x07text";

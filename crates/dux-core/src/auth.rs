@@ -1,27 +1,12 @@
 //! The web login's password: hashing, verification, and strength.
 //!
-//! dux has one optional password for one owner (single tenancy is unchanged).
-//! What is stored is an Argon2id hash in PHC string form at
-//! `[server.auth] password_hash`; the plaintext never reaches config, a log, or
-//! long-lived state. This module is the only place that turns a plaintext into a
-//! hash or checks one against it, and every caller (`dux config set`, the web
-//! login, the web password change) goes through it:
+//! dux has one optional password for one owner, stored as an Argon2id hash in
+//! PHC string form at `[server.auth] password_hash`; the plaintext never reaches
+//! config, a log, or long-lived state. This module is the only place that turns a
+//! plaintext into a hash or checks one against it.
 //!
-//! - [`Password`] holds a plaintext in a buffer that is wiped when dropped.
-//! - [`hash_password`] makes a new PHC string with [`ARGON2_M_COST_KIB`],
-//!   [`ARGON2_T_COST`] and [`ARGON2_P_COST`].
-//! - [`validate_password_hash`] checks a stored string before it is ever used:
-//!   Argon2id, version 19, and cost parameters inside the bounds below, so a
-//!   pasted hash cannot make every login allocate gigabytes or spin for minutes.
-//! - [`verify_password`] answers whether a plaintext matches a stored hash. It
-//!   is CPU and memory heavy by design; call it off any UI or async thread.
-//! - [`strength`] scores a plaintext 0 to 4 with zxcvbn, and
-//!   [`check_minimums`] compares it against the configured
-//!   [`PasswordPolicy`].
-//!
-//! Honest limit: zeroizing narrows how long a plaintext sits in memory, it
-//! cannot erase every copy (the strength estimator and the kernel's own buffers
-//! make theirs), and a process running as the same user can read dux's memory.
+//! Zeroizing narrows how long a plaintext sits in memory but cannot erase every
+//! copy, and a process running as the same user can read dux's memory.
 
 use std::fmt;
 
@@ -31,19 +16,16 @@ use argon2::password_hash::phc::PasswordHash;
 use argon2::{Algorithm, Argon2, Params, Version};
 use zeroize::Zeroizing;
 
-/// Argon2id memory cost of a NEW hash, in KiB: OWASP's recommended
-/// configuration (19 MiB, two passes, one lane). Existing hashes keep the
-/// parameters written in their PHC string, so raising these later never
-/// breaks a stored password.
+/// Argon2id memory cost of a new hash, in KiB: OWASP's recommended 19 MiB, two
+/// passes, one lane. Existing hashes keep the parameters in their PHC string.
 pub(crate) const ARGON2_M_COST_KIB: u32 = 19 * 1024;
-/// Argon2id passes of a NEW hash. See [`ARGON2_M_COST_KIB`].
+/// Argon2id passes of a new hash. See [`ARGON2_M_COST_KIB`].
 pub(crate) const ARGON2_T_COST: u32 = 2;
-/// Argon2id lanes of a NEW hash. See [`ARGON2_M_COST_KIB`].
+/// Argon2id lanes of a new hash. See [`ARGON2_M_COST_KIB`].
 pub(crate) const ARGON2_P_COST: u32 = 1;
 
-/// The largest memory cost a stored hash may ask for, in KiB (256 MiB). A
-/// login runs one verification per attempt, so an absurd value here would be
-/// a memory bomb on every attempt.
+/// The largest memory cost a stored hash may ask for, in KiB (256 MiB); every
+/// login attempt runs one verification.
 pub(crate) const MAX_M_COST_KIB: u32 = 256 * 1024;
 /// The largest number of passes a stored hash may ask for.
 pub(crate) const MAX_T_COST: u32 = 16;
@@ -52,10 +34,9 @@ pub(crate) const MAX_P_COST: u32 = 16;
 /// The smallest memory cost a stored hash may use, in KiB: OWASP's floor
 /// (7 MiB, paired there with five passes).
 pub(crate) const MIN_M_COST_KIB: u32 = 7 * 1024;
-/// The smallest total work (memory in KiB times passes) a stored hash may
-/// use. Every configuration OWASP lists reaches about this much (19 MiB times
-/// two passes, 7 MiB times five), so a weaker pasted hash is refused rather
-/// than quietly protecting dux with a hash that is cheap to guess offline.
+/// The smallest total work (memory in KiB times passes) a stored hash may use:
+/// about what every OWASP configuration reaches, so a weaker pasted hash is
+/// refused.
 pub(crate) const MIN_WORK_KIB_PASSES: u64 = 35 * 1024;
 /// Accepted digest sizes of a stored hash, in bytes.
 const OUTPUT_LEN_RANGE: std::ops::RangeInclusive<usize> = 16..=64;
@@ -150,11 +131,8 @@ pub fn hash_password(password: &Password) -> Result<String, AuthError> {
     Ok(hash.to_string())
 }
 
-/// Check that `phc` is a hash dux will verify against: an Argon2id PHC string,
-/// version 19, with a salt and a digest, and cost parameters inside
-/// [`MIN_M_COST_KIB`]..=[`MAX_M_COST_KIB`], at most [`MAX_T_COST`] passes and
-/// [`MAX_P_COST`] lanes, and at least [`MIN_WORK_KIB_PASSES`] of total work.
-/// Cheap: nothing is hashed.
+/// Check that `phc` is a hash dux will verify against, within the cost bounds
+/// above. Cheap: nothing is hashed.
 pub(crate) fn validate_password_hash(phc: &str) -> Result<(), AuthError> {
     parse_checked(phc).map(|_| ())
 }
@@ -327,8 +305,7 @@ pub fn strength(password: &Password, user_inputs: &[&str]) -> Strength {
 
 /// Words a guesser would try first for the owner of this dux, which count
 /// against a password built from them: the program's own name and the login
-/// name. Every place that measures a password passes these, so the CLI's
-/// meter, its check and the web's check agree.
+/// name.
 pub fn guess_words() -> Vec<String> {
     let mut inputs = vec!["dux".to_string()];
     if let Ok(user) = std::env::var("USER")
@@ -376,8 +353,8 @@ pub enum MinimumFailure {
         maximum: u32,
     },
     /// A control character (Unicode category Cc: a line break, a tab, NUL,
-    /// DEL), which a browser's password field cannot type, so the web login
-    /// could never match the password. Says nothing of where or which.
+    /// DEL), which a browser's password field cannot type. Says nothing of
+    /// where or which.
     ControlCharacter,
 }
 
@@ -427,12 +404,10 @@ impl MinimumCheck {
     }
 }
 
-/// Compare `password` against `policy`, the one check every way of setting a
-/// password goes through (the command line's prompt and `--stdin`, and the
-/// web UI's password route), before anything is hashed. Every failing minimum
-/// is listed, not only the first, so one message can say everything that
-/// needs changing. A control character fails it whatever the policy says: a
-/// browser's password field cannot type one, so the login would be locked.
+/// Compare `password` against `policy`, before anything is hashed. Every
+/// failing minimum is listed, not only the first. A control character always
+/// fails: a browser's password field cannot type one, so the login would be
+/// locked.
 pub fn check_minimums(
     password: &Password,
     policy: &PasswordPolicy,
