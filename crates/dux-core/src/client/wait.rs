@@ -161,7 +161,7 @@ impl Client {
         })?;
         // A server error, the dux's own or a proxy's in front of it, does not prove
         // nothing changed. A 503 is a dux that is not taking requests yet.
-        if matches!(reply.status, 500 | 502 | 504) {
+        if unknown_outcome(reply.status) {
             return Err(CliError::new(
                 Exit::Unknown,
                 format!(
@@ -313,6 +313,12 @@ impl Client {
             }
         }
     }
+}
+
+/// Whether a reply's status says nothing about whether the change was made: a server error,
+/// the dux's own or a proxy's in front of it.
+pub(crate) fn unknown_outcome(status: u16) -> bool {
+    matches!(status, 500 | 502 | 504)
 }
 
 /// What a path segment escapes: everything but the URL's unreserved marks.

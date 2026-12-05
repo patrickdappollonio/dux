@@ -177,7 +177,8 @@ fn projects_agents_tabs_worktrees_and_terminals_through_a_running_dux() {
 
     std::fs::write(
         root.join("config.toml"),
-        "[providers.claude]\ncommand = \"cat\"\nargs = []\n\n[server]\ntailscale = \"no\"\n",
+        "[providers.claude]\ncommand = \"cat\"\nargs = []\n\n\
+         [providers.codex]\ncommand = \"cat\"\nargs = []\n\n[server]\ntailscale = \"no\"\n",
     )
     .unwrap();
     let port = serve(&root);
@@ -331,7 +332,8 @@ fn project_settings_through_the_command_line(root: &Path) {
         shown.contains("auto_reopen: inherits the global setting"),
         "{shown}"
     );
-    assert!(shown.contains("startup_command: none"), "{shown}");
+    assert!(shown.contains("startup_command: (none)"), "{shown}");
+    assert!(shown.contains("startup_command_set: false"), "{shown}");
 
     let run = ok(dux(
         root,
@@ -350,8 +352,10 @@ fn project_settings_through_the_command_line(root: &Path) {
     ));
     assert!(
         run.stdout().contains(
-            "Project hello now uses claude for new agents. Project hello now reopens its agents \
-             when dux starts. Project hello now runs its startup command in new worktrees."
+            "Project hello now uses claude for new agents. Startup auto-reopen is now enabled for \
+             project hello. Its agents come back only if the global auto-reopen setting is on, \
+             each agent allows it, and it was running when dux stopped. Project hello now runs its \
+             startup command in new worktrees."
         ),
         "{}",
         run.stdout()
@@ -367,6 +371,7 @@ fn project_settings_through_the_command_line(root: &Path) {
     );
     assert!(shown.contains("auto_reopen: on"), "{shown}");
     assert!(shown.contains("startup_command: true"), "{shown}");
+    assert!(shown.contains("startup_command_set: true"), "{shown}");
 
     let refused = dux(
         root,
@@ -395,7 +400,8 @@ fn project_settings_through_the_command_line(root: &Path) {
     let shown = ok(dux(root, &["projects", "show", "hello"], "")).stdout();
     assert!(shown.contains("inherits_default_provider: true"), "{shown}");
     assert!(shown.contains("auto_reopen: off"), "{shown}");
-    assert!(shown.contains("startup_command: none"), "{shown}");
+    assert!(shown.contains("startup_command: (none)"), "{shown}");
+    assert!(shown.contains("startup_command_set: false"), "{shown}");
 }
 
 /// An agent's provider and auto-reopen, a tab's provider, and a rename with
@@ -426,7 +432,7 @@ fn agent_settings_and_rename_through_the_command_line(root: &Path) {
             "set",
             "settings-a",
             "--provider",
-            "claude",
+            "codex",
             "--no-auto-reopen",
             "--yes",
         ],
@@ -434,21 +440,36 @@ fn agent_settings_and_rename_through_the_command_line(root: &Path) {
     ));
     assert!(
         run.stdout().contains(
-            "Agent settings-a now uses claude when it next starts. Agent settings-a no longer \
-             reopens when dux starts. A running agent keeps its current provider until then."
+            "Agent settings-a now uses codex when it next starts. Startup auto-reopen is now \
+             disabled for agent settings-a, so it will not come back when dux starts. A running \
+             agent keeps its current provider until then."
         ),
         "{}",
         run.stdout()
     );
     let shown = ok(dux(root, &["agents", "show", "settings-a"], "")).stdout();
+    assert!(shown.contains("provider: codex"), "{shown}");
     assert!(shown.contains("auto_reopen: off"), "{shown}");
 
-    let tab = ok(dux(root, &["agents", "tabs", "ls", "settings-a", "-q"], ""))
-        .stdout()
-        .lines()
-        .next()
-        .expect("the agent has a tab")
-        .to_string();
+    let run = ok(dux(
+        root,
+        &[
+            "agents",
+            "tabs",
+            "add",
+            "settings-a",
+            "--provider",
+            "claude",
+            "--yes",
+        ],
+        "",
+    ));
+    let tab = last_line(&run);
+    ok(dux(
+        root,
+        &["agents", "tabs", "stop", "settings-a", &tab, "--yes"],
+        "",
+    ));
     let run = ok(dux(
         root,
         &[
@@ -458,16 +479,18 @@ fn agent_settings_and_rename_through_the_command_line(root: &Path) {
             "settings-a",
             &tab,
             "--provider",
-            "claude",
+            "codex",
             "--yes",
         ],
         "",
     ));
     assert!(
-        run.stdout().contains("now uses claude when it next starts"),
+        run.stdout().contains("now uses codex when it next starts"),
         "{}",
         run.stdout()
     );
+    let shown = ok(dux(root, &["agents", "show", "settings-a"], "")).stdout();
+    assert!(shown.contains(&format!("{tab} (codex, codex,")), "{shown}");
     rename_an_agent_and_its_branch(root, &agent);
 }
 

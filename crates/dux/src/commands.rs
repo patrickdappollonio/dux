@@ -359,22 +359,15 @@ pub(crate) struct ListFlags {
     pub quiet: bool,
 }
 
-/// What every change takes: whether to confirm, and how long to wait.
+/// The `--yes` flag every change takes.
 #[derive(Args, Debug)]
-pub(crate) struct ChangeFlags {
+pub(crate) struct YesFlag {
     /// Do not ask for confirmation (required without a terminal).
     #[arg(long)]
     pub yes: bool,
-    /// Print the operation id and return without waiting for the change.
-    #[arg(long)]
-    pub no_wait: bool,
-    /// Wait at most this many seconds for the change to finish (at most a day).
-    /// Not with --no-wait.
-    #[arg(long, value_name = "SECONDS", conflicts_with = "no_wait")]
-    pub wait_timeout: Option<u64>,
 }
 
-impl ChangeFlags {
+impl YesFlag {
     /// Whether `--yes` already gave the confirmation.
     pub(crate) fn consent(&self) -> dux_core::client::output::Consent {
         if self.yes {
@@ -383,6 +376,20 @@ impl ChangeFlags {
             dux_core::client::output::Consent::Ask
         }
     }
+}
+
+/// What every change takes: whether to confirm, and how long to wait.
+#[derive(Args, Debug)]
+pub(crate) struct ChangeFlags {
+    #[command(flatten)]
+    pub yes: YesFlag,
+    /// Print the operation id and return without waiting for the change.
+    #[arg(long)]
+    pub no_wait: bool,
+    /// Wait at most this many seconds for the change to finish (at most a day).
+    /// Not with --no-wait.
+    #[arg(long, value_name = "SECONDS", conflicts_with = "no_wait")]
+    pub wait_timeout: Option<u64>,
 }
 
 /// A change to an agent or terminal that another device may be driving, or
@@ -401,20 +408,8 @@ pub(crate) struct GuardedChangeFlags {
 /// to follow.
 #[derive(Args, Debug)]
 pub(crate) struct ConfirmFlags {
-    /// Do not ask for confirmation (required without a terminal).
-    #[arg(long)]
-    pub yes: bool,
-}
-
-impl ConfirmFlags {
-    /// Whether `--yes` already gave the confirmation.
-    pub(crate) fn consent(&self) -> dux_core::client::output::Consent {
-        if self.yes {
-            dux_core::client::output::Consent::Given
-        } else {
-            dux_core::client::output::Consent::Ask
-        }
-    }
+    #[command(flatten)]
+    pub yes: YesFlag,
 }
 
 /// [`ConfirmFlags`] for a change another device may be driving.

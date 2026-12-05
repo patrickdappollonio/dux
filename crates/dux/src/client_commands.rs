@@ -457,7 +457,7 @@ fn change_with(
                 ask(
                     question,
                     &paths.config_path.display().to_string(),
-                    flags.consent(),
+                    flags.yes.consent(),
                     stdin,
                 )?;
                 return change(Writer::File(&stopped));
@@ -483,7 +483,7 @@ fn change_with(
             }
         },
     };
-    ask(question, client.target(), flags.consent(), stdin)?;
+    ask(question, client.target(), flags.yes.consent(), stdin)?;
     let wait = if flags.no_wait {
         None
     } else {
@@ -665,7 +665,7 @@ fn change_on_dux(
     ask(
         &planned.question,
         client.target(),
-        flags.consent(),
+        flags.yes.consent(),
         Stdin::Free,
     )?;
     let wait = if flags.no_wait {
@@ -698,15 +698,11 @@ fn guarded_on_dux(
 /// print the sentence its answer stands for.
 fn answer_on_dux(
     selection: &Selection,
-    err: &mut impl Write,
     consent: output::Consent,
     plan: impl FnOnce(&connect::Client) -> Result<workspace::AnsweredChange, CliError>,
 ) -> Result<String, CliError> {
     let (_, client) = running(selection)?;
     let planned = plan(&client)?;
-    if let Some(notice) = &planned.notice {
-        note(err, notice);
-    }
     ask(&planned.question, client.target(), consent, Stdin::Free)?;
     workspace::perform_answered(&client, &planned)
 }
@@ -714,7 +710,6 @@ fn answer_on_dux(
 /// [`answer_on_dux`] for a change another device may be driving.
 fn guarded_answer_on_dux(
     selection: &Selection,
-    err: &mut impl Write,
     flags: &GuardedConfirmFlags,
     plan: impl FnOnce(
         &connect::Client,
@@ -726,7 +721,7 @@ fn guarded_answer_on_dux(
     } else {
         workspace::IfAttached::Refuse
     };
-    answer_on_dux(selection, err, flags.confirm.consent(), |client| {
+    answer_on_dux(selection, flags.confirm.yes.consent(), |client| {
         plan(client, force)
     })
 }
@@ -770,7 +765,7 @@ pub(crate) fn projects(
                     startup_command.map(Some)
                 },
             };
-            answer_on_dux(selection, err, confirm.consent(), |client| {
+            answer_on_dux(selection, confirm.yes.consent(), |client| {
                 workspace::projects_set(client, &project, &changes)
             })
         }
@@ -855,7 +850,7 @@ pub(crate) fn agents(
                 (_, true) => Some(false),
                 _ => None,
             };
-            guarded_answer_on_dux(selection, err, &guarded, |client, force| {
+            guarded_answer_on_dux(selection, &guarded, |client, force| {
                 workspace::agents_set(client, &agent, provider.as_deref(), auto_reopen, force)
             })
         }
@@ -1041,7 +1036,7 @@ fn tabs(command: TabsSub, selection: &Selection, err: &mut impl Write) -> Result
             tab,
             provider,
             guarded,
-        } => guarded_answer_on_dux(selection, err, &guarded, |client, force| {
+        } => guarded_answer_on_dux(selection, &guarded, |client, force| {
             workspace::tabs_set(client, &agent, &tab, &provider, force)
         }),
         TabsSub::Start {
