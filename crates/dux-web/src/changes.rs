@@ -1079,7 +1079,7 @@ pub(crate) fn sorted_views(files: &[ChangedFile]) -> Vec<ChangedFileView> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dux_core::config::{DuxPaths, ProjectConfig};
+    use dux_core::config::ProjectConfig;
     use dux_core::storage::SessionStore;
 
     fn now() -> chrono::DateTime<chrono::Utc> {
@@ -1266,14 +1266,7 @@ mod tests {
         let wt_err = root.join("wt_err");
         std::fs::create_dir_all(&wt_err).unwrap();
 
-        let paths = DuxPaths {
-            root: root.clone(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         {
             let store = SessionStore::open(&paths.sessions_db_path).unwrap();
@@ -1313,14 +1306,7 @@ mod tests {
     ) {
         let tmp = dux_core::test_scratch::ScratchDir::new();
         let root = tmp.path().to_path_buf();
-        let paths = DuxPaths {
-            root: root.clone(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         {
             let store = SessionStore::open(&paths.sessions_db_path).unwrap();
@@ -2056,14 +2042,7 @@ mod tests {
         let standalone_dir = root.join("plain_folder");
         std::fs::create_dir_all(&standalone_dir).unwrap();
 
-        let paths = DuxPaths {
-            root: root.clone(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         {
             let store = SessionStore::open(&paths.sessions_db_path).unwrap();

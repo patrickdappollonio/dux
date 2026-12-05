@@ -260,14 +260,7 @@ mod tests {
     use crate::test_support::router_no_auth;
 
     fn paths_for(root: &Path) -> DuxPaths {
-        DuxPaths {
-            root: root.to_path_buf(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        }
+        crate::test_support::test_paths(root)
     }
 
     /// Write two log files (an older and a newer) for project `p1` / session `s1`.

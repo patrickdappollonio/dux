@@ -549,9 +549,7 @@ async fn stage(
         return unknown_session();
     }
     let session_id = id.clone();
-    let (worktree, turn, hold) = match begin_files_change(&state, id)
-    .await
-    {
+    let (worktree, turn, hold) = match begin_files_change(&state, id).await {
         Ok(begun) => begun,
         Err(r) => return r.into_response(),
     };
@@ -646,9 +644,7 @@ async fn discard(
         return unknown_session();
     }
     let session_id = id.clone();
-    let (worktree, turn, hold) = match begin_files_change(&state, id)
-    .await
-    {
+    let (worktree, turn, hold) = match begin_files_change(&state, id).await {
         Ok(begun) => begun,
         Err(r) => return r.into_response(),
     };
@@ -954,9 +950,7 @@ async fn files_op(
         )
             .into_response();
     }
-    let (worktree, turn, hold) = match begin_files_change(&state, session_id.clone())
-    .await
-    {
+    let (worktree, turn, hold) = match begin_files_change(&state, session_id.clone()).await {
         Ok(begun) => begun,
         Err(r) => return r.into_response(),
     };
@@ -1013,9 +1007,7 @@ async fn file_op<F>(
 where
     F: FnOnce(PathBuf, String) -> anyhow::Result<()> + Send + 'static,
 {
-    let (worktree, turn, hold) = match begin_files_change(&state, session_id.clone())
-    .await
-    {
+    let (worktree, turn, hold) = match begin_files_change(&state, session_id.clone()).await {
         Ok(begun) => begun,
         Err(r) => return r.into_response(),
     };
@@ -1233,14 +1225,7 @@ mod tests {
         run_git(&wt, &["add", "f.txt"]);
         run_git(&wt, &["commit", "-q", "-m", "init"]);
 
-        let paths = dux_core::config::DuxPaths {
-            root: root.clone(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         {
             let store = dux_core::storage::SessionStore::open(&paths.sessions_db_path).unwrap();
@@ -3025,14 +3010,7 @@ mod tests {
         let scratch = wt.join("scratch");
         std::fs::create_dir_all(&scratch).unwrap();
         std::fs::write(scratch.join("notes.md"), "the standalone agent's work\n").unwrap();
-        let paths = dux_core::config::DuxPaths {
-            root: root.clone(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         {
             let store = dux_core::storage::SessionStore::open(&paths.sessions_db_path).unwrap();

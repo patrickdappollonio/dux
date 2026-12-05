@@ -3201,14 +3201,7 @@ mod tests {
     async fn a_leg_that_goes_away_reaches_the_surfaces_as_well_as_the_console() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let root = tmp.path().to_path_buf();
-        let paths = dux_core::config::DuxPaths {
-            root: root.clone(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).expect("worktrees dir");
         let mut engine = crate::test_support::bootstrap_test_engine(&paths).expect("engine");
         let (handle, ends) = crate::engine_actor::build_actor_channels(&engine);
@@ -3271,14 +3264,7 @@ mod tests {
     async fn a_flapping_leg_is_one_sentence_and_one_answer_when_it_settles() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let root = tmp.path().to_path_buf();
-        let paths = dux_core::config::DuxPaths {
-            root: root.clone(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).expect("worktrees dir");
         let mut engine = crate::test_support::bootstrap_test_engine(&paths).expect("engine");
         let (handle, ends) = crate::engine_actor::build_actor_channels(&engine);
@@ -3359,14 +3345,7 @@ mod tests {
     async fn a_bind_that_fails_warns_the_surfaces_and_not_only_the_console() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let root = tmp.path().to_path_buf();
-        let paths = dux_core::config::DuxPaths {
-            root: root.clone(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).expect("worktrees dir");
         let mut engine = crate::test_support::bootstrap_test_engine(&paths).expect("engine");
         let (handle, ends) = crate::engine_actor::build_actor_channels(&engine);
@@ -3908,14 +3887,7 @@ mod tests {
         let tmp = dux_core::test_scratch::ScratchDir::new();
         let file_root = tmp.path().join("not-a-dir");
         std::fs::write(&file_root, "x").unwrap();
-        let paths = DuxPaths {
-            root: file_root.clone(),
-            config_path: file_root.join("config.toml"),
-            sessions_db_path: file_root.join("sessions.sqlite3"),
-            worktrees_root: file_root.join("worktrees"),
-            lock_path: file_root.join("dux.lock"),
-            socket_path: file_root.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(&file_root);
         let mut err = Vec::new();
         let result = super::bootstrap_or_report(
             &paths,
@@ -3953,14 +3925,7 @@ mod tests {
     fn a_forced_quit_logs_the_same_lines_in_either_mode() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
         let root = tmp.path().to_path_buf();
-        let paths = DuxPaths {
-            root: root.clone(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         let mut engine = crate::test_support::bootstrap_test_engine(&paths).expect("engine");
         engine.config.terminal.command = "sh".to_string();
@@ -4085,14 +4050,7 @@ mod tests {
     fn a_forced_quit_lets_pending_config_writes_land() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
         let root = tmp.path().to_path_buf();
-        let paths = DuxPaths {
-            root: root.clone(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         let engine = crate::test_support::bootstrap_test_engine(&paths).expect("engine");
         let mut config = engine.config.clone();
@@ -4112,14 +4070,7 @@ mod tests {
     fn the_flip_owner_leaves_the_exit_to_a_hatch_that_took_it() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
         let root = tmp.path().to_path_buf();
-        let paths = DuxPaths {
-            root: root.clone(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         let engine = crate::test_support::bootstrap_test_engine(&paths).expect("engine");
         let handle = super::ForceQuitHandle::default();
@@ -4205,14 +4156,7 @@ mod tests {
     async fn dux_server_drops_its_engine_before_a_forced_exit() {
         let tmp = dux_core::test_scratch::ScratchDir::new();
         let root = tmp.path().to_path_buf();
-        let paths = DuxPaths {
-            root: root.clone(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         let engine = crate::test_support::bootstrap_test_engine(&paths).expect("engine");
         let mut config = engine.config.clone();
@@ -4279,14 +4223,7 @@ mod tests {
     }
 
     fn paths_in(root: &std::path::Path) -> DuxPaths {
-        DuxPaths {
-            root: root.to_path_buf(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        }
+        crate::test_support::test_paths(root)
     }
 
     /// `dux server`'s console keeps `server.log` beside printing, at the path
@@ -6545,14 +6482,7 @@ mod auth_warning_mode_tests {
     const ALARM: &str = "No password is set and dux is reachable beyond this machine";
 
     fn engine_in(tmp: &std::path::Path) -> dux_core::engine::Engine {
-        let paths = DuxPaths {
-            root: tmp.to_path_buf(),
-            config_path: tmp.join("config.toml"),
-            sessions_db_path: tmp.join("sessions.sqlite3"),
-            worktrees_root: tmp.join("worktrees"),
-            lock_path: tmp.join("dux.lock"),
-            socket_path: tmp.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(tmp);
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         crate::test_support::bootstrap_test_engine(&paths).unwrap()
     }

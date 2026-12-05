@@ -1623,14 +1623,7 @@ mod tests {
 
     fn router_with_launching_project_session() -> (tempfile::TempDir, axum::Router) {
         let tmp = tempfile::tempdir().unwrap();
-        let paths = dux_core::config::DuxPaths {
-            root: tmp.path().to_path_buf(),
-            config_path: tmp.path().join("config.toml"),
-            sessions_db_path: tmp.path().join("sessions.sqlite3"),
-            worktrees_root: tmp.path().join("worktrees"),
-            lock_path: tmp.path().join("dux.lock"),
-            socket_path: tmp.path().join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(tmp.path());
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         std::fs::write(
             &paths.config_path,
@@ -1757,14 +1750,7 @@ mod tests {
         // the moment anything looks, so the reply has to carry the record as
         // the change left it rather than read it back.
         let tmp = dux_core::test_scratch::ScratchDir::new();
-        let paths = dux_core::config::DuxPaths {
-            root: tmp.path().to_path_buf(),
-            config_path: tmp.path().join("config.toml"),
-            sessions_db_path: tmp.path().join("sessions.sqlite3"),
-            worktrees_root: tmp.path().join("worktrees"),
-            lock_path: tmp.path().join("dux.lock"),
-            socket_path: tmp.path().join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(tmp.path());
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         let mut engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
         engine.config.server.operation_retention_seconds = 0;

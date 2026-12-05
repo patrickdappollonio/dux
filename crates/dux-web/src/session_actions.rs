@@ -2269,14 +2269,7 @@ mod tests {
         run_git(&repo, &["commit", "--allow-empty", "-m", "init"]);
         run_git(&repo, &["branch", existing_branch]);
 
-        let paths = dux_core::config::DuxPaths {
-            root: tmp.path().to_path_buf(),
-            config_path: tmp.path().join("config.toml"),
-            sessions_db_path: tmp.path().join("sessions.sqlite3"),
-            worktrees_root: tmp.path().join("worktrees"),
-            lock_path: tmp.path().join("dux.lock"),
-            socket_path: tmp.path().join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(tmp.path());
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         std::fs::write(
             &paths.config_path,
@@ -2533,14 +2526,7 @@ mod tests {
         prepare: impl FnOnce(&mut dux_core::engine::Engine, &std::path::Path),
     ) -> (TempDir, axum::Router) {
         let tmp = tempfile::tempdir().unwrap();
-        let paths = dux_core::config::DuxPaths {
-            root: tmp.path().to_path_buf(),
-            config_path: tmp.path().join("config.toml"),
-            sessions_db_path: tmp.path().join("sessions.sqlite3"),
-            worktrees_root: tmp.path().join("worktrees"),
-            lock_path: tmp.path().join("dux.lock"),
-            socket_path: tmp.path().join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(tmp.path());
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         let store = dux_core::storage::SessionStore::open(&paths.sessions_db_path).unwrap();
         let now = chrono::Utc::now();
@@ -2672,14 +2658,7 @@ mod tests {
     /// the keyed op, so the happy HTTP path is testable with zero gh calls.
     fn router_with_seeded_session_and_gh(id: &str) -> (TempDir, axum::Router) {
         let tmp = tempfile::tempdir().unwrap();
-        let paths = dux_core::config::DuxPaths {
-            root: tmp.path().to_path_buf(),
-            config_path: tmp.path().join("config.toml"),
-            sessions_db_path: tmp.path().join("sessions.sqlite3"),
-            worktrees_root: tmp.path().join("worktrees"),
-            lock_path: tmp.path().join("dux.lock"),
-            socket_path: tmp.path().join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(tmp.path());
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         let project_dir = tmp.path().join("plain-project");
         std::fs::create_dir_all(&project_dir).unwrap();

@@ -1452,14 +1452,7 @@ mod tests {
             std::fs::create_dir_all(&wt).unwrap();
             std::fs::write(wt.join("hello.txt"), "hi\n").unwrap();
 
-            let paths = DuxPaths {
-                root: root.clone(),
-                config_path: root.join("config.toml"),
-                sessions_db_path: root.join("sessions.sqlite3"),
-                worktrees_root: root.join("worktrees"),
-                lock_path: root.join("dux.lock"),
-                socket_path: root.join("dux.sock"),
-            };
+            let paths = crate::test_support::test_paths(&root);
             std::fs::create_dir_all(&paths.worktrees_root).unwrap();
             {
                 let store = SessionStore::open(&paths.sessions_db_path).unwrap();

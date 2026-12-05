@@ -988,14 +988,7 @@ mod tests {
     // ── Banner + events through the writer ─────────────────────────────────
 
     fn test_paths(root: &std::path::Path) -> dux_core::config::DuxPaths {
-        dux_core::config::DuxPaths {
-            root: root.to_path_buf(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        }
+        crate::test_support::test_paths(root)
     }
 
     fn sample_banner() -> Banner {
