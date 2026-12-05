@@ -1,24 +1,8 @@
-//! The images and the host-built binary every journey uses, and the one-time
-//! setup that gets them ready before any journey's clock starts.
+//! The journey image and the host-built binary every journey uses, prepared once
+//! before any journey's clock starts: the preview environment's Dockerfile with
+//! its journey tools on, tagged by a hash of everything in it.
 //!
-//! The journey image is the preview environment's (`tools/preview-env/Dockerfile`),
-//! built with its journey tools on and its agent CLIs off, so the journeys exercise
-//! the same entrypoint, fake provider and seeded config a person previewing the UI
-//! gets. Its tag is a hash of everything that decides what is in it: the files it
-//! is built from, the pinned base image, and the host's glibc (the binary built on
-//! this machine must run inside it). `DUX_JOURNEY_IMAGE` names an image to use
-//! instead (CI builds it in a cached step of its own).
-//!
-//! Old journey images are never removed during a run, because another worktree's
-//! run may be using one right now. The documented cleanup removes the ones no
-//! container uses that are over a day old.
-//!
-//! The third-party images (the base, nginx, Caddy) are pinned by digest in
-//! `tools/preview-env/journey-images.env`, which the CI workflow reads too.
-//!
-//! The binary is NOT built here: a test that runs cargo inside cargo test fights
-//! over the build lock. Build it first with
-//! `cargo build --profile journeys --bin dux` (or point `DUX_JOURNEY_BIN` at one).
+//! The binary is built on the host, not here; [`dux_binary`] says how.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -70,10 +54,8 @@ pub fn pinned(key: &str) -> String {
         .to_string()
 }
 
-/// Split an image reference into the `(name, tag)` pair testcontainers puts back
-/// together with a colon. The tag is after the last colon only when that colon
-/// comes after the last slash (a registry's port is not a tag), defaults to
-/// `latest`, and keeps a digest (`tag@sha256:...`) so the pin survives.
+/// Split an image reference into the `(name, tag)` testcontainers rejoins with a
+/// colon: a digest stays on the tag, and a registry's port colon is not a tag.
 pub fn split_reference(reference: &str) -> (String, String) {
     let (named, digest) = match reference.split_once('@') {
         Some((named, digest)) => (named, Some(digest)),
@@ -131,9 +113,8 @@ fn target_dir() -> PathBuf {
     }
 }
 
-/// The newest modification time among the files that go into the dux binary:
-/// every crate's sources and manifest and the web UI's sources, this crate and
-/// build output excluded.
+/// The newest modification time among the files that go into the dux binary, this
+/// crate and build output excluded.
 fn newest_source(root: &Path) -> Option<(SystemTime, PathBuf)> {
     fn walk(dir: &Path, newest: &mut Option<(SystemTime, PathBuf)>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
@@ -166,10 +147,8 @@ fn newest_source(root: &Path) -> Option<(SystemTime, PathBuf)> {
     newest
 }
 
-/// The host-built dux binary to mount, or a panic saying how to build one. A
-/// binary older than the newest source is refused too (a journey run against
-/// yesterday's dux passes or fails for the wrong reason), unless
-/// `DUX_JOURNEY_ALLOW_STALE=1` says that is intended.
+/// The host-built dux binary to mount, refusing one older than the newest source
+/// unless `DUX_JOURNEY_ALLOW_STALE=1` says an old one is intended.
 ///
 /// # Panics
 ///
@@ -244,11 +223,8 @@ fn content_tag() -> String {
 
 static SETUP: OnceCell<Result<(String, String), String>> = OnceCell::const_new();
 
-/// Everything a journey needs that is not its own containers, done once per
-/// test process before any journey's deadline starts: this run started (its
-/// heartbeat and Ctrl-C cleanup), dead runs' leftovers removed, the journey
-/// image present, the pinned proxy images pulled. Returns the journey image as
-/// `(name, tag)`.
+/// One-time setup before any journey's deadline starts: this run started, dead
+/// runs swept, the journey image built and the proxy images pulled.
 ///
 /// # Panics
 ///
@@ -278,10 +254,8 @@ pub async fn setup() -> (String, String) {
     .await
 }
 
-/// Run `work` on a blocking thread once for `cell`, within `deadline`, and
-/// remember how it ended. A failure or a run past the deadline is said again
-/// to every later caller instead of being run again, so a broken or hung step
-/// costs one journey its deadline rather than every journey.
+/// Run `work` once for `cell`, within `deadline`, and remember how it ended: a
+/// later caller gets the same failure instead of a second run.
 async fn once_within<T: Clone + Send + 'static>(
     cell: &OnceCell<Result<T, String>>,
     what: &str,
@@ -350,10 +324,8 @@ fn ensure_pulled(reference: &str) {
 }
 
 /// The lock that makes concurrent test processes (two worktrees, say) wait for
-/// one image build instead of racing their own: a per-user file under the
-/// cache directory, so it does not move with `TMPDIR`. `None`, with a warning,
-/// when it cannot be opened (a cache directory another user owns): the build
-/// then runs unguarded, which costs at most a duplicate build.
+/// one image build instead of racing their own. `None`, with a warning, when it
+/// cannot be opened: the build then runs unguarded, costing one duplicate.
 fn build_lock() -> Option<std::fs::File> {
     let dir = cache_dir();
     let path = dir.join("image-build.lock");
@@ -420,10 +392,8 @@ fn ensure_built(tag: &str) {
     assert!(status.success(), "docker build of {full} failed");
 }
 
-/// Removes a container by name when dropped, whatever state it reached. It is
-/// created BEFORE the container is, so a journey cancelled between Docker
-/// creating the container and the harness getting a handle on it (a deadline, a
-/// failed copy or start) still removes it. A container already gone is fine.
+/// Removes a container by name when dropped. It is created before the container
+/// is, so a journey cancelled mid-start still removes it.
 #[derive(Debug)]
 pub(crate) struct Reaper(pub(crate) String);
 
@@ -514,7 +484,6 @@ mod tests {
         }
     }
 
-    /// How a call to [`once_within`] on `cell` ended: its value, or its panic's text.
     async fn try_once(
         cell: &'static OnceCell<Result<u32, String>>,
         deadline: Duration,

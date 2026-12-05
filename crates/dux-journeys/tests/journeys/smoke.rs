@@ -291,7 +291,7 @@ async fn smoke_nginx_and_caddy_carry_requests_to_dux() {
 /// holding a fresh lock on issuing the serve stand-in's certificate, so Caddy
 /// listens, and has its authority's root, seconds before it can complete a
 /// handshake for that name. A loaded machine opens the same window by
-/// accident, which is how journey 08 once got "no response" from Caddy.
+/// accident, which is how the HTTPS journey once got "no response" from Caddy.
 ///
 /// Task: a journey must be able to use a Caddy sidecar the moment the harness
 /// hands it over.

@@ -1,28 +1,8 @@
-//! One test process's run: its id, the heartbeat that says it is alive, and
-//! the cleanup of what it (or a dead earlier run) left in Docker.
+//! One test process's run: its id, the heartbeat that says it is alive, and the
+//! cleanup of what it (or a dead earlier run) left in Docker.
 //!
-//! Several runs may share one Docker daemon at once (agent worktrees run the
-//! suite side by side), so nothing here ever touches another LIVE run's
-//! containers, networks or images:
-//!
-//! - Every container and network a run creates carries [`RUN_LABEL`] with the
-//!   run's own random id.
-//! - The run holds an exclusive lock on `<cache>/dux-journeys/runs/<id>.lock`
-//!   for as long as its process lives (the kernel drops it when the process
-//!   dies, however it dies). That lock is the heartbeat: a run is dead exactly
-//!   when its lock file exists and can be locked by somebody else.
-//! - At setup, a run removes the containers and networks of DEAD runs only. A
-//!   run whose lock file is missing is left alone: it belongs to another user,
-//!   another machine or another container sharing the daemon, whose cache this
-//!   run cannot see. Those are what the documented manual cleanup is for.
-//! - On SIGINT, SIGTERM or SIGQUIT (a Ctrl-C) the run removes its own
-//!   containers and networks, then dies the way the signal would have killed
-//!   it. Every call tolerates a container that is already gone. A SIGKILL
-//!   cannot be caught; the next run's sweep removes what that left.
-//!
-//! Assumptions: every run on this machine as this user resolves the same cache
-//! directory (`$XDG_CACHE_HOME`, else `$HOME/.cache`), and that directory is on
-//! a filesystem where `flock` works (any local one).
+//! A run touches only what carries its own id, and the heartbeat lock decides
+//! which earlier runs are dead. CONTRIBUTING has the rest for a person.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
@@ -54,7 +34,7 @@ fn runs_dir() -> PathBuf {
 
 struct Run {
     id: String,
-    // Held, never read: the open, locked file IS the heartbeat.
+    // Held, never read: the open, locked file is the heartbeat.
     _heartbeat: File,
 }
 
@@ -73,8 +53,7 @@ pub fn run_id() -> &'static str {
         std::fs::create_dir_all(&dir)
             .unwrap_or_else(|err| panic!("create the run directory {}: {err}", dir.display()));
         // The heartbeat is locked under a name no sweep reads and only then
-        // renamed into place, so another run's sweep never finds it free and
-        // judges this run dead.
+        // renamed, so another run's sweep never finds it free.
         let path = dir.join(format!("{id}.lock"));
         let unplaced = dir.join(format!("{id}.lock.new"));
         let heartbeat = File::create(&unplaced)
@@ -144,11 +123,9 @@ pub fn remove_run(run: &str) {
     }
 }
 
-/// Remove what dead runs left. Every heartbeat file in this user's run
-/// directory whose run is [`Liveness::Dead`] has that run's containers and
-/// networks removed, and then the file itself (a run that ended normally left
-/// nothing but the file). Live runs, and runs with no heartbeat here, are left
-/// alone.
+/// Remove what dead runs left: every heartbeat file here whose run is dead has
+/// that run's containers and networks removed, then the file itself. Live runs,
+/// and runs with no heartbeat here, are left alone.
 pub fn sweep_dead_runs() {
     remove_unplaced_heartbeats(&runs_dir(), UNPLACED_GRACE);
     let Ok(entries) = std::fs::read_dir(runs_dir()) else {
@@ -175,14 +152,12 @@ pub fn sweep_dead_runs() {
     }
 }
 
-/// How long a heartbeat may sit unlocked under its unplaced name before a
-/// sweep calls it a crash's leftover: far longer than a run takes to lock and
-/// rename it.
+/// How long an unplaced heartbeat may sit unlocked before a sweep calls it a
+/// crash's leftover: far longer than locking and renaming it takes.
 const UNPLACED_GRACE: Duration = Duration::from_secs(60);
 
 /// Remove every `<id>.lock.new` in `dir` that is not locked and is older than
 /// `grace`: a run that crashed between creating its heartbeat and placing it.
-/// Such a run created nothing in Docker, so the file is all it left.
 fn remove_unplaced_heartbeats(dir: &Path, grace: Duration) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -210,10 +185,9 @@ fn remove_unplaced_heartbeats(dir: &Path, grace: Duration) {
 }
 
 /// On SIGINT, SIGTERM or SIGQUIT: remove this run's containers and networks,
-/// then let the signal do what it would have done. A Ctrl-C (SIGINT) while that
-/// removal is still running (Docker not answering) ends the process at once
-/// and leaves what is left to the next run's sweep; any other signal then is
-/// ignored, because a CI cancellation sends SIGTERM right behind its SIGINT.
+/// then let the signal do what it would have done. A second SIGINT while that
+/// removal is still running ends the process at once and leaves the rest to the
+/// next run's sweep.
 fn install_signal_cleanup(run: String) {
     use signal_hook::consts::{SIGINT, SIGQUIT, SIGTERM};
     let mut signals = match signal_hook::iterator::Signals::new([SIGINT, SIGTERM, SIGQUIT]) {

@@ -1,5 +1,4 @@
-//! The password from the command line, and every serving mode asking for it:
-//! journey 10 of the login plan, and the three serving modes.
+//! The password from the command line, and every serving mode asking for it.
 
 use std::time::Duration;
 

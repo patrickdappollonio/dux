@@ -7,29 +7,10 @@ publish = false
 description = "Container-based user journeys for dux's web server: the dux binary in Docker, driven over HTTP, WebSockets and a real browser."
 
 # Test-only. Nothing here ships, and nothing here builds unless asked for:
-#
-# - `journeys` turns the harness and the journey test target on. Without it the
-#   library is empty and the test target is skipped, so `cargo test --workspace`
-#   on a machine with no Docker never tries to start a container, and pays
-#   nothing for these dependencies.
-# - `auth` (implies `journeys`) also RUNS the journeys about the web password
-#   login. Without it they are compiled and listed as ignored with the reason.
-#   They were written before the login was built, as its definition of done;
-#   the journey workflow runs them on every push.
-#
-#   cargo test -p dux-journeys --features journeys -- --test-threads=2
-#   cargo test -p dux-journeys --features auth -- --test-threads=2
-#
-# The repository's `cargo clippy --all-targets --all-features` gate turns both
-# features on, and that is deliberate. Keeping the journeys out of it would mean
-# either an `--exclude` in every existing clippy command (CI, AGENTS.md,
-# CONTRIBUTING) or a separate workspace with its own lockfile, and either way the
-# main gate would stop compiling the journeys, so a change to a shared API could
-# break them unseen until the journey workflow ran. What it costs, measured: a
-# from-scratch clippy of this crate with every dependency it pulls takes 24 s at
-# three jobs, much of it crates the workspace builds anyway. On macOS the
-# dependencies are Linux-only and nothing extra is built. The journey workflow
-# also lints this crate on its own.
+# `journeys` turns the harness and its test target on, and `auth` (implying
+# `journeys`) also runs the password-login journeys, which are otherwise listed
+# as ignored. The workspace clippy gate turns both on, so a change to a shared
+# API breaks the journeys there rather than waiting for the journey workflow.
 [features]
 journeys = [
     "dep:testcontainers",
@@ -47,13 +28,12 @@ journeys = [
 ]
 auth = ["journeys"]
 
-# Docker, the image and the host-built binary are all Linux-only (the binary is
-# bind-mounted into a Linux container), so the dependencies are too. On macOS
-# the crate compiles to nothing whatever the features say.
+# Docker, the image and the host-built binary are Linux-only, so the
+# dependencies are too; on macOS the crate compiles to nothing.
 [target.'cfg(target_os = "linux")'.dependencies]
 testcontainers = { version = "0.28", default-features = false, optional = true }
 # Ctrl-C cleanup (see src/run.rs): the run removes its own labelled containers
-# and networks, tolerating any already gone, then dies of the signal.
+# and networks, then dies of the signal.
 signal-hook = { version = "0.3", optional = true }
 tokio = { workspace = true, features = ["process", "io-util", "fs"], optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["cookies", "json", "rustls-tls"], optional = true }

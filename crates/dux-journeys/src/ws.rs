@@ -19,7 +19,6 @@ type Stream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 /// Why an upgrade did not become a socket: the HTTP answer dux gave instead.
 #[derive(Debug)]
 pub struct Refused {
-    /// The HTTP status code.
     pub status: u16,
     /// The body as text, decoded lossily.
     pub body: String,
@@ -113,9 +112,8 @@ pub const CLOSE_SIGNED_OUT: u16 = 4401;
 pub const CLOSE_BLOCKED: u16 = 4403;
 
 /// Open `path` as `client` and require what dux does to a socket it will not
-/// serve: ACCEPT the upgrade (a refused upgrade reaches a browser as a bare
-/// network drop, code 1006, which it cannot tell from an outage) and then close
-/// it with `code`.
+/// serve: accept the upgrade, then close it with `code` (a refused upgrade
+/// reaches a browser as a bare 1006 drop it cannot tell from an outage).
 ///
 /// # Panics
 ///
@@ -205,7 +203,6 @@ impl Socket {
         String::from_utf8_lossy(&self.output).contains(needle)
     }
 
-    /// The terminal output read so far, as text.
     pub fn output_text(&self) -> String {
         String::from_utf8_lossy(&self.output).into_owned()
     }

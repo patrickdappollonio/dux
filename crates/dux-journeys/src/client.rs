@@ -1,7 +1,6 @@
-//! A person at a browser, without the browser: a cookie jar, an `Origin` on every
-//! mutation the way a browser sends one, and responses kept whole (status, every
-//! header, body) so a journey can look at `Set-Cookie` attributes as well as
-//! JSON.
+//! A person at a browser, without the browser: a cookie jar, an `Origin` on
+//! every mutation the way a browser sends one, and responses kept whole so a
+//! journey can read `Set-Cookie` attributes as well as JSON.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -13,7 +12,6 @@ use reqwest::{Certificate, Method, Url};
 /// One HTTP response, read in full.
 #[derive(Debug, Clone)]
 pub struct Response {
-    /// The HTTP status code.
     pub status: u16,
     /// Every header, names lowercased, in the order they arrived.
     pub headers: Vec<(String, String)>,
@@ -146,9 +144,7 @@ impl Client {
     }
 
     /// A client for an HTTPS `base` naming a host (a tailnet name) that it
-    /// reaches at `address` instead of through DNS, trusting `root_pem`: what a
-    /// browser at that name sends (its TLS name, `Host` and `Origin`), delivered
-    /// to a published port on this machine.
+    /// reaches at `address` instead of through DNS, trusting `root_pem`.
     ///
     /// # Panics
     ///
@@ -218,11 +214,9 @@ impl Client {
         other
     }
 
-    /// Wait until `/healthz` answers 200 through this client's address. Polled
-    /// over raw TCP rather than reqwest, because a relay with nothing behind it
-    /// yet accepts and then drops the connection, which is a "not yet" here and
-    /// not a failure. (The Tailscale leg binds a moment after dux's first look
-    /// at the CLI, so a tailnet relay needs this.)
+    /// Wait until `/healthz` answers 200 through this client's address, polled
+    /// over raw TCP: a relay with nothing behind it yet accepts and drops the
+    /// connection, which is a "not yet" and not a failure.
     ///
     /// # Panics
     ///
@@ -382,7 +376,6 @@ impl Client {
         }
     }
 
-    /// `POST /api/v1/auth/login` with `password`.
     pub async fn login(&self, password: &str) -> Response {
         self.post_json(
             "/api/v1/auth/login",
@@ -392,8 +385,7 @@ impl Client {
     }
 
     /// Sign in, waiting out any slow-down the way a person does: a 429 says
-    /// how long to wait (`Retry-After`), and dux slows every address down after
-    /// a failed attempt, this machine included.
+    /// how long to wait in `Retry-After`.
     ///
     /// # Panics
     ///
@@ -419,9 +411,9 @@ impl Client {
         );
     }
 
-    /// `POST` a JSON body the way a person retries a refused password check:
-    /// a 429 is waited out (as its `Retry-After` says) and sent again, up to
-    /// five times, the way [`Self::login_ok`] waits out a sign-in.
+    /// `POST` a JSON body the way a person retries a refused password check: a
+    /// 429 is waited out (as its `Retry-After` says) and sent again, up to five
+    /// times.
     pub async fn post_json_waiting(&self, path: &str, body: &serde_json::Value) -> Response {
         let mut response = self.post_json(path, body).await;
         for _ in 0..5 {
@@ -438,12 +430,11 @@ impl Client {
         response
     }
 
-    /// `POST /api/v1/auth/logout`.
     pub async fn logout(&self) -> Response {
         self.post_empty("/api/v1/auth/logout").await
     }
 
-    /// `GET /api/v1/auth/status` as JSON.
+    /// `GET /api/v1/auth/status` as JSON; it answers without a session.
     ///
     /// # Panics
     ///
@@ -460,7 +451,7 @@ impl Client {
     }
 }
 
-/// An error and every cause beneath it, so a failed request says WHY it got
+/// An error and every cause beneath it, so a failed request says why it got
 /// no response (refused, reset, a TLS alert) rather than only that it did not.
 fn error_chain(err: &dyn std::error::Error) -> String {
     let mut text = err.to_string();

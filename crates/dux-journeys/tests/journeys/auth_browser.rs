@@ -1,5 +1,4 @@
-//! What a person SEES around the login, in a real browser: journey 12 of the
-//! login plan.
+//! What a person sees around the login, in a real browser.
 //!
 //! These journeys find the login UI by `data-testid`, a contract with the web
 //! UI that this file defines:

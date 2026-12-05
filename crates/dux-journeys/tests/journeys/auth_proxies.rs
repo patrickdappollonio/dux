@@ -1,5 +1,4 @@
-//! dux behind a reverse proxy: journeys 7 (nginx) and 8 (HTTPS through Caddy)
-//! of the login plan.
+//! dux behind a reverse proxy: nginx on plain HTTP, and HTTPS through Caddy.
 
 use std::time::Duration;
 

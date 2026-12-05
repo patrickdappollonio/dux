@@ -1,18 +1,8 @@
-//! A real browser for the journeys that are about what a person SEES: headless
-//! Chromium driven over `WebDriver` by `chromedriver`, both from the journey image
-//! (Arch's chromium package ships the driver), in a container of its own.
+//! A real browser for the journeys that are about what a person sees: headless
+//! Chromium driven over `WebDriver` by `chromedriver`, in a container of its own.
 //!
-//! Where the browser sits decides who dux thinks it is:
-//!
-//! - [`Browser::on_network`] puts it on a journey network beside dux, a separate
-//!   machine as far as dux can tell: a client from the network.
-//! - [`Browser::beside`] puts it in dux's own network namespace, so it reaches
-//!   dux on loopback: this machine. dux must publish [`WEBDRIVER_PORT`] for it.
-//!
-//! chromedriver takes commands from exactly one address: the Docker gateway its
-//! container sees, which is where the host's connection through the published
-//! port arrives from. That port is published on the host's loopback only (see
-//! [`crate::container`]), so nothing beyond this machine can reach the driver.
+//! Where the browser sits decides who dux thinks it is: [`Browser::on_network`]
+//! is a client from the network, [`Browser::beside`] this machine.
 
 use std::time::Duration;
 

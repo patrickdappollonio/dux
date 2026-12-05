@@ -78,12 +78,10 @@ fn print_logs(registry: &Registry) {
     }
 }
 
-/// Run one journey: the one-time setup first (an image build has its own,
-/// generous deadline and never counts against a journey's), then the body with
-/// a hard deadline, so a hang fails the test with its name instead of wedging
-/// the run. When the body panics or times out, everything every container it
-/// started printed (dux's output and dux.log included) is printed first. Its
-/// containers are removed either way: they drop with the body.
+/// Run one journey: the one-time setup first (with its own deadline, outside the
+/// journey's), then the body with a hard deadline, so a hang fails the test with
+/// its name. A panic or a timeout prints everything every container printed
+/// first; the containers drop either way.
 ///
 /// # Panics
 ///
@@ -110,8 +108,7 @@ where
 }
 
 /// Ask `probe` until it returns `Some`, or panic naming `what` when `within`
-/// runs out. Every wait in a journey is a condition polled, never a bare sleep
-/// sized to a guess.
+/// runs out; every wait in a journey is polled against a deadline.
 ///
 /// # Panics
 ///

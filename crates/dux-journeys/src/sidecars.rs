@@ -1,9 +1,6 @@
 //! Reverse proxies in front of a dux: nginx and Caddy, each in a container of
-//! its own that SHARES the dux container's network namespace. Sharing it is what
-//! puts the proxy where a person's proxy sits, on the same machine as dux,
-//! talking to it over loopback. The proxy listens on a port the dux container
-//! published ([`crate::DuxOptions::with_published`]), because a container in
-//! another's namespace cannot publish ports of its own.
+//! its own that shares the dux container's network namespace, on a port dux
+//! published (a container in another's namespace cannot publish its own).
 
 use std::time::Duration;
 
@@ -65,15 +62,9 @@ impl Sidecar {
     }
 
     /// Caddy with `caddyfile`, in `dux`'s network namespace, serving `sites`
-    /// (each a port and the name a client reaches it by). Waits until every
-    /// site completes a TLS handshake verified against Caddy's own authority.
-    ///
-    /// A listening port is not readiness: Caddy binds its listeners and creates
-    /// its authority's root BEFORE it issues each site's certificate, in the
-    /// background, and a handshake in between is answered with an "internal
-    /// error" alert, which a client reports as no response at all. That window
-    /// is short, but a loaded machine widens it, and a journey hitting it is a
-    /// red build (see `smoke_caddy_is_ready_only_once_its_sites_handshake`).
+    /// (each a port and the name a client reaches it by). Waits until every site
+    /// completes a TLS handshake authenticated by Caddy's own authority: a
+    /// listening port is not readiness.
     pub async fn caddy(dux: &Dux, caddyfile: &str, sites: &[(u16, &str)]) -> Sidecar {
         Self::caddy_with(dux, caddyfile, sites, &[]).await
     }
@@ -126,8 +117,7 @@ impl Sidecar {
 }
 
 /// Wait until `host` on `port` completes a TLS handshake that verifies against
-/// `root`, reached through the port dux published, the way a journey's client
-/// reaches it. Any HTTP answer at all means the handshake succeeded.
+/// `root`, through the port dux published. Any HTTP answer means it succeeded.
 async fn wait_handshake(dux: &Dux, port: u16, host: &str, root: &[u8]) {
     let published = dux.host_port(port).await;
     let http = reqwest::Client::builder()
@@ -150,11 +140,9 @@ async fn wait_handshake(dux: &Dux, port: u16, host: &str, root: &[u8]) {
     .await;
 }
 
-/// A certmagic storage lock on issuing `host`'s certificate, fresh as of now,
-/// at the path Caddy's file storage keeps it. Caddy holds off issuing that
-/// certificate until the lock goes stale (a couple of seconds), which widens
-/// the window between "listening" and "has a certificate" from milliseconds
-/// to seconds: what a loaded machine does by accident, made deterministic.
+/// A certmagic storage lock on issuing `host`'s certificate, fresh as of now, at
+/// the path Caddy's file storage keeps it. Caddy holds off issuing until the
+/// lock goes stale, which widens the listening-to-certificate window on purpose.
 pub fn held_issuance_lock(host: &str) -> (String, Vec<u8>) {
     let now = rfc3339_now();
     (
@@ -219,8 +207,8 @@ pub fn serve_and_proxy_sites() -> [(u16, &'static str); 2] {
 }
 
 /// The stand-in `tailscale serve status --json`: an HTTPS route on this
-/// machine's tailnet name, port 443, proxying to dux's port. It is what lets
-/// dux confirm that a forwarded request came through `tailscale serve`.
+/// machine's tailnet name, port 443, proxying to dux's port, so dux can confirm
+/// a forwarded request came through `tailscale serve`.
 pub fn serve_route_json() -> String {
     format!(
         r#"{{"TCP":{{"443":{{"HTTPS":true}}}},"Web":{{"{name}:443":{{"Handlers":{{"/":{{"Proxy":"http://127.0.0.1:{port}"}}}}}}}}}}"#,
@@ -229,22 +217,14 @@ pub fn serve_route_json() -> String {
     )
 }
 
-/// Caddy terminating TLS beside dux, twice:
-///
-/// - On [`SERVE_PORT`], a stand-in for the `tailscale serve` route in
-///   [`serve_route_json`]: TLS for this machine's tailnet name, and the request
-///   forwarded the way Tailscale's serve proxy forwards it, with Tailscale's
-///   identity headers and the `Host` and `Origin` a browser at `https://<name>/`
-///   sends. The only thing the real path has that this one does not is port 443
-///   on the outside, so the stand-in rewrites the ephemeral published port away.
-/// - On [`PROXY_PORT`], an ordinary HTTPS reverse proxy for `127.0.0.1`: no
-///   identity headers, and the `Host` the client sent.
+/// Caddy terminating TLS beside dux twice: a stand-in for the `tailscale serve`
+/// route in [`serve_route_json`] on [`SERVE_PORT`], and an ordinary HTTPS
+/// reverse proxy for `127.0.0.1` on [`PROXY_PORT`].
 pub fn serve_and_proxy_caddyfile() -> String {
     let name = crate::TAILNET_NAME;
     let dux = crate::DUX_PORT;
     // Tailscale's serve proxy reports the tailnet client's own address in
-    // X-Forwarded-For, and dux proves serve by it, so the stand-in reports a
-    // tailnet peer's address rather than the Docker address Caddy saw.
+    // X-Forwarded-For, and dux proves serve by it, so the stand-in does too.
     let peer = crate::TAILNET_PEER_IP;
     format!(
         "{{
@@ -273,8 +253,7 @@ https://127.0.0.1:{PROXY_PORT} {{
 }
 
 /// A client that reaches the `tailscale serve` stand-in the way a browser at
-/// `https://<tailnet name>/` does: TLS for that name, trusting `root`, delivered
-/// to the port dux published for it.
+/// `https://<tailnet name>/` does: TLS for that name, trusting `root`.
 pub async fn serve_client(dux: &Dux, root: &[u8]) -> crate::Client {
     let port = dux.host_port(SERVE_PORT).await;
     crate::Client::with_root_at(
