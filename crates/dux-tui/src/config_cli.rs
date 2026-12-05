@@ -1,10 +1,5 @@
-//! `dux config get <path>` and `dux config set <path> [value]`.
-//!
-//! Thin over [`dux_core::config_keys`], which owns what a path means and how a
-//! value is checked and written. Neither command takes the single-instance lock:
-//! `set` runs beside a live dux, writes under the config file's own lock, then
-//! asks the dux holding `dux.lock` to reload over its control socket
-//! ([`dux_core::client::reload`]).
+//! `dux config get` and `dux config set`, thin over [`dux_core::config_keys`],
+//! which owns paths and values; `set` writes under the config lock, then asks a live dux to reload.
 
 use crate::numeric::usize_to_u64;
 use std::io::{Read, Write};
@@ -18,9 +13,8 @@ use dux_core::config::{DuxPaths, StartProblem, Surface};
 use dux_core::config_keys::{self, GetValue, Key, SecretKind, SetPasswordError, WritePolicy};
 use zeroize::Zeroizing;
 
-/// What the live strength line measures against: the configured minimums
-/// and the words that count against a password, the same ones the final
-/// check uses.
+/// What the live strength line measures against: the password policy and the
+/// guess words the final check also uses.
 pub(crate) type Meter<'a> = (&'a PasswordPolicy, &'a [&'a str]);
 
 /// Where a secret setting's value comes from. The real one reads the
@@ -28,9 +22,8 @@ pub(crate) type Meter<'a> = (&'a PasswordPolicy, &'a [&'a str]);
 pub(crate) trait SecretSource {
     /// Everything piped to standard input, minus one trailing line break.
     fn read_stdin(&mut self) -> Result<Password>;
-    /// Ask twice on the terminal, without echo, the first time under
-    /// `label` and, with a `meter`, showing the strength of the answer as it
-    /// is typed. `None` when there is no terminal to ask on.
+    /// Ask twice on the terminal without echo, the first prompt labelled and
+    /// metered; `None` when there is no terminal to ask on.
     fn prompt_twice(
         &mut self,
         label: &str,
@@ -130,8 +123,7 @@ fn write_correction(
     let GetWording { users, hide, .. } = *wording;
     let at = dux_core::config::shown_path(raw, &correction.path);
     let reason = correction.reason.trim_end_matches('.');
-    // An entry the formatter does not name has no value printed, at it
-    // or below it (see `config_keys::printed_value`): only that the file
+    // An entry the formatter does not name prints no value; only that the file
     // has one there, and what dux does with it.
     if correction.value_hidden {
         let who = match correction.surface {
@@ -197,12 +189,8 @@ fn write_correction(
     Ok(())
 }
 
-/// `dux config get <path>`: print the value config.toml holds for the
-/// setting, or its default when the file leaves it out (said on stderr, so
-/// stdout stays just the value for scripts).
-///
-/// A secret (an `env` value, or a table that holds them) is printed only with
-/// `--show`; without it, `get` says the setting is set and prints nothing.
+/// `dux config get <path>` prints the file's value or the default (said on
+/// stderr, so stdout stays scriptable); a secret prints only with `--show`.
 pub(crate) fn run_get(
     args: &[String],
     paths: &DuxPaths,
@@ -225,9 +213,8 @@ pub(crate) fn run_get(
         bail!("{UNKNOWN_FLAG}");
     }
     let key = config_keys::lookup(path).map_err(|e| anyhow!("{e}"))?;
-    // Read exactly as a start reads it: no file is the defaults, while a
-    // link to a file that is gone (or a file that cannot be read) stops
-    // every surface, so there is no value in use to report.
+    // Read as a start reads it: no file is the defaults; an unreadable file or
+    // dangling link stops every surface, so there is no value in use.
     let raw = match dux_core::config::read_config_text(&paths.config_path) {
         Ok(raw) => raw.unwrap_or_default(),
         Err(error) => bail!(
@@ -260,9 +247,8 @@ pub(crate) fn run_get(
         }
     }
     let hide = key.is_sensitive() && !show;
-    // Every surface that starts with the file uses the same value, so it is
-    // said once, for the surfaces that use it; each one that will not start
-    // is named on its own.
+    // The value is said once for every surface that uses it; each surface that
+    // will not start is named on its own.
     let refuses = |surface: Surface| report.refused_by.iter().any(|(s, _)| *s == surface);
     // `[keys]` is the terminal UI's alone.
     let users = match (refuses(Surface::TerminalUi), refuses(Surface::DuxServer)) {
@@ -362,9 +348,8 @@ pub(crate) fn run_set(
                 report.now,
                 paths.config_path.display()
             )?;
-            // Written inside an entry or section the load already drops or
-            // resets over another of its values: said, so a set is never
-            // taken as in effect when it is not.
+            // A set written where the load drops or resets it is said so, rather
+            // than taken as in effect.
             if let Some(reason) = &report.held_back {
                 writeln!(
                     out,
@@ -378,7 +363,6 @@ pub(crate) fn run_set(
         }
     };
     let (remaining, password) = remaining;
-    // What the file now is, which holds whatever is running.
     write_surface_verdicts(out, &remaining)?;
     // What happened to a running dux is said only from the outcome of
     // asking it, and only once that outcome is known.
@@ -397,10 +381,8 @@ pub(crate) fn run_set(
     )
 }
 
-/// Say how the running dux answered the reload: no answer in time exits with the
-/// unknown code (6), a refusal or a failed step fails the command on standard error.
-/// `note` follows the answer's sentence, on the failure too, since a reload with
-/// a step failed still put the rest of the file in force.
+/// Say how the running dux answered the reload: no answer exits with the unknown
+/// code (6); a refusal or failed step fails on stderr, with `note` after the sentence.
 fn say_reload(
     answer: &ReloadAnswer,
     remaining: Remaining,
@@ -433,10 +415,8 @@ fn shown(paths: &DuxPaths, path: &[String]) -> String {
     dux_core::config::shown_path(&raw, path)
 }
 
-/// The problems that stop `surface` (at start, and on a reload, which
-/// keeps the running settings): for `dux server`, a reload leaves out a
-/// problem its `--port`/`--bind` takes the place of, since a running one
-/// was started past it.
+/// The problems that stop `surface`; on a reload, dux server leaves out a problem
+/// its `--port`/`--bind` already got past.
 fn stopping(problems: &[StartProblem], surface: Surface, read: ConfigRead) -> Vec<&StartProblem> {
     problems
         .iter()
@@ -449,10 +429,8 @@ fn stopping(problems: &[StartProblem], surface: Surface, read: ConfigRead) -> Ve
         .collect()
 }
 
-/// When problems are left in the file, what each surface makes of the FILE:
-/// which will not start with it and why, and which start with it. Nothing
-/// here is about a running dux, which [`reload_sentence`] says from the
-/// outcome of asking it. Nothing when the file has no problem.
+/// What each surface makes of a file with problems: which will not start and why,
+/// and which start. Nothing for a running dux, which the reload sentence covers.
 fn write_surface_verdicts(out: &mut dyn Write, problems: &[StartProblem]) -> Result<()> {
     if problems.is_empty() {
         return Ok(());
@@ -511,10 +489,8 @@ struct SetArgs {
     stdin: bool,
 }
 
-/// A flag as it may be named in an error: what follows `=` (perhaps a
-/// secret typed as `--password=…`) is never repeated.
-/// The refusal of a flag `dux config` does not take. It repeats nothing that
-/// was typed: `--name=<value>` may carry a value, a password above all.
+/// The refusal of a flag `dux config` does not take; nothing after `=` is
+/// repeated, in case it holds a password.
 const UNKNOWN_FLAG: &str = "unknown flag (not repeated, in case it holds a value): `dux config \
      get` takes --show and `dux config set` takes --stdin";
 
@@ -670,12 +646,8 @@ fn set_secret(
     }
 }
 
-/// What a missing config.toml means to `set`: refused while a dux may be
-/// running (checked inside the config write lock, when the file turns out to
-/// be missing), because a fresh default file would drop that dux's settings,
-/// the web password included, the moment it reloaded. With no dux running it
-/// is the documented default, as a first start would write. A lock that
-/// cannot be checked counts as a running dux.
+/// A missing config.toml is refused while a dux may be running (a fresh file would
+/// drop its settings), else it is the first-start default; an uncheckable lock counts.
 fn missing_file_check(paths: &DuxPaths) -> config_keys::MissingConfig<'static> {
     let lock_path = paths.lock_path.clone();
     let config_path = paths.config_path.clone();
@@ -774,10 +746,6 @@ fn password_sentence(answer: &ReloadAnswer) -> Option<String> {
         _ => None,
     }
 }
-
-// ---------------------------------------------------------------------------
-// The hidden prompt
-// ---------------------------------------------------------------------------
 
 /// The real [`SecretSource`]: standard input and the controlling terminal.
 pub(crate) struct TerminalSecrets;
@@ -886,10 +854,8 @@ const ENV_VALUE_STDIN_LIMIT: u64 = 1024 * 1024;
 /// More than that is refused rather than buffered.
 const STDIN_LIMIT: u64 = ENV_VALUE_STDIN_LIMIT + 2;
 
-/// Standard input held more than [`STDIN_LIMIT`], or a value longer than
-/// [`ENV_VALUE_STDIN_LIMIT`] once its line break is stripped. The caller words
-/// it, since only it knows whether a password or an environment value was
-/// being read.
+/// Standard input held more than [`STDIN_LIMIT`], or a value over
+/// [`ENV_VALUE_STDIN_LIMIT`] once the line break is stripped; the caller words it.
 #[derive(Debug)]
 struct StdinTooLarge;
 
@@ -1033,9 +999,8 @@ fn strength_meter(label: StrengthLabel) -> String {
     .join(" > ")
 }
 
-/// Ask for one hidden line on the terminal, redrawing the prompt (and its
-/// strength meter when `policy` is given) after every key. The text is never
-/// echoed. Ctrl-c, Ctrl-d and Esc cancel.
+/// Ask for one hidden line, redrawing the prompt (and its meter when `policy` is
+/// given) after every key; nothing is echoed, and Ctrl-c, Ctrl-d or Esc cancels.
 fn prompt_hidden(label: &str, meter: Option<Meter<'_>>) -> Result<Password> {
     use crossterm::event::{Event, KeyEventKind, read};
     use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
@@ -2116,8 +2081,8 @@ mod names_fields_and_per_surface_get_tests {
         }
     }
 
-    /// A provider named `password_hash` is an ordinary provider, but the set
-    /// writes it and then neither surface will start.
+    /// A provider named `password_hash` is an ordinary provider, but a set that
+    /// would write a file neither surface starts with is refused.
     #[test]
     fn setting_a_provider_named_password_hash_never_writes_a_file_dux_refuses() {
         assert_set_adds_no_start_problem(
@@ -2126,15 +2091,15 @@ mod names_fields_and_per_surface_get_tests {
         );
     }
 
-    /// Same for an environment variable named `password_hash`, a valid name
-    /// by the env rule dux starts with.
+    /// Same for an environment variable named `password_hash`, a valid name by
+    /// the env rule dux starts with.
     #[test]
     fn setting_an_env_variable_named_password_hash_never_writes_a_file_dux_refuses() {
         assert_set_adds_no_start_problem(&["env.password_hash", "--stdin"], &mut Piped("x"));
     }
 
-    /// A wrong-typed `args` already in a provider blocks a set of another
-    /// key of that provider, although the set adds nothing.
+    /// A wrong-typed `args` already in a provider does not block a set of another
+    /// key of that provider, which adds nothing to the broken field.
     #[test]
     fn a_problem_already_in_a_providers_args_never_blocks_a_set_of_its_other_keys() {
         let body = "[providers.mytool]\ncommand = \"mytool\"\nargs = \"oops\"\n";
@@ -2158,8 +2123,7 @@ mod names_fields_and_per_surface_get_tests {
     }
 
     /// With a problem only the terminal UI refuses (an env value), dux server
-    /// starts and uses the file's port, but get says that value cannot be
-    /// worked out.
+    /// starts and uses the file's port, and `get` reports the value it uses.
     #[test]
     fn get_reports_the_value_dux_server_uses_beside_a_terminal_ui_only_problem() {
         let (_tmp, paths) = paths_with("[env]\nFOO = \"${\"\n\n[server]\nport = 4000\n");
@@ -2178,9 +2142,8 @@ mod names_fields_and_per_surface_get_tests {
         );
     }
 
-    /// `get ui` on a file whose `ui.terminal_font_size` dux corrects at load
-    /// prints the file's 999 as the value, and says nothing of the default
-    /// dux uses in its place.
+    /// `get ui` on a file whose `ui.terminal_font_size` dux corrects at load does
+    /// not report the file's 999 as the value dux uses without a correction note.
     #[test]
     fn get_of_a_table_says_when_dux_uses_a_corrected_value_inside_it() {
         let (_tmp, paths) = paths_with("[ui]\nterminal_font_size = 999\n");
