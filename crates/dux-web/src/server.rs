@@ -978,18 +978,10 @@ pub fn build_app(
 }
 
 /// Per-request access-log middleware: print `method path status latencyms` after the
-/// inner stack answers.
+/// inner stack answers, to the console only and never to `dux.log`.
 async fn access_log(State(state): State<AppState>, request: Request, next: Next) -> Response {
-    log_request(&state.console, &state.live_limits, request, next).await
-}
-
-/// The shared access-log core, written to the console only and never to `dux.log`.
-async fn log_request(
-    console: &Console,
-    limits: &crate::engine_actor::LiveServerLimits,
-    request: Request,
-    next: Next,
-) -> Response {
+    let console = &state.console;
+    let limits = &state.live_limits;
     // Check the cheap gates before allocating; `/healthz` is never logged.
     let log = limits.access_log() && console.is_recording() && request.uri().path() != "/healthz";
     if !log {

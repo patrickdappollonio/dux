@@ -613,14 +613,11 @@ fn wrap_logical_line(chars: &[char], width: usize) -> Vec<(usize, usize)> {
             break;
         }
         let window_end = window_end.max(pos + 1);
-        let mut break_at = None;
-        for i in (pos..window_end).rev() {
-            if chars[i] == ' ' {
-                // Break after the space: the space stays on this line.
-                break_at = Some(i + 1);
-                break;
-            }
-        }
+        // Break after the last space: the space stays on this line.
+        let break_at = chars[pos..window_end]
+            .iter()
+            .rposition(|&c| c == ' ')
+            .map(|i| pos + i + 1);
         match break_at {
             Some(bp) if bp > pos => {
                 rows.push((pos, bp));

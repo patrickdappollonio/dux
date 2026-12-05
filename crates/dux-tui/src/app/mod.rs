@@ -1667,12 +1667,6 @@ pub(crate) struct RefusalBlink {
     pub(crate) prompt: std::mem::Discriminant<PromptState>,
 }
 
-/// The lowercase state word for a PR, matching the web's `prStateLabel` casing
-/// (`open`/`merged`/`closed`) so both surfaces read the same.
-pub(crate) fn pr_state_word(state: &crate::model::PrState) -> &'static str {
-    state.word()
-}
-
 /// The location field an agent row shows and its search matches, shared by the
 /// filter and the highlight so a query can never match an undisplayed field.
 pub(crate) fn agent_search_location(
@@ -1792,7 +1786,7 @@ pub(crate) fn agent_info_lines(
         } else {
             " ".repeat(value_column)
         };
-        let mut line = format!("{lead}{name} ({}) {}", pr_state_word(&pr.state), pr.title);
+        let mut line = format!("{lead}{name} ({}) {}", pr.state.word(), pr.title);
         if pr.attached {
             line.push_str(" (manually attached)");
         }
@@ -3677,27 +3671,17 @@ pub(crate) enum MacroEditFocus {
 
 impl MacroEditFocus {
     /// Visual order, which is also the forward focus order.
-    pub(crate) const ORDER: [MacroEditFocus; 5] = [
-        MacroEditFocus::Name,
-        MacroEditFocus::Text,
-        MacroEditFocus::Surface,
-        MacroEditFocus::Cancel,
-        MacroEditFocus::Save,
+    pub(crate) const ORDER: [(MacroEditFocus, bool); 5] = [
+        (MacroEditFocus::Name, true),
+        (MacroEditFocus::Text, true),
+        (MacroEditFocus::Surface, true),
+        (MacroEditFocus::Cancel, true),
+        (MacroEditFocus::Save, true),
     ];
 
     /// The next focus stop in `direction`, wrapping at both ends.
     pub(crate) fn step(self, direction: FocusStep) -> Self {
-        let order = Self::ORDER;
-        let index = order
-            .iter()
-            .position(|f| *f == self)
-            .expect("every variant is in ORDER");
-        let next = if direction == FocusStep::Forward {
-            (index + 1) % order.len()
-        } else {
-            (index + order.len() - 1) % order.len()
-        };
-        order[next]
+        components::focus_ring::next_focus(&Self::ORDER, self, direction)
     }
 
     /// Whether this stop is taking keystrokes: the name field always is, the body
@@ -6491,7 +6475,7 @@ impl App {
                 Ok(())
             }
             "manage-worktrees" => {
-                self.manage_project_worktrees();
+                self.open_project_chooser(ProjectChooserIntent::ManageWorktrees);
                 Ok(())
             }
             "fork-agent" => {
@@ -7523,9 +7507,7 @@ impl App {
     pub(crate) fn last_selectable_left_item(&self) -> Option<usize> {
         self.left_items()
             .iter()
-            .enumerate()
-            .rev()
-            .find_map(|(idx, item)| item.is_selectable().then_some(idx))
+            .rposition(|item| item.is_selectable())
     }
 
     /// What the agent cursor is on, read from the list as this surface last
@@ -7688,11 +7670,9 @@ impl App {
             return None;
         };
         match self.left_rows.get(self.selected_left) {
-            Some(LeftRow::Agent(id)) if self.left_rows.len() == self.left_items_cache.len() => self
-                .engine
-                .sessions
-                .iter()
-                .find(|session| session.id == *id),
+            Some(LeftRow::Agent(id)) if self.left_rows.len() == self.left_items_cache.len() => {
+                self.engine.session_by_id(id)
+            }
             _ => self.engine.sessions.get(*index),
         }
     }
@@ -7729,7 +7709,7 @@ impl App {
                 // `apply_changed_files_refresh_outcome` retires this busy.
                 let label = session_id
                     .as_deref()
-                    .and_then(|id| self.engine.sessions.iter().find(|s| s.id == id))
+                    .and_then(|id| self.engine.session_by_id(id))
                     .map_or_else(|| "this agent".to_string(), AgentSession::display_label);
                 let key = format!("refresh-changes:{}", session_id.as_deref().unwrap_or(""));
                 self.begin_changed_files_refresh(
@@ -8493,25 +8473,20 @@ impl App {
         match &terminal.owner {
             // A companion terminal shows `agent@project`; a project terminal
             // shows just the project name (it has no agent).
-            TerminalOwner::Session(sid) => self
-                .engine
-                .sessions
-                .iter()
-                .find(|s| &s.id == sid)
-                .map_or_else(
-                    || sid.clone(),
-                    |s| {
-                        let agent = s.display_label();
-                        // A standalone agent has no project to qualify the label
-                        // with, so the terminal's owner is just the agent's name.
-                        match s.project_id().and_then(|project_id| {
-                            self.engine.projects.iter().find(|p| p.id == project_id)
-                        }) {
-                            Some(p) => format!("{agent}@{}", p.name),
-                            None => agent,
-                        }
-                    },
-                ),
+            TerminalOwner::Session(sid) => self.engine.session_by_id(sid).map_or_else(
+                || sid.clone(),
+                |s| {
+                    let agent = s.display_label();
+                    // A standalone agent has no project to qualify the label
+                    // with, so the terminal's owner is just the agent's name.
+                    match s.project_id().and_then(|project_id| {
+                        self.engine.projects.iter().find(|p| p.id == project_id)
+                    }) {
+                        Some(p) => format!("{agent}@{}", p.name),
+                        None => agent,
+                    }
+                },
+            ),
             TerminalOwner::Project(pid) => self
                 .engine
                 .projects
@@ -8532,9 +8507,7 @@ impl App {
         let project_id = match &terminal.owner {
             TerminalOwner::Session(sid) => match self
                 .engine
-                .sessions
-                .iter()
-                .find(|s| &s.id == sid)
+                .session_by_id(sid)
                 .and_then(|session| session.project_id())
             {
                 Some(project_id) => project_id.to_string(),

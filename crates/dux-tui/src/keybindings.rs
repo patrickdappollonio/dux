@@ -2207,11 +2207,8 @@ impl RuntimeBindings {
                 if label.is_empty() {
                     continue;
                 }
-                for sec in &mut sections {
-                    if sec.0 == section {
-                        sec.1.push((label, description));
-                        break;
-                    }
+                if let Some(sec) = sections.iter_mut().find(|sec| sec.0 == section) {
+                    sec.1.push((label, description));
                 }
             }
         }

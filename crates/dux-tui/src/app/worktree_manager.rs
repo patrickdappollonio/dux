@@ -11,19 +11,11 @@ use super::{
     App, ConfirmAnswer, ConfirmDeleteLeftoverFolderPrompt, ConfirmDeleteWorktreePrompt,
     DeleteWorktreeFocus, FullscreenOverlay, InputTarget, LeftoverFolderAction,
     LeftoverFolderActionsPrompt, ManageWorktreesPrompt, ManagerSelection, ProjectActionsPrompt,
-    ProjectChooserIntent, PromptState, WorktreesFinalOutcome,
+    PromptState, WorktreesFinalOutcome,
 };
 use crate::model::Project;
 
 impl App {
-    /// `manage-worktrees`: open the project chooser, then (per project) load
-    /// that project's manageable worktrees into [`PromptState::ManageWorktrees`].
-    pub(crate) fn manage_project_worktrees(&mut self) {
-        {
-            self.open_project_chooser(ProjectChooserIntent::ManageWorktrees);
-        }
-    }
-
     /// Per-project body for `ManageWorktrees`: opens the manager and spawns the
     /// listing worker.
     pub(crate) fn begin_manage_worktrees_for_project(
