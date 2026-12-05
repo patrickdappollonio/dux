@@ -52,7 +52,10 @@ pub(crate) const VIRTUAL_KEYS: &[(&[&str], WritePolicy)] = &[(
 
 /// A setting's path as owned segments, from its names.
 pub(crate) fn path_of(segments: &[&str]) -> Vec<String> {
-    segments.iter().map(|segment| (*segment).to_string()).collect()
+    segments
+        .iter()
+        .map(|segment| (*segment).to_string())
+        .collect()
 }
 
 /// Top-level tables `set` refuses, with the reason it gives.
@@ -359,10 +362,7 @@ fn known_paths() -> Vec<Vec<String>> {
             }
         }
     }
-    let mut out: Vec<Vec<String>> = VIRTUAL_KEYS
-        .iter()
-        .map(|(name, _)| path_of(name))
-        .collect();
+    let mut out: Vec<Vec<String>> = VIRTUAL_KEYS.iter().map(|(name, _)| path_of(name)).collect();
     walk(&default_tree(), &mut Vec::new(), &mut out);
     out
 }

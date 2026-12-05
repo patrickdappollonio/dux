@@ -4144,7 +4144,9 @@ mod tests {
     use super::{REAPED_DRAIN_GRACE, agent_pty_ready_to_prune};
     use super::{format_shutdown_result, format_shutdown_start};
     use crate::engine::Engine;
-    use crate::engine::test_support::{sample_project, sample_session, sample_tab, spawn_cat, test_engine};
+    use crate::engine::test_support::{
+        sample_project, sample_session, sample_tab, spawn_cat, test_engine,
+    };
     use crate::model::SessionStatus;
     use crate::pty::PtyClient;
     use tempfile::TempDir;

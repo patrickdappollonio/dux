@@ -1042,9 +1042,7 @@ impl State {
     /// See [`Attachments::linkable`].
     fn linkable(&self, id: &str, address: Option<IpAddr>, now: Instant) -> bool {
         self.connections.get(id).is_some_and(|connection| {
-            connection.facts.events
-                && connection.facts.address == address
-                && connection.live(now)
+            connection.facts.events && connection.facts.address == address && connection.live(now)
         })
     }
 

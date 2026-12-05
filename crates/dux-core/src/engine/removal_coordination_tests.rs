@@ -4,7 +4,9 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::engine::test_support::{agent_worktree, repo, sample_project, sample_session, test_engine};
+use crate::engine::test_support::{
+    agent_worktree, repo, sample_project, sample_session, test_engine,
+};
 use crate::engine::{BeginDeleteSessionOutcome, Command};
 use crate::worktree_manager::RemovalAdmission;
 

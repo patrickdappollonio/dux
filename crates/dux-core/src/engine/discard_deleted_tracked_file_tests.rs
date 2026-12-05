@@ -3,8 +3,8 @@
 
 use std::path::Path;
 
-use crate::engine::test_support::{agent_worktree, git, sample_project, test_engine};
 use crate::engine::Command;
+use crate::engine::test_support::{agent_worktree, git, sample_project, test_engine};
 
 /// A repository whose HEAD tracks `f.txt` and a plain FILE called `notes`.
 fn init_repo(repo: &Path) {

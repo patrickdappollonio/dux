@@ -202,8 +202,9 @@ pub fn resolve_worktree_path_for_read(
 
     // Then the canonical path, covering symlinks that redirect into `.git/` even when
     // the literal path has no `.git` component.
-    let is_git_canonical =
-        real.strip_prefix(&real_worktree).is_ok_and(crate::git::has_git_component);
+    let is_git_canonical = real
+        .strip_prefix(&real_worktree)
+        .is_ok_and(crate::git::has_git_component);
 
     let is_git = is_git_literal || is_git_canonical;
     Ok((joined, is_git, is_outside))

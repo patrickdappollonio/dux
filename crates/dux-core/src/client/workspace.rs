@@ -4160,7 +4160,6 @@ mod pull_request_tests {
     use crate::client::test_server::{BUILD, FakeDux, Reply, Seen, private_dir};
     use crate::wire::{PullRequestMove, PullRequestMoveNamed, PullRequestSort};
 
-
     /// A pull request of the shape the sessions read answers with.
     fn pr(number: u64, owner_repo: &str, state: &str, head: Option<&str>, source: &str) -> Value {
         json!({

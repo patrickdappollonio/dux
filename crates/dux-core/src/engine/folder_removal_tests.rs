@@ -5,8 +5,7 @@ use std::time::{Duration, Instant};
 
 use crate::branch_history::BranchDeleteRequest;
 use crate::engine::test_support::{
-    spawn_cat,
-    sample_project, sample_session, sample_standalone_session, test_engine,
+    sample_project, sample_session, sample_standalone_session, spawn_cat, test_engine,
 };
 use crate::engine::{
     BeginDeleteSessionOutcome, Engine, FolderFate, FolderOnDelete, WorktreeOnDelete,

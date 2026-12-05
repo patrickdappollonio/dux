@@ -219,12 +219,7 @@ pub(crate) fn repo(root: &Path) -> PathBuf {
 
 /// One dux-made worktree `name` under project `p1`'s worktrees folder, holding
 /// an agent `s-<name>` pushed onto `engine`.
-pub(crate) fn agent_worktree(
-    engine: &mut Engine,
-    root: &Path,
-    repo: &Path,
-    name: &str,
-) -> PathBuf {
+pub(crate) fn agent_worktree(engine: &mut Engine, root: &Path, repo: &Path, name: &str) -> PathBuf {
     let worktree = root.join("worktrees").join("p1-name").join(name);
     std::fs::create_dir_all(worktree.parent().unwrap()).unwrap();
     git(

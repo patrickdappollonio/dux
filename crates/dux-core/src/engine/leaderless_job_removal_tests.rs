@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::engine::test_support::{
-    agent_worktree, git, repo, sample_project, sample_session, sample_standalone_session, test_engine,
+    agent_worktree, git, repo, sample_project, sample_session, sample_standalone_session,
+    test_engine,
 };
 use crate::engine::{BeginDeleteSessionOutcome, Engine};
 use crate::ids::TabId;
