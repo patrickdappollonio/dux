@@ -164,13 +164,13 @@ order until you rearrange them. The same goes for the order of an agent's termin
 ## Terminals beside their agent
 
 An agent's own terminals are not rows of the list: they dock under the agent in the center
-pane, on both surfaces, each with a pill in the dock's strip, and the agent's row stands for
+pane, on both surfaces, each with a tab in the dock's strip, and the agent's row stands for
 all of them. The browser's dock is described in [the terminal dock](/docs/web-workspace#the-terminal-dock);
-this is the terminal UI's, where the pills are numbered:
+this is the terminal UI's, where the tabs are numbered:
 
-![The terminal UI with an agent on top of the center pane and its two terminals docked below it, each with a numbered pill, the agent | split | term control at the right of the dock's strip, and the list titled Agents & Terminals.](/screens/tui-terminal-dock.png)
+![The terminal UI with an agent on top of the center pane and its two terminals docked below it, each with a numbered tab, the agent | split | term control at the right of the dock's strip, and the list titled Agents & Terminals.](/screens/tui-terminal-dock.png)
 
-Reorder them along the dock by dragging a pill with the mouse, on either surface, or in the
+Reorder them along the dock by dragging a tab with the mouse, on either surface, or in the
 terminal UI with the `move-tab-left` and `move-tab-right` palette commands while the dock
 has focus. The agent's first tab keeps its place as the tab that starts whatever order its
 strip is in, and nothing about the dock's order is kept across a restart.
@@ -186,7 +186,7 @@ In the terminal UI, selecting the terminal shows its tabs in the same strip an a
 dock uses, and the same tab keys, switch-by-number keys and clicks move between them. The
 terminal remembers the tab you looked at last.
 
-![The terminal UI with a standalone terminal selected: the list row shows three tabs, and a strip of three numbered pills sits above the terminal.](/screens/tui-terminal-row-tabs.png)
+![The terminal UI with a standalone terminal selected: the list row shows three tabs, and a strip of three numbered tabs sits above the terminal.](/screens/tui-terminal-row-tabs.png)
 
 - **Add a tab** with the `add-terminal-tab` palette command, or `new-agent-tab` while the
   terminal is selected. It opens where the terminal's other tabs opened, and only in that

@@ -361,7 +361,7 @@ impl App {
         focused: FocusState,
     ) {
         self.mouse_layout.center_stack = Some(area);
-        // Only a layout that draws the agent's strip publishes its pills again.
+        // Only a layout that draws the agent's strip publishes its tabs again.
         self.agent_tab_regions.clear();
         let dock = self
             .selected_session()
@@ -528,17 +528,17 @@ impl App {
             LayoutControl::Shown => layout_control_width(),
             LayoutControl::Hidden => 0,
         };
-        let (term_area, strip) = self.render_agent_tab_strip_if_needed(frame, area, reserve);
+        let (term_area, strip) = self.render_agent_tab_strip_if_needed(frame, area, reserve, focus);
         let title = self.center_pane_agent_title();
-        self.render_agent_terminal(frame, (CenterPart::Main, term_area), &title, focus);
+        self.render_agent_terminal(
+            frame,
+            (CenterPart::Main, term_area),
+            &title,
+            focus,
+            strip.and_then(|strip| strip.opening),
+        );
         if control == LayoutControl::Shown {
-            self.paint_layout_control(
-                frame,
-                strip.map_or(term_area, |strip| Rect {
-                    y: strip.y + 1,
-                    ..strip
-                }),
-            );
+            self.paint_layout_control(frame, strip.map_or(term_area, |strip| strip.area));
         }
     }
 
@@ -553,41 +553,38 @@ impl App {
         dock: &[String],
     ) {
         self.last_dock_strip = Some(dock.to_vec());
-        let shown = self.strips_shown() && area.height >= 6 && area.width >= 12;
-        let term_area = if shown {
+        let shown = self.strips_shown()
+            && area.height >= 4
+            && area.width >= super::render::MIN_FOLDER_STRIP_WIDTH;
+        let (term_area, opening) = if shown {
             let [strip, below] = Layout::default()
                 .direction(Direction::Vertical)
-                .constraints([Constraint::Length(3), Constraint::Min(1)])
+                .constraints([Constraint::Length(1), Constraint::Min(1)])
                 .areas(area);
-            self.paint_dock_strip(frame, strip, dock, layout_control_width());
-            self.paint_layout_control(
-                frame,
-                Rect {
-                    y: strip.y + 1,
-                    ..strip
-                },
-            );
-            below
+            let opening = self.paint_dock_strip(frame, strip, dock, layout_control_width(), focus);
+            self.paint_layout_control(frame, strip);
+            (below, opening)
         } else {
-            area
+            (area, None)
         };
         let title = self.dock_caption();
-        self.render_agent_terminal(frame, (CenterPart::Dock, term_area), &title, focus);
+        self.render_agent_terminal(frame, (CenterPart::Dock, term_area), &title, focus, opening);
         if !shown {
             self.paint_layout_control(frame, term_area);
         }
     }
 
-    /// Paint a strip of one pill per terminal of `ids` over `strip`, keeping
-    /// `reserve` cells free at its right end, and publish the pills for the
-    /// mouse.
+    /// Paint a row of one tab per terminal of `ids` over `strip`, keeping
+    /// `reserve` cells free at its right end, publish the tabs for the mouse,
+    /// and return the opening under the active one.
     fn paint_dock_strip(
         &mut self,
         frame: &mut Frame<'_>,
         strip: Rect,
         ids: &[String],
         reserve: u16,
-    ) {
+        focus: FocusState,
+    ) -> Option<super::render::StripOpening> {
         super::render::fill_blank(
             frame.buffer_mut(),
             strip,
@@ -599,8 +596,10 @@ impl App {
             width: strip.width.saturating_sub(reserve),
             ..strip
         };
-        self.mouse_layout.dock_pills =
-            self.paint_pill_strip(frame, pills, &items, &focused, PillStrip::Dock);
+        let (regions, opening) =
+            self.paint_pill_strip(frame, pills, &items, &focused, PillStrip::Dock, focus);
+        self.mouse_layout.dock_pills = regions;
+        opening
     }
 
     /// A project or standalone terminal row's center pane: its strip of tabs
@@ -618,20 +617,20 @@ impl App {
             1,
             tabs.len(),
             dux_core::agent_tabs::StripSetting::from(self.engine.config.ui.always_show_tab_strip),
-        ) && area.height >= 6
-            && area.width >= 12;
-        let term_area = if shown {
+        ) && area.height >= 4
+            && area.width >= super::render::MIN_FOLDER_STRIP_WIDTH;
+        let (term_area, opening) = if shown {
             let [strip, below] = Layout::default()
                 .direction(Direction::Vertical)
-                .constraints([Constraint::Length(3), Constraint::Min(1)])
+                .constraints([Constraint::Length(1), Constraint::Min(1)])
                 .areas(area);
-            self.paint_dock_strip(frame, strip, &tabs, 0);
-            below
+            let opening = self.paint_dock_strip(frame, strip, &tabs, 0, focus);
+            (below, opening)
         } else {
-            area
+            (area, None)
         };
         let title = self.dock_caption();
-        self.render_agent_terminal(frame, (CenterPart::Dock, term_area), &title, focus);
+        self.render_agent_terminal(frame, (CenterPart::Dock, term_area), &title, focus, opening);
     }
 
     /// Paint the `agent | split | term` control at the right end of the row
@@ -924,6 +923,7 @@ mod tests {
     use dux_core::ids::{TabId, TabIdRef};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use std::time::{Duration, Instant};
 
     fn sleeper() -> PtyClient {
         PtyClient::spawn(
@@ -996,6 +996,89 @@ mod tests {
 
     fn dock_ids(app: &App) -> Vec<String> {
         app.selected_dock_terminal_ids()
+    }
+
+    /// Draw the dock part into a `width`-wide frame and return its label row
+    /// and the dock pane's top border row.
+    fn dock_rows(app: &mut App, width: u16) -> (String, String) {
+        let dock = dock_ids(app);
+        let area = Rect::new(0, 0, width, 20);
+        let mut terminal = Terminal::new(TestBackend::new(width, 20)).expect("terminal");
+        terminal
+            .draw(|frame| app.render_dock_part(frame, area, FocusState::Focused, &dock))
+            .expect("render frame");
+        let buf = terminal.backend().buffer();
+        let row = |y: u16| -> String {
+            (0..width)
+                .map(|x| buf[(x, y)].symbol().to_string())
+                .collect()
+        };
+        (row(0), row(1))
+    }
+
+    /// Three terminals, the first active and the second working: one label row
+    /// with the layout control at its right end, and the dock pane opening under
+    /// the active tab.
+    #[test]
+    fn folder_dock_tabs_render_one_row_and_an_opening() {
+        let mut app = app_with_a_dock(3, Agent::Running);
+        let ids = dock_ids(&app);
+        app.engine
+            .companion_terminals
+            .get_mut(&ids[1])
+            .expect("the second terminal")
+            .label = "tail".to_string();
+        app.engine
+            .companion_terminals
+            .get_mut(&ids[1])
+            .expect("the second terminal")
+            .foreground_cmd = Some("tail".to_string());
+        app.active_terminal_id = Some(ids[0].clone());
+        app.start_time = Instant::now()
+            .checked_sub(Duration::from_millis(160))
+            .expect("the monotonic clock reads past the offset a test steps back");
+
+        let (label, border) = dock_rows(&mut app, 143);
+        assert_eq!(
+            label.trim_end(),
+            "  │ 1   terminal 1   │   2 ◝ tail       3   terminal 3                                                                   agent | split | term"
+        );
+        assert_eq!(
+            border,
+            "╭─╯                  ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────Terminal 1╮"
+        );
+    }
+
+    /// At 120 columns the third terminal is hidden behind a trailing ellipsis
+    /// and the layout control keeps its columns.
+    #[test]
+    fn folder_dock_tabs_narrow_strip_marks_the_hidden_terminal() {
+        let mut app = app_with_a_dock(3, Agent::Running);
+        let ids = dock_ids(&app);
+        app.engine
+            .companion_terminals
+            .get_mut(&ids[1])
+            .expect("the second terminal")
+            .label = "tail".to_string();
+        app.engine
+            .companion_terminals
+            .get_mut(&ids[1])
+            .expect("the second terminal")
+            .foreground_cmd = Some("tail".to_string());
+        app.active_terminal_id = Some(ids[0].clone());
+        app.start_time = Instant::now()
+            .checked_sub(Duration::from_millis(250))
+            .expect("the monotonic clock reads past the offset a test steps back");
+
+        let (label, border) = dock_rows(&mut app, 68);
+        assert_eq!(
+            label.trim_end(),
+            "  │ 1   terminal 1   │   2 ◞ tail     …       agent | split | term"
+        );
+        assert_eq!(
+            border,
+            "╭─╯                  ╰───────────────────────────────────Terminal 1╮"
+        );
     }
 
     #[test]
@@ -1553,7 +1636,7 @@ mod tests {
         let at = |kind, rect: Rect| MouseEvent {
             kind,
             column: rect.x + 2,
-            row: rect.y + 1,
+            row: rect.y,
             modifiers: KeyModifiers::NONE,
         };
         app.handle_mouse(at(MouseEventKind::Down(MouseButton::Left), from));
@@ -1589,13 +1672,13 @@ mod tests {
         let mut app = app_with_a_dock(2, Agent::Running);
         draw(&mut app);
         let pill = app.mouse_layout.dock_pills[0].1;
-        assert_eq!(control_row(&app), pill.y + 1, "on the dock's strip");
+        assert_eq!(control_row(&app), pill.y, "on the dock's strip");
 
         let session_id = app.engine.sessions[0].id.clone();
         app.set_dock_layout(&session_id, DockLayout::Agent);
         draw(&mut app);
         let tab = app.agent_tab_regions[0].1;
-        assert_eq!(control_row(&app), tab.y + 1, "on the agent's strip");
+        assert_eq!(control_row(&app), tab.y, "on the agent's strip");
 
         let mut app = app_with_a_dock(1, Agent::Running);
         app.session_surface = SessionSurface::Terminal;

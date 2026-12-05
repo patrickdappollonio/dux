@@ -261,7 +261,7 @@ mod tests {
             .iter()
             .find(|(id, _)| id == tab)
             .unwrap_or_else(|| panic!("the strip drew {tab}: {:?}", app.agent_tab_regions));
-        (rect.x + rect.width / 2, rect.y + 1)
+        (rect.x + rect.width / 2, rect.y)
     }
 
     #[test]
@@ -300,6 +300,91 @@ mod tests {
             app.focused_tab_id("session-1"),
             "tab-2",
             "the press focused it"
+        );
+    }
+
+    /// The label row is clickable from edge to edge, but the blank column
+    /// between two tabs belongs to neither.
+    #[test]
+    fn a_click_works_from_edge_to_edge_and_the_gap_is_dead() {
+        let mut app = app_with_three_tabs();
+        let mut terminal = Terminal::new(TestBackend::new(170, 30)).unwrap();
+        draw(&mut app, &mut terminal);
+        let rect = |app: &App, tab: &str| {
+            app.agent_tab_regions
+                .iter()
+                .find(|(id, _)| id == tab)
+                .map_or_else(|| panic!("the strip drew {tab}"), |(_, rect)| *rect)
+        };
+        let first = rect(&app, "session-1-slot");
+        let second = rect(&app, "tab-2");
+        let third = rect(&app, "tab-3");
+        let y = second.y;
+
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), second.x, y));
+        app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), second.x, y));
+        assert_eq!(
+            app.focused_tab_id("session-1"),
+            "tab-2",
+            "the left edge column selects its tab"
+        );
+
+        let gap = first.x + first.width;
+        assert_eq!(gap, second.x - 1, "test premise: one blank column");
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), gap, y));
+        app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), gap, y));
+        assert_eq!(
+            app.focused_tab_id("session-1"),
+            "tab-2",
+            "the blank column between two tabs selects nothing"
+        );
+
+        let right = third.x + third.width - 1;
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), right, y));
+        app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), right, y));
+        assert_eq!(
+            app.focused_tab_id("session-1"),
+            "tab-3",
+            "the right edge column selects its tab"
+        );
+    }
+
+    /// A tab under a dragged one shows the focused edge columns, and the pane
+    /// border opens under the active tab alone.
+    #[test]
+    fn a_dragged_over_tab_shows_focused_edges_and_no_opening() {
+        let mut app = app_with_three_tabs();
+        let mut terminal = Terminal::new(TestBackend::new(170, 30)).unwrap();
+        draw(&mut app, &mut terminal);
+        let (from_x, y) = middle_of(&app, "session-1-slot");
+        let (to_x, _) = middle_of(&app, "tab-2");
+
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), from_x, y));
+        app.handle_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), to_x, y));
+        draw(&mut app, &mut terminal);
+
+        let rect = |app: &App, tab: &str| {
+            app.agent_tab_regions
+                .iter()
+                .find(|(id, _)| id == tab)
+                .map_or_else(|| panic!("the strip drew {tab}"), |(_, rect)| *rect)
+        };
+        let slot = rect(&app, "session-1-slot");
+        let hovered = rect(&app, "tab-2");
+        let buf = terminal.backend().buffer();
+        for x in [hovered.x, hovered.x + hovered.width - 1] {
+            assert_eq!(buf[(x, hovered.y)].symbol(), "│");
+            assert_eq!(buf[(x, hovered.y)].fg, app.theme.border_focused);
+        }
+        assert_ne!(buf[(hovered.x, hovered.y + 1)].symbol(), "╯");
+        assert_ne!(
+            buf[(hovered.x + hovered.width - 1, hovered.y + 1)].symbol(),
+            "╰"
+        );
+        assert_eq!(
+            buf[(slot.x, slot.y + 1)].symbol(),
+            "╯",
+            "the active tab still opens the pane"
         );
     }
 
@@ -374,14 +459,15 @@ mod tests {
         let mut app = app_with_three_tabs();
         let mut terminal = Terminal::new(TestBackend::new(170, 30)).unwrap();
         let pin = app.glyphs().pin;
-        let pins_in_strip = |terminal: &Terminal<TestBackend>| -> Vec<u16> {
+        let pins_in_strip = |app: &App, terminal: &Terminal<TestBackend>| -> Vec<u16> {
             let buf = terminal.backend().buffer();
-            (0..170).filter(|x| buf[(*x, 2)].symbol() == pin).collect()
+            let y = app.agent_tab_regions.first().map_or(0, |(_, rect)| rect.y);
+            (0..170).filter(|x| buf[(*x, y)].symbol() == pin).collect()
         };
 
         draw(&mut app, &mut terminal);
         let (slot_x, _) = middle_of(&app, "session-1-slot");
-        let first = pins_in_strip(&terminal);
+        let first = pins_in_strip(&app, &terminal);
         assert_eq!(first.len(), 1, "exactly one pill is pinned");
         let (_, slot_rect) = app
             .agent_tab_regions
@@ -403,7 +489,7 @@ mod tests {
             .iter()
             .find(|(id, _)| id == "session-1-slot")
             .unwrap();
-        let moved = pins_in_strip(&terminal);
+        let moved = pins_in_strip(&app, &terminal);
         assert_eq!(moved.len(), 1);
         assert!(last_rect.x < moved[0] && moved[0] < last_rect.x + last_rect.width);
 
@@ -412,7 +498,7 @@ mod tests {
         app.engine.agent_tabs.clear();
         app.engine.config.ui.always_show_tab_strip = true;
         draw(&mut app, &mut terminal);
-        assert_eq!(pins_in_strip(&terminal), Vec::<u16>::new());
+        assert_eq!(pins_in_strip(&app, &terminal), Vec::<u16>::new());
     }
 
     fn close_focused(app: &mut App, tab: &str) {

@@ -1259,7 +1259,7 @@ mod tests {
                 .find(|(id, _)| id == tab)
                 .map(|(_, rect)| *rect)
                 .expect("the strip shows");
-            (rect.x + rect.width / 2, rect.y + 1)
+            (rect.x + rect.width / 2, rect.y)
         };
         let (x, y) = pill(&app, "tab-2");
         let (slot_x, _) = pill(&app, SLOT);
@@ -1753,7 +1753,7 @@ mod tests {
             .find(|(pill, _)| pill == id)
             .map(|(_, rect)| *rect)
             .expect("the strip shows the pill");
-        (rect.x + rect.width / 2, rect.y + 1)
+        (rect.x + rect.width / 2, rect.y)
     }
 
     /// A pill picked up while driving and dropped after another device took

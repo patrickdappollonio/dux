@@ -148,7 +148,8 @@ struct ErrorDialogLayout {
 /// Narrowing `avail` can only move the answer later in the list, never back to 0,
 /// which is what makes that two-pass reservation stable.
 ///
-/// `seg_w` holds each tab's total width, box borders and inter-box gap included.
+/// `seg_w` holds each tab's total width, its edge columns and the gap that
+/// separates it from the next tab included.
 /// The answer is 0 whenever the focused tab is already reachable from the left
 /// edge.
 fn tab_strip_start_index(seg_w: &[u16], avail: u16, focused_idx: usize) -> usize {
@@ -232,27 +233,18 @@ enum BlinkPhase {
     Dark,
 }
 
-/// A tab pill's top and bottom border rows: the rounded frame, with a tee where
-/// the divider between the ordinal cell (`ord_w` wide) and the label cell
-/// (`label_w` wide) meets it.
-fn tab_pill_borders(corners: &border::Set<'_>, ord_w: u16, label_w: u16) -> (String, String) {
-    let top = format!(
-        "{}{}{}{}{}",
-        corners.top_left,
-        corners.horizontal_top.repeat(usize::from(ord_w)),
-        ratatui::symbols::line::HORIZONTAL_DOWN,
-        corners.horizontal_top.repeat(usize::from(label_w)),
-        corners.top_right
-    );
-    let bottom = format!(
-        "{}{}{}{}{}",
-        corners.bottom_left,
-        corners.horizontal_bottom.repeat(usize::from(ord_w)),
-        ratatui::symbols::line::HORIZONTAL_UP,
-        corners.horizontal_bottom.repeat(usize::from(label_w)),
-        corners.bottom_right
-    );
-    (top, bottom)
+/// The columns under the active folder tab where its pane border opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct StripOpening {
+    left: u16,
+    right: u16,
+}
+
+/// A drawn strip: its one label row, and the opening under the active tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct DrawnStrip {
+    pub(super) area: Rect,
+    pub(super) opening: Option<StripOpening>,
 }
 
 /// The take-over card's title and sentence for `card`, about the pane's
@@ -314,34 +306,34 @@ struct ChangesEntryLook<'a> {
     content_width: usize,
 }
 
-/// Each pill's label-cell text, ordinal-cell width and whole width.
+/// Cells a tab spends besides its ordinal cell and label: two edges, the
+/// activity and pin slots, the spaces around the label and slots, and the
+/// column that separates it from the next tab.
+const FOLDER_TAB_CHROME: u16 = 8;
+
+/// The columns from the pane's left border to a first tab's left edge.
+const FOLDER_TAB_INSET: u16 = 2;
+
+/// One column kept free at the strip's right end.
+const FOLDER_TAB_RIGHT_MARGIN: u16 = 1;
+
+/// The narrowest pane that can show a tab: the inset, a leading mark, the
+/// shortest tab's chrome and the right margin.
+pub(super) const MIN_FOLDER_STRIP_WIDTH: u16 = 15;
+
+/// Each tab's label, ordinal-cell width and whole width.
 ///
-/// The label cell sits right of the ordinal segment's divider. Every pill is
-/// laid out identically: a one-column activity slot ahead of the label,
-/// mirrored by an equal gutter after it so the text sits centered. The slot is
-/// reserved as a plain space and written cell-by-cell later with a style of its
-/// own, so the pill's width never depends on what the tab is doing and the
-/// strip cannot reflow or jitter. The active tab is marked by its highlight
-/// alone, so no marker is prefixed.
-///
-/// A pill's whole width is the ordinal cell, +2 for the box's border columns,
-/// +1 for the full-height divider between the ordinal and label cells, +1 for
-/// the gap that separates adjacent boxes. Measured in real display columns
-/// (unicode-width via `CellWidth`), not `chars().count()`: a char-count
-/// measure undercounts double-width CJK/emoji glyphs in custom provider labels,
-/// which would overflow the segment's recorded region.
+/// A tab is one edge column, the ordinal cell, the activity slot, the label,
+/// the pin slot, the other edge, and the blank column that separates it from
+/// the next tab. Measured in real display columns (unicode-width via
+/// `CellWidth`), not `chars().count()`: a char-count measure undercounts
+/// double-width CJK/emoji glyphs in custom provider labels, which would
+/// overflow the segment's recorded region.
 fn tab_strip_segments(
     items: &[TabStripItem],
     seg_ordinal: &[String],
 ) -> (Vec<String>, Vec<u16>, Vec<u16>) {
-    const GLYPH_SLOT: &str = " ";
-    let seg_content: Vec<String> = items
-        .iter()
-        .map(|item| {
-            let label = &item.label;
-            format!(" {GLYPH_SLOT} {label} {GLYPH_SLOT} ")
-        })
-        .collect();
+    let seg_content: Vec<String> = items.iter().map(|item| item.label.clone()).collect();
     let seg_ord_w: Vec<u16> = seg_ordinal
         .iter()
         .map(|t| t.as_str().cell_width())
@@ -349,18 +341,16 @@ fn tab_strip_segments(
     let seg_w: Vec<u16> = seg_content
         .iter()
         .zip(&seg_ord_w)
-        .map(|(t, ow)| t.as_str().cell_width() + ow + 4)
+        .map(|(label, ow)| label.as_str().cell_width() + ow + FOLDER_TAB_CHROME)
         .collect();
     (seg_content, seg_ord_w, seg_w)
 }
 
-/// Truncate the focused pill's label cell to fit `avail` when it alone is wider
-/// than the strip, returning its index when it was squeezed.
+/// Truncate the focused tab's label to fit `avail` when it alone is wider than
+/// the strip, returning its index when it was squeezed.
 ///
-/// Truncation applies to the LABEL cell only: the ordinal segment always renders
-/// whole (it is the switch-key address). Reserve the ordinal cell, the box's 2
-/// border columns, the divider and the inter-box gap; fit the rest of the
-/// content (activity slot + label + padding) into what remains.
+/// Truncation applies to the label only: the ordinal always renders whole (it
+/// is the switch-key address), as do the edges, slots and separating column.
 fn squeeze_focused_segment(
     (seg_content, seg_w): (&mut [String], &mut [u16]),
     seg_ord_w: &[u16],
@@ -371,10 +361,10 @@ fn squeeze_focused_segment(
     if focused_w <= avail {
         return None;
     }
-    let budget = avail.saturating_sub(seg_ord_w[focused_idx] + 4);
+    let budget = avail.saturating_sub(seg_ord_w[focused_idx] + FOLDER_TAB_CHROME);
     seg_content[focused_idx] = truncate_to_width(&seg_content[focused_idx], usize::from(budget));
     seg_w[focused_idx] =
-        seg_content[focused_idx].as_str().cell_width() + seg_ord_w[focused_idx] + 4;
+        seg_content[focused_idx].as_str().cell_width() + seg_ord_w[focused_idx] + FOLDER_TAB_CHROME;
     Some(focused_idx)
 }
 
@@ -4438,20 +4428,17 @@ impl App {
             .to_string()
     }
 
-    /// If the selected agent has two or more tabs, draw a single-row desktop-style
-    /// tab strip at the top of `area` and return the reduced rect for the terminal
-    /// below it. With fewer than two tabs (or no room) returns `area` unchanged, so
-    /// single-tab agents look exactly as before.
     /// Draw the selected agent's provider tab strip above `area` when the
     /// strips show, and return the area left for the agent's terminal and the
-    /// strip's row band, when one was drawn. `reserve` columns at the strip's
-    /// right end are left free for the layout control.
+    /// strip that was drawn. `reserve` columns at the strip's right end are left
+    /// free for the layout control.
     pub(super) fn render_agent_tab_strip_if_needed(
         &mut self,
         frame: &mut Frame<'_>,
         area: Rect,
         reserve: u16,
-    ) -> (Rect, Option<Rect>) {
+        focused: FocusState,
+    ) -> (Rect, Option<DrawnStrip>) {
         self.agent_tab_regions.clear();
 
         self.land_beside_a_tab_closed_elsewhere();
@@ -4460,17 +4447,16 @@ impl App {
         };
         let session_id = session.id.clone();
         let tab_ids = self.session_tab_ids(&session_id);
-        // The strip is a 3-row band of rounded boxes (top border, label,
-        // bottom border), the same bordered-and-rounded idiom every other
-        // dux surface uses, so it needs a taller minimum than a flat row.
-        if !self.strips_shown() || area.height < 6 || area.width < 12 {
+        // One label row above the pane; the pane's own border opens under the
+        // active tab, so two rows less than the old bordered band.
+        if !self.strips_shown() || area.height < 4 || area.width < MIN_FOLDER_STRIP_WIDTH {
             return (area, None);
         }
         let focused_id = self.focused_tab_id(&session_id);
         let items = self.tab_strip_items(session, &tab_ids);
         let [strip_area, term_area] = Layout::default()
             .direction(Direction::Vertical)
-            .constraints([Constraint::Length(3), Constraint::Min(1)])
+            .constraints([Constraint::Length(1), Constraint::Min(1)])
             .areas(area);
         let pills = Rect {
             width: strip_area.width.saturating_sub(reserve),
@@ -4481,15 +4467,21 @@ impl App {
             strip_area,
             Style::default().bg(self.theme.app_bg),
         );
-        let regions = self.paint_pill_strip(frame, pills, &items, &focused_id, PillStrip::Tabs);
+        let (regions, opening) =
+            self.paint_pill_strip(frame, pills, &items, &focused_id, PillStrip::Tabs, focused);
         self.agent_tab_regions = regions;
-        (term_area, Some(strip_area))
+        (
+            term_area,
+            Some(DrawnStrip {
+                area: strip_area,
+                opening,
+            }),
+        )
     }
 
-    /// Paint a strip of numbered pills into the 3-row `strip_area`, the focused
-    /// one scrolled into view, and return where each pill landed. Shared by the
-    /// provider tab strip and the terminal dock's strip, which are the same
-    /// idiom.
+    /// Paint one row of folder tabs into `strip_area`, the focused one scrolled
+    /// into view, and return where each tab landed and the opening under the
+    /// active one. Shared by the provider tab strip and the terminal strips.
     pub(super) fn paint_pill_strip(
         &self,
         frame: &mut Frame<'_>,
@@ -4497,15 +4489,15 @@ impl App {
         items: &[TabStripItem],
         focused_id: &str,
         strip: PillStrip,
-    ) -> Vec<(String, Rect)> {
+        focused: FocusState,
+    ) -> (Vec<(String, Rect)>, Option<StripOpening>) {
         let mut regions = Vec::new();
-        // Each pill carries its strip ordinal in its own SEGMENT left of the
-        // label (`│ 1 │ codex │`): the visible address for the tab switch
-        // keys. See `tab_pill_ordinal_cell` for why every pill is numbered
-        // and why ordinals renumber on close.
+        // Each tab carries its strip ordinal left of the label: the visible
+        // address for the tab switch keys. See `tab_pill_ordinal_cell` for why
+        // every tab is numbered and why ordinals renumber on close.
         let seg_ordinal: Vec<String> = (1..=items.len()).map(tab_pill_ordinal_cell).collect();
         // Animation phase is read once per frame, before the buffer borrow, so
-        // every pill in one frame agrees on the spinner frame and blink phase
+        // every tab in one frame agrees on the spinner frame and blink phase
         // with each other and with the agent list.
         let spinner_idx = self.spinner_frame_index();
         let blink = if self.attention_blink_on() {
@@ -4515,35 +4507,32 @@ impl App {
         };
 
         // No "+" add button: new tabs are created via the `new-agent-tab`
-        // palette command (or the NewTab keybinding), so the boxes get the
-        // full strip width, minus one column when a leading truncation mark is
-        // needed (decided below, once the segment widths are known).
+        // palette command (or the NewTab keybinding), so the strip gets the full
+        // width, minus the inset and one more column when a leading truncation
+        // mark is needed (decided below, once the segment widths are known).
         let strip_width = strip_area.width;
 
         let (mut seg_content, seg_ord_w, mut seg_w) = tab_strip_segments(items, &seg_ordinal);
 
-        // Choose a start index so the focused tab is visible within `avail`.
         let focused_idx = items.iter().position(|i| i.id == focused_id).unwrap_or(0);
 
-        // Tabs can be hidden to the left as well as to the right, so the leading
-        // truncation mark needs a column of its own.
-        //
-        // Deciding it takes two passes over the same pure choice, because the
-        // column it costs can itself change where the strip has to start: the
-        // first pass asks at the full width, the second at the narrowed one.
-        // Narrowing can only push the start later, so the two passes agree on
-        // whether anything is hidden and the reservation cannot oscillate.
-        let leading_hidden = tab_strip_start_index(&seg_w, strip_width, focused_idx) > 0;
-        let avail = strip_width.saturating_sub(u16::from(leading_hidden));
-        let strip_x = strip_area.x + u16::from(leading_hidden);
+        // Deciding the leading mark takes two passes over the same pure choice,
+        // because the columns it costs can themselves change where the strip
+        // has to start: the first pass asks at the full width, the second at the
+        // narrowed one. Narrowing can only push the start later, so the two
+        // passes agree on whether anything is hidden and the reservation cannot
+        // oscillate.
+        let leading_hidden = tab_strip_start_index(
+            &seg_w,
+            strip_width.saturating_sub(FOLDER_TAB_INSET + FOLDER_TAB_RIGHT_MARGIN),
+            focused_idx,
+        ) > 0;
+        let indent = FOLDER_TAB_INSET + u16::from(leading_hidden);
+        let avail = strip_width.saturating_sub(indent + FOLDER_TAB_RIGHT_MARGIN);
+        let strip_x = strip_area.x + indent;
 
-        // If the focused segment alone is wider than the available strip
-        // width, truncate its label (UTF-8/width-safe) so it fits within
-        // `avail`. Without this, the scroll-into-view loop below can never
-        // include the focused segment (its width alone exceeds `avail`, so
-        // the inner loop always yields `count == 0` at `start == focused_idx`)
-        // and `start` walks straight past it, leaving the focused tab
-        // entirely off-screen.
+        // If the focused segment alone is wider than the available strip width,
+        // truncate its label (UTF-8/width-safe) so it fits within `avail`.
         let squeezed_idx = squeeze_focused_segment(
             (&mut seg_content, &mut seg_w),
             &seg_ord_w,
@@ -4555,90 +4544,72 @@ impl App {
 
         let buf = frame.buffer_mut();
 
-        // Each tab is a miniature pane: the shared rounded border set with
-        // the shared focused/unfocused border and title styles, so the strip
-        // follows the exact bordered-and-rounded idiom of every other dux
-        // surface (`themed_block`). The focused tab is told apart by that
-        // styling alone, BOLD included, so it stays unambiguous without color.
         let corners = border::ROUNDED;
-        let (top_y, mid_y, bot_y) = (strip_area.y, strip_area.y + 1, strip_area.y + 2);
-        // Leading truncation mark: same one-cell `…` in the same dim color as the
-        // trailing one, in the column reserved for it above. Horizontal
-        // truncation, so this is not the vertical `scroll_marker` treatment.
+        let y = strip_area.y;
+        // Leading truncation mark: same one-cell `…` in the same dim color as
+        // the trailing one. Horizontal truncation, so this is not the vertical
+        // `scroll_marker` treatment.
         if start > 0 {
-            buf[(strip_area.x, mid_y)]
+            buf[(strip_area.x + 1, y)]
                 .set_symbol("…")
                 .set_style(Style::default().fg(self.theme.hint_dim_desc_fg));
         }
+        let mut opening = None;
         let mut x = strip_x;
         for i in start..seg_content.len() {
             if x + seg_w[i] > strip_x + avail {
                 // No more room; show an overflow marker if any remain.
-                if i < seg_content.len() {
-                    let ell_style = Style::default().fg(self.theme.hint_dim_desc_fg);
-                    if x < strip_x + avail {
-                        buf[(x, mid_y)].set_symbol("…").set_style(ell_style);
-                    }
+                let ell_style = Style::default().fg(self.theme.hint_dim_desc_fg);
+                if x < strip_x + avail {
+                    buf[(x, y)].set_symbol("…").set_style(ell_style);
                 }
                 break;
             }
-            let active = if items[i].id == focused_id {
+            let is_active = items[i].id == focused_id;
+            let label_style = self.theme.title_style(if is_active {
                 FocusState::Focused
             } else {
                 FocusState::Unfocused
-            };
-            let border_style = self.tab_border_style(&items[i], active, strip);
-            let label_style = self.theme.title_style(active);
-            // The pill is two cells behind one frame: the ordinal cell, a
-            // full-height divider joined to the frame with light-set tees
-            // (matching the rounded corners), then the label cell. Widths in
-            // display columns: the ordinal cell is `ord_w`, the label cell is
-            // the segment minus the ordinal, the 2 border columns, the
-            // divider and the trailing inter-box gap.
+            });
+            let edge_style = self.tab_edge_style(&items[i], strip, focused);
             let ord_w = seg_ord_w[i];
-            let label_w = seg_w[i].saturating_sub(ord_w + 4);
-            let (top, bottom) = tab_pill_borders(&corners, ord_w, label_w);
-            buf.set_string(x, top_y, &top, border_style);
-            buf[(x, mid_y)]
-                .set_symbol(corners.vertical_left)
-                .set_style(border_style);
-            buf.set_string(x + 1, mid_y, &seg_ordinal[i], label_style);
-            // The divider takes the border style, like the tees: it is part
-            // of the frame, not the text.
-            buf[(x + 1 + ord_w, mid_y)]
-                .set_symbol(ratatui::symbols::line::VERTICAL)
-                .set_style(border_style);
-            buf.set_string(x + 2 + ord_w, mid_y, &seg_content[i], label_style);
-            // The activity slot: the label cell's second column, right after its
-            // leading pad. Painted as one cell rather than spliced into
-            // `seg_content` because each glyph carries a tone of its own. The
-            // guard is the truncation path's floor: a focused label squeezed to
-            // one column would put this write on the box's right border.
-            if label_w >= 2 {
-                self.paint_tab_activity(
-                    &mut buf[(x + 2 + ord_w + 1, mid_y)],
-                    &items[i],
-                    (blink, spinner_idx),
-                    label_style,
-                );
+            let label_w = seg_content[i].as_str().cell_width();
+            let right_edge = x + seg_w[i] - 2;
+            if is_active || self.tab_is_drop_target(&items[i], strip) {
+                buf[(x, y)]
+                    .set_symbol(corners.vertical_left)
+                    .set_style(edge_style);
+                buf[(right_edge, y)]
+                    .set_symbol(corners.vertical_right)
+                    .set_style(edge_style);
             }
+            buf.set_string(x + 1, y, &seg_ordinal[i], label_style);
+            self.paint_tab_activity(
+                &mut buf[(x + 1 + ord_w, y)],
+                &items[i],
+                (blink, spinner_idx),
+                label_style,
+            );
+            buf.set_string(x + 3 + ord_w, y, &seg_content[i], label_style);
             let pin_at = (items[i].pinned && squeezed_idx != Some(i) && label_w >= 4)
-                .then_some((x + 2 + ord_w + label_w - 2, mid_y));
+                .then_some((x + 4 + ord_w + label_w, y));
             self.paint_tab_pin(buf, pin_at);
-            buf[(x + 2 + ord_w + label_w, mid_y)]
-                .set_symbol(corners.vertical_right)
-                .set_style(border_style);
-            buf.set_string(x, bot_y, &bottom, border_style);
-            // The whole box (all 3 rows, borders included) is clickable;
-            // the trailing gap column is not.
+            if is_active {
+                opening = Some(StripOpening {
+                    left: x,
+                    right: right_edge,
+                });
+            }
+            // The label row from edge column to edge column is clickable; the
+            // blank column between two tabs is not.
             regions.push((
                 items[i].id.clone(),
-                Rect::new(x, top_y, seg_w[i].saturating_sub(1), 3),
+                Rect::new(x, y, seg_w[i].saturating_sub(1), 1),
             ));
             x += seg_w[i];
         }
 
-        regions
+        (regions, opening)
     }
 
     /// One pill's worth of state per tab, snapshotted under the engine's
@@ -4686,25 +4657,29 @@ impl App {
             .collect()
     }
 
-    /// A pill's border style: its focus state, except that while a pill is being
-    /// dragged the one the pointer is over takes the focused border, because it
-    /// is where the drop would land.
-    fn tab_border_style(&self, item: &TabStripItem, active: FocusState, strip: PillStrip) -> Style {
-        let drop_target = self
-            .tab_drag
+    /// Whether the pointer is dragging another tab over this one, where the drop
+    /// would land.
+    fn tab_is_drop_target(&self, item: &TabStripItem, strip: PillStrip) -> bool {
+        self.tab_drag
             .as_ref()
             .filter(|drag| drag.strip == strip)
             .and_then(|drag| drag.hover_id.as_deref())
-            == Some(item.id.as_str());
-        self.theme.border_style(if drop_target {
-            FocusState::Focused
-        } else {
-            active
-        })
+            == Some(item.id.as_str())
     }
 
-    /// Paint the pin into the label cell's trailing slot, mirroring the activity
-    /// glyph's leading one, so wearing it never changes a pill's width. A
+    /// A tab's edge style: the pane's own border, except that the tab under a
+    /// dragged one takes the focused border because it is where the drop would
+    /// land.
+    fn tab_edge_style(&self, item: &TabStripItem, strip: PillStrip, focused: FocusState) -> Style {
+        if self.tab_is_drop_target(item, strip) {
+            self.theme.border_style(FocusState::Focused)
+        } else {
+            self.theme.border_style(focused)
+        }
+    }
+
+    /// Paint the pin into the tab's trailing slot, mirroring the activity
+    /// glyph's leading one, so wearing it never changes a tab's width. A
     /// squeezed label has no slot left to spare, which the caller checks.
     fn paint_tab_pin(&self, buf: &mut ratatui::buffer::Buffer, at: Option<(u16, u16)>) {
         if let Some(at) = at {
@@ -4714,9 +4689,9 @@ impl App {
         }
     }
 
-    /// Paint a pill's activity slot: the label cell's second column, right
-    /// after its leading pad. Painted as one cell rather than spliced into the
-    /// label because each glyph carries a tone of its own.
+    /// Paint a tab's activity slot, right after its ordinal cell. Painted as one
+    /// cell rather than spliced into the label because each glyph carries a tone
+    /// of its own.
     fn paint_tab_activity(
         &self,
         cell: &mut ratatui::buffer::Cell,
@@ -5618,10 +5593,45 @@ impl App {
         (part, area): (CenterPart, Rect),
         title: &str,
         focused: FocusState,
+        strip: Option<StripOpening>,
     ) {
-        let outer_block = self.themed_block(title, focused);
+        let border_style = self.theme.border_style(focused);
+        let outer_block = if let Some(opening) = strip {
+            let title = title.trim();
+            let title_w = u16::try_from(display_width(title)).unwrap_or(u16::MAX);
+            let title_start = area.right().saturating_sub(1 + title_w);
+            let title_fits = title_start.saturating_sub(opening.right) >= 3;
+            let block = Block::default()
+                .borders(Borders::ALL)
+                .border_set(border::ROUNDED)
+                .border_style(border_style);
+            if title_fits {
+                block.title(
+                    Line::from(Span::styled(title, self.theme.title_style(focused)))
+                        .right_aligned(),
+                )
+            } else {
+                block
+            }
+        } else {
+            self.themed_block(title, focused)
+        };
         let inner = outer_block.inner(area);
         outer_block.render(area, frame.buffer_mut());
+        // Open the pane's top border under the active tab: the corners turn
+        // under its edges and the cells between them are blank.
+        if let Some(opening) = strip {
+            let buf = frame.buffer_mut();
+            buf[(opening.left, area.y)]
+                .set_symbol(border::ROUNDED.bottom_right)
+                .set_style(border_style);
+            for x in opening.left + 1..opening.right {
+                buf[(x, area.y)].set_symbol(" ").set_style(border_style);
+            }
+            buf[(opening.right, area.y)]
+                .set_symbol(border::ROUNDED.bottom_left)
+                .set_style(border_style);
+        }
 
         // Ratatui cannot detect damage to the physical terminal outside its
         // previous-frame buffer, so resend the vulnerable focused edge.
@@ -15109,10 +15119,16 @@ impl App {
         let saved = self.session_surface;
         self.session_surface = SessionSurface::Agent;
         // No tab strip in fullscreen: tabs cannot be switched there, so the
-        // boxes would be dead chrome spending three rows of a surface whose
-        // whole point is maximum terminal space. The windowed center pane is
-        // where tabs render and switch.
-        self.render_agent_terminal(frame, (CenterPart::Main, area), &title, FocusState::Focused);
+        // strip would be dead chrome in a surface whose whole point is maximum
+        // terminal space. The windowed center pane is where tabs render and
+        // switch.
+        self.render_agent_terminal(
+            frame,
+            (CenterPart::Main, area),
+            &title,
+            FocusState::Focused,
+            None,
+        );
         self.session_surface = saved;
     }
 
@@ -15123,7 +15139,13 @@ impl App {
         let saved = self.session_surface;
         self.session_surface = SessionSurface::Terminal;
         let title = self.dock_caption();
-        self.render_agent_terminal(frame, (CenterPart::Dock, area), &title, FocusState::Focused);
+        self.render_agent_terminal(
+            frame,
+            (CenterPart::Dock, area),
+            &title,
+            FocusState::Focused,
+            None,
+        );
         self.session_surface = saved;
     }
 
@@ -21130,11 +21152,11 @@ mod tests {
     }
 
     /// The maximized (fullscreen) agent pane must NOT render the tab strip:
-    /// tabs cannot be switched there, so the boxes would be dead chrome
-    /// eating three rows. Only the windowed center pane shows the strip.
+    /// tabs cannot be switched there, so the strip would be dead chrome. Only
+    /// the windowed center pane shows it.
     /// With the strip gone, the only rounded boxes in a bare fullscreen render
     /// are the agent pane itself and, for a dormant tab, its card and that card's
-    /// button: three top-left corner glyphs, and never a fourth from a pill.
+    /// button: three top-left corner glyphs, and never a fourth from a tab.
     #[test]
     fn fullscreen_agent_renders_no_tab_strip() {
         use ratatui::Terminal;
@@ -21323,7 +21345,8 @@ mod tests {
         let area = Rect::new(0, 0, 80, 24);
         terminal
             .draw(|frame| {
-                let (term_area, _) = app.render_agent_tab_strip_if_needed(frame, area, 0);
+                let (term_area, _) =
+                    app.render_agent_tab_strip_if_needed(frame, area, 0, FocusState::Focused);
                 assert_eq!(
                     term_area, area,
                     "single tab with the preference off must not reserve a strip row"
@@ -21337,8 +21360,8 @@ mod tests {
     }
 
     /// `always_show_tab_strip = true` must show the strip even with a single
-    /// (session-slot-only) tab: the returned area is shrunk by the 3-row
-    /// boxed strip and the single tab is recorded as a clickable region.
+    /// (session-slot-only) tab: the returned area is shrunk by the one label row
+    /// and the single tab is recorded as a clickable region.
     #[test]
     fn tab_strip_shown_at_single_tab_when_always_show_enabled() {
         use ratatui::Terminal;
@@ -21352,11 +21375,12 @@ mod tests {
         let area = Rect::new(0, 0, 80, 24);
         terminal
             .draw(|frame| {
-                let (term_area, _) = app.render_agent_tab_strip_if_needed(frame, area, 0);
+                let (term_area, _) =
+                    app.render_agent_tab_strip_if_needed(frame, area, 0, FocusState::Focused);
                 assert_eq!(
                     term_area,
-                    Rect::new(area.x, area.y + 3, area.width, area.height - 3),
-                    "a single tab with the preference on must still reserve the boxed strip"
+                    Rect::new(area.x, area.y + 1, area.width, area.height - 1),
+                    "a single tab with the preference on reserves one label row"
                 );
             })
             .expect("render frame");
@@ -21399,158 +21423,232 @@ mod tests {
             .collect()
     }
 
-    /// Each tab renders as a miniature rounded pane: rounded corners on the
-    /// border rows, the shared focused/unfocused border colors on the box,
-    /// and the shared title styles on the label. The focused tab is told apart
-    /// by that styling alone.
+    /// Draw the strip and the pane under it into a `width`-wide frame and return
+    /// the label row and the pane's top border row as text.
+    fn folder_strip_rows(app: &mut App, width: u16) -> (String, String) {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let height = 12u16;
+        let area = Rect::new(0, 0, width, height);
+        let mut border_y = 0u16;
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
+        terminal
+            .draw(|frame| {
+                let (term_area, strip) =
+                    app.render_agent_tab_strip_if_needed(frame, area, 0, FocusState::Focused);
+                border_y = term_area.y;
+                let title = app.center_pane_agent_title();
+                app.render_agent_terminal(
+                    frame,
+                    (CenterPart::Main, term_area),
+                    &title,
+                    FocusState::Focused,
+                    strip.and_then(|strip| strip.opening),
+                );
+            })
+            .expect("render frame");
+        let buf = terminal.backend().buffer();
+        let row = |y: u16| -> String {
+            (0..width)
+                .map(|x| buf[(x, y)].symbol().to_string())
+                .collect()
+        };
+        (row(border_y - 1), row(border_y))
+    }
+
+    /// Five provider tabs in the reference order: claude (the session slot),
+    /// agy, codex, opencode-deepseek-flash and grok.
+    fn five_folder_tabs() -> App {
+        let mut app = test_app(default_bindings());
+        let session_id = app.engine.sessions[0].id.clone();
+        app.engine.sessions[0].provider = crate::model::ProviderKind::new("claude");
+        for (order, id, provider) in [
+            (0, "tab-agy", "agy"),
+            (1, "tab-codex", "codex"),
+            (2, "tab-opencode", "opencode-deepseek-flash"),
+            (3, "tab-grok", "grok"),
+        ] {
+            seed_render_tab(&mut app, &session_id, id, provider, order);
+        }
+        app
+    }
+
+    const TWO_WIDE_LABEL: &str = "  │ 1   claude ⚲ │   2   agy";
+    const TWO_WIDE_BORDER: &str = "╭─╯              ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────Claude agent╮";
+    const FIVE_WIDE_LABEL: &str = "    1   claude ⚲     2 ◝ agy     │ 3   codex   │   4 ● opencode-deepseek-flash       5   grok";
+    const FIVE_WIDE_BORDER: &str = "╭────────────────────────────────╯             ╰───────────────────────────────────────────────────────────────────────────────────Codex agent╮";
+    const FIVE_120_LABEL: &str = " …   4   opencode-deepseek-flash     │ 5   grok   │";
+    const FIVE_120_BORDER: &str =
+        "╭────────────────────────────────────╯            ╰──────Grok agent╮";
+
+    /// Two tabs, the first active and pinned: one label row with folder edges,
+    /// and a pane border that opens under the active tab and carries the title
+    /// at its right end.
     #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one scenario walked in order on one app, each step asserting on the state the previous step left"
-    )]
-    fn tab_strip_renders_rounded_boxes_with_focused_and_unfocused_styles() {
+    fn folder_tabs_two_tabs_render_one_row_and_an_opening() {
+        let mut app = test_app(default_bindings());
+        let session_id = app.engine.sessions[0].id.clone();
+        app.engine.sessions[0].provider = crate::model::ProviderKind::new("claude");
+        seed_render_tab(&mut app, &session_id, "tab-agy", "agy", 1);
+        app.set_focused_tab(&session_id, &session_id);
+
+        let (label, border) = folder_strip_rows(&mut app, 143);
+        assert_eq!(label.trim_end(), TWO_WIDE_LABEL);
+        assert_eq!(border, TWO_WIDE_BORDER);
+    }
+
+    /// Five tabs, the third active, tab two working and tab four wanting
+    /// attention. The pin stays on the first tab.
+    #[test]
+    fn folder_tabs_five_tabs_render_one_row_and_an_opening() {
+        let mut app = five_folder_tabs();
+        let session_id = app.engine.sessions[0].id.clone();
+        app.engine.sessions[0].status = crate::model::SessionStatus::Active;
+        app.set_focused_tab(&session_id, "tab-codex");
+        app.engine
+            .pty_activity
+            .insert("tab-agy".to_string(), Instant::now());
+        app.engine
+            .needs_attention
+            .insert(TabId::new("tab-opencode"));
+        // Frame two of the spinner and the lit half of the blink, as captured.
+        app.start_time = Instant::now()
+            .checked_sub(Duration::from_millis(160))
+            .expect("the monotonic clock reads past the offset a test steps back");
+
+        let (label, border) = folder_strip_rows(&mut app, 143);
+        assert_eq!(label.trim_end(), FIVE_WIDE_LABEL);
+        assert_eq!(border, FIVE_WIDE_BORDER);
+    }
+
+    /// At 120 columns the earlier tabs are hidden behind a leading ellipsis and
+    /// the active fifth tab stays on screen.
+    #[test]
+    fn folder_tabs_narrow_strip_marks_tabs_hidden_to_the_left() {
+        let mut app = five_folder_tabs();
+        let session_id = app.engine.sessions[0].id.clone();
+        app.set_focused_tab(&session_id, "tab-grok");
+
+        let (label, border) = folder_strip_rows(&mut app, 68);
+        assert_eq!(label.trim_end(), FIVE_120_LABEL);
+        assert_eq!(border, FIVE_120_BORDER);
+    }
+
+    /// A strip needs one row, not three: a pane two rows shorter than the old
+    /// six-row minimum still draws its tabs.
+    #[test]
+    fn a_four_row_pane_still_draws_its_strip() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = test_app(default_bindings());
+        app.engine.config.ui.always_show_tab_strip = true;
+        let area = Rect::new(0, 0, 80, 4);
+        let mut terminal = Terminal::new(TestBackend::new(80, 4)).expect("terminal");
+        terminal
+            .draw(|frame| {
+                let (term_area, _) =
+                    app.render_agent_tab_strip_if_needed(frame, area, 0, FocusState::Focused);
+                assert_eq!(term_area, Rect::new(0, 1, 80, 3));
+            })
+            .expect("render frame");
+        assert_eq!(app.agent_tab_regions.len(), 1);
+    }
+
+    /// The title disappears rather than touch the opening when a wide active
+    /// tab leaves it fewer than two columns.
+    #[test]
+    fn a_title_disappears_when_the_opening_reaches_it() {
+        let mut app = test_app(default_bindings());
+        let session_id = app.engine.sessions[0].id.clone();
+        seed_render_tab(
+            &mut app,
+            &session_id,
+            "tab-long",
+            "a-very-long-provider-name",
+            1,
+        );
+        app.set_focused_tab(&session_id, "tab-long");
+
+        let (_, border) = folder_strip_rows(&mut app, 40);
+        assert!(
+            !border.contains("agent"),
+            "the title must not touch the opening: {border:?}"
+        );
+    }
+
+    /// A folder tab is one row: the active tab's two edge columns carry the
+    /// pane's border colour, an inactive tab's stay blank, and the labels keep
+    /// the shared focused/unfocused title styles.
+    #[test]
+    fn tab_strip_renders_folder_edges_with_focused_and_unfocused_styles() {
         use ratatui::Terminal;
         use ratatui::backend::TestBackend;
 
         let mut app = test_app(default_bindings());
         let session_id = app.engine.sessions[0].id.clone();
-        // The session-slot tab defaults to "codex" (see test_support); give
-        // the extra tab a distinct provider so labels don't get a
-        // disambiguating " 2" suffix and stay simple to assert on.
         seed_render_tab(&mut app, &session_id, "tab-2", "claude", 1);
         app.set_focused_tab(&session_id, "tab-2");
 
         let backend = TestBackend::new(80, 24);
         let mut terminal = Terminal::new(backend).expect("terminal");
         let area = Rect::new(0, 0, 80, 24);
-        let top_row = Rect::new(area.x, area.y, area.width, 1);
-        let label_row = Rect::new(area.x, area.y + 1, area.width, 1);
-        let bottom_row = Rect::new(area.x, area.y + 2, area.width, 1);
         terminal
             .draw(|frame| {
-                app.render_agent_tab_strip_if_needed(frame, area, 0);
+                app.render_agent_tab_strip_if_needed(frame, area, 0, FocusState::Focused);
             })
             .expect("render frame");
 
-        let top: String = strip_row_cells(&terminal, top_row)
-            .into_iter()
-            .map(|(sym, _, _)| sym)
-            .collect();
+        let cells = strip_row_cells(&terminal, Rect::new(area.x, area.y, area.width, 1));
+        let labels: String = cells.iter().map(|(sym, _, _)| sym.as_str()).collect();
         assert!(
-            top.contains('╭') && top.contains('╮'),
-            "each tab must open with rounded top corners, got: {top}"
+            labels.contains("│ 2   claude"),
+            "the focused tab must carry its edge, ordinal and label, got: {labels:?}"
         );
-        let bottom: String = strip_row_cells(&terminal, bottom_row)
-            .into_iter()
-            .map(|(sym, _, _)| sym)
-            .collect();
         assert!(
-            bottom.contains('╰') && bottom.contains('╯'),
-            "each tab must close with rounded bottom corners, got: {bottom}"
+            labels.contains("  1   codex ⚲"),
+            "the unfocused first tab must carry its ordinal, label and pin, got: {labels:?}"
+        );
+        assert!(
+            !labels.contains('╭') && !labels.contains('╮'),
+            "a folder strip has no top border row of its own: {labels:?}"
         );
 
-        let label_syms: Vec<String> = strip_row_cells(&terminal, label_row)
-            .into_iter()
-            .map(|(sym, _, _)| sym)
-            .collect();
-        let labels: String = label_syms.concat();
-        assert!(
-            labels.contains('│'),
-            "the label row must carry the boxes' vertical borders, got: {labels}"
-        );
-        // The ordinal (the tab switch-key address) sits in its own SEGMENT
-        // left of the label, behind a full-height divider: session-slot
-        // "codex" is position 1, the extra "claude" tab position 2. The label
-        // cell keeps its symmetric padding (the right margin mirrors the
-        // left: space + trailing slot + space). An idle tab's activity slot is
-        // blank whether or not it is the focused one, and the trailing slot
-        // holds the pin on the agent's first tab.
-        assert!(
-            labels.contains("│ 2 │   claude   │"),
-            "the focused pill must carry its ordinal segment and padded label, got: {labels}"
-        );
-        assert!(
-            labels.contains("│ 1 │   codex ⚲ │"),
-            "the unfocused pill must carry its ordinal segment, padded label and the first tab's pin, got: {labels}"
-        );
-
-        // The divider is JOINED to the frame: each pill's top border carries a
-        // `┬` tee directly above the divider column and the bottom border a
-        // `┴` directly below it (light box-drawing set, matching ╭╮╰╯).
-        let top_syms: Vec<String> = strip_row_cells(&terminal, top_row)
-            .into_iter()
-            .map(|(sym, _, _)| sym)
-            .collect();
-        let bottom_syms: Vec<String> = strip_row_cells(&terminal, bottom_row)
-            .into_iter()
-            .map(|(sym, _, _)| sym)
-            .collect();
-        let tee_columns: Vec<usize> = top_syms
+        let focused_rect = app
+            .agent_tab_regions
             .iter()
-            .enumerate()
-            .filter(|(_, sym)| *sym == "┬")
-            .map(|(x, _)| x)
-            .collect();
-        assert_eq!(
-            tee_columns.len(),
-            2,
-            "each of the two pills must carry exactly one top tee, got: {top}",
-            top = top_syms.concat()
-        );
-        for x in tee_columns {
-            assert_eq!(
-                label_syms[x], "│",
-                "the label row must carry the divider under each top tee (col {x})"
-            );
-            assert_eq!(
-                bottom_syms[x], "┴",
-                "the bottom border must carry a `┴` tee under each divider (col {x})"
-            );
-        }
+            .find(|(id, _)| id == "tab-2")
+            .map(|(_, rect)| *rect)
+            .expect("the focused tab is drawn");
+        let left = usize::from(focused_rect.x);
+        let right = usize::from(focused_rect.x + focused_rect.width - 1);
+        assert_eq!(cells[left].0, "│");
+        assert_eq!(cells[right].0, "│");
+        assert_eq!(cells[left].1, app.theme.border_focused);
+        assert_eq!(cells[right].1, app.theme.border_focused);
+        // An inactive tab has blank edges, not lines.
+        let slot_id = app.engine.sessions[0].slot_tab_id().to_string();
+        let slot_rect = app
+            .agent_tab_regions
+            .iter()
+            .find(|(id, _)| id == &slot_id)
+            .map(|(_, rect)| *rect)
+            .expect("the unfocused tab is drawn");
+        assert_eq!(cells[usize::from(slot_rect.x)].0, " ");
+        assert_eq!(cells[usize::from(slot_rect.x + slot_rect.width - 1)].0, " ");
 
-        // The focused box uses the shared focused border/title styles (the
-        // mini-pane idiom of `themed_block`); the unfocused box the normal
-        // ones. "l" only exists in the focused "claude" label; "o" only in the
-        // unfocused "codex" one, so each unambiguously identifies its box.
-        let label_cells = strip_row_cells(&terminal, label_row);
         assert!(
-            label_cells
+            cells
                 .iter()
                 .any(|(sym, fg, _)| sym == "l" && *fg == app.theme.title_focused),
-            "the focused tab's label must use the shared focused title color"
+            "the focused tab's label must use the shared focused title colour"
         );
         assert!(
-            label_cells
+            cells
                 .iter()
                 .any(|(sym, fg, _)| sym == "o" && *fg == app.theme.title_normal),
-            "unfocused tab labels must use the legible title_normal color"
-        );
-        let top_cells = strip_row_cells(&terminal, top_row);
-        assert!(
-            top_cells
-                .iter()
-                .any(|(sym, fg, _)| sym == "╭" && *fg == app.theme.border_focused),
-            "the focused tab's box must use the focused border color"
-        );
-        assert!(
-            top_cells
-                .iter()
-                .any(|(sym, fg, _)| sym == "╭" && *fg == app.theme.border_normal),
-            "unfocused tab boxes must use the normal border color"
-        );
-        // The tees are part of the frame, so they take the pill's border style
-        // (focused and unfocused alike); no new theme token.
-        assert!(
-            top_cells
-                .iter()
-                .any(|(sym, fg, _)| sym == "┬" && *fg == app.theme.border_focused),
-            "the focused pill's tee must use the focused border color"
-        );
-        assert!(
-            top_cells
-                .iter()
-                .any(|(sym, fg, _)| sym == "┬" && *fg == app.theme.border_normal),
-            "the unfocused pill's tee must use the normal border color"
+            "an unfocused tab's label must use the legible title_normal colour"
         );
     }
 
@@ -21574,13 +21672,13 @@ mod tests {
         app.set_focused_tab(&session_id, &session_id);
 
         let area = Rect::new(0, 0, 80, 24);
-        let label_row = Rect::new(area.x, area.y + 1, area.width, 1);
+        let label_row = Rect::new(area.x, area.y, area.width, 1);
         let render_labels = |app: &mut App| -> String {
             let backend = TestBackend::new(80, 24);
             let mut terminal = Terminal::new(backend).expect("terminal");
             terminal
                 .draw(|frame| {
-                    app.render_agent_tab_strip_if_needed(frame, area, 0);
+                    app.render_agent_tab_strip_if_needed(frame, area, 0, FocusState::Focused);
                 })
                 .expect("render frame");
             strip_row_cells(&terminal, label_row)
@@ -21590,11 +21688,10 @@ mod tests {
         };
 
         let labels = render_labels(&mut app);
-        for expected in ["│ 1 │   codex", "│ 2 │   claude", "│ 3 │   opencode"] {
+        for expected in ["1   codex", "2   claude", "3   opencode"] {
             assert!(
                 labels.contains(expected),
-                "each pill must carry its strip ordinal in its own segment; wanted \
-                 {expected:?} in: {labels}"
+                "each tab must carry its strip ordinal; wanted {expected:?} in: {labels}"
             );
         }
 
@@ -21602,11 +21699,11 @@ mod tests {
         app.engine.agent_tabs.remove(TabIdRef::new("tab-2"));
         let labels = render_labels(&mut app);
         assert!(
-            labels.contains("│ 2 │   opencode"),
-            "closing a tab must renumber later pills (positions, not ids), got: {labels}"
+            labels.contains("2   opencode"),
+            "closing a tab must renumber later tabs (positions, not ids), got: {labels}"
         );
         assert!(
-            !labels.contains("│ 3 │"),
+            !labels.contains("3   opencode"),
             "the old ordinal must not survive the close, got: {labels}"
         );
         assert!(
@@ -21626,8 +21723,8 @@ mod tests {
         assert_eq!(tab_pill_ordinal_cell(10), " 10 ");
     }
 
-    /// A two-digit ordinal widens its own segment and never leaks into the
-    /// label cell: position 10 renders as `│ 10 │` with the divider intact.
+    /// A two-digit ordinal widens its own cell and never leaks into the label:
+    /// position 10 renders as `│ 10 ` with the number whole.
     #[test]
     fn tab_strip_two_digit_ordinal_keeps_its_own_segment() {
         use ratatui::Terminal;
@@ -21652,23 +21749,22 @@ mod tests {
         let area = Rect::new(0, 0, width, 24);
         terminal
             .draw(|frame| {
-                app.render_agent_tab_strip_if_needed(frame, area, 0);
+                app.render_agent_tab_strip_if_needed(frame, area, 0, FocusState::Focused);
             })
             .expect("render frame");
 
-        let labels: String = strip_row_cells(&terminal, Rect::new(0, 1, width, 1))
+        let labels: String = strip_row_cells(&terminal, Rect::new(0, 0, width, 1))
             .into_iter()
             .map(|(sym, _, _)| sym)
             .collect();
         assert!(
-            labels.contains("│ 10 │"),
-            "position 10 must keep its ordinal segment whole, got: {labels}"
+            labels.contains("│ 10 "),
+            "position 10 must keep its number whole, got: {labels}"
         );
     }
 
     /// Width/truncation math: the strip must never draw past the pane width,
-    /// even once the box borders and the activity slot widen each tab beyond a
-    /// bare label.
+    /// even once the edges, slots and spaces widen each tab beyond a bare label.
     #[test]
     fn tab_strip_width_math_stays_within_pane_with_many_tabs() {
         use ratatui::Terminal;
@@ -21694,7 +21790,7 @@ mod tests {
         let area = Rect::new(0, 0, width, 24);
         terminal
             .draw(|frame| {
-                app.render_agent_tab_strip_if_needed(frame, area, 0);
+                app.render_agent_tab_strip_if_needed(frame, area, 0, FocusState::Focused);
             })
             .expect("render frame");
 
@@ -21727,7 +21823,7 @@ mod tests {
         let area = Rect::new(0, 0, width, 24);
         terminal
             .draw(|frame| {
-                app.render_agent_tab_strip_if_needed(frame, area, 0);
+                app.render_agent_tab_strip_if_needed(frame, area, 0, FocusState::Focused);
             })
             .expect("render frame");
 
@@ -21784,7 +21880,7 @@ mod tests {
             let area = Rect::new(0, 0, width, 24);
             terminal
                 .draw(|frame| {
-                    app.render_agent_tab_strip_if_needed(frame, area, 0);
+                    app.render_agent_tab_strip_if_needed(frame, area, 0, FocusState::Focused);
                 })
                 .expect("render frame");
 
@@ -21853,7 +21949,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(width, 24)).expect("terminal");
         terminal
             .draw(|frame| {
-                app.render_agent_tab_strip_if_needed(frame, area, 0);
+                app.render_agent_tab_strip_if_needed(frame, area, 0, FocusState::Focused);
             })
             .expect("render frame");
         let buf = terminal.backend().buffer().clone();
@@ -21868,11 +21964,11 @@ mod tests {
         // Six tabs in a pane too narrow for them all, focused on the last: the
         // scroll-into-view logic has to advance the start index.
         let (app, area, buf) = tab_strip_frame(6, 34, 6);
-        let mid_y = area.y + 1;
+        let label_y = area.y;
         assert_eq!(
-            buf[(area.x, mid_y)].symbol(),
+            buf[(area.x + 1, label_y)].symbol(),
             "…",
-            "the strip scrolled right, so its first column must mark the hidden tabs"
+            "the strip scrolled right, so its leading column must mark the hidden tabs"
         );
         let first_box_x = app
             .agent_tab_regions
@@ -21880,9 +21976,10 @@ mod tests {
             .map(|(_, rect)| rect.x)
             .min()
             .expect("at least one tab rendered");
-        assert!(
-            first_box_x > area.x,
-            "the leading indicator must have its own column, not sit under a tab box"
+        assert_eq!(
+            first_box_x,
+            area.x + 3,
+            "the indicator and its separator keep the first tab's edge off the border"
         );
         for (tab_id, rect) in &app.agent_tab_regions {
             assert!(
@@ -21897,9 +21994,8 @@ mod tests {
         // Same pane, focused on the FIRST tab: nothing is hidden to the left, so
         // a leading indicator would be a lie (the trailing one still shows).
         let (app, area, buf) = tab_strip_frame(6, 34, 0);
-        let mid_y = area.y + 1;
         assert_ne!(
-            buf[(area.x, mid_y)].symbol(),
+            buf[(area.x + 1, area.y)].symbol(),
             "…",
             "nothing is hidden to the left at the leftmost position"
         );
@@ -21910,14 +22006,15 @@ mod tests {
             .min()
             .expect("at least one tab rendered");
         assert_eq!(
-            first_box_x, area.x,
-            "with no indicator to make room for, the first box keeps column zero"
+            first_box_x,
+            area.x + 2,
+            "with no indicator to make room for, the first edge sits two columns in"
         );
 
         // And a pane wide enough for every tab has no indicator on either side.
         let (_, area, buf) = tab_strip_frame(6, 200, 6);
         let row: String = (area.x..area.x + area.width)
-            .map(|x| buf[(x, area.y + 1)].symbol().to_string())
+            .map(|x| buf[(x, area.y)].symbol().to_string())
             .collect();
         assert!(
             !row.contains('…'),
@@ -22081,8 +22178,8 @@ mod tests {
         (app, session_id, slot_tab)
     }
 
-    /// The column of a pill's one-cell activity slot: the box's left border,
-    /// the ordinal cell, the divider, then the label cell's leading pad.
+    /// The column of a tab's one-cell activity slot: its left edge, then the
+    /// ordinal cell.
     /// `ord_w` is the ordinal cell's own display width, which grows with the
     /// tab's POSITION (` 1 ` is 3, ` 100 ` is 5); reading it wrong points the
     /// assertion at a neighbouring column, where it passes for the wrong reason.
@@ -22095,7 +22192,7 @@ mod tests {
                 || panic!("no recorded region for {tab_id}"),
                 |(_, rect)| *rect,
             );
-        rect.x + 2 + ord_w + 1
+        rect.x + 1 + ord_w
     }
 
     /// The activity slot of a pill at a single-digit position, the only kind
@@ -22271,13 +22368,13 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(width, 24)).expect("terminal");
         terminal
             .draw(|frame| {
-                app.render_agent_tab_strip_if_needed(frame, area, 0);
+                app.render_agent_tab_strip_if_needed(frame, area, 0, FocusState::Focused);
             })
             .expect("render frame");
         let buf = terminal.backend().buffer();
         (area.x..area.x + width)
             .map(|x| {
-                let cell = &buf[(x, area.y + 1)];
+                let cell = &buf[(x, area.y)];
                 (cell.symbol().to_string(), cell.fg, cell.modifier)
             })
             .collect()
@@ -22429,10 +22526,9 @@ mod tests {
     /// border, and painting a spinner over a border breaks the frame.
     #[test]
     fn the_activity_slot_stays_inside_the_narrowest_possible_pill() {
-        // ` 100 ` is 5 columns; the recorded region is the box (the segment
-        // minus its trailing inter-box gap), so the label cell is squeezed to
-        // exactly the 2 columns the guard floors at. If this stops holding, the
-        // guard's reachability argument has changed and needs re-deriving.
+        // ` 100 ` is 5 columns and the edges, slots and spaces take 8 more, so
+        // the label is squeezed to nothing at the narrowest width that still
+        // fits the ordinal.
         const ORD_W: u16 = 5;
         let mut app = test_app(default_bindings());
         let session_id = app.engine.sessions[0].id.clone();
@@ -22458,22 +22554,21 @@ mod tests {
                 .insert(format!("tab-{i}"), Instant::now());
         }
 
-        // 12 columns is the narrowest pane `render_agent_tab_strip_if_needed`
-        // will draw a strip in at all.
-        let cells = tab_strip_label_row(&mut app, 12);
+        // The leading mark, the inset and the right margin cost the four columns
+        // that leave exactly 13 for this tab's ordinal and chrome.
+        let cells = tab_strip_label_row(&mut app, 17);
         let row: String = cells.iter().map(|(sym, _, _)| sym.as_str()).collect();
         let rect = app
             .agent_tab_regions
             .iter()
             .find(|(id, _)| id == "tab-98")
             .map(|(_, r)| *r)
-            .expect("the focused pill must be rendered even at the minimum width");
+            .expect("the focused tab must be rendered at the narrowest fitting width");
 
-        let label_w = rect.width + 1 - ORD_W - 4;
+        let label_w = rect.width - ORD_W - 7;
         assert_eq!(
-            label_w, 2,
-            "test premise: this is the label cell's floor, so the guard is at its \
-             boundary here (rect {rect:?}, row {row:?})"
+            label_w, 0,
+            "test premise: the label is at its floor here (rect {rect:?}, row {row:?})"
         );
 
         // The box's own right border column survives the squeeze.
@@ -22764,7 +22859,7 @@ mod tests {
         let mut terminal = Terminal::new(backend).expect("terminal");
         terminal
             .draw(|frame| {
-                app.render_agent_tab_strip_if_needed(frame, area, 0);
+                app.render_agent_tab_strip_if_needed(frame, area, 0, FocusState::Focused);
             })
             .expect("render frame");
         let focused_width = app
@@ -22780,7 +22875,7 @@ mod tests {
         let mut terminal2 = Terminal::new(backend2).expect("terminal");
         terminal2
             .draw(|frame| {
-                app.render_agent_tab_strip_if_needed(frame, area, 0);
+                app.render_agent_tab_strip_if_needed(frame, area, 0, FocusState::Focused);
             })
             .expect("render frame");
         let unfocused_width = app
@@ -22831,6 +22926,7 @@ mod tests {
                     (CenterPart::Main, area),
                     " Agent ",
                     FocusState::Unfocused,
+                    None,
                 );
             })
             .expect("render frame");
@@ -22871,6 +22967,7 @@ mod tests {
                     (CenterPart::Main, area),
                     " Agent ",
                     FocusState::Unfocused,
+                    None,
                 );
             })
             .expect("render frame");
@@ -26654,6 +26751,7 @@ mod tests {
                     (CenterPart::Dock, Rect::new(2, 2, 96, 26)),
                     " Terminal ",
                     FocusState::Focused,
+                    None,
                 );
             })
             .expect("render inline terminal");
