@@ -3507,6 +3507,43 @@ mod tests {
     }
 
     #[test]
+    fn a_sidebar_order_the_store_cannot_save_changes_nothing() {
+        use crate::wire::SidebarOrder;
+
+        let (mut engine, _tmp) = test_engine();
+        for id in ["a", "b"] {
+            let session = sample_session(id, "p1", id);
+            engine.session_store.upsert_session(&session).unwrap();
+            engine.sessions.push(session);
+        }
+        insert_terminal(&mut engine, "t1", 0);
+        insert_terminal(&mut engine, "t2", 1);
+        rusqlite::Connection::open(&engine.paths.sessions_db_path)
+            .unwrap()
+            .execute("DROP TABLE agent_sessions", [])
+            .unwrap();
+        let before_sort = engine.config.ui.agent_sort.clone();
+
+        engine
+            .apply_sidebar_order(SidebarOrder {
+                expected_session_ids: vec!["a".into(), "b".into()],
+                expected_terminal_ids: vec!["t1".into(), "t2".into()],
+                expected_sort: "active".into(),
+                session_ids: vec!["b".into(), "a".into()],
+                terminal_ids: vec!["t2".into(), "t1".into()],
+                placements: Vec::new(),
+                sort: "manual".into(),
+            })
+            .expect_err("the store cannot save the agents' order");
+
+        let order: Vec<String> = engine.sessions.iter().map(|s| s.id.clone()).collect();
+        assert_eq!(order, vec!["a", "b"]);
+        assert_eq!(engine.companion_terminals["t1"].sort_order, 0);
+        assert_eq!(engine.companion_terminals["t2"].sort_order, 1);
+        assert_eq!(engine.config.ui.agent_sort, before_sort);
+    }
+
+    #[test]
     fn a_stale_project_order_is_refused_as_stale() {
         let (mut engine, _tmp) = test_engine();
         engine.projects.push(sample_project("p1", "/repo/one"));
