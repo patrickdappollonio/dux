@@ -279,6 +279,8 @@ pub enum PartKind {
 pub enum PartOutcome {
     /// A worktree taken off disk.
     Removed,
+    /// A worktree checked out again where its gone folder was.
+    Recreated,
     /// Left where it was, because nobody asked for it to go or it was not
     /// dux's to remove.
     Kept,
@@ -296,7 +298,10 @@ impl PartOutcome {
     fn done(self) -> bool {
         matches!(
             self,
-            PartOutcome::Removed | PartOutcome::Deleted | PartOutcome::AlreadyGone
+            PartOutcome::Removed
+                | PartOutcome::Recreated
+                | PartOutcome::Deleted
+                | PartOutcome::AlreadyGone
         )
     }
 
