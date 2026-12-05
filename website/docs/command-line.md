@@ -92,6 +92,19 @@ agent=$(dux agents add --project web --name fix-login --yes | tail -n 1)
 Paths you give are made absolute for the dux on this machine. A remote dux is another
 machine, so it refuses a relative path; give the whole thing.
 
+### Not a git client
+
+The Changes pane is a convenience over git, which does the staging, committing, pushing,
+pulling and discarding. The command line has no command for any of it — no
+`dux agents commit`, no `dux agents push` — and that is deliberate, because from a shell
+you already have git. A script runs git in the agent's folder itself:
+`dux agents show <agent>` prints that folder as `worktree_path`, or as `folder` for a
+standalone agent, whose folder need not be a git repository at all.
+
+```bash
+git -C "$(dux agents show fix-login | sed -n 's/^worktree_path: //p')" status
+```
+
 ### Pull requests
 
 `dux agents prs` names one of an agent's pull requests by its link (copied straight from
