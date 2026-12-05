@@ -61,7 +61,7 @@ import {
 import { EmptyState } from "@/components/ui/empty"
 import { InlineCode } from "@/components/ui/inline-code"
 import { ScrollList, ScrollListRows } from "@/components/ui/scroll-list"
-import { agentRowVisual } from "@/lib/agentRow"
+import { agentRowVisual, ATTENTION_LOOK } from "@/lib/agentRow"
 import {
   AGENT_MATCH_RANK,
   type AgentMatch,
@@ -80,7 +80,7 @@ import {
   MOUSE_DRAG_ACTIVATION,
   TOUCH_DRAG_ACTIVATION,
 } from "@/lib/dragActivation"
-import { SORT_MODIFIERS } from "@/lib/dragBounds"
+import { rowDragTransform, SORT_MODIFIERS } from "@/lib/dragBounds"
 import {
   FLAT_SORT_LABELS,
   flatRowKey,
@@ -526,9 +526,7 @@ function AgentFlatRow({
   const style: CSSProperties = {
     // Lock the drag to Y: the scroll container is overflow-x visible, so a
     // sideways drag flies the row out over the center pane.
-    transform: transform
-      ? `translate3d(0, ${Math.round(transform.y)}px, 0)`
-      : undefined,
+    transform: rowDragTransform(transform),
     transition,
     opacity: isDragging ? 0.6 : undefined,
   }
@@ -587,7 +585,7 @@ function AgentFlatRow({
                 working={working}
                 look={
                   attention
-                    ? "text-cyan-100 motion-safe:animate-attention-pulse motion-reduce:animate-none"
+                    ? ATTENTION_LOOK
                     : "text-sidebar-accent-foreground"
                 }
                 frameRef={frameRef}
@@ -683,9 +681,7 @@ function TerminalFlatRow({
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } =
     useSortable({ id: terminalRowKey(terminal) })
   const style: CSSProperties = {
-    transform: transform
-      ? `translate3d(0, ${Math.round(transform.y)}px, 0)`
-      : undefined,
+    transform: rowDragTransform(transform),
     transition,
     opacity: isDragging ? 0.6 : undefined,
   }

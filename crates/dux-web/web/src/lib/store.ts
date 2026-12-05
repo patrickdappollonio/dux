@@ -212,6 +212,7 @@ import {
   terminalRowOf,
   spineListsTerminal,
   terminalRowTabs,
+  terminalsForOwner,
 } from "./terminals"
 import {
   layoutOnStart,
@@ -1017,9 +1018,8 @@ function heldFirstTab(s: DuxState): string | null {
   const tab = session.tabs.find((t) => t.id === slot)
   if (slot === undefined || tab === undefined || tab.has_live_process) return null
   if (s.startedDormantTabs.includes(slot)) return null
-  const terminalRunning = s.spine.terminals.some(
-    (t) => t.owner.kind === "session" && t.owner.session_id === sessionId,
-  )
+  const terminalRunning =
+    terminalsForOwner(s.spine.terminals, { kind: "session", sessionId }).length > 0
   return terminalRunning ? slot : null
 }
 
@@ -1328,10 +1328,7 @@ eventsSocket.onOpen = () => {
     const recover = () => {
       loadBootstrap()
       loadWorkspace()
-      const id = state.selectedSessionId
-      if (id === null) return
-      setState({ changes: loadingChanges(id) })
-      void restartChanges(id)
+      refreshChanges()
     }
     if (openedInstance() !== null) {
       // Hold frames and recovery until the identity probe confirms this is the same dux instance.
@@ -1350,10 +1347,7 @@ eventsSocket.onOpen = () => {
   // Revisions restart from 1 on a new server run, so drop the watermark on every socket open.
   resetAppliedWorkspaceRev()
   if (!skippedBootLoad) return
-  const id = state.selectedSessionId
-  if (id === null) return
-  setState({ changes: loadingChanges(id) })
-  void restartChanges(id)
+  refreshChanges()
 }
 
 // Recovers state after sign-in; refetches directly if the socket stayed open without an `onOpen`.
@@ -1366,10 +1360,7 @@ function resumeAfterSignIn(): void {
   armReconnectDeepLink()
   loadBootstrap()
   loadWorkspace()
-  const id = state.selectedSessionId
-  if (id === null) return
-  setState({ changes: loadingChanges(id) })
-  void restartChanges(id)
+  refreshChanges()
 }
 
 function switchChangesSubscription(
@@ -4274,8 +4265,7 @@ function dockTerminalPatch(sessionId: string, terminalId: string): Partial<DuxSt
 }
 
 function dockTerminalIds(sessionId: string): string[] {
-  const own = (state.spine?.terminals ?? [])
-    .filter((t) => t.owner.kind === "session" && t.owner.session_id === sessionId)
+  const own = terminalsForOwner(state.spine?.terminals ?? [], { kind: "session", sessionId })
     .sort((a, b) => a.sort_order - b.sort_order)
   const order = state.pendingTerminalOrder
   return (order ? reorderById(own, order) : own).map((t) => t.id)
@@ -4366,9 +4356,7 @@ function dockNeighbour(
   closedId: string,
 ): string | null {
   const own = (list: readonly TerminalView[]) =>
-    list
-      .filter((t) => t.owner.kind === "session" && t.owner.session_id === sessionId)
-      .slice()
+    terminalsForOwner(list, { kind: "session", sessionId })
       .sort((a, b) => a.sort_order - b.sort_order)
   const drawn = own(before)
   const order = (pendingOrder ? reorderById(drawn, pendingOrder) : drawn).map((t) => t.id)
@@ -8175,11 +8163,8 @@ export function sessionActiveElsewhere(
   if (byTab) return true
   // A tab driven by this page overrides a lagging spine for its dock terminals.
   if (tabs.some((t) => s.ptyOwnership?.[t.id] === "mine")) return false
-  return (s.spine?.terminals ?? []).some(
-    (t) =>
-      t.owner.kind === "session" &&
-      t.owner.session_id === session.id &&
-      ownedElsewhere(t.input_owner),
+  return terminalsForOwner(s.spine?.terminals ?? [], { kind: "session", sessionId: session.id }).some(
+    (t) => ownedElsewhere(t.input_owner),
   )
 }
 
@@ -8238,9 +8223,7 @@ export function rowDriverLabel(
       rowDriverDevice(agentRowKey(part.sessionId)) ??
       named([
         ...((s.spine?.sessions ?? []).find((x) => x.id === part.sessionId)?.tabs ?? []),
-        ...terminals.filter(
-          (t) => t.owner.kind === "session" && t.owner.session_id === part.sessionId,
-        ),
+        ...terminalsForOwner(terminals, { kind: "session", sessionId: part.sessionId }),
       ])
     )
   }
@@ -8295,9 +8278,7 @@ export function stopAllPlan(s: DuxState): {
   const left: LeftRunning[] = []
   const agents: string[] = []
   for (const session of sessions) {
-    const own = terminals.filter(
-      (t) => t.owner.kind === "session" && t.owner.session_id === session.id,
-    ).length
+    const own = terminalsForOwner(terminals, { kind: "session", sessionId: session.id }).length
     const block = blockedAgents.get(session.id)
     if (block === undefined) {
       if (session.status === "active") agents.push(session.id)

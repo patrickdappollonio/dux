@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 
 import type { DuxState } from "@/lib/store"
 import { installBrowserHistory } from "@/test/browserHistory"
+import { installBootStubs } from "@/test/bootStubs"
 
 let mockState: DuxState
 vi.mock("@/lib/store", async (importOriginal) => {
@@ -30,19 +31,6 @@ vi.mock("@/lib/sessionsApi", async (importOriginal) => {
   }
 })
 
-function installBootStubs() {
-  const mem = new Map<string, string>()
-  vi.stubGlobal("localStorage", {
-    getItem: (k: string) => mem.get(k) ?? null,
-    setItem: (k: string, v: string) => void mem.set(k, String(v)),
-    removeItem: (k: string) => void mem.delete(k),
-    clear: () => mem.clear(),
-  })
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(() => Promise.reject(new Error("offline test"))),
-  )
-}
 installBootStubs()
 // A history the store gives the dialog an entry in, so Back reaches it the way
 // the browser delivers it.

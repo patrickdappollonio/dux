@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import "./store"
 
 import type { Bootstrap } from "./bootstrapApi"
+import { FakeWebSocket } from "@/test/fakeWebSocket"
 
 // Exercises the bootstrap slice end to end: the boot fetch populating the slice,
 // a `config.changed` event triggering a refetch, and a representative consumer
@@ -63,17 +64,6 @@ const fetchMock = vi.fn(async (url: string) => {
     headers: { get: () => null },
   } as unknown as Response
 })
-
-class FakeWebSocket {
-  onopen: (() => void) | null = null
-  onclose: (() => void) | null = null
-  onerror: (() => void) | null = null
-  onmessage: (() => void) | null = null
-  binaryType = ""
-  readyState = 1
-  close() {}
-  send() {}
-}
 
 beforeEach(() => {
   bootstrapBody = makeBootstrap()

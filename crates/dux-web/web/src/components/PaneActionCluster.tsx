@@ -13,6 +13,7 @@ import { MacroPopover } from "@/components/MacroPopover"
 import { SimpleTooltip } from "@/components/SimpleTooltip"
 import { WorkingGlyph } from "@/components/WorkingGlyph"
 import { Button } from "@/components/ui/button"
+import { ATTENTION_LOOK } from "@/lib/agentRow"
 import { changesSummary } from "@/lib/changesSummary"
 import { providerMarkForSession } from "@/lib/providerMark"
 import { phoneSwitch, type PartCue, type PhoneView } from "@/lib/layoutModel"
@@ -30,6 +31,7 @@ import {
   useDux,
 } from "@/lib/store"
 import type { SelectedTarget } from "@/lib/store"
+import { terminalsForOwner } from "@/lib/terminals"
 import { cn } from "@/lib/utils"
 
 import { swapTheaterGlyphs } from "./theaterFlightParts"
@@ -177,7 +179,7 @@ function KeysToggleButton({ target }: { target: SelectedTarget }) {
 }
 
 const PART_CUE_LOOK: Record<PartCue, string | undefined> = {
-  attention: "text-cyan-100 motion-safe:animate-attention-pulse motion-reduce:animate-none",
+  attention: ATTENTION_LOOK,
   working: "text-dux-working",
   plain: undefined,
 }
@@ -202,9 +204,10 @@ function PartSwitchButton({
   const watching = useAgentRowWatch(sessionId).watched
   const session = spine?.sessions.find((s) => s.id === sessionId)
   if (!isMobile || watching || session === undefined) return null
-  const terminals = (spine?.terminals ?? []).filter(
-    (t) => t.owner.kind === "session" && t.owner.session_id === session.id,
-  )
+  const terminals = terminalsForOwner(spine?.terminals ?? [], {
+    kind: "session",
+    sessionId: session.id,
+  })
   const view: PhoneView = target.kind === "terminal" ? "terminals" : "agent"
   const shown = phoneSwitch(view, session, terminals)
   if (shown === null) return null

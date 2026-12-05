@@ -38,6 +38,7 @@ import { registerTerminalTouchWiring } from "./touchWiring"
 import { createTerminalSetup, openTerminal } from "./terminalSetup"
 import { registerTerminalSocketCallbacks } from "./socketCallbacks"
 import { disposeTerminalLifecycle } from "./lifecycleCleanup"
+import type { Grid } from "./viewerGrid"
 
 // id is the focused tab id for an agent, or the terminal id for a terminal.
 export type TerminalTarget =
@@ -74,10 +75,10 @@ export type TerminalLifecyclePorts = {
     ownerDevice?: string,
   ) => void
   noteRemotePtyGrid: (
-    grid: { rows: number; cols: number } | null,
+    grid: Grid | null,
     fromHandshake: boolean,
   ) => void
-  noteLocalGrid: (grid: { rows: number; cols: number }) => void
+  noteLocalGrid: (grid: Grid) => void
   noteSocketOpen: () => void
   noteAttachEpoch: (epoch: number) => void
   // Fired once the replay for epoch is parsed, which clears the attaching cover.

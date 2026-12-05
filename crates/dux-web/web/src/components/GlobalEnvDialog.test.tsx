@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 import type { DuxState } from "@/lib/store"
+import { installBootStubs } from "@/test/bootStubs"
 
 let mockState: DuxState
 vi.mock("@/lib/store", async (importOriginal) => {
@@ -24,19 +25,6 @@ vi.mock("@/hooks/use-mobile", () => ({
   useIsMobile: () => phone,
 }))
 
-function installBootStubs() {
-  const mem = new Map<string, string>()
-  vi.stubGlobal("localStorage", {
-    getItem: (k: string) => mem.get(k) ?? null,
-    setItem: (k: string, v: string) => void mem.set(k, String(v)),
-    removeItem: (k: string) => void mem.delete(k),
-    clear: () => mem.clear(),
-  })
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(() => Promise.reject(new Error("offline test"))),
-  )
-}
 // The pointer is asked through `matchMedia`, which jsdom lacks.
 function coarsePointer() {
   vi.stubGlobal("matchMedia", (query: string) => ({

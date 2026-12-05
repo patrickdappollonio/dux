@@ -12,6 +12,7 @@ collectionSocket.dispose()
 
 import type { Bootstrap } from "./bootstrapApi"
 import type { Spine } from "./workspaceApi"
+import { FakeWebSocket } from "@/test/fakeWebSocket"
 
 // Drives the real store's spine-apply path under jsdom and asserts the browser-tab
 // "needs attention" chrome: a `(N) ` count prefix on the document title. The pure
@@ -106,17 +107,6 @@ const fetchMock = vi.fn(async (url: string) => {
     headers: { get: () => null },
   } as unknown as Response
 })
-
-class FakeWebSocket {
-  onopen: (() => void) | null = null
-  onclose: (() => void) | null = null
-  onerror: (() => void) | null = null
-  onmessage: (() => void) | null = null
-  binaryType = ""
-  readyState = 1
-  close() {}
-  send() {}
-}
 
 beforeEach(() => {
   bootstrapBody = makeBootstrap()

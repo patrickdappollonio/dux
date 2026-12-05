@@ -17,6 +17,7 @@ import {
   stubCoarsePointer,
   type MatchMediaStub,
 } from "@/test/matchMedia"
+import { installBootStubsAndMatchMedia } from "@/test/bootStubs"
 
 // Override only `useDux` so the mobile drawer header's wiring (`bootstrap.title`
 // to `resolveInstanceTitle` to the rendered wordmark) is exercised end to end,
@@ -91,32 +92,6 @@ vi.mock("@/components/LazyTerminalPane", () => ({
 // jsdom lacks localStorage/fetch/matchMedia as globals; the real store boots on
 // import. Stub them before the component (and the store behind it) loads so the
 // render tests are hermetic and off the network.
-function installBootStubs() {
-  const mem = new Map<string, string>()
-  vi.stubGlobal("localStorage", {
-    getItem: (k: string) => mem.get(k) ?? null,
-    setItem: (k: string, v: string) => void mem.set(k, String(v)),
-    removeItem: (k: string) => void mem.delete(k),
-    clear: () => mem.clear(),
-  })
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(() => Promise.reject(new Error("offline test"))),
-  )
-  vi.stubGlobal(
-    "matchMedia",
-    vi.fn((query: string) => ({
-      matches: false,
-      media: query,
-      onchange: null,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      addListener: () => {},
-      removeListener: () => {},
-      dispatchEvent: () => false,
-    })),
-  )
-}
 // EVERY LIVE FLIGHT MACHINE ON SCREEN, so a screen that hands over to another
 // can be shown to be running none of its own. The hook is the phone's theater
 // choreography: it holds a phase, steps it on timers and re-renders whoever
@@ -140,7 +115,7 @@ vi.mock("@/hooks/use-theater-flight", async (importOriginal) => {
     },
   }
 })
-installBootStubs()
+installBootStubsAndMatchMedia()
 const { MobileShell } = await import("./MobileShell")
 const { registerPaneInputGroup, resetPaneInputGroups } = await import(
   "@/lib/paneInputGroup"
@@ -220,7 +195,7 @@ function makeSessionSpine(tabCount: number): DuxState["spine"] {
 }
 
 beforeEach(() => {
-  installBootStubs()
+  installBootStubsAndMatchMedia()
   // The Changes screen's list windows itself against its viewport's size,
   // which it watches with a ResizeObserver jsdom does not ship.
   vi.stubGlobal(

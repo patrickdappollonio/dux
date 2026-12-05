@@ -4,6 +4,7 @@ import { cleanup, render, screen } from "@testing-library/react"
 
 import type { DuxState } from "@/lib/store"
 import { holdCloseAnimations } from "@/test/closeAnimation"
+import { installBootStubsAndMatchMedia } from "@/test/bootStubs"
 
 // The startup-command log viewer serves two SCOPES from one dialog: one agent's
 // runs, and every run across every agent of a project. What the dialog must get
@@ -21,33 +22,7 @@ vi.mock("@/lib/store", async (importOriginal) => {
   }
 })
 
-function installBootStubs() {
-  const mem = new Map<string, string>()
-  vi.stubGlobal("localStorage", {
-    getItem: (k: string) => mem.get(k) ?? null,
-    setItem: (k: string, v: string) => void mem.set(k, String(v)),
-    removeItem: (k: string) => void mem.delete(k),
-    clear: () => mem.clear(),
-  })
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(() => Promise.reject(new Error("offline test"))),
-  )
-  vi.stubGlobal(
-    "matchMedia",
-    vi.fn((query: string) => ({
-      matches: false,
-      media: query,
-      onchange: null,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      addListener: () => {},
-      removeListener: () => {},
-      dispatchEvent: () => false,
-    })),
-  )
-}
-installBootStubs()
+installBootStubsAndMatchMedia()
 const { StartupLogsDialog } = await import("./StartupLogsDialog")
 const { startupLogsCopy } = await import("./startupLogsCopy")
 const { chip } = await import("@/lib/prose")
@@ -89,7 +64,7 @@ const ONE_RUN = {
 }
 
 beforeEach(() => {
-  installBootStubs()
+  installBootStubsAndMatchMedia()
   closeStartupLogsSpy.mockClear()
 })
 

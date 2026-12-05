@@ -18,6 +18,10 @@ function clampAxis(delta: number, start: number, end: number, low: number, high:
   return Math.min(Math.max(delta, min), max)
 }
 
+export function rowDragTransform(transform: { y: number } | null): string | undefined {
+  return transform ? `translate3d(0, ${Math.round(transform.y)}px, 0)` : undefined
+}
+
 export function clampToBounds<T extends { x: number; y: number }>(
   transform: T,
   rect: Box,

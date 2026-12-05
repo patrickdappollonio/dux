@@ -50,7 +50,7 @@ import { SearchField } from "@/components/ui/search-field"
 import { useIsCoarsePointer } from "@/hooks/use-coarse-pointer"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { MOUSE_DRAG_ACTIVATION, TOUCH_DRAG_ACTIVATION } from "@/lib/dragActivation"
-import { SORT_MODIFIERS } from "@/lib/dragBounds"
+import { rowDragTransform, SORT_MODIFIERS } from "@/lib/dragBounds"
 import { FOCUS_RING } from "@/lib/focusRing"
 import { renderProse, type Prose } from "@/lib/prose"
 import { matchCharRanges } from "@/lib/searchMatch"
@@ -1104,7 +1104,7 @@ function SortableEntryRow({
   })
   const style: CSSProperties = {
     // A vertical list: the drag is locked to the Y axis (see AgentFlatRow).
-    transform: transform ? `translate3d(0, ${Math.round(transform.y)}px, 0)` : undefined,
+    transform: rowDragTransform(transform),
     transition,
   }
   return (

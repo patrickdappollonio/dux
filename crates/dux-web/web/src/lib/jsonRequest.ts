@@ -1,6 +1,6 @@
 import { apiFetch, rethrowAuthInterruption } from "./apiFetch"
 import { AttachedError, attachedBlockers } from "./attached"
-import { getConnectionId } from "./connection"
+import { stampConnectionId } from "./connection"
 
 type RequestErrorFactory = (
   message: string,
@@ -60,8 +60,7 @@ export function createJsonRequest(
     body?: unknown,
   ): Promise<T> {
     const headers: Record<string, string> = {}
-    const id = getConnectionId()
-    if (id) headers["x-connection-id"] = id
+    stampConnectionId(headers)
 
     if (body !== undefined) {
       headers["content-type"] = "application/json"

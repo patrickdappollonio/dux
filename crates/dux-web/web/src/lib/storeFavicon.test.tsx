@@ -11,6 +11,7 @@ import { eventsSocket as collectionSocket } from "./store"
 collectionSocket.dispose()
 
 import type { Bootstrap } from "./bootstrapApi"
+import { FakeWebSocket } from "@/test/fakeWebSocket"
 
 // Drives the real store's boot/config.changed path under jsdom (so a real
 // document exists) and asserts applyBootstrap swaps the <link rel="icon">. The
@@ -63,17 +64,6 @@ const fetchMock = vi.fn(async (url: string) => {
     headers: { get: () => null },
   } as unknown as Response
 })
-
-class FakeWebSocket {
-  onopen: (() => void) | null = null
-  onclose: (() => void) | null = null
-  onerror: (() => void) | null = null
-  onmessage: (() => void) | null = null
-  binaryType = ""
-  readyState = 1
-  close() {}
-  send() {}
-}
 
 beforeEach(() => {
   bootstrapBody = makeBootstrap()

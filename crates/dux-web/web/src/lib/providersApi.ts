@@ -1,7 +1,8 @@
 import { apiFetch, rethrowAuthInterruption } from "./apiFetch"
 import { SetChangedError } from "./configApi"
-import { getConnectionId } from "./connection"
+import { stampConnectionId } from "./connection"
 import type { ProseSegment } from "./prose"
+import { refusalDetail } from "./refusalDetail"
 
 export { SetChangedError }
 
@@ -109,8 +110,7 @@ export const providersApi = {
       throw new Error("Could not reach the server.", { cause: e })
     }
     if (!resp.ok) {
-      const detail = (await resp.text().catch(() => "")).trim()
-      throw statusError(detail || `request failed (${resp.status})`, resp.status)
+      throw statusError(await refusalDetail(resp), resp.status)
     }
     return (await resp.json()) as ProvidersSnapshot
   },
@@ -121,8 +121,7 @@ export const providersApi = {
       ? "/api/v1/providers?force_connected=true"
       : "/api/v1/providers"
     const headers: Record<string, string> = { "content-type": "application/json" }
-    const id = getConnectionId()
-    if (id) headers["x-connection-id"] = id
+    stampConnectionId(headers)
 
     let resp: Response
     try {

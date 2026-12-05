@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 import type { DuxState } from "@/lib/store"
+import { installBootStubs } from "@/test/bootStubs"
 
 // Override `useDux` so the picker reads our seeded state, and replace the store
 // actions each project row dispatches with spies so we can assert exactly which
@@ -44,19 +45,6 @@ vi.mock("@/components/ProjectMenuItems", () => ({
 
 // The real store boots on import (localStorage + bootstrap fetch). jsdom doesn't
 // provide those as bare globals, so stub them before the component loads.
-function installBootStubs() {
-  const mem = new Map<string, string>()
-  vi.stubGlobal("localStorage", {
-    getItem: (k: string) => mem.get(k) ?? null,
-    setItem: (k: string, v: string) => void mem.set(k, String(v)),
-    removeItem: (k: string) => void mem.delete(k),
-    clear: () => mem.clear(),
-  })
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(() => Promise.reject(new Error("offline test"))),
-  )
-}
 installBootStubs()
 
 const { NewAgentPickerDialog } = await import("./NewAgentPickerDialog")

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import "./store"
 
 import type { ChangedFileView } from "./types"
+import { FakeWebSocket } from "@/test/fakeWebSocket"
 
 interface Recorded {
   url: string
@@ -70,17 +71,6 @@ const defaultFetch = async (url: string, init?: { method?: string }) => {
 }
 
 const fetchMock = vi.fn(defaultFetch)
-
-class FakeWebSocket {
-  onopen: (() => void) | null = null
-  onclose: (() => void) | null = null
-  onerror: (() => void) | null = null
-  onmessage: (() => void) | null = null
-  binaryType = ""
-  readyState = 1
-  close() {}
-  send() {}
-}
 
 beforeEach(() => {
   calls = []

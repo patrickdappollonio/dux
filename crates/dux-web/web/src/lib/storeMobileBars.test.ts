@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { Bootstrap } from "./bootstrapApi"
+import { FakeWebSocket } from "@/test/fakeWebSocket"
 
 // Sonner is mocked so the toast policy is assertable: a successful bar write
 // must raise NO toast of any kind (the bar visibly moving is the feedback,
@@ -97,17 +98,6 @@ const fetchMock = vi.fn(async (url: string) => {
     headers: { get: () => null },
   } as unknown as Response
 })
-
-class FakeWebSocket {
-  onopen: (() => void) | null = null
-  onclose: (() => void) | null = null
-  onerror: (() => void) | null = null
-  onmessage: (() => void) | null = null
-  binaryType = ""
-  readyState = 1
-  close() {}
-  send() {}
-}
 
 beforeEach(() => {
   bootstrapBody = makeBootstrap(true)

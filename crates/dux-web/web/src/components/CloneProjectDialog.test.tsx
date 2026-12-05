@@ -7,6 +7,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react"
+import { FakeWebSocket } from "@/test/fakeWebSocket"
 
 // The dialog runs against the real store: what it promises is how typing, the
 // destination and the submit answer each other, and the store is where that
@@ -76,17 +77,6 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
   }
   return reply(200, "{}")
 })
-
-class FakeWebSocket {
-  onopen: (() => void) | null = null
-  onclose: (() => void) | null = null
-  onerror: (() => void) | null = null
-  onmessage: (() => void) | null = null
-  binaryType = ""
-  readyState = 1
-  close() {}
-  send() {}
-}
 
 let store: typeof import("@/lib/store")
 let CloneProjectDialog: typeof import("./CloneProjectDialog").CloneProjectDialog

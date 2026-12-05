@@ -13,7 +13,7 @@ import { TerminalRowStrip } from "@/components/TerminalRowStrip"
 import { useTerminalRow } from "@/hooks/use-terminal-row"
 import { Welcome } from "@/components/Welcome"
 import { shouldShowTabStrip } from "@/lib/agentTabs"
-import { prKeyOf, samePrKey, sessionPrs } from "@/lib/pr"
+import { prHasKey, sessionPrs } from "@/lib/pr"
 import { openPullRequests, toggleHideFinishedPullRequests, useDux } from "@/lib/store"
 import type { Bootstrap } from "@/lib/bootstrapApi"
 import { readStackMemory } from "@/lib/stackMemory"
@@ -63,10 +63,7 @@ function keepListedCursors(cursors: PrCursors, sessions: readonly SessionView[])
     const session = sessions.find((s) => s.id === sessionId)
     return (
       session !== undefined &&
-      sessionPrs(session).some((pr) => {
-        const own = prKeyOf(pr)
-        return own !== null && samePrKey(own, key)
-      })
+      sessionPrs(session).some((pr) => prHasKey(pr, key))
     )
   })
   return kept.length === Object.keys(cursors).length ? cursors : Object.fromEntries(kept)

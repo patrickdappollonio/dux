@@ -11,6 +11,7 @@ import type {
   SidebarModel,
   TerminalView,
 } from "./types"
+import { refusalDetail } from "./refusalDetail"
 
 export interface Spine {
   /** Server-monotonic revision for ordering REST fetches against pushed frames
@@ -53,9 +54,8 @@ export async function fetchWorkspace(): Promise<Spine> {
     throw new WorkspaceFetchError("Could not reach the server.", 0)
   }
   if (!resp.ok) {
-    const detail = (await resp.text().catch(() => "")).trim()
     throw new WorkspaceFetchError(
-      detail || `request failed (${resp.status})`,
+      await refusalDetail(resp),
       resp.status,
     )
   }

@@ -7,6 +7,7 @@ import type { ConnState } from "@/lib/types"
 import type { Terminal as XTerm } from "@xterm/xterm"
 
 import { activateLinkAtPoint } from "@/lib/termlink"
+import { installTerminalStubs } from "@/test/bootStubs"
 
 // Unlike TerminalPane.test.tsx, this file mounts the pane against the REAL
 // @xterm/xterm. The bug it guards lives in the seam between xterm's Linkifier
@@ -114,12 +115,12 @@ vi.mock("@/lib/store", async (importOriginal) => {
   }
 })
 
-installStubs()
+installTerminalStubs()
 const { TerminalPane } = await import("./TerminalPane")
 // The compose drafts live in the real store, which is module state outliving one
 // test, so each test starts from a clean map. Imported here rather than at the
 // top of the file because the store touches `localStorage` at import time and
-// `installStubs()` has to run first.
+// `installTerminalStubs()` has to run first.
 const { setComposeDraft: setComposeDraftReal } = await import("@/lib/store")
 const resetComposeDrafts = () => {
   for (const id of ["s1", "t1", "tab-2", "term-1"]) setComposeDraftReal(id, "")
@@ -175,41 +176,6 @@ function makeState(hyperlinks: boolean): DuxState {
     offline: false,
     terminalEpoch: 0,
   } as unknown as DuxState
-}
-
-function installStubs() {
-  const mem = new Map<string, string>()
-  vi.stubGlobal("localStorage", {
-    getItem: (k: string) => mem.get(k) ?? null,
-    setItem: (k: string, v: string) => void mem.set(k, String(v)),
-    removeItem: (k: string) => void mem.delete(k),
-    clear: () => mem.clear(),
-  })
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(() => Promise.reject(new Error("offline test"))),
-  )
-  vi.stubGlobal(
-    "matchMedia",
-    vi.fn((query: string) => ({
-      matches: false,
-      media: query,
-      onchange: null,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      addListener: () => {},
-      removeListener: () => {},
-      dispatchEvent: () => false,
-    })),
-  )
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  )
 }
 
 // jsdom reports every box as 0x0, which makes xterm's char measurement invalid
@@ -270,7 +236,7 @@ beforeEach(() => {
   FakePtySocket.autoHandshake = true
   terminals.length = 0
   mockState = makeState(true)
-  installStubs()
+  installTerminalStubs()
   forceLayout()
   openSpy = vi.fn()
   notifyInfoMock.mockReset()

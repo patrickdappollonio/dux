@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import type { DuxState } from "@/lib/store"
 import type { EditorTab } from "@/lib/editorTabs"
 import { agentRoot, rootKey } from "@/lib/editorRoot"
+import { installBootStubs } from "@/test/bootStubs"
 
 let mockState: DuxState
 const editorActivateTabMock = vi.fn()
@@ -23,19 +24,6 @@ vi.mock("@/lib/store", async (importOriginal) => {
   }
 })
 
-function installBootStubs() {
-  const mem = new Map<string, string>()
-  vi.stubGlobal("localStorage", {
-    getItem: (k: string) => mem.get(k) ?? null,
-    setItem: (k: string, v: string) => void mem.set(k, String(v)),
-    removeItem: (k: string) => void mem.delete(k),
-    clear: () => mem.clear(),
-  })
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(() => Promise.reject(new Error("offline test"))),
-  )
-}
 installBootStubs()
 const { EditorTabsStrip } = await import("./EditorTabsStrip")
 

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 // past its timeout. Every test still imports its own fresh instance after
 // `vi.resetModules`.
 import "./store"
+import { FakeWebSocket } from "@/test/fakeWebSocket"
 
 // The per-PTY input-ownership ledger and the server-published spine field it
 // combines with. Two sources answer "is another connection driving this
@@ -14,17 +15,6 @@ import "./store"
 // `input_owner` (the owning PTY-socket connection id), compared against this
 // client's own registered PTY-socket ids. The server field is what lets a hub
 // or sidebar row menu gate an agent no pane on this device is attached to.
-
-class FakeWebSocket {
-  onopen: (() => void) | null = null
-  onclose: (() => void) | null = null
-  onerror: (() => void) | null = null
-  onmessage: (() => void) | null = null
-  binaryType = ""
-  readyState = 1
-  close() {}
-  send() {}
-}
 
 beforeEach(() => {
   vi.stubGlobal("location", { host: "localhost:0" })

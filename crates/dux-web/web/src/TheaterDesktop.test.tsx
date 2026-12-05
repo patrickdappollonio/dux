@@ -5,6 +5,7 @@ import type { ReactNode } from "react"
 import type { PanelProps } from "react-resizable-panels"
 
 import type { DuxState, SessionView, AgentTabView } from "@/lib/store"
+import { installBootStubsAndMatchMedia } from "@/test/bootStubs"
 
 // THEATER IS ONE PANE AND THE WHOLE WINDOW on the desktop shell: the sidebar
 // (its collapsed rail included) and the Changes pane are unmounted along with
@@ -65,33 +66,7 @@ vi.mock("@/lib/store", async (importOriginal) => {
   }
 })
 
-function installBootStubs() {
-  const mem = new Map<string, string>()
-  vi.stubGlobal("localStorage", {
-    getItem: (k: string) => mem.get(k) ?? null,
-    setItem: (k: string, v: string) => void mem.set(k, String(v)),
-    removeItem: (k: string) => void mem.delete(k),
-    clear: () => mem.clear(),
-  })
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(() => Promise.reject(new Error("offline test"))),
-  )
-  vi.stubGlobal(
-    "matchMedia",
-    vi.fn((query: string) => ({
-      matches: false,
-      media: query,
-      onchange: null,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      addListener: () => {},
-      removeListener: () => {},
-      dispatchEvent: () => false,
-    })),
-  )
-}
-installBootStubs()
+installBootStubsAndMatchMedia()
 const { DesktopShell } = await import("./App")
 const { useTheaterGesture } = await import("@/hooks/use-theater")
 const { registerLayoutGestureHolder } = await import("@/lib/layoutGesture")
@@ -169,7 +144,7 @@ function terminalPanel() {
 }
 
 beforeEach(() => {
-  installBootStubs()
+  installBootStubsAndMatchMedia()
   recordedPanelProps.length = 0
   setSidebarOpenMock.mockReset()
 })

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 
 import type { DuxState } from "@/lib/store"
+import { installBootStubs } from "@/test/bootStubs"
 
 // Override `useDux` (seeded spine + target/draft) and spy the store actions the
 // dialog fires, while every other store export stays intact. The submit's HTTP
@@ -21,19 +22,6 @@ vi.mock("@/lib/store", async (importOriginal) => {
   }
 })
 
-function installBootStubs() {
-  const mem = new Map<string, string>()
-  vi.stubGlobal("localStorage", {
-    getItem: (k: string) => mem.get(k) ?? null,
-    setItem: (k: string, v: string) => void mem.set(k, String(v)),
-    removeItem: (k: string) => void mem.delete(k),
-    clear: () => mem.clear(),
-  })
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(() => Promise.reject(new Error("offline test"))),
-  )
-}
 installBootStubs()
 const { AttachPullRequestDialog } = await import("./AttachPullRequestDialog")
 const store = await import("@/lib/store")

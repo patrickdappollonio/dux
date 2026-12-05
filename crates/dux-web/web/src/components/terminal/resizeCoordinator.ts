@@ -6,6 +6,7 @@ import type { FitAddon } from "@xterm/addon-fit"
 import { firstFrameResizePlan } from "@/lib/firstFrameResize"
 
 import { RESIZE_SEND_DEBOUNCE_MS } from "./constants"
+import type { Grid } from "./viewerGrid"
 
 // Fallback delay after open or handshake when a session emits no first frame.
 const INITIAL_RESIZE_FALLBACK_MS = 250
@@ -61,7 +62,7 @@ export type ResizeCoordinator = {
   // Records the PTY's reported grid (null leaves the previous grid standing) and
   // adopts it on handshake (for replay parsing) or whenever in viewer mode.
   noteRemoteGrid: (
-    grid: { rows: number; cols: number } | null,
+    grid: Grid | null,
     fromHandshake?: boolean,
   ) => void
   // Idempotently applies the last recorded remote grid; no-op outside viewer mode.
@@ -104,7 +105,7 @@ export function createResizeCoordinator(
   let holding = false
   let sizeSentSinceOpen = false
   // Recorded in both modes so a demotion can adopt the PTY grid immediately.
-  let remoteGrid: { rows: number; cols: number } | null = null
+  let remoteGrid: Grid | null = null
   // Blocks local refits between a handshake grid adoption and its replay parse
   // so mount observers and font loads cannot overwrite the grid mid-replay.
   let holdingAdoptedGrid = false

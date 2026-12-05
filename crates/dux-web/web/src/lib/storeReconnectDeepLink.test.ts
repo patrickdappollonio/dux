@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import "./store"
 
 import type { Spine } from "./workspaceApi"
+import { FakeWebSocket } from "@/test/fakeWebSocket"
 
 // Coverage for the reconnect deep link: when the connection drops while the
 // user is deep-linked to a running agent, clicking "Reconnect now" must not
@@ -115,17 +116,6 @@ const fetchMock = vi.fn(async (url: string) => {
     headers: { get: () => null },
   } as unknown as Response
 })
-
-class FakeWebSocket {
-  onopen: (() => void) | null = null
-  onclose: (() => void) | null = null
-  onerror: (() => void) | null = null
-  onmessage: (() => void) | null = null
-  binaryType = ""
-  readyState = 1
-  close() {}
-  send() {}
-}
 
 beforeEach(() => {
   spineBody = makeSpine([])

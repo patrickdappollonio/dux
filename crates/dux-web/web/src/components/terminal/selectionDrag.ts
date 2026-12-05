@@ -105,15 +105,14 @@ export function createSelectionDrag(term: Terminal): SelectionDrag {
     }
     resumeFollowing = false
   }
+  const cellLength = (startRow: number, startCol: number, endRow: number, endCol: number) =>
+    (endRow - startRow) * term.cols + endCol - startCol
   const hasText = (span: SelectSpan, anchor: AnchorWord): boolean => {
     const rowAt = (row: number) => lineAt(row)?.cells
     const word = {
       col: anchor.startCol,
       row: anchor.startRow,
-      length:
-        (anchor.endRow - anchor.startRow) * term.cols +
-        anchor.endColExclusive -
-        anchor.startCol,
+      length: cellLength(anchor.startRow, anchor.startCol, anchor.endRow, anchor.endColExclusive),
     }
     return spanHasText(rowAt, word, term.cols) || spanHasText(rowAt, span, term.cols)
   }
@@ -133,8 +132,7 @@ export function createSelectionDrag(term: Terminal): SelectionDrag {
     const span = {
       col: painted.start.x,
       row: painted.start.y,
-      length:
-        (painted.end.y - painted.start.y) * term.cols + painted.end.x - painted.start.x,
+      length: cellLength(painted.start.y, painted.start.x, painted.end.y, painted.end.x),
     }
     if (!hasText(span, anchor)) select(span.col, span.row, span.length, true)
   }
@@ -163,10 +161,7 @@ export function createSelectionDrag(term: Terminal): SelectionDrag {
     term.clearSelection()
     const cell = pointToCell(touch, rect, grid())
     const span = wordSpanAt(lineAt, absoluteRow(cell.row), cell.col)
-    const length =
-      (span.endRow - span.startRow) * term.cols +
-      span.endColExclusive -
-      span.startCol
+    const length = cellLength(span.startRow, span.startCol, span.endRow, span.endColExclusive)
     foundOnlyBlanks = true
     if (length <= 0) return
     const start = markLine(span.startRow) ?? null

@@ -25,6 +25,7 @@ vi.mock("sonner", () => {
 })
 
 import { toast } from "sonner"
+import { FakeWebSocket } from "@/test/fakeWebSocket"
 
 // The confirmations the browser raises itself, read as their plain spelling.
 // The real raisers still run, so the sonner spies above see every toast.
@@ -135,17 +136,6 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     headers: { get: () => null },
   } as unknown as Response
 })
-
-class FakeWebSocket {
-  onopen: (() => void) | null = null
-  onclose: (() => void) | null = null
-  onerror: (() => void) | null = null
-  onmessage: (() => void) | null = null
-  binaryType = ""
-  readyState = 1
-  close() {}
-  send() {}
-}
 
 beforeEach(() => {
   vi.clearAllMocks()

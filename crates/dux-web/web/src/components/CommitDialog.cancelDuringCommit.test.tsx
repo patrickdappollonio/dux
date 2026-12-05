@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { installBootStubsAndMatchMedia } from "@/test/bootStubs"
 
 // Cancelling the dialog while a commit runs. A commit's final clears the
 // message box only if the box still holds the committed text, and the dialog
@@ -25,33 +26,7 @@ vi.mock("@/lib/git", async (importOriginal) => {
   return { ...actual, git: { ...actual.git, commit } }
 })
 
-function installBootStubs() {
-  const mem = new Map<string, string>()
-  vi.stubGlobal("localStorage", {
-    getItem: (k: string) => mem.get(k) ?? null,
-    setItem: (k: string, v: string) => void mem.set(k, String(v)),
-    removeItem: (k: string) => void mem.delete(k),
-    clear: () => mem.clear(),
-  })
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(() => Promise.reject(new Error("offline test"))),
-  )
-  vi.stubGlobal(
-    "matchMedia",
-    vi.fn((query: string) => ({
-      matches: false,
-      media: query,
-      onchange: null,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      addListener: () => {},
-      removeListener: () => {},
-      dispatchEvent: () => false,
-    })),
-  )
-}
-installBootStubs()
+installBootStubsAndMatchMedia()
 const { CommitDialog } = await import("./CommitDialog")
 const { openCommit } = await import("@/lib/store")
 

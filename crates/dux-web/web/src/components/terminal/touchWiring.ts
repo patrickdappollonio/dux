@@ -16,6 +16,7 @@ import {
   terminalTapAction,
 } from "@/lib/termlink"
 
+import type { Disposable } from "./channels"
 import type { LiveSettings } from "./liveValues"
 import type { LinkPress } from "./linkPress"
 import { mouseCaptureHintShown } from "./pageSessionHints"
@@ -36,8 +37,6 @@ type TerminalTouchWiringOptions = {
   resize: ResizeCoordinator
   links: LinkPress
 }
-
-type Disposable = { dispose: () => void }
 
 function forwardsWheel(options: TerminalTouchWiringOptions): boolean {
   return (

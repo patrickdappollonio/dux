@@ -2,13 +2,13 @@
 // Each request stamps the connection id so the server routes status back to this client.
 
 import { apiFetch, rethrowAuthInterruption } from "./apiFetch"
-import { getConnectionId } from "./connection"
+import { stampConnectionId } from "./connection"
 import type { ReleaseNotesView } from "./bootstrapApi"
+import { refusalDetail } from "./refusalDetail"
 
 function headers(): Record<string, string> {
   const h: Record<string, string> = { "content-type": "application/json" }
-  const id = getConnectionId()
-  if (id) h["x-connection-id"] = id
+  stampConnectionId(h)
   return h
 }
 
@@ -40,8 +40,7 @@ export const firstLoadApi = {
       throw new Error("Could not reach the server.", { cause: e })
     }
     if (!resp.ok) {
-      const detail = (await resp.text().catch(() => "")).trim()
-      throw new Error(detail || `request failed (${resp.status})`)
+      throw new Error(await refusalDetail(resp))
     }
   },
 
@@ -59,9 +58,8 @@ export const firstLoadApi = {
       throw new ReleaseNotesFetchError("Could not reach the server.", 0)
     }
     if (!resp.ok) {
-      const detail = (await resp.text().catch(() => "")).trim()
       throw new ReleaseNotesFetchError(
-        detail || `request failed (${resp.status})`,
+        await refusalDetail(resp),
         resp.status,
       )
     }

@@ -352,17 +352,12 @@ export class PtySocket extends ReconnectingSocket {
     expectedOwner?: string,
   ): boolean {
     if (!ptyGridInBounds(rows, cols)) return false
-    if (authPaused()) return false
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      const frame = takeover
-        ? expectedOwner === undefined
-          ? { rows, cols, takeover: true }
-          : { rows, cols, takeover: true, expected_owner: expectedOwner }
-        : { rows, cols }
-      this.ws.send(JSON.stringify(frame))
-      return true
-    }
-    return false
+    const frame = takeover
+      ? expectedOwner === undefined
+        ? { rows, cols, takeover: true }
+        : { rows, cols, takeover: true, expected_owner: expectedOwner }
+      : { rows, cols }
+    return this.sendText(frame)
   }
 
   // Marks an already-open socket as on screen; sent regardless of ownership.
@@ -388,11 +383,6 @@ export class PtySocket extends ReconnectingSocket {
   // Periodic liveness/engagement frame: `beat` is echoed back for half-open
   // detection, and `viewed` stamps engagement without claiming ownership.
   sendBeat(n: number, viewed: boolean): boolean {
-    if (authPaused()) return false
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify({ beat: n, viewed }))
-      return true
-    }
-    return false
+    return this.sendText({ beat: n, viewed })
   }
 }

@@ -57,16 +57,16 @@ import { useIsMobile } from "@/hooks/use-mobile"
 import { usePrefersReducedMotion } from "@/hooks/use-reduced-motion"
 import { sessionLabel } from "@/lib/agentWorkspace"
 import { MOUSE_DRAG_ACTIVATION, TOUCH_DRAG_ACTIVATION } from "@/lib/dragActivation"
-import { SORT_MODIFIERS } from "@/lib/dragBounds"
+import { rowDragTransform, SORT_MODIFIERS } from "@/lib/dragBounds"
 import {
   prActivity,
+  prHasKey,
   prIconClass,
   prKeyOf,
   prName,
   prOrigin,
   prRowAction,
   prStateLabel,
-  samePrKey,
   sessionPrs,
 } from "@/lib/pr"
 import { moveItem } from "@/lib/reorder"
@@ -478,7 +478,7 @@ function SortablePrRow({
   } = useSortable({ id })
   const reducedMotion = usePrefersReducedMotion()
   const style: CSSProperties = {
-    transform: transform ? `translate3d(0, ${Math.round(transform.y)}px, 0)` : undefined,
+    transform: rowDragTransform(transform),
     // An inline transition outranks any `motion-reduce:` class, so it goes here.
     transition: reducedMotion ? undefined : transition,
   }
@@ -680,11 +680,7 @@ function BranchesView({
   hidden: PrView[]
   branches: BranchesState
 }) {
-  const lookup = (list: PrView[], key: PrKeyView) =>
-    list.find((pr) => {
-      const own = prKeyOf(pr)
-      return own !== null && samePrKey(own, key)
-    })
+  const lookup = (list: PrView[], key: PrKeyView) => list.find((pr) => prHasKey(pr, key))
   const find = (key: PrKeyView) => lookup(prs, key)
   const hiddenWords = (key: PrKeyView) => {
     const pr = lookup(hidden, key)

@@ -1,5 +1,7 @@
 import type { SessionStatus } from "@/lib/types"
 
+export const ATTENTION_LOOK = "text-cyan-100 motion-safe:animate-attention-pulse motion-reduce:animate-none"
+
 /** Resolves visual cue flags for an agent row; `working` matches `stateWord`'s
  *  priority ladder so a row never pulses while showing a higher-priority state. */
 export function agentRowVisual(

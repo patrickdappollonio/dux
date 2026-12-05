@@ -2,8 +2,9 @@
 // The server validates session and path containment; project-scoped operations live in `projectsApi`.
 
 import { apiFetch } from "./apiFetch"
-import { getConnectionId } from "./connection"
+import { stampConnectionId } from "./connection"
 import { isRowDriven } from "./rowDriven"
+import { refusalDetail } from "./refusalDetail"
 
 export class GitRequestError extends Error {
   readonly status: number
@@ -15,8 +16,7 @@ export class GitRequestError extends Error {
 }
 
 async function refusal(resp: Response): Promise<GitRequestError> {
-  const detail = (await resp.text().catch(() => "")).trim()
-  return new GitRequestError(detail || `request failed (${resp.status})`, resp.status)
+  return new GitRequestError(await refusalDetail(resp), resp.status)
 }
 
 async function postGit(
@@ -29,8 +29,7 @@ async function postGit(
   }
   // Scopes async status-stream toasts to this client; absent until the `connected` frame.
   if (opts?.scopeToConnection) {
-    const id = getConnectionId()
-    if (id) headers["x-connection-id"] = id
+    stampConnectionId(headers)
   }
   const resp = await apiFetch(path, {
     method: "POST",

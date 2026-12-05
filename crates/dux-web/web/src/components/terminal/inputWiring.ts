@@ -13,7 +13,7 @@ import type { PtySocket } from "@/lib/ptySocket"
 import { latin1Bytes } from "@/lib/termmouse"
 
 import type { LiveSettings } from "./liveValues"
-import type { ModifierLatch, OwnershipVerdict } from "./channels"
+import type { Disposable, ModifierLatch, OwnershipVerdict } from "./channels"
 import { DRAG_THRESHOLD_PX, writeSoftNewline } from "./constants"
 import {
   mouseCaptureHintShown,
@@ -34,8 +34,6 @@ type TerminalInputWiringOptions = {
   onClipboardPaste: (event: ClipboardEvent) => void
   armForcedTextPaste: () => void
 }
-
-type Disposable = { dispose: () => void }
 
 function registerTerminalStreams(
   options: TerminalInputWiringOptions,

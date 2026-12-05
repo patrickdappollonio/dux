@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import "./store"
 
 import type { Spine } from "./workspaceApi"
+import { FakeWebSocket } from "@/test/fakeWebSocket"
 
 // The workspace document arrives two ways: fetched at boot (and on recovery) and
 // PUSHED over `/ws/events` on every change. This file exercises the client half
@@ -70,17 +71,6 @@ const fetchMock = vi.fn(async (url: string) => {
     headers: { get: () => null },
   } as unknown as Response
 })
-
-class FakeWebSocket {
-  onopen: (() => void) | null = null
-  onclose: (() => void) | null = null
-  onerror: (() => void) | null = null
-  onmessage: (() => void) | null = null
-  binaryType = ""
-  readyState = 1
-  close() {}
-  send() {}
-}
 
 beforeEach(() => {
   workspaceResolvers = []

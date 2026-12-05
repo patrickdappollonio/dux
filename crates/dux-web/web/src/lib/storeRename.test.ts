@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import "./store"
 
 import { toastText } from "@/test/toastText"
+import { FakeWebSocket } from "@/test/fakeWebSocket"
 
 // The rename dialog's save, driven through the store: a second press while the
 // first request is still out must send nothing, rather than racing it to the
@@ -64,17 +65,6 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
   if (u.includes("/api/v1/workspace")) return reply(spineBody)
   return reply({})
 })
-
-class FakeWebSocket {
-  onopen: (() => void) | null = null
-  onclose: (() => void) | null = null
-  onerror: (() => void) | null = null
-  onmessage: (() => void) | null = null
-  binaryType = ""
-  readyState = 1
-  close() {}
-  send() {}
-}
 
 const toasts: { tone: string; message: string }[] = []
 vi.mock("sonner", () => {

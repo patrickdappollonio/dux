@@ -9,6 +9,7 @@ import "./store"
 
 import type { Spine } from "./workspaceApi"
 import { partitionProjects } from "./projects"
+import { FakeWebSocket } from "@/test/fakeWebSocket"
 
 // Exercises the spine slice end to end: the boot fetch populating the slice, a
 // `projects.changed`/`sessions.changed` event triggering a refetch, the
@@ -105,17 +106,6 @@ const fetchMock = vi.fn(async (url: string) => {
     headers: { get: () => null },
   } as unknown as Response
 })
-
-class FakeWebSocket {
-  onopen: (() => void) | null = null
-  onclose: (() => void) | null = null
-  onerror: (() => void) | null = null
-  onmessage: (() => void) | null = null
-  binaryType = ""
-  readyState = 1
-  close() {}
-  send() {}
-}
 
 beforeEach(() => {
   spineBody = makeSpine()

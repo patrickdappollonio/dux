@@ -37,6 +37,7 @@ import {
   rowBlockFor,
   usePaneCoverKnown,
 } from "@/lib/paneCover"
+import { installTerminalStubs } from "@/test/bootStubs"
 
 const { Terminal: RealTerminal } =
   await vi.importActual<typeof import("@xterm/xterm")>("@xterm/xterm")
@@ -539,12 +540,12 @@ vi.mock("@/lib/store", async (importOriginal) => {
 
 // Stub browser globals BEFORE the store module evaluates (it touches
 // localStorage at import time, pulled in transitively by TerminalPane).
-installStubs()
+installTerminalStubs()
 const { TerminalPane, TerminalStack } = await import("./TerminalPane")
 // The compose drafts live in the real store, which is module state outliving one
 // test, so each test starts from a clean map. Imported here rather than at the
 // top of the file because the store touches `localStorage` at import time and
-// `installStubs()` has to run first.
+// `installTerminalStubs()` has to run first.
 const { setComposeDraft: setComposeDraftReal } = await import("@/lib/store")
 const resetComposeDrafts = () => {
   for (const id of ["s1", "t1", "tab-2", "term-1"]) setComposeDraftReal(id, "")
@@ -607,41 +608,6 @@ function makeState(offline = false, conn: ConnState = "open"): DuxState {
   } as unknown as DuxState
 }
 
-function installStubs() {
-  const mem = new Map<string, string>()
-  vi.stubGlobal("localStorage", {
-    getItem: (k: string) => mem.get(k) ?? null,
-    setItem: (k: string, v: string) => void mem.set(k, String(v)),
-    removeItem: (k: string) => void mem.delete(k),
-    clear: () => mem.clear(),
-  })
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(() => Promise.reject(new Error("offline test"))),
-  )
-  vi.stubGlobal(
-    "matchMedia",
-    vi.fn((query: string) => ({
-      matches: false,
-      media: query,
-      onchange: null,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      addListener: () => {},
-      removeListener: () => {},
-      dispatchEvent: () => false,
-    })),
-  )
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  )
-}
-
 // A failed socket holds its picture for `HANDOFF_GRACE_MS` in case the pane is
 // about to go (a promotion, a closed terminal, a shell that exited), so a test
 // about the box waits that window out.
@@ -680,7 +646,7 @@ beforeEach(() => {
   toastCalls.length = 0
   copied.length = 0
   mockState = makeState()
-  installStubs()
+  installTerminalStubs()
   // The `pty.owner` epoch high-water marks are module-global; reset so a handover
   // in one test is never dropped as "stale" by a prior test's epoch.
   resetPtyOwnerEpochs()

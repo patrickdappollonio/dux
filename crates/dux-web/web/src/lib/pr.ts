@@ -81,12 +81,14 @@ export function samePrKey(a: PrKeyView, b: PrKeyView): boolean {
   return a.number === b.number && a.host === b.host && a.owner_repo === b.owner_repo
 }
 
+export function prHasKey(pr: PrView, key: PrKeyView): boolean {
+  const own = prKeyOf(pr)
+  return own !== null && samePrKey(own, key)
+}
+
 export function prCursorIndex(prs: readonly PrView[], key: PrKeyView | null): number {
   if (!key) return 0
-  const at = prs.findIndex((pr) => {
-    const own = prKeyOf(pr)
-    return own !== null && samePrKey(own, key)
-  })
+  const at = prs.findIndex((pr) => prHasKey(pr, key))
   return at < 0 ? 0 : at
 }
 

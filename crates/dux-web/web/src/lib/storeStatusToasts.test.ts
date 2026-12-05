@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import "./store"
 
 import { BUSY_TOAST_MAX_MS } from "./notify"
+import { FakeWebSocket } from "@/test/fakeWebSocket"
 
 // Mock sonner before importing the store so the store's top-level
 // `import { toast } from "sonner"` picks up our spies.
@@ -72,17 +73,6 @@ const fetchMock = vi.fn(async (url: string) => {
     headers: { get: () => null },
   } as unknown as Response
 })
-
-class FakeWebSocket {
-  onopen: (() => void) | null = null
-  onclose: (() => void) | null = null
-  onerror: (() => void) | null = null
-  onmessage: (() => void) | null = null
-  binaryType = ""
-  readyState = 1
-  close() {}
-  send() {}
-}
 
 beforeEach(() => {
   vi.clearAllMocks()
