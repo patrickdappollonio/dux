@@ -189,7 +189,6 @@ describe("ChangeBaseBranchDialog", () => {
     expect(branchRow("old-work").querySelector("code")?.textContent).toBe(
       "/elsewhere/wt",
     )
-    // Nothing to say about the fetch when it worked.
     expect(screen.queryByText(/Not fetched from origin/)).toBeNull()
   })
 
@@ -231,11 +230,9 @@ describe("ChangeBaseBranchDialog", () => {
     expect(
       screen.getAllByTestId("branch-row").map((r) => r.getAttribute("data-branch")),
     ).toEqual(["release"])
-    // The part of the name the search matched is lit.
     expect(screen.getByText("rel").tagName).toBe("MARK")
   })
 
-  // A held branch cannot be picked, so Enter skips it for the first branch that can.
   it("picks the first pickable match on Enter, skipping a held branch", async () => {
     await openFor()
     const search = screen.getByLabelText("Search branches")
@@ -269,7 +266,6 @@ describe("ChangeBaseBranchDialog", () => {
         body: JSON.stringify({ branch: "release" }),
       }),
     )
-    // Both the confirmation and the picker behind it are gone.
     expect(screen.queryByTestId("branch-row")).toBeNull()
     expect(screen.queryByText(/This switches the source checkout for/)).toBeNull()
   })
@@ -284,8 +280,6 @@ describe("ChangeBaseBranchDialog", () => {
     expect(calls.some((c) => c.method === "POST")).toBe(false)
   })
 
-  // A reply from an earlier open of the same project is somebody else's
-  // answer: only the listing this open asked for may fill the dialog.
   it("drops a late reply from an earlier open of the same project", async () => {
     let releaseFirst = () => {}
     let releaseSecond = () => {}

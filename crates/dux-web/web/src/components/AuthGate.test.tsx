@@ -179,7 +179,6 @@ describe("the no-password banner", () => {
       fireEvent.click(screen.getByRole("button", { name: "Don't show again" })),
     )
     expect(postDismissNoAuthWarning).toHaveBeenCalledTimes(1)
-    // Hidden at once, and the status read again rather than patched by hand.
     expect(screen.queryByTestId("no-auth-banner")).toBeNull()
     expect(refreshAuthStatus).toHaveBeenCalled()
     expect(notifySuccess).toHaveBeenCalledTimes(1)
@@ -324,7 +323,6 @@ describe("banners in the layout", () => {
   })
 })
 
-// Sign the page out of a session that was in use, with `app` mounted.
 async function signOutOver(app: React.ReactNode) {
   phase = { kind: "open", status: status() }
   const r = render(<AuthGate>{app}</AuthGate>)
@@ -416,7 +414,6 @@ describe("the gate layer", () => {
       fireEvent.keyDown(field, { key: "Escape" })
       expect(onWindow).not.toHaveBeenCalled()
       expect(onDocument).not.toHaveBeenCalled()
-      // Typing in the gate's own field still works.
       fireEvent.change(field, { target: { value: "hunter2" } })
       expect((field as HTMLInputElement).value).toBe("hunter2")
     } finally {

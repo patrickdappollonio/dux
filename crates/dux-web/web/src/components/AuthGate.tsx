@@ -19,41 +19,7 @@ import { useAuthPhase, type AuthPhase } from "@/lib/authGate"
 import { GATE_LAYER_ATTR } from "@/lib/gateLayer"
 import { PAGE_LAYER_ATTR } from "@/lib/pageLayer"
 
-// The root of the page: the app, and over it whatever page the sign-in gate
-// needs (the login, blocked, broken, unreachable or stuck page, or the cover
-// for a different dux, or something that is not dux, at this address).
-//
-// The app mounts the first time the gate opens and then STAYS mounted. A
-// session that ends mid-use hides it (`visibility: hidden`, so its layout is
-// kept and no terminal re-measures itself) and makes it `inert`, with the gate
-// page as a full-page layer above it. Monaco models and their undo history,
-// open dialogs and what is typed in them, drafts and the URL all survive the
-// sign-in that follows. Everything that portals out of the app (dialogs,
-// popups) is made inert alongside it, and the PTY sockets send nothing while
-// signed out (`ptySocket.ts`), so no keystroke or resize reaches a terminal
-// from a page nobody is signed in to.
-//
-// The gate page is its own layer, a direct child of the body rather than part
-// of the app's root, for three reasons:
-// - a modal open in the app when the session ended has hidden every other body
-//   child from assistive tech (`aria-hidden` on the app's root); a layer added
-//   after it is not marked, so the login page stays audible;
-// - the same modal's outside-press dismissal ignores an element added after it
-//   opened, so a press on the login page does not close it and throw away
-//   what was typed in it;
-// - key, pointer, focus, composition and file-drag events stop at the layer,
-//   so the app's bubbling document and window listeners (a dialog's Escape,
-//   the sidebar's Ctrl/Cmd-B, theater's Escape) never see what happens on the
-//   login page; the layer's own handlers run first, on the layer itself. The
-//   app's few CAPTURE-phase listeners see an event before it gets here, so
-//   each of them ignores events aimed at this layer (`lib/gateLayer.ts`).
-//
-// The toaster lives here, outside the app, so a toast on screen (a sticky one
-// above all) outlives whatever the gate does.
-
-// How long the first look may take before the page says what it is doing.
-// Short enough that nobody stares at a blank page, long enough that a fast
-// answer never flashes a message.
+// Delay before showing the connecting screen, avoiding a flash on fast replies.
 export const CHECKING_MESSAGE_DELAY_MS = 1500
 
 function DelayedChecking() {
@@ -88,8 +54,7 @@ function gatePage(phase: Exclude<AuthPhase, { kind: "open" }>): ReactNode {
   }
 }
 
-// Events that stop at the gate layer instead of reaching the app's document and
-// window listeners.
+// Bubbling events stopped at the gate layer so app document/window listeners do not fire.
 const CONTAINED_EVENTS = [
   "keydown",
   "keyup",
@@ -117,11 +82,9 @@ const CONTAINED_EVENTS = [
   "drop",
 ] as const
 
-// The attributes that hide an element from people: what a modal's
-// `markOthers` sets, and `inert`.
+// Attributes open app modals set to hide background elements.
 const HIDING_ATTRS = ["aria-hidden", "data-base-ui-inert", "inert"]
 
-// Take the hiding marks off the layer and every ancestor.
 function unhide(host: HTMLElement): void {
   for (let el: HTMLElement | null = host; el; el = el.parentElement) {
     if (el.getAttribute("aria-hidden") === "true") el.removeAttribute("aria-hidden")
@@ -130,8 +93,8 @@ function unhide(host: HTMLElement): void {
   }
 }
 
-// The layer's host, a direct child of the body, made on first use and kept.
-// Attached before anything renders into it, so a field's autofocus lands.
+// Direct body child so open app modals do not hide it or dismiss on outside press;
+// attached before render so autofocus lands.
 let gateHost: HTMLDivElement | null = null
 
 function attachedGateHost(): HTMLDivElement {
@@ -146,9 +109,7 @@ function attachedGateHost(): HTMLDivElement {
 function GateLayer({ children }: { children: ReactNode }) {
   const host = attachedGateHost()
   useLayoutEffect(() => {
-    // Nothing above the layer may hide it, now or while it is up: a modal that
-    // marked the empty layer earlier, or anything marking it meanwhile, is
-    // undone on the spot.
+    // Clear hiding attributes an open app modal set earlier or adds while the gate is up.
     unhide(host)
     const observer =
       typeof MutationObserver === "undefined" ? null : new MutationObserver(() => unhide(host))
@@ -156,8 +117,7 @@ function GateLayer({ children }: { children: ReactNode }) {
       observer?.observe(el, { attributes: true, attributeFilter: HIDING_ATTRS })
     }
     const contain = (e: Event) => {
-      // A file dropped here would otherwise navigate the tab away, and the
-      // page's unsaved state with it.
+      // Prevent browser default navigation when a file is dropped on the gate.
       if (e.type === "dragenter" || e.type === "dragover" || e.type === "drop") {
         e.preventDefault()
       }
@@ -170,16 +130,13 @@ function GateLayer({ children }: { children: ReactNode }) {
     }
   }, [host])
   return createPortal(
-    // Fixed and scrollable on every load, so a landscape phone or an open
-    // soft keyboard can still reach the button below the field.
+    // Scrollable so landscape phones and open soft keyboards can reach the button.
     <div className="fixed inset-0 z-[200] overflow-y-auto bg-background">{children}</div>,
     host,
   )
 }
 
-// While `active`, everything in the body outside `root` (the portals the app
-// opened) is inert, including anything that appears meanwhile, except the gate
-// layer itself; what this set, it takes back.
+// Marks app portals (dialogs, popups) outside the app root inert while active.
 function useInertOutside(root: React.RefObject<HTMLDivElement | null>, active: boolean): void {
   useEffect(() => {
     if (!active) return
@@ -212,10 +169,8 @@ function useInertOutside(root: React.RefObject<HTMLDivElement | null>, active: b
 export function AuthGate({ children }: { children: ReactNode }) {
   const phase = useAuthPhase()
   const open = phase.kind === "open"
-  // Render-time state updates, the documented way to derive from a prop that
-  // moved: the app mounts on the first open and never unmounts, and the
-  // banners keep the last status an open page had while it is hidden, so the
-  // layout under the gate page does not shift.
+  // Keep the app mounted after first open and freeze banner status while hidden
+  // so editors, dialogs, and terminal layout survive re-sign-in without shifting.
   const [everOpen, setEverOpen] = useState(false)
   if (open && !everOpen) setEverOpen(true)
   const [lastStatus, setLastStatus] = useState<AuthStatus | null>(null)
@@ -238,8 +193,6 @@ export function AuthGate({ children }: { children: ReactNode }) {
           {children}
         </div>
       ) : null}
-      {/* Above every app layer, the offline overlay's included: while the
-          gate is up, it is the only thing the page is about. */}
       {open ? null : <GateLayer>{gatePage(phase)}</GateLayer>}
       <Toaster />
     </div>

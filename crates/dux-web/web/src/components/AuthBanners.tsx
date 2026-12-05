@@ -11,17 +11,6 @@ import { notifyError, notifySuccess } from "@/lib/notify"
 import { chip, prose } from "@/lib/prose"
 import { openCustomizeWebapp } from "@/lib/store"
 
-// The two auth banners an open page can carry, in the page's flow above the
-// shell rather than over it, so the header, the cog and the phone flap stay
-// where they are and reachable. The shells size themselves to the viewport
-// minus `--dux-app-top`, which this stack publishes as its own height.
-//
-// "Dismiss" hides a banner for this page load only and writes nothing, so the
-// no-password warning comes back on the next load. That is deliberate: it is
-// meant to be annoying until the owner either sets a password or says, once,
-// that they mean it ("Don't show again", which writes
-// `disable_no_auth_warning = true`).
-
 const APP_TOP_VAR = "--dux-app-top"
 const APP_SAFE_TOP_VAR = "--dux-app-safe-top"
 
@@ -35,7 +24,6 @@ function NoPasswordBanner({ canSetFirst }: { canSetFirst: boolean }) {
       notifySuccess(
         prose`dux will not show the no-password warning again. Set ${chip("disable_no_auth_warning")} back to false in config.toml to bring it back.`,
       )
-      // What the server says now, rather than a patched copy of what it said.
       void refreshAuthStatus()
     } catch (e) {
       notifyError(e instanceof Error ? e.message : "Could not save that choice.")
@@ -90,10 +78,8 @@ function WeakPasswordBanner() {
   )
 }
 
-// Publish the stack's height for the shells to subtract, and take it back when
-// the stack goes. While it shows, the stack clears the notch itself, so the
-// phone shell's own top inset is turned off (`--dux-app-safe-top`) rather than
-// paid twice.
+// Shells subtract the published height from the viewport. While shown, this stack
+// applies the notch inset itself, so the phone shell's own top inset is zeroed.
 function usePublishedHeight(ref: React.RefObject<HTMLDivElement | null>, shown: boolean): void {
   useLayoutEffect(() => {
     const root = document.documentElement
@@ -122,8 +108,6 @@ function usePublishedHeight(ref: React.RefObject<HTMLDivElement | null>, shown: 
 export function AuthBanners({ status }: { status: AuthStatus | null }) {
   const dismissed = useDismissedBanners()
   const ref = useRef<HTMLDivElement>(null)
-  // Shown means read again: what the server says now, not what it said when
-  // the page opened.
   useEffect(() => {
     void refreshAuthStatus()
   }, [])
