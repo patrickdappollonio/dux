@@ -53,14 +53,11 @@ function PrLane({
   )
 }
 
-// Which pull request the banner was stepped to, per agent. Display-only and
-// this tab's own: it writes nothing, is not shared with any other surface, and
-// a reload starts every agent on its first pull request again.
+// Per-session PR banner selection, ephemeral to this browser tab.
 type PrCursors = Readonly<Record<string, PrKeyView>>
 
-// The cursors whose pull request the agent still shows, the same object when
-// every one of them does. A cursor kept past its pull request leaving would
-// jump the banner back to it if it were ever shown again.
+// Drop cursors for departed PRs so a PR returning later does not jump the
+// banner back; returns the input reference unchanged when all still exist.
 function keepListedCursors(cursors: PrCursors, sessions: readonly SessionView[]): PrCursors {
   const kept = Object.entries(cursors).filter(([sessionId, key]) => {
     const session = sessions.find((s) => s.id === sessionId)
@@ -99,8 +96,6 @@ function AgentTabLane({
   )
 }
 
-// The strip of a project or standalone terminal row, above its terminal, in
-// the place an agent's tab strip takes. None for a terminal no row is known for.
 function TerminalRowLane({
   target,
   bootstrap,
@@ -170,9 +165,8 @@ function TerminalSurface({
   focusedTab: AgentTabView | undefined
   overlay: ReactNode
 }) {
-  // A dormant tab has no pane to paint over, so the overlay rides the column
-  // itself. There are no input rows under a card, which is exactly what makes
-  // that safe here and unsafe over a live terminal.
+  // Dormant tabs have no pane to clamp `overlay` to, and no input rows under
+  // the card, so rendering `overlay` beside the card is safe here.
   if (dormant && focusedTab && target.kind === "agent") {
     return (
       <>
@@ -188,6 +182,8 @@ function TerminalSurface({
     )
   }
   return (
+    // Null fallback because `TerminalPane` renders its own readiness spinner;
+    // `ChunkBoundary` wraps `Suspense` to recover failed lazy imports after redeploy.
     <ChunkBoundary area="pane" resetKey={paneKey}>
       <Suspense fallback={null}>
         <LiveTerminalPane
@@ -201,10 +197,7 @@ function TerminalSurface({
   )
 }
 
-// The center pane: the agent's terminal or a companion terminal's, the tab strip
-// above it, and the PR banner. Its own module rather than inline in App.tsx so it
-// can be mounted without `GlobalOverlays`, which eagerly imports Monaco; it pulls
-// the terminal pane in behind `React.lazy`.
+// Center workspace pane: PR banner, tab/row strip, and active agent stack or terminal.
 export function TerminalArea() {
   const {
     spine,
@@ -230,16 +223,10 @@ export function TerminalArea() {
   const listedCursors = spine ? keepListedCursors(prCursors, spine.sessions) : prCursors
   if (listedCursors !== prCursors) setPrCursors(listedCursors)
 
-  // The URL names an agent or terminal this workspace does not have (a stale bookmark, or
-  // Back landing on a deleted agent). Say so rather than showing the idle
-  // welcome screen, which would read as "nothing was selected".
   if (routeNotFound) {
     return <RouteNotFoundScreen missing={routeNotFound} />
   }
 
-  // Idle center pane: the duck + logo + a tip, exactly like the TUI's welcome
-  // screen. It vanishes the moment a target is selected (the loading state is
-  // the terminal pane's readiness spinner, not this).
   if (!selectedTarget) {
     return <Welcome />
   }
@@ -264,17 +251,6 @@ export function TerminalArea() {
     endedInViewTab,
   })
 
-  // The Suspense fallback is null because TerminalPane shows its own readiness
-  // spinner on mount, and ChunkBoundary wraps Suspense rather than sitting inside
-  // it so a lazy import that fails after a redeploy is recovered.
-  //
-  // `overflow-hidden` is load-bearing: a resized terminal keeps its old size
-  // until the next-rAF refit, so for one frame it overflows this box. The
-  // ResizablePanel's inner wrapper is `overflow: auto`, so unclipped that frame
-  // sprouts scrollbars, which shrink the content box, which refits, which
-  // toggles them again: a visible jitter loop.
-  // An agent, or one of its own terminals, is shown as the agent's stack: the
-  // agent on top and its terminal dock below.
   const stackSessionId =
     selectedTarget.kind === "agent"
       ? selectedTarget.sessionId
@@ -302,9 +278,6 @@ export function TerminalArea() {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {/* The pane's own chrome stack, and the one real loss theater costs: the
-        * pull-request band is a status glance and a click target at once. It is
-        * one tap away again through the pill's exit. */}
       <TheaterChrome hidden={theater}>
         <PrLane
           sessionId={selectedSessionId}
@@ -327,6 +300,8 @@ export function TerminalArea() {
           <TerminalRowLane target={selectedTarget} bootstrap={bootstrap} />
         ) : null}
       </TheaterChrome>
+      {/* Clip transient one-frame overflow before rAF terminal refit so
+          ResizablePanel's `overflow: auto` wrapper does not jitter scrollbars. */}
       <div className="relative min-h-0 flex-1 overflow-hidden">
         {stack !== null && stackSession !== undefined ? (
           <AgentStack

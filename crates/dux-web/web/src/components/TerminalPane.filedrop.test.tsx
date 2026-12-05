@@ -181,8 +181,6 @@ vi.mock("@/lib/fileDropApi", async (importOriginal) => {
 })
 
 let mockState: DuxState
-// The compose drafts live in the real store, which is module state that outlives
-// one test. Cleared per test through the real setter (the ids these suites use).
 vi.mock("@/lib/store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/store")>()
   // The compose draft genuinely lives in the store now (keyed by target id, so
@@ -1380,7 +1378,6 @@ describe("the drop overlay", () => {
     const pane = screen.getByTestId("terminal-container").closest(".group")!
     fireEvent.dragEnter(pane, { dataTransfer: fileTransfer([]) })
     expect(screen.queryByTestId("file-drop-overlay")).toBeNull()
-    // And the drop itself is left entirely alone, so nothing is uploaded.
     await drop([file("shot.png")])
     expect(uploadDroppedFile).not.toHaveBeenCalled()
   })

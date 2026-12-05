@@ -23,13 +23,8 @@ import { cn } from "@/lib/utils"
 
 const InStrip = createContext(false)
 
-/**
- * The strip. The pills sit in its tab list, which holds nothing else (a
- * `SortableStrip` renders no element), because the arrow keys walk the list's
- * children; the trailing controls sit after the scrolling list, outside it, so a
- * screen reader does not count them among the tabs and a long list never pushes
- * them out of view.
- */
+/** Scrollable horizontal tab list with fixed trailing controls outside `role="tablist"`.
+ * Pass only `TabPill`s (optionally via `SortableStrip`) as children: arrow keys walk its children. */
 export function TabStrip({
   label,
   besidePaneDivider,
@@ -40,10 +35,8 @@ export function TabStrip({
 }: {
   /** What a screen reader calls the list of tabs. */
   label: string
-  /**
-   * The strip ends at a pane divider, whose touch band reaches 10px into it, so
-   * a tablet keeps the strip's last control clear of that band.
-   */
+  /** True when the strip ends at a pane divider, adding tablet end padding
+   * so the last control stays clear of the divider's 10px touch band. */
   besidePaneDivider: boolean
   stripRef?: Ref<HTMLDivElement>
   /** Controls after the pills: a + and whatever else the strip carries. */
@@ -52,10 +45,8 @@ export function TabStrip({
   "data-testid"?: string
 }) {
   const scrollerRef = useRef<HTMLDivElement>(null)
-  // How tall the scroller's own scrollbar is while one takes space (a classic
-  // scrollbar, shown only when the tabs overflow), else 0. It grows the scroller
-  // and so the strip; the trailing controls rise by the same amount so they stay
-  // level with the pills, as they were when the scrollbar sat under the whole strip.
+  // Classic horizontal scrollbar height while tabs overflow; lifted onto
+  // `trailing` via `marginBottom` so trailing controls stay level with pills.
   const [barHeight, setBarHeight] = useState(0)
   useLayoutEffect(() => {
     const scroller = scrollerRef.current
@@ -67,10 +58,8 @@ export function TabStrip({
     return () => observer.disconnect()
   }, [])
   return (
-    // A phone pads 3px a side, a focus ring's reach, since the scroller clips past
-    // it. A tablet gets 8px between pills so a control's tap margin clears the next
-    // pill. Beside a pane divider a tablet's end is 18px: the divider's band takes
-    // 10px and the last control's tap margin the other 8.
+    // Tablet coarse-pointer spacing: 8px gap clears adjacent tap margins, and
+    // 18px end padding beside a pane divider clears its 10px band plus 8px margin.
     <div
       ref={stripRef}
       data-testid={testId}
@@ -81,9 +70,8 @@ export function TabStrip({
         besidePaneDivider && "md:pointer-coarse:pr-4.5",
       )}
     >
-      {/* Only the tabs scroll, so the trailing controls stay at the strip's right
-          end at any width. The scroller's 3px padding and matching negative margin
-          leave a focus ring room inside its clip without moving anything. */}
+      {/* 3px padding paired with negative margin keeps focus rings inside the
+          scroll clip without shifting layout. */}
       <div
         ref={scrollerRef}
         className="-mx-0.75 -my-0.75 min-w-0 overflow-x-auto px-0.75 py-0.75 scroll-px-2"
@@ -111,14 +99,8 @@ export function TabStrip({
   )
 }
 
-/**
- * An icon button among a strip's trailing controls, the + included, so every
- * strip's controls share one box. A phone keeps the 44px width, because the
- * neighbour on that axis is another control or the last pill's `⋯`, and drops
- * the height to 36px, inside the strip's height, because above and below are
- * the header and the pane. A tablet keeps the 24px box and an invisible 8px
- * margin a side takes the tap area to 40px.
- */
+/** Trailing icon button for a `TabStrip` (40px tap area on tablets via 8px hit margin;
+ * 44×36px on phones — vertical neighbours are the header and pane). */
 export function TabStripButton(
   props: Omit<ComponentProps<"button">, "className" | "style" | "type">,
 ) {
@@ -131,17 +113,13 @@ export function TabStripButton(
   )
 }
 
-/**
- * The tablet tap area of a disabled `TabStripButton`, for what holds it: a
- * disabled button takes no pointer events, so its own margin is dead.
- */
+/** Wrapper hit-area classes for a disabled `TabStripButton` on tablets,
+ * where `pointer-events-none` disables the button's own hit margin. */
 export const TAB_STRIP_BUTTON_DISABLED_TAP_AREA =
   "relative after:absolute after:-inset-2 after:hidden md:pointer-coarse:after:block"
 
 type PillSort = ReturnType<typeof usePillSort>
 
-// What the pill element takes from a caller. Its click and its keys are the
-// pill's own (`onSelect`), so a strip cannot leave one out.
 type PillElementProps = Omit<
   ComponentProps<"div">,
   | "className"
@@ -197,16 +175,14 @@ export function TabPill({
     },
     [setNodeRef, ref],
   )
-  // The pill's own handlers and the drag's run first; one of the same name
-  // that reaches the pill from outside (a caller, or a tooltip wrapped around
-  // it) runs after them rather than replacing them.
+  // Compose pill and drag handlers before caller/tooltip handlers of the
+  // same name so neither overwrites the other.
   const handlers: Record<string, unknown> = { ...rest }
   const first: Record<string, (event: never) => void> = {
     onClick: onSelect,
     onKeyDown: (e: KeyboardEvent<HTMLDivElement>) => {
-      // Only a press on the pill itself: a key on a control inside it (its ⋯,
-      // the editor's ✕) or in the ⋯'s menu, which bubbles here through the
-      // portal, is that control's.
+      // Ignore keys from inner controls or portaled menu items that bubble
+      // through React's synthetic event tree.
       if (e.target !== e.currentTarget) return
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault()
@@ -237,9 +213,8 @@ export function TabPill({
       role="tab"
       aria-selected={active}
       tabIndex={0}
-      // 36px on a phone and a tablet relaxes the 40px floor vertically only: the
-      // neighbours there are the header and the pane, not other tabs. `max-md:py-0`
-      // keeps a phone control's hit area from adding the padding back.
+      // 36px touch height relaxes the 40px floor vertically only (neighbours are
+      // the header and pane); zero phone vertical padding keeps child hit areas compact.
       className={cn(
         "flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-sm transition-colors max-md:min-h-9 max-md:py-0 md:pointer-coarse:min-h-9",
         REVEAL_ROW,
@@ -255,8 +230,8 @@ export function TabPill({
       {icon}
       {badge}
       <span
-        // `pr-0.5` sits inside the truncating box so an italic final ascender is
-        // not clipped, and on every label so italic never shifts one.
+        // Right padding inside the clipping box prevents italic ascender clipping
+        // and avoids width shifts when toggling italic.
         className={cn("max-w-40 truncate pr-0.5", italic && "italic")}
       >
         {label}

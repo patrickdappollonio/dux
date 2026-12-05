@@ -126,7 +126,6 @@ function terminal(over: Partial<TerminalView> & { id: string }): TerminalView {
   } as TerminalView
 }
 
-// A project-owned terminal: the same builder with the owner flipped.
 function projectTerminal(
   over: Partial<TerminalView> & { id: string; projectId: string },
 ): TerminalView {
@@ -282,7 +281,6 @@ describe("TaskManagerDialog", () => {
     render(<TaskManagerDialog />)
 
     await waitFor(() => expect(screen.getByText("dux")).toBeTruthy())
-    // dux and TOTAL never offer a Stop; only the agent row does.
     expect(screen.queryByLabelText("Force stop dux")).toBeNull()
     expect(screen.queryByLabelText("Force stop TOTAL")).toBeNull()
   })
@@ -370,8 +368,6 @@ describe("TaskManagerDialog", () => {
   })
 
   it("does_not_say_nothing_is_running_while_a_project_terminal_lives", async () => {
-    // With only a project terminal running, the dialog must not claim
-    // "Nothing is running." and auto-close.
     seed({
       spine: {
         sessions: [],
@@ -388,8 +384,6 @@ describe("TaskManagerDialog", () => {
   })
 
   it("stop_all_confirmation_counts_project_terminals", async () => {
-    // The confirmation copy must count project terminals too, not only
-    // sessions' terminals.
     seed({
       stopAllOpen: true,
       spine: {
@@ -625,7 +619,6 @@ describe("TaskManagerDialog", () => {
   })
 
   it("expands_child_processes_for_a_terminal", async () => {
-    // Child rows expand for EVERY kind, terminals included.
     getResources.mockResolvedValue({
       rows: [
         duxStat,
@@ -764,7 +757,6 @@ describe("TaskManagerDialog", () => {
 
     const rootRow = await screen.findByTestId("child-row-500")
     expect(rootRow.textContent).toContain("(this process)")
-    // The real subprocess is NOT marked.
     const childRow = await screen.findByTestId("child-row-4242")
     expect(childRow.textContent).not.toContain("(this process)")
   })
