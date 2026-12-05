@@ -55,9 +55,7 @@ function NewEntryDialogBody({
   onSubmit,
 }: NewEntryDialogProps & { onClosed: () => void }) {
   // Where this open creates; the last one is kept while the close animates.
-  const [last, setLast] = useState(target)
-  if (target !== null && target !== last) setLast(target)
-  const place = target ?? last ?? { kind: "file" as const, dir: "" }
+  const place = useHeldWhileClosed(target !== null, target) ?? { kind: "file" as const, dir: "" }
   const [name, setName] = useState("")
   const [submittingNow, setSubmitting] = useState(false)
   const submitting = useHeldWhileClosed(target !== null, submittingNow)

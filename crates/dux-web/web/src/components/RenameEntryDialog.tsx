@@ -66,9 +66,7 @@ function RenameEntryDialogBody({
   onSubmit,
 }: RenameEntryDialogProps & { onClosed: () => void }) {
   // The entry this open is about; the last one is kept while the close animates.
-  const [last, setLast] = useState(target)
-  if (target !== null && target !== last) setLast(target)
-  const path = (target ?? last)?.path ?? ""
+  const path = useHeldWhileClosed(target !== null, target)?.path ?? ""
   const isDirty = useHeldWhileClosed(target !== null, liveDirty)
   const [name, setName] = useState(() => finalSegment(path))
   const [submitting, setSubmitting] = useState(false)

@@ -35,7 +35,7 @@ import { Badge } from "@/components/ui/badge"
 import { EllipsisMenuTrigger } from "@/components/EllipsisMenuTrigger"
 import { ROW_BOX } from "@/components/ellipsisPlacements"
 import { ErrorLine } from "@/components/ErrorLine"
-import { Modal, useModalLifetime } from "@/components/modal"
+import { Modal, useHeldWhileClosed, useModalLifetime } from "@/components/modal"
 import { Button } from "@/components/ui/button"
 import {
   Collapsible,
@@ -111,9 +111,7 @@ function PullRequests({ open, onClosed }: { open: boolean; onClosed: () => void 
   // and once the agent has left the spine.
   const [targetId] = useState(pullRequestsTarget)
   const live = spine?.sessions.find((s) => s.id === targetId)
-  const [last, setLast] = useState(live)
-  if (live !== undefined && live !== last) setLast(live)
-  const session = live ?? last
+  const session = useHeldWhileClosed(live !== undefined, live)
   const [view, setView] = useState<View>("prs")
   const branches = useBranches(targetId, session?.pr_revision ?? 0)
   // Focused on open, so the arrow keys switch the views from the first moment.

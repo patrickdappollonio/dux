@@ -4,7 +4,7 @@ import { Spinner } from "@/components/Spinner"
 import { ErrorLine } from "@/components/ErrorLine"
 import { FileStatusIcon } from "@/components/FileStatusIcon"
 import { InfoRow } from "@/components/InfoRow"
-import { Modal, useModalLifetime } from "@/components/modal"
+import { Modal, useHeldWhileClosed, useModalLifetime } from "@/components/modal"
 import { ListLine } from "@/components/ui/empty"
 import { InlineCode } from "@/components/ui/inline-code"
 import { FileApiError, fileApi } from "@/lib/fileApi"
@@ -56,10 +56,9 @@ function FileInfoPanel({
   onClosed,
 }: FileInfoDialogProps & { onClosed: () => void }) {
   // The entry this open is about; the last one is kept while the close animates.
-  const [last, setLast] = useState(target)
-  if (target !== null && target !== last) setLast(target)
   const open = target !== null
-  const path = (target ?? last)?.path ?? null
+  const held = useHeldWhileClosed(open, target)
+  const path = held?.path ?? null
   // Tagged with its path so loading state is derived without a setState in the effect.
   const [loaded, setLoaded] = useState<{
     path: string
