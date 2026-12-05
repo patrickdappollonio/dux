@@ -2,23 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { setConnectionId } from "./connection"
 import { TerminalsApiError, terminalsApi } from "./terminalsApi"
+import { stubOkFetch } from "@/test/stubOkFetch"
 
 // Wire-level coverage for the companion-terminal REST client: create and
 // delete hit the exact nested endpoint with the right method, stamp the
 // per-connection id as `X-Connection-Id`, and surface a non-2xx as a typed error.
 // Mirrors `restActions.test.ts`'s style.
-
-function stubOkFetch(status = 200, jsonBody: unknown = {}) {
-  const fetchMock = vi.fn(async () => ({
-    ok: status >= 200 && status < 300,
-    status,
-    json: async () => jsonBody,
-    text: async () => (jsonBody ? JSON.stringify(jsonBody) : ""),
-    headers: { get: () => null },
-  })) as unknown as typeof fetch
-  vi.stubGlobal("fetch", fetchMock)
-  return fetchMock as unknown as ReturnType<typeof vi.fn>
-}
 
 function lastCall(fetchMock: ReturnType<typeof vi.fn>) {
   const [url, init] = fetchMock.mock.calls.at(-1) as [string, RequestInit]

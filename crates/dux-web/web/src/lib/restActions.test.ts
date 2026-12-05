@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { setConnectionId } from "./connection"
 import { ProjectsApiError, projectsApi } from "./projectsApi"
 import { SessionsApiError, existingBranchConflict, sessionsApi } from "./sessionsApi"
+import { stubOkFetch } from "@/test/stubOkFetch"
 
 // Wire-level coverage for the REST action clients: each verb hits the
 // exact endpoint with the right method/body, stamps the per-connection id as
@@ -10,18 +11,6 @@ import { SessionsApiError, existingBranchConflict, sessionsApi } from "./session
 // this client), and surfaces a non-2xx as a typed error carrying the HTTP status
 // + parsed message. The store-level toast-on-error and optimistic-overlay
 // behaviour is exercised in `restActionsStore.test.ts` / `storeSpine.test.ts`.
-
-function stubOkFetch(status = 200, jsonBody: unknown = {}) {
-  const fetchMock = vi.fn(async () => ({
-    ok: status >= 200 && status < 300,
-    status,
-    json: async () => jsonBody,
-    text: async () => (jsonBody ? JSON.stringify(jsonBody) : ""),
-    headers: { get: () => null },
-  })) as unknown as typeof fetch
-  vi.stubGlobal("fetch", fetchMock)
-  return fetchMock as unknown as ReturnType<typeof vi.fn>
-}
 
 function lastCall(fetchMock: ReturnType<typeof vi.fn>) {
   const [url, init] = fetchMock.mock.calls.at(-1) as [string, RequestInit]
