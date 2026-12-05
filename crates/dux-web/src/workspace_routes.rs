@@ -111,7 +111,6 @@ fn nest_terminals_by_owner(
     (by_session, by_project)
 }
 
-
 /// The workspace read routes.
 pub fn routes() -> Router<AppState> {
     Router::new()

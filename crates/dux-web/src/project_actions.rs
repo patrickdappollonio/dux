@@ -712,7 +712,6 @@ async fn project_exists(state: &AppState, id: &str) -> bool {
         .is_some_and(|spine| spine.projects.iter().any(|p| p.id == id))
 }
 
-
 #[cfg(test)]
 mod tests {
     use axum::body::Body;

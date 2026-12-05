@@ -299,8 +299,7 @@ pub(crate) async fn hold_paths(
     .await
     {
         Ok(holds) => holds,
-        Err(e) => Err(blocking_failed("hold", &e)
-            .into()),
+        Err(e) => Err(blocking_failed("hold", &e).into()),
     }
 }
 
@@ -480,10 +479,7 @@ async fn lane_turn(worktree: &Path) -> Result<dux_core::changes_lane::Turn, Rout
     let ticket = dux_core::changes_lane::ticket(worktree);
     tokio::task::spawn_blocking(move || ticket.wait())
         .await
-        .map_err(|e| {
-            blocking_failed("git", &e)
-                .into()
-        })
+        .map_err(|e| blocking_failed("git", &e).into())
 }
 
 /// Run a blocking git closure off the reactor, mapping its result to a response error.
@@ -540,8 +536,7 @@ where
                 .into_response()
                 .into())
         }
-        Err(e) => Err(blocking_failed("git", &e)
-            .into()),
+        Err(e) => Err(blocking_failed("git", &e).into()),
     }
 }
 
@@ -638,8 +633,7 @@ async fn classify_discard(worktree: &Path, path: String) -> Result<bool, RouteRe
         )
             .into_response()
             .into()),
-        Err(e) => Err(blocking_failed("git", &e)
-            .into()),
+        Err(e) => Err(blocking_failed("git", &e).into()),
     }
 }
 
@@ -745,10 +739,9 @@ fn is_a_link(path: &std::path::Path) -> bool {
 async fn off_runtime<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, RouteRejection> {
-    tokio::task::spawn_blocking(work).await.map_err(|e| {
-        blocking_failed("git", &e)
-            .into()
-    })
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| blocking_failed("git", &e).into())
 }
 
 /// Claim `target` for a delete that takes it whole, off the runtime since a removal
@@ -778,8 +771,7 @@ async fn claim_for_a_whole_delete(
         )
             .into_response()
             .into()),
-        Err(e) => Err(blocking_failed("claim", &e)
-            .into()),
+        Err(e) => Err(blocking_failed("claim", &e).into()),
     }
 }
 
@@ -886,8 +878,7 @@ async fn partition_batch(
                 .into_response()
                 .into())
         }
-        Err(e) => Err(blocking_failed("git", &e)
-            .into()),
+        Err(e) => Err(blocking_failed("git", &e).into()),
     }
 }
 

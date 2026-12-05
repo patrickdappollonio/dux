@@ -40,8 +40,8 @@ use crate::rest_common::{
     Accepted, AwaitedCreate, CREATE_AWAIT_TIMEOUT, FROM_PR_CREATE_AWAIT_TIMEOUT,
     ForceConnectedQuery, OperationQuery, await_new_session, await_session_for_op, create_failed,
     delete_operation_response, delete_wire_response, dispatch_guarded, dispatch_guarded_unrecorded,
-    engine_unavailable, id_within_bound, idempotency_key, operation_accepted, outcome_is_error, refusal,
-    require_configured_provider, scope_from_headers, unknown_session,
+    engine_unavailable, id_within_bound, idempotency_key, operation_accepted, outcome_is_error,
+    refusal, require_configured_provider, scope_from_headers, unknown_session,
 };
 use crate::server::AppState;
 
@@ -1684,7 +1684,6 @@ async fn reorder_agents(
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
-
 
 #[cfg(test)]
 mod tests {

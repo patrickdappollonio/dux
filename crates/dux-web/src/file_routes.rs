@@ -1049,11 +1049,7 @@ async fn destructive_editor_op(
             )
         })
         .await
-        .map_err(|e| {
-            crate::rest_common::RouteRejection::from(
-                blocking_failed(what, &e),
-            )
-        })??
+        .map_err(|e| crate::rest_common::RouteRejection::from(blocking_failed(what, &e)))??
     };
     let mut check: Option<dux_core::engine::DestructiveCheck> = None;
     for target in targets {
@@ -1090,8 +1086,7 @@ async fn destructive_editor_op(
         Ok(Err(e)) => Err((StatusCode::BAD_REQUEST, e.to_string())
             .into_response()
             .into()),
-        Err(e) => Err(blocking_failed(what, &e)
-            .into()),
+        Err(e) => Err(blocking_failed(what, &e).into()),
     }
 }
 

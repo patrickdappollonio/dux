@@ -1281,9 +1281,8 @@ impl EngineHandle {
         &self,
         through: RowChange,
     ) -> Result<dux_core::engine::DrivenFolders, crate::rest_common::RouteRejection> {
-        let unavailable = || {
-            crate::rest_common::RouteRejection::from(crate::rest_common::engine_unavailable())
-        };
+        let unavailable =
+            || crate::rest_common::RouteRejection::from(crate::rest_common::engine_unavailable());
         let (tx, rx) = oneshot::channel();
         self.req_tx
             .send(EngineRequest::AdmitRowChange(
