@@ -191,6 +191,21 @@ const VETTED: &[(&str, Vetted, &str)] = &[
         "formats the refusal for a move to a position the agent does not show",
     ),
     (
+        "dux_core::git::BranchDeletion",
+        Vetted::Type("crates/dux-core/src/git.rs", "BranchDeletion"),
+        "what became of a branch a removal tried to delete, and git's reason for refusing",
+    ),
+    (
+        "dux_core::worktree_manager::BranchOutcome",
+        Vetted::Data,
+        "a branch's name and what became of it; it has no code of its own",
+    ),
+    (
+        "dux_core::worktree_manager::removal_report",
+        Vetted::Function("crates/dux-core/src/worktree_manager.rs", "removal_report"),
+        "words the sentence for a finished worktree removal and its branch",
+    ),
+    (
         "dux_core::git::UnpushedCommits",
         Vetted::Data,
         "a count of commits a server answers with; it has no code of its own",

@@ -190,6 +190,8 @@ fn projects_agents_tabs_worktrees_and_terminals_through_a_running_dux() {
     repairs_through_the_command_line(&root, port, &repo, &agent);
     the_agents_tabs(&root, port, &agent);
     a_project_terminal(&root);
+    worktrees_no_agent_has_removed(&root, &repo);
+    a_left_over_folder_listed_and_deleted(&root, &repo);
     the_worktrees_then_the_delete(&root, port, &repo, &project, &agent);
     agents_from_pull_requests(&root, port);
     two_projects_on_one_repository_are_refused(&root);
@@ -872,6 +874,163 @@ fn a_project_terminal(root: &Path) {
     let row = run.stdout().lines().nth(1).unwrap_or_default().to_string();
     assert!(row.trim_end().ends_with(" 0"), "{row}");
     ok(dux(root, &["terminals", "rm", &terminal, "--yes"], ""));
+}
+
+/// The worktree of agent `name`, made and then left behind by deleting the
+/// agent alone.
+fn worktree_left_by(root: &Path, name: &str) -> String {
+    let run = ok(dux(
+        root,
+        &["agents", "add", "--project", "hello", "--name", name, "--yes"],
+        "",
+    ));
+    let agent = last_line(&run);
+    let run = ok(dux(root, &["agents", "show", &agent], ""));
+    let path = run
+        .stdout()
+        .lines()
+        .find_map(|line| line.strip_prefix("worktree_path: "))
+        .expect("the agent has a worktree")
+        .to_string();
+    ok(dux(root, &["agents", "rm", &agent, "--yes"], ""));
+    assert!(Path::new(&path).exists(), "deleting the agent alone keeps it");
+    path
+}
+
+/// A worktree no agent has is removed by folder or branch, asking first; its
+/// branch is kept unless told otherwise, and one an agent uses is refused in
+/// the dux's words.
+fn worktrees_no_agent_has_removed(root: &Path, repo: &Path) {
+    let kept = worktree_left_by(root, "feat-b");
+    let asked = dux(root, &["projects", "worktrees", "rm", "hello", "feat-b"], "");
+    assert_eq!(asked.code(), 3, "{}", asked.stderr());
+    assert!(
+        asked.stderr().starts_with(&format!(
+            "Remove the worktree at {kept} of project hello and keep its branch feat-b"
+        )),
+        "{}",
+        asked.stderr()
+    );
+    assert!(Path::new(&kept).exists(), "an unanswered question changes nothing");
+    let run = ok(dux(
+        root,
+        &["projects", "worktrees", "rm", "hello", &kept, "--yes"],
+        "",
+    ));
+    assert_eq!(
+        run.stdout(),
+        format!("Removed the worktree at {kept}. Its branch feat-b was kept.\n")
+    );
+    assert!(!Path::new(&kept).exists());
+    assert_eq!(git(repo, &["branch", "--list", "feat-b"]), "feat-b");
+
+    let deleted = worktree_left_by(root, "feat-c");
+    let run = ok(dux(
+        root,
+        &[
+            "projects",
+            "worktrees",
+            "rm",
+            "hello",
+            "feat-c",
+            "--delete-branch",
+            "--yes",
+        ],
+        "",
+    ));
+    assert_eq!(
+        run.stdout(),
+        format!("Removed the worktree at {deleted} and deleted its branch \"feat-c\".\n")
+    );
+    assert!(!Path::new(&deleted).exists());
+    assert_eq!(git(repo, &["branch", "--list", "feat-c"]), "");
+
+    let refused = dux(
+        root,
+        &["projects", "worktrees", "rm", "hello", "feat-a", "--yes"],
+        "",
+    );
+    assert_eq!(refused.code(), 3, "{}", refused.stderr());
+    assert!(
+        refused
+            .stderr()
+            .starts_with("an agent is working in that directory"),
+        "{}",
+        refused.stderr()
+    );
+}
+
+/// A worktree whose removal git could not finish leaves its folder behind:
+/// the removal's outcome is unknown, the folder is listed with the branch it
+/// keeps, and deleting it asks first, naming the folder and the branch.
+fn a_left_over_folder_listed_and_deleted(root: &Path, repo: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = worktree_left_by(root, "feat-d");
+    // Something git cannot empty, so its removal leaves the folder.
+    let held = Path::new(&folder).join(".astro");
+    std::fs::create_dir_all(&held).unwrap();
+    std::fs::write(held.join("lock"), "x").unwrap();
+    std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let unfinished = dux(
+        root,
+        &[
+            "projects",
+            "worktrees",
+            "rm",
+            "hello",
+            "feat-d",
+            "--delete-branch",
+            "--yes",
+        ],
+        "",
+    );
+    if unfinished.code() == 0 {
+        // Root empties a folder with no write permission: nothing is left over.
+        return;
+    }
+    assert_eq!(unfinished.code(), 6, "{}", unfinished.stderr());
+    std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let listed = ok(dux(root, &["projects", "leftovers", "ls", "hello"], "")).stdout();
+    assert!(listed.contains(&folder), "{listed}");
+    assert!(listed.contains("feat-d"), "{listed}");
+
+    let asked = dux(
+        root,
+        &["projects", "leftovers", "rm", "hello", &folder, "--delete-branches"],
+        "",
+    );
+    assert_eq!(asked.code(), 3, "{}", asked.stderr());
+    assert!(
+        asked.stderr().starts_with(&format!(
+            "Delete the left-over folder at {folder} of project hello and its branch feat-d"
+        )),
+        "{}",
+        asked.stderr()
+    );
+    let run = ok(dux(
+        root,
+        &[
+            "projects",
+            "leftovers",
+            "rm",
+            "hello",
+            &folder,
+            "--delete-branches",
+            "--yes",
+        ],
+        "",
+    ));
+    assert!(
+        run.stdout()
+            .starts_with(&format!("Deleted the left-over folder at {folder}")),
+        "{}",
+        run.stdout()
+    );
+    assert!(!Path::new(&folder).exists());
+    assert_eq!(git(repo, &["branch", "--list", "feat-d"]), "");
+    let listed = ok(dux(root, &["projects", "leftovers", "ls", "hello", "-q"], "")).stdout();
+    assert_eq!(listed, "");
 }
 
 /// The worktrees are the worktree manager's own entries, a browser that lost

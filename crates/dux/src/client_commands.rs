@@ -14,7 +14,7 @@ use std::io::Write;
 
 use crate::commands::{
     AddAgentArgs, AgentStartupSub, AgentsSub, ChangeFlags, ConnectionsSub, EnvSub, Format,
-    GuardedChangeFlags, GuardedConfirmFlags, KeysSub, ListFlags, MacrosSub, OperationsSub,
+    GuardedChangeFlags, GuardedConfirmFlags, KeysSub, LeftoversSub, ListFlags, MacrosSub, OperationsSub,
     ProjectStartupSub, ProjectsSub, ProvidersSub, PrsSub, ReloadCmd, RemoteSource, RemoteSub,
     ProjectEnvSub, ServerSub, StartupLogFlags, TabsSub, TerminalsSub, ThemesSub, WorktreesSub,
 };
@@ -819,6 +819,32 @@ pub(crate) fn projects(
         } => read_on_dux(selection, |client| {
             workspace::worktrees_ls(client, &project, shape(&list))
         }),
+        ProjectsSub::Worktrees {
+            command:
+                WorktreesSub::Rm {
+                    project,
+                    worktree,
+                    delete_branch,
+                    keep_branch,
+                    confirm,
+                },
+        } => {
+            let branch = match (delete_branch, keep_branch) {
+                (true, _) => workspace::BranchOnRemoval::Delete,
+                (_, true) => workspace::BranchOnRemoval::Keep,
+                _ => workspace::BranchOnRemoval::IfDuxCreatedIt,
+            };
+            let (_, client) = running(selection)?;
+            let removal = workspace::worktrees_rm(&client, &project, &worktree, branch)?;
+            ask(
+                &removal.question,
+                client.target(),
+                confirm.yes.consent(),
+                Stdin::Free,
+            )?;
+            workspace::perform_worktree_removal(&client, &removal)
+        }
+        ProjectsSub::Leftovers { command } => leftovers(command, selection),
         ProjectsSub::Env { command } => project_env(command, selection),
         ProjectsSub::Startup {
             command: ProjectStartupSub::Logs { project, pick },
@@ -832,6 +858,39 @@ pub(crate) fn projects(
         } => change_on_dux(selection, err, &change, |client, _| {
             workspace::projects_move(client, &project, to)
         }),
+    }
+}
+
+/// `dux projects leftovers`.
+fn leftovers(command: LeftoversSub, selection: &Selection) -> Result<String, CliError> {
+    match command {
+        LeftoversSub::Ls { project, list } => read_on_dux(selection, |client| {
+            workspace::leftovers_ls(client, &project, shape(&list))
+        }),
+        LeftoversSub::Rm {
+            project,
+            folder,
+            delete_branch,
+            delete_branches,
+            confirm,
+        } => {
+            let branches = if delete_branches {
+                workspace::LeftoverBranches::Deletable
+            } else if delete_branch.is_empty() {
+                workspace::LeftoverBranches::None
+            } else {
+                workspace::LeftoverBranches::Named(delete_branch)
+            };
+            let (_, client) = running(selection)?;
+            let removal = workspace::leftovers_rm(&client, &project, &folder, &branches)?;
+            ask(
+                &removal.question,
+                client.target(),
+                confirm.yes.consent(),
+                Stdin::Free,
+            )?;
+            workspace::perform_leftover_removal(&client, &removal)
+        }
     }
 }
 

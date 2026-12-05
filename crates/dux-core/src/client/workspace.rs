@@ -33,6 +33,11 @@ use crate::status_text::ReviewCopyOutlook;
 
 mod project_env;
 pub use project_env::{ProjectVariable, project_env_ls, project_env_rm, project_env_variable};
+mod worktree_removal;
+pub use worktree_removal::{
+    BranchOnRemoval, LeftoverBranches, LeftoverRemoval, WorktreeRemoval, leftovers_ls,
+    leftovers_rm, perform_leftover_removal, perform_worktree_removal, worktrees_rm,
+};
 
 #[derive(Clone, Debug, Deserialize)]
 struct Project {
