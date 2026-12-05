@@ -469,6 +469,15 @@ async fn patch_project(
         return unknown_project();
     }
     let scope = scope_from_headers(&headers, &state.connections);
+    let reader = if headers
+        .get(axum::http::header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        == Some(dux_core::client::transport::USER_AGENT)
+    {
+        ReplyReader::CommandLine
+    } else {
+        ReplyReader::Browser
+    };
 
     // Validate a provider before the independently applied fields, so an invalid
     // value cannot leave earlier fields partially committed.
@@ -525,14 +534,14 @@ async fn patch_project(
             .save_project_setting(command, scope.clone())
             .await
         {
-            // A field saved to the database but not config.toml is this route's one
-            // 500; an engine that stopped answering is a 503 and nobody knows if it landed.
+            // A field saved to the database but not config.toml answers 500; so does an
+            // engine that stopped answering, because nobody knows if it landed.
             let (status, error) = match failure {
                 ProjectSaveFailure::NotSaved(error) => (StatusCode::BAD_REQUEST, error),
                 ProjectSaveFailure::HalfSaved(error) => (StatusCode::INTERNAL_SERVER_ERROR, error),
                 ProjectSaveFailure::NoAnswer => (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    no_answer_message(settings[index]),
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    no_answer_message(settings[index], reader),
                 ),
             };
             let message = with_the_other_fields(error, &settings[..index], &settings[index + 1..]);
@@ -543,13 +552,25 @@ async fn patch_project(
     StatusCode::OK.into_response()
 }
 
+/// Who will read a reply, so the browser alone is told to reopen Project settings.
+#[derive(Clone, Copy)]
+enum ReplyReader {
+    Browser,
+    CommandLine,
+}
+
 /// The sentence for a field the server stopped answering about: it may
-/// already be on the worker, so it may or may not have been saved.
-fn no_answer_message(setting: &str) -> String {
-    format!(
+/// already be on the worker, so it may or may not have been saved. Only the
+/// browser is told to reopen Project settings, which the command line lacks.
+fn no_answer_message(setting: &str, reader: ReplyReader) -> String {
+    let mut message = format!(
         "The server stopped answering before it said whether the {setting} was saved, so it \
-         may or may not have been. Reopen Project settings to check what is saved now."
-    )
+         may or may not have been."
+    );
+    if matches!(reader, ReplyReader::Browser) {
+        message.push_str(" Reopen Project settings to check what is saved now.");
+    }
+    message
 }
 
 /// A field's failure, followed by the fields the same PATCH saved before it
@@ -731,6 +752,7 @@ mod tests {
     use std::path::Path;
     use tower::ServiceExt;
 
+    use super::{ReplyReader, no_answer_message};
     use crate::test_support::router_no_auth;
 
     /// The JSON body of `resp`.
@@ -1552,6 +1574,24 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
         panic!("the settings never read {expected}; last seen {seen}");
+    }
+
+    #[test]
+    fn the_browser_is_told_to_reopen_project_settings_but_the_command_line_is_not() {
+        let browser = no_answer_message("startup command", ReplyReader::Browser);
+        assert!(
+            browser.contains("Reopen Project settings to check what is saved now."),
+            "{browser}"
+        );
+        let command_line = no_answer_message("startup command", ReplyReader::CommandLine);
+        assert!(
+            !command_line.contains("Reopen Project settings"),
+            "{command_line}"
+        );
+        assert!(
+            command_line.contains("may or may not have been"),
+            "{command_line}"
+        );
     }
 
     /// Each scalar setting is tri-state on the wire: an absent field is left
