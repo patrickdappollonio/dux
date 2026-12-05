@@ -336,10 +336,10 @@ There is no file watcher behind the Changes pane.
 
 The pane updates the moment dux itself changes a file: a stage, an unstage, a discard, a commit, a file saved in the editor, and a file you drop onto a pane once it lands somewhere git is watching.
 
-Everything else is noticed within a couple of seconds while any agent or terminal is running, and within ten seconds when none is: an agent writing files in its worktree just as much as a file you delete from a companion terminal.
+Everything else is noticed within a couple of seconds while any agent or terminal is running, and within ten seconds when none is: an agent writing files in its worktree just as much as a file you delete from a companion terminal. Coming back to the browser tab or focusing its window refreshes the on-screen agent's changes at once rather than waiting for the next check.
 
 > [!IMPORTANT]
-> A change dux did not make is never invisible, it is just up to ten seconds late. **Refresh changes** in the header menu skips that wait and says what it found. The terminal UI has the same action as its `refresh-changes` command.
+> A change dux did not make is never invisible, it is just up to ten seconds late while the tab stays open and idle. **Refresh changes** in the header menu skips that wait and says what it found. The terminal UI has the same action as its `refresh-changes` command.
 
 If dux cannot read the changes, for example because another program holds one of git's locks, it keeps polling, so a blip clears itself. A failed read gives you a "Couldn't load changes" card with a Refresh button, and the card goes away by itself once a later read succeeds. Three failed reads in a row add a warning toast, which says dux cannot list the changed files right now and points you to `dux.log` for the details. The toast goes away by itself as soon as git answers again, with no message in its place: the list filling back in is the news. A commit you make in the browser is an ordinary commit, visible everywhere.
 

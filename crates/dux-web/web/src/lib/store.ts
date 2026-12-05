@@ -132,6 +132,7 @@ import {
 import { newAgentRequestTimeoutMs, publishConnectionTiming } from "./connectionTiming"
 import { clearServerValidated, noteServerValidated } from "./serverValidated"
 import { registerPageLifecycle } from "./pageLifecycle"
+import { registerPageRevisit } from "./pageRevisit"
 import { leftoverDeleteReport, worktreeDeleteReport } from "./worktreeDelete"
 import { attentionCountForSurface } from "./attention"
 import { applyAttentionFavicon } from "./favicon"
@@ -261,7 +262,12 @@ import type {
   StartupLogEntry,
   TerminalView,
 } from "./types"
-import { sessionLabel, supportsBranchGit, workspaceProjectId } from "@/lib/agentWorkspace"
+import {
+  changesQuietReason,
+  sessionLabel,
+  supportsBranchGit,
+  workspaceProjectId,
+} from "@/lib/agentWorkspace"
 import { lastPageControl } from "@/lib/pageControl"
 import { setEditorSurface } from "@/lib/pageSeat"
 import {
@@ -1536,6 +1542,7 @@ eventsSocket.subscribe(["sessions", "projects", "config"])
 // `resume` reopen it plain, and `freeze` parks it. It lives as long as the page
 // does, so the registration is never retired.
 registerPageLifecycle(eventsSocket)
+registerPageRevisit(refreshChangesOnRevisit)
 
 function handleStatusEvent(event: EventsServerMessage): void {
   if (event.tone === "error") setState({ ...clearPendingClientIntent() })
@@ -2159,6 +2166,31 @@ export async function forceRefreshChanges(): Promise<void> {
   } finally {
     await restartChanges(id)
   }
+}
+
+// Coalesces the visibilitychange + focus pair browsers emit together on return.
+let revisitRefreshInFlight: string | null = null
+
+function refreshChangesOnRevisit(): void {
+  if (!state.booted || state.offline || authPaused()) return
+  const id = state.selectedSessionId
+  if (id === null || revisitRefreshInFlight === id) return
+  const session = state.spine?.sessions.find((s) => s.id === id)
+  if (session !== undefined && changesQuietReason(session.workspace) !== null) {
+    return
+  }
+  revisitRefreshInFlight = id
+  void git
+    .refreshChanges(id)
+    .then(() => {
+      if (state.selectedSessionId === id && state.changes.phase === "error") {
+        void loadChanges(id)
+      }
+    })
+    .catch(() => {})
+    .finally(() => {
+      if (revisitRefreshInFlight === id) revisitRefreshInFlight = null
+    })
 }
 
 // Monotonic sequence for bootstrap loads, mirroring `loadWorkspaceSeq`. Rapid
