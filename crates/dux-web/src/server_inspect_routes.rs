@@ -1,16 +1,10 @@
-//! What the command line asks about the server itself: who is connected
-//! (`GET /api/v1/server/connections`) and what its log says
-//! (`GET /api/v1/server/log`).
+//! What the command line asks about the server itself: who is connected and
+//! what its log says (`GET /api/v1/server/connections` and `GET /api/v1/server/log`).
 //!
-//! The log route answers `{"lines":[…],"cursor":N}` for the last `lines` lines
-//! of `server.log`, or for the lines after `since`, a count of the file's
-//! complete lines as a previous answer's `cursor` gave it. With `follow=true`
-//! it instead streams the same starting lines as plain text and then every
-//! line written after, as a chunked reply with no end of its own; it starts from
-//! at most as many lines as one answer holds. The stream
-//! stops when the client goes away and when the session it was opened under
-//! ends (a sign-out, a password change), through the same watch every
-//! WebSocket holds.
+//! The log route answers the last `lines` of `server.log`, or those after
+//! `since`, with a count of the file's complete lines as the next `cursor`.
+//! `follow=true` instead streams the starting lines as plain text and then every
+//! line written after, until the client or its session goes.
 
 use std::convert::Infallible;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -32,7 +26,6 @@ use crate::server::AppState;
 /// How many of the last lines a log read starts from when it does not say.
 const DEFAULT_LINES: usize = 100;
 
-/// The log streams open right now.
 static OPEN_FOLLOWS: AtomicUsize = AtomicUsize::new(0);
 
 #[cfg(test)]
@@ -83,8 +76,8 @@ async fn get_log(
     auth: SocketAuth,
     Query(query): Query<LogQuery>,
 ) -> Response {
-    // The file this serve's own logger opened, never one named by the config
-    // again: a setting changed since, or a link put there, cannot move it.
+    // The path this serve's own logger opened, so a changed setting or a link
+    // swapped in later cannot move the read.
     let Some(path) = state.console.server_log_path() else {
         return (
             StatusCode::NOT_FOUND,
@@ -93,7 +86,6 @@ async fn get_log(
             .into_response();
     };
     let tail = query.lines.unwrap_or(DEFAULT_LINES);
-    // A followed read starts from at most as many lines as one answer holds.
     let since = query.since;
     let read =
         tokio::task::spawn_blocking(move || open_log(&path, since.as_deref(), tail, MAX_LINES))
@@ -144,7 +136,6 @@ async fn get_log(
         .into_response()
 }
 
-/// `lines` as the body text a client reads them in: each ends its line.
 fn text_of(lines: &[String]) -> Bytes {
     let mut text = String::new();
     for line in lines {
@@ -154,8 +145,7 @@ fn text_of(lines: &[String]) -> Bytes {
     Bytes::from(text)
 }
 
-/// Stream the first lines, then each new one, until the client goes or the session the
-/// stream was opened under ends; returning drops the sender, which ends the reply.
+/// Stream the first lines and then each new one until the client or its session goes.
 async fn follow(
     first: Vec<String>,
     mut follower: FileFollower,

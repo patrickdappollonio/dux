@@ -1,41 +1,30 @@
 //! The built web UI embedded into the binary by rust-embed and served with SPA
 //! fallback. Built by build.rs.
 //!
-//! The embedded tree is `$OUT_DIR/ui`, the Brotli-compressed mirror build.rs stages
-//! from `web/dist` on every path it can take, and never `web/dist` itself: cargo
-//! cannot watch the generated directory (watching it re-runs the frontend build
-//! forever), so embedding it directly makes the baked bytes depend on state nothing
-//! tracks. The KNOWN GAP comment in build.rs has the measurements.
+//! The embedded tree is `$OUT_DIR/ui`, the Brotli-compressed mirror build.rs
+//! stages from `web/dist`, never `web/dist` itself: cargo cannot watch the
+//! generated directory, so embedding it directly would make the baked bytes
+//! depend on state nothing tracks.
 //!
-//! Interpolating `$OUT_DIR` in the `folder` attribute needs rust-embed's
-//! `interpolate-folder-path` feature, which Cargo.toml enables and rust-embed
-//! enforces at compile time, so nothing here pins it and no test could: without the
-//! feature the literal path is relative to the manifest directory, names nothing,
-//! and the derive fails quoting it.
+//! Interpolating `$OUT_DIR` needs rust-embed's `interpolate-folder-path` feature,
+//! which Cargo.toml enables and rust-embed enforces at compile time.
 //!
-//! Text assets are compressed during staging, so the bytes rust-embed bakes in are
-//! already compressed. Brotli has no magic bytes, so the handler cannot sniff
-//! compressed-ness and decides by extension through the same
-//! [`crate::compressible_exts`] list build.rs compresses by, serving those assets
-//! with `Content-Encoding: br` and decompressing on the fly for a client that does
-//! not accept it.
+//! Text assets are compressed during staging. Brotli has no magic bytes, so the
+//! handler decides by extension through the same [`crate::compressible_exts`]
+//! list build.rs uses, and decompresses for a client that does not accept it.
 
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use rust_embed::RustEmbed;
 
-/// Public so the integration tests can assert on the embedded set directly instead
-/// of only through the router: every other gate here fetches a page and happens to
-/// fail when the embed is empty, where a direct assertion holds wherever `folder`
-/// points and reports the cause instead of a 404.
+/// Public so the integration tests can assert on the embedded set directly; a
+/// fetch through the router would fail on an empty embed with only a 404.
 #[derive(Debug, RustEmbed)]
 #[folder = "$OUT_DIR/ui"]
 pub struct WebAssets;
 
-/// What the page served at `/` actually is, decided at compile time by `build.rs`.
-/// Three states rather than a bool, because skipping the frontend build has two
-/// outcomes needing different things said: telling an operator their binary has no
-/// web UI when it serves a real if old one sends them after the wrong problem.
+/// What the page served at `/` actually is, decided at compile time by `build.rs`;
+/// three states because the two skip outcomes need different messages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiBuildState {
     /// The frontend was built during this binary's compilation. The normal case.
@@ -44,23 +33,13 @@ pub enum UiBuildState {
     /// `web/dist`, so the page served at `/` is build.rs's notice page.
     NotBuilt,
     /// `DUX_DISABLE_UI_BUILD` was set and a previously built `web/dist` was
-    /// embedded unchanged. The served page is a REAL single-page app with real
-    /// hashed assets, of unknown age: it may predate this checkout by any amount.
+    /// embedded unchanged: a real app of unknown age, possibly predating this checkout.
     StaleReuse,
 }
 
-/// Map the build-script marker onto a state. Its own function because `option_env!`
-/// is fixed at compile time and cannot be varied from a test.
-///
-/// ONE marker with three values rather than two booleans: `option_env!` reads the
-/// ambient rustc environment too, and a `cargo:rustc-env` always wins over an
-/// ambient value of the same name, so `build.rs` must emit this marker on every one
-/// of its paths. A path that emits nothing leaves an ambient value in force, and a
-/// workflow-level `env:` would then make a genuine build report itself as skipped.
-///
-/// An unrecognised or absent value means Built, the safe default: only the states
-/// below let a test skip, so a garbled marker fails loudly against whatever page is
-/// embedded rather than quietly excusing the suite.
+/// Map the build-script marker onto a state. An unrecognised or absent value
+/// means Built, the safe default, so a garbled marker fails loudly against the
+/// embedded page rather than quietly excusing the suite.
 fn state_from(marker: Option<&str>) -> UiBuildState {
     match marker {
         Some("not_built") => UiBuildState::NotBuilt,
@@ -69,27 +48,21 @@ fn state_from(marker: Option<&str>) -> UiBuildState {
     }
 }
 
-/// This binary's UI build state. `build.rs` sets
-/// `cargo:rustc-env=DUX_UI_BUILD_STATE` to `built`, `not_built` or `stale` on every
-/// path it can take, and declares `cargo:rerun-if-env-changed=DUX_DISABLE_UI_BUILD`
-/// so toggling the hatch is not masked by the build-script cache.
+/// This binary's UI build state, from the `DUX_UI_BUILD_STATE` marker `build.rs`
+/// writes on every path it can take.
 pub fn ui_build_state() -> UiBuildState {
     state_from(option_env!("DUX_UI_BUILD_STATE"))
 }
 
-/// Operator-facing warning for a binary built without the web UI. Shown as a
-/// startup banner row and logged to `dux.log`, because the person who can fix
-/// this is the one who launched the server, and they may never open a browser.
-/// The served page carries the same message for whoever does open one.
+/// Operator-facing warning for a binary built without the web UI, shown as a
+/// startup banner row and in `dux.log`; the served notice page carries it too.
 // backtick-ok: the startup banner, the log and the notice page, never a status.
 pub const UI_NOT_BUILT_WARNING: &str = "This binary was built with DUX_DISABLE_UI_BUILD set, so it contains NO web UI. \
      Every page serves a notice explaining that. Rebuild without DUX_DISABLE_UI_BUILD \
      (run `npm ci` in crates/dux-web/web first) to serve the real web UI.";
 
 /// Operator-facing warning for a binary that reused an existing `web/dist`.
-/// Deliberately worded unlike [`UI_NOT_BUILT_WARNING`]: there IS a web UI here and
-/// it looks completely normal. Nothing records when that `dist` was built, so "old"
-/// is the strongest claim available.
+/// Deliberately worded unlike [`UI_NOT_BUILT_WARNING`]: there IS a web UI here.
 pub const UI_STALE_WARNING: &str = "This binary was built with DUX_DISABLE_UI_BUILD set and embedded a web/dist that \
      was already on disk, so the web UI it serves was NOT built from this source \
      and may be arbitrarily out of date. It will otherwise look and behave \
@@ -105,8 +78,7 @@ pub const fn ui_build_warning(state: UiBuildState) -> Option<&'static str> {
 }
 
 /// Warning for a build stamped as complete whose embedded asset set is empty or
-/// nearly empty. It gives source builders repair steps and tells binary-package
-/// users to report a packaging error.
+/// nearly empty; it gives source builders repair steps and names a packaging bug.
 // backtick-ok: the startup banner, the log and the notice page, never a status.
 pub const UI_EMPTY_EMBED_WARNING: &str = "This binary reports a real frontend build, but almost no web assets are embedded \
      in it, so server mode will answer 404 for the web UI. The build script and \
@@ -116,18 +88,13 @@ pub const UI_EMPTY_EMBED_WARNING: &str = "This binary reports a real frontend bu
      Installed dux from a release archive, npm, or the install script? That is a \
      packaging bug, not something you can fix locally. Please report it.";
 
-/// The smallest number of embedded files a real build can plausibly have. The
-/// failure this guards is total, a broken embed carrying zero files, so this is a
-/// little headroom above that and nowhere near a real build, which ships an
-/// `index.html`, an entry chunk, a stylesheet, the service worker, the manifest, the
-/// offline page and its icons even without code splitting. Kept deliberately low
+/// The smallest number of embedded files a real build can plausibly have; the
+/// failure it guards is a total one, a broken embed carrying zero files. Kept low
 /// because it fires a warning at every server start.
 const MIN_PLAUSIBLE_EMBEDDED_FILES: usize = 8;
 
-/// The single warning row `dux server` shows, or `None` when there is nothing to
-/// say. Pure over its inputs so it can be tested; [`ui_startup_warning`] supplies
-/// the real ones. A skip state outranks the embed check because it explains it: a
-/// notice-page binary legitimately embeds one file.
+/// The single warning row `dux server` shows, or `None`; pure so it can be tested.
+/// A skip state outranks the embed check because it explains it.
 fn startup_warning(state: UiBuildState, embedded_files: usize) -> Option<&'static str> {
     match ui_build_warning(state) {
         Some(warning) => Some(warning),
@@ -136,24 +103,16 @@ fn startup_warning(state: UiBuildState, embedded_files: usize) -> Option<&'stati
     }
 }
 
-/// This binary's startup warning row: the build-state warning when the frontend
-/// build was skipped, otherwise the empty-embed warning when the build state and the
-/// embedded set disagree, otherwise nothing. Counting stops at the floor rather than
+/// This binary's startup warning row. Counting stops at the floor rather than
 /// walking the whole embedded set.
 pub fn ui_startup_warning() -> Option<&'static str> {
     let embedded = WebAssets::iter().take(MIN_PLAUSIBLE_EMBEDDED_FILES).count();
     startup_warning(ui_build_state(), embedded)
 }
 
-/// Cache policy per request path. Vite fingerprints everything under `assets/` with
-/// a content hash, so a changed bundle is a changed URL and those files cache
-/// forever. Everything not content-addressed (`index.html`, the PWA manifest, the
-/// service worker, the offline page, icons and images) must revalidate on every
-/// load, or a browser keeps rendering a stale bundle after a rebuild.
-///
-/// Revalidation is cheap: responses carry a sha256 `ETag`, so an unchanged file
-/// answers `304` with no body. Hashing the icons would mean generating the manifest,
-/// whose icon paths Vite does not rewrite, so they take the same policy.
+/// Cache policy per request path: Vite fingerprints everything under `assets/`,
+/// so those cache forever, and everything else must revalidate or a browser keeps
+/// a stale bundle. Revalidation is cheap, since responses carry a sha256 `ETag`.
 fn cache_policy(path: &str) -> &'static str {
     if path.starts_with("assets/") {
         "public, max-age=31536000, immutable"
@@ -162,10 +121,8 @@ fn cache_policy(path: &str) -> &'static str {
     }
 }
 
-/// Weak `ETag` derived from rust-embed's build-time sha256 of the file. Weak
-/// (`W/`) on purpose: the same URL serves Brotli or decompressed bytes depending
-/// on `Accept-Encoding`, and a weak validator asserts semantic equivalence
-/// across those representations.
+/// Weak `ETag` from rust-embed's build-time sha256. Weak on purpose: the same URL
+/// serves Brotli or decompressed bytes, and a weak validator covers both.
 fn etag_for(content: &rust_embed::EmbeddedFile) -> String {
     let mut tag = String::with_capacity(4 + 64 + 1);
     tag.push_str("W/\"");
@@ -184,10 +141,8 @@ fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
         .is_some_and(|v| v.split(',').any(|candidate| candidate.trim() == etag))
 }
 
-/// Serve an embedded asset by request path, falling back to `index.html` for unknown
-/// paths so client-side routing works. `/ws` and `/healthz` are matched before this
-/// fallback and never reach here, and `offline.html` is a real embedded asset served
-/// directly rather than shadowed by that fallback.
+/// Serve an embedded asset by request path, falling back to `index.html` for
+/// unknown paths so client-side routing works; `/ws` and `/healthz` never reach here.
 pub fn static_handler(uri: &Uri, headers: &HeaderMap) -> Response {
     let accepts_br = if accepts_br(headers) {
         ClientBrotli::Accepted
@@ -200,10 +155,8 @@ pub fn static_handler(uri: &Uri, headers: &HeaderMap) -> Response {
         let mime = content.metadata.mimetype().to_string();
         return serve_embedded(&mime, path, content, accepts_br, headers);
     }
-    // A miss under `assets/` means a chunk URL from a stale `index.html`. Falling
-    // back to the SPA `index.html` would hand HTML to a `*.js` import(), which the
-    // browser rejects as a module, unmounting the tree; a real 404 lets the client
-    // surface a "reload needed" error instead of white-screening.
+    // A miss under `assets/` is a chunk URL from a stale `index.html`; the SPA
+    // fallback would hand HTML to a module import, so answer 404 instead.
     if path.starts_with("assets/") {
         return (StatusCode::NOT_FOUND, "asset not found").into_response();
     }
@@ -213,9 +166,8 @@ pub fn static_handler(uri: &Uri, headers: &HeaderMap) -> Response {
     }
 }
 
-/// Answer a request for an embedded file: `304 Not Modified` when the client
-/// already holds the current bytes (matching `If-None-Match`), the full body
-/// otherwise. Both carry the `ETag` and the path's cache policy.
+/// Answer an embedded file: `304` when the client already holds the current bytes,
+/// the full body otherwise, both with the `ETag` and the path's cache policy.
 fn serve_embedded(
     content_type: &str,
     path: &str,
@@ -250,10 +202,8 @@ fn serve_embedded(
     )
 }
 
-/// Whether the client accepts Brotli. Token-wise rather than `contains("br")`,
-/// because "br" is short enough to appear inside another token; parameters
-/// (`br;q=0.9`) are tolerated, `q=0` is rare enough in real browsers to ignore
-/// (the previous gzip check ignored it too).
+/// Whether the client accepts Brotli, compared token-wise because "br" appears
+/// inside other tokens; a `q=0.9` parameter is tolerated.
 fn accepts_br(headers: &HeaderMap) -> bool {
     headers
         .get(header::ACCEPT_ENCODING)
@@ -287,10 +237,8 @@ enum ClientBrotli {
     Refused,
 }
 
-/// Build a response for an embedded asset, transparently handling the
-/// Brotli-at-build-time scheme. `stored` says whether `bytes` are Brotli:
-/// the CALLER decides, from the shared extension list, because Brotli has no
-/// magic bytes to sniff (unlike the gzip scheme this replaced).
+/// Build a response for an embedded asset, handling the Brotli-at-build-time
+/// scheme; the caller decides `stored` from the shared extension list.
 fn serve_asset(
     content_type: &str,
     bytes: Vec<u8>,
