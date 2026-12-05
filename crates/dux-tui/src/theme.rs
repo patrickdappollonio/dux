@@ -13,16 +13,11 @@ pub(crate) use dux_core::theme::{ThemeListing, discover_available};
 /// Broken-circle frames for spinner animations. Shared by the loading card,
 /// status line, and left-pane streaming indicator.
 pub(crate) const SPINNER_FRAMES: &[char] = &['◜', '◠', '◝', '◞', '◡', '◟'];
-/// Wall-clock milliseconds each spinner frame stays on screen. The event loop
-/// polls every 33ms while anything animates, which keeps this cadence honest.
+/// Wall-clock milliseconds each spinner frame stays on screen.
 pub(crate) const SPINNER_FRAME_MS: u128 = 75;
 
-/// The RGB `into_ratatui` folded a color down from, for the nine canonical
-/// values it remaps to named ANSI colors. Those names exist so the terminal's
-/// own 16-color profile decides what they look like, which is right for a color
-/// dux merely paints; a BLEND has no named form at all, so it has to start from
-/// the canonical channels the name stands for. Anything else (a 256-color index,
-/// `Reset`) has no defined RGB and answers `None`.
+/// The channels a color can be blended in, or `None` for a color with no
+/// defined RGB, such as a 256-color index or `Reset`.
 fn blendable_rgb(color: Color) -> Option<(u8, u8, u8)> {
     match color {
         Color::Rgb(r, g, b) => Some((r, g, b)),
@@ -39,18 +34,12 @@ fn blendable_rgb(color: Color) -> Option<(u8, u8, u8)> {
     }
 }
 
-/// How far the part of a split without focus fades toward its pane's
-/// background, after it has gone grey: a terminal cell has no opacity, so this
-/// blend is the fade.
+/// How far the unfocused part of a split fades toward its pane's background; a
+/// terminal cell has no opacity, so this blend is the fade.
 pub(crate) const UNFOCUSED_PART_FADE: f32 = 0.2;
 
-/// A PTY cell color as the part of a split without focus draws it: grayscale,
-/// then blended [`UNFOCUSED_PART_FADE`] of the way toward `pane_bg`. Every
-/// color a terminal can name resolves to channels first: RGB as it is, a
-/// 256-color index through the standard xterm palette, a named ANSI color
-/// through its canonical channels. `None` for the terminal's own default
-/// (`Reset`), which has no channels to grey; the caller decides what stands in
-/// for it.
+/// A PTY cell color as the unfocused part of a split draws it: greyed, then
+/// blended [`UNFOCUSED_PART_FADE`] toward `pane_bg`; `None` for `Reset`.
 pub(crate) fn unfocused_part_color(color: Color, pane_bg: Color) -> Option<Color> {
     let (r, g, b) = cell_rgb(color)?;
     let luma = f32_to_u8_saturating(
@@ -105,18 +94,8 @@ fn xterm256_rgb(index: u8) -> (u8, u8, u8) {
     }
 }
 
-/// The working state word's shade at `step`, the quantized pulse cell from
-/// `dux_core::working_cue::pulse_step`. Full `working` at the top of the pulse,
-/// blended toward `muted` by `working_cue::mute_blend` as the level falls, so
-/// the word breathes on the same clock as its ellipsis.
-///
-/// Written against the two tokens rather than a literal, so every theme pulses
-/// in its own palette. The resting cell is returned UNCHANGED rather than
-/// rebuilt from channels: a theme whose working token is a named ANSI color
-/// means it that way, and the terminal's profile should keep deciding the shade
-/// the word spends most of its cycle at. Only the dimmed cells become RGB,
-/// because a blend cannot be named. A color with no RGB behind it at all cannot
-/// be blended, so it rests rather than being guessed at.
+/// The working word's shade at `step`: full `working` at the top of the pulse,
+/// blended toward `muted` below it; a color with no RGB behind it rests as is.
 pub(crate) fn working_word_color(working: Color, muted: Color, step: usize) -> Color {
     let blend = dux_core::working_cue::mute_blend(step);
     if blend <= f32::EPSILON {
@@ -136,44 +115,22 @@ pub(crate) fn working_word_color(working: Color, muted: Color, step: usize) -> C
 /// drift between call sites.
 pub(crate) const DOT_GLYPH: &str = "●";
 
-/// Glyph shown (blinking, in `session_attention`) in the sidebar when an agent
-/// needs attention. The same dot the status states use: the blink and the color
-/// are what read as "needs you", not a distinct shape.
+/// The blinking glyph in the sidebar when an agent needs attention: the status
+/// dot, since the blink and the color are what read as "needs you".
 pub(crate) const ATTENTION_GLYPH: &str = DOT_GLYPH;
 
-/// Glyph shown (in `session_typing`) on an agent or terminal row while the user
-/// is typing into that PTY. A slim left-half block reads as a caret, distinct
-/// from the round status and attention dots and from the arc spinner.
+/// The glyph on an agent or terminal row while the user types into its PTY: a
+/// slim left-half block that reads as a caret.
 pub(crate) const TYPING_GLYPH: &str = "▍";
 
-/// The terminal UI's icon set: every icon that has a sensible Nerd Font
-/// counterpart, in one place, so a row never names a literal glyph.
-///
-/// Two sets exist. `PLAIN` is the default and is what the docs and their
-/// screenshots show; it uses only ordinary Unicode a stock terminal font
-/// carries. `NERD` is the opt-in add-on (`[ui] nerd_font_icons`), drawn from
-/// Nerd Fonts v3 codepoints and only legible in a terminal whose font is Nerd
-/// Font patched. Rendering picks the set from the live config on every frame
-/// through [`Glyphs::for_config`], so a toggle or a reload takes effect on the
-/// next frame with no cached copy to refresh.
-///
-/// Every glyph in both sets is a single codepoint that the `CellWidth`
-/// machinery the row layout advances columns with measures as exactly one
-/// cell; a test loops over both sets. The Nerd codepoints all sit in the
-/// Private Use Areas, whose East Asian Width is ambiguous, which that
-/// machinery (like the plain set's own `※`) counts as one.
-///
-/// Not here, because they are the same in both sets: the
-/// working spinner, the status and attention dots, the typing caret, scroll
-/// markers, the ellipsis and box drawing. Those are state cues whose shape
-/// the working cue and the attention cue fix, not icons.
+/// The terminal UI's icon set: every icon with a Nerd Font counterpart, in one
+/// place; `PLAIN` is the default and `NERD` the opt-in add-on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Glyphs {
     /// Ahead of the project name on a managed agent row's second line.
     pub project: &'static str,
-    /// The standalone identity mark, worn (in `standalone_location_fg`) by
-    /// every row whose subject lives in the user's own folder rather than a
-    /// dux-managed working copy.
+    /// The standalone identity mark, worn by every row whose subject lives in
+    /// the user's own folder rather than a dux-managed working copy.
     pub standalone: &'static str,
     /// The "owned by" mark on a session- or project-owned terminal row.
     pub owned_by: &'static str,
@@ -241,9 +198,8 @@ impl Glyphs {
         pin: "\u{26B2}",
     };
 
-    /// The opt-in Nerd Font set (Nerd Fonts v3). Each codepoint is named after
-    /// its entry in the official `glyphnames.json`; none sits in the
-    /// U+F500-U+FD46 range v3 retired.
+    /// The opt-in Nerd Font set (Nerd Fonts v3), each codepoint named after its
+    /// entry in the official `glyphnames.json`; none is in the retired range.
     pub(crate) const NERD: Glyphs = Glyphs {
         // nf-fa-folder
         project: "\u{F07B}",
@@ -280,9 +236,8 @@ impl Glyphs {
         }
     }
 
-    /// Every glyph in the set, labelled, for tests that must cover them all.
-    /// The destructuring names every field, so a new field does not compile
-    /// until it is listed here too.
+    /// Every glyph in the set, labelled, for tests that must cover them all;
+    /// the destructuring makes a new field fail to compile until it is listed here.
     #[cfg(test)]
     pub(crate) fn all(&self) -> [(&'static str, &'static str); 13] {
         let Self {
@@ -333,17 +288,15 @@ const GITHUB_PR_MERGED_LABEL: OpalineColor = OpalineColor::new(170, 100, 220);
 const GITHUB_PR_CLOSED_LABEL: OpalineColor = OpalineColor::new(140, 80, 80);
 const GITHUB_PR_DRAFT_LABEL: OpalineColor = OpalineColor::new(139, 148, 158);
 
-/// Every field is a `Color`, so the whole palette is trivially copyable. That
-/// is what lets a background worker be handed the theme it must render with
-/// instead of borrowing the app's.
+/// Every field is a `Color`, so the palette is trivially copyable and a
+/// background worker can be handed the theme it renders with.
 #[derive(Clone, Copy)]
 pub(crate) struct Theme {
     /// Base surface color, pre-filled frame-wide so every cell no widget paints
     /// inherits the theme's background instead of the terminal default.
     pub app_bg: Color,
-    /// Body-text color for plain bold or emphasis spans over `app_bg`. Without
-    /// it they fall through to the terminal's default foreground, which is
-    /// invisible on light themes.
+    /// Body-text color for plain bold or emphasis spans over `app_bg`; without
+    /// it they fall through to the terminal default, invisible on light themes.
     pub text_fg: Color,
     pub header_fg: Color,
     pub header_bg: Color,
@@ -364,33 +317,23 @@ pub(crate) struct Theme {
     )]
     pub project_icon: Color,
     pub project_missing_fg: Color,
-    /// Foreground for the standalone star and the directory label on line two.
-    /// An identity color, never a state color, so it must read quieter than the
-    /// working, typing and attention cues; defaults to the theme's info hue,
-    /// the one semantic family no row state uses.
+    /// Foreground for the standalone star and directory label, an identity
+    /// color quieter than the working, typing and attention cues.
     pub standalone_location_fg: Color,
     pub session_active: Color,
     pub session_detached: Color,
     pub session_exited: Color,
-    /// Foreground for a session row whose worktree a background worker is
-    /// removing. Defaults to `session_exited`'s shade, told apart by the
-    /// `Modifier::ITALIC` the renderer adds; a separate slot so a theme can
-    /// split the two colors.
+    /// Foreground for a session row whose worktree a worker is removing, told
+    /// apart from `session_exited` by the renderer's `ITALIC`.
     pub session_deleting: Color,
-    /// Foreground for the blinking attention glyph in the sidebar. Defaults to
-    /// the theme's `accent.primary`, overridable as `dux.session_attention`; a
-    /// dedicated slot so themes can tell "needs you" from the detached and
-    /// warning states.
+    /// Foreground for the blinking attention glyph; a dedicated slot so themes
+    /// tell "needs you" from the detached and warning states.
     pub session_attention: Color,
-    /// Foreground for the "Typing" cue (the caret glyph on line one and the
-    /// state word on line two). A dedicated slot so themes keep it distinct
-    /// from `session_active`, `session_detached` and `session_attention`;
-    /// defaults to the secondary accent for generic Opaline themes.
+    /// Foreground for the "Typing" cue, kept distinct from the active,
+    /// detached and attention states.
     pub session_typing: Color,
-    /// Foreground for the "Working" cue (the spinner on line one and the state
-    /// word on line two) while a row's PTY streams output. Distinct from
-    /// `session_active` so a working row reads green, matching the web's
-    /// `text-green-500`, while an idle-active row keeps the neutral shade.
+    /// Foreground for the "Working" cue while a row's PTY streams output,
+    /// green like the web's `text-green-500` rather than the neutral active shade.
     pub session_working: Color,
     pub status_info_fg: Color,
     pub status_info_bg: Color,
@@ -411,23 +354,12 @@ pub(crate) struct Theme {
     pub hint_dim_desc_fg: Color,
     pub hint_bar_bg: Color,
     pub overlay_border: Color,
-    /// Border ring of a modal refusing an outside click, flashed for the
-    /// one-shot cue in `app::overlay_dismiss` and then dropped back to
-    /// `overlay_border`.
-    ///
-    /// A dedicated slot: `overlay_border` defaults to `border_focused`, which
-    /// in shipped themes is the same colour as `warning_fg`, `session_attention`
-    /// or `prompt_cursor`, so every reuse candidate is invisible against the
-    /// ring it replaces in some theme. Defaults to the theme's error colour,
-    /// which collides with `border_focused` in none of them;
-    /// `the_modal_refusal_flash_is_visible_in_every_loadable_theme` pins it.
+    /// Border ring of a modal refusing an outside click, flashed from
+    /// `overlay_border`; defaults to the error color, which differs in every shipped theme.
     pub overlay_border_refused: Color,
     pub overlay_bg: Color,
-    /// The surface of an in-pane card (the quiet changes message, the dormant
-    /// tab's card): the fill inside its border ring. A pane card is not a modal,
-    /// so it does not take `overlay_bg`, which would draw a dialog where none
-    /// exists; it defaults to `app_bg`, the pane's own surface, and a theme may
-    /// set it explicitly to make the card stand off the pane.
+    /// The fill inside an in-pane card's border ring: a pane card is not a
+    /// modal, so it defaults to `app_bg` rather than `overlay_bg`.
     pub pane_card_bg: Color,
     pub overlay_dim_bg: Color,
     /// Never painted: the embedded-PTY caret is the host terminal's own cursor.
@@ -445,14 +377,11 @@ pub(crate) struct Theme {
     pub scroll_indicator_fg: Color,
     pub scroll_indicator_bg: Color,
     pub warning_fg: Color,
-    /// Text that reports something went well: an OK line in the server log, a
-    /// 2xx status in its access log. The theme's own success color, so a
-    /// success never borrows a diff color that happens to be green.
+    /// Text that reports something went well, in the theme's own success color
+    /// rather than a diff color that happens to be green.
     pub success_fg: Color,
-    /// Emphasis for the search-matched substring of a row label (BOLD is added
-    /// at the render site). A foreground, not a background: the framed-row
-    /// selection tints the row while keeping each span's fg, so the emphasis
-    /// stays legible inside a selected row.
+    /// Emphasis for the search-matched substring of a row label; a foreground,
+    /// so the emphasis stays legible inside a tinted selection.
     pub search_match_fg: Color,
     pub button_active_fg: Color,
     pub button_confirm_border: Color,
@@ -465,10 +394,8 @@ pub(crate) struct Theme {
     pub input_cursor_bg: Color,
     pub input_label_fg: Color,
     pub diff_binary_fg: Color,
-    /// The marker for a file the repository excludes from diffs (`-diff`
-    /// in a `.gitattributes`). Muted rather than warning-toned: unlike a
-    /// binary there is nothing wrong with the file, git simply will not
-    /// count its lines, and the diff viewer still opens it.
+    /// The marker for a file the repository excludes from diffs (`-diff` in
+    /// `.gitattributes`): muted, since nothing is wrong with the file.
     pub diff_excluded_fg: Color,
     pub diff_stat_add_fg: Color,
     pub diff_stat_remove_fg: Color,
@@ -494,16 +421,8 @@ pub(crate) struct Theme {
     pub help_body_fg: Color,
 }
 
-/// Load a theme by name.
-///
-/// Resolution order:
-///  1. `<config_dir>/themes/<name>.toml`: user-authored themes win first.
-///  2. The bundled `dux-dark` TOML (embedded at compile time).
-///  3. An Opaline built-in (Catppuccin, Nord, Dracula, …). Names use
-///     underscores, e.g. `tokyo_night`, `catppuccin_mocha`.
-///
-/// Returns an error if none of the above match. The caller is expected to fall
-/// back to [`Theme::fallback`] in that case.
+/// Load a theme by name from the user's themes directory, the bundled
+/// `dux-dark`, or an Opaline built-in; an unknown name is an error.
 pub(crate) fn load(name: &str, paths: &DuxPaths) -> Result<Theme> {
     let user_path = paths.root.join("themes").join(format!("{name}.toml"));
     if user_path.exists() {
@@ -516,11 +435,8 @@ pub(crate) fn load(name: &str, paths: &DuxPaths) -> Result<Theme> {
             .context("bundled dux-dark theme failed to load (this is a dux bug)");
     }
 
-    // Theme ids in dux match opaline's TOML filenames (`catppuccin_mocha`,
-    // `tokyo_night`). Opaline's runtime registry uses kebab-case ids derived
-    // from those filenames, so translate underscores → hyphens before the
-    // lookup. The original form is also tried as a fallback to forgive any
-    // legacy hyphenated id that may already live in someone's config.
+    // Opaline's registry ids are kebab-case; translate before the lookup and
+    // also try the name as given, for a config that already hyphenated it.
     let candidates: [String; 2] = [name.replace('_', "-"), name.to_string()];
     for candidate in &candidates {
         if let Some(mut theme) = opaline::load_by_name(candidate) {
@@ -537,9 +453,8 @@ pub(crate) fn load(name: &str, paths: &DuxPaths) -> Result<Theme> {
     ))
 }
 
-/// Load a theme by name and fall back to the bundled `dux-dark` if the lookup
-/// fails. Returns the theme and an optional human-readable warning message
-/// suitable for the status line (`Some` only when a fallback occurred).
+/// Load a theme by name, falling back to the bundled `dux-dark` with a
+/// status-line warning when the lookup fails.
 pub(crate) fn load_or_fallback(name: &str, paths: &DuxPaths) -> (Theme, Option<String>) {
     match load(name, paths) {
         Ok(theme) => (theme, None),
@@ -570,18 +485,15 @@ fn load_from_str(toml_str: &str) -> Result<Theme> {
     Ok(Theme::from_opaline(&theme))
 }
 
-/// Inject derived `dux.*` tokens into a theme that doesn't already define
-/// them. This lets generic Opaline built-ins (Nord, Catppuccin, …) drive the
-/// dux UI without having to know the dux token namespace, while still letting
-/// dux-aware themes override every dux token explicitly.
+/// Inject the derived `dux.*` defaults into a theme that does not define them,
+/// so generic Opaline built-ins drive the dux UI and dux-aware themes can override each token.
 #[expect(
     clippy::too_many_lines,
     reason = "one default per dux theme token, derived from the theme's semantic colors"
 )]
 fn register_dux_defaults(theme: &mut OpalineTheme) {
-    // Resolve the standard Opaline semantic tokens once. `theme.color()`
-    // returns OpalineColor::FALLBACK (gray) for missing tokens, which keeps
-    // unknown themes legible rather than panicking.
+    // Resolve the standard Opaline tokens once; theme.color() returns FALLBACK
+    // gray for a missing token, which keeps unknown themes legible.
     let text_primary = theme.color("text.primary");
     let text_muted = theme.color("text.muted");
     let text_dim = theme.color("text.dim");
@@ -708,10 +620,8 @@ fn register_dux_defaults(theme: &mut OpalineTheme) {
     theme.register_default_token("dux.tip_text_fg", text_dim);
     theme.register_default_token("dux.tip_highlight_fg", accent_secondary);
 
-    // Pull request colors default to GitHub's PR state palette instead of the
-    // active theme's semantic colors. User themes may still override these
-    // `dux.pr_*` tokens explicitly, but generic themes should not accidentally
-    // repaint GitHub-specific open/closed/merged statuses.
+    // Pull request colors default to GitHub's PR palette rather than the
+    // theme's semantic colors; a theme can still override the `dux.pr_*` tokens.
     theme.register_default_token("dux.pr_open_bg", GITHUB_PR_OPEN_BG);
     theme.register_default_token("dux.pr_merged_bg", GITHUB_PR_MERGED_BG);
     theme.register_default_token("dux.pr_closed_bg", GITHUB_PR_CLOSED_BG);
@@ -723,15 +633,10 @@ fn register_dux_defaults(theme: &mut OpalineTheme) {
     theme.register_default_token("dux.pr_draft_label", GITHUB_PR_DRAFT_LABEL);
 }
 
-/// Convert an [`OpalineColor`] (always RGB) into a [`ratatui::style::Color`],
-/// remapping a few canonical RGB values back to their named ANSI equivalents.
-///
-/// The remap routes those values through the terminal's own 16-color profile,
-/// so a user whose "cyan" is not `#00ffff` keeps it. A custom theme specifying
-/// exactly `#00ffff` is routed the same way, deliberately.
-/// Blend `top` over `bottom` at `alpha` (0.0 = all bottom, 1.0 = all top).
-/// Only defined for RGB colors; anything else returns `bottom` unchanged, since
-/// named ANSI colors resolve through the terminal palette and can't be mixed.
+/// Convert an [`OpalineColor`] to a [`ratatui::style::Color`], remapping the
+/// canonical RGB values back to named ANSI colors so the terminal profile decides them.
+/// Blend `top` over `bottom` at `alpha` (0.0 = all bottom, 1.0 = all top); only
+/// RGB colors blend, anything else returns `bottom`.
 fn blend_over(top: Color, bottom: Color, alpha: f32) -> Color {
     match (top, bottom) {
         (Color::Rgb(tr, tg, tb), Color::Rgb(br, bg, bb)) => {
@@ -781,11 +686,8 @@ impl FocusState {
 }
 
 impl Theme {
-    /// Whether the app background is lighter than the body text, which is what
-    /// decides how a QR code is drawn in the theme's own two colors: the darker
-    /// of them must be the code's dark modules. A color with no RGB behind it
-    /// (the terminal's own default) cannot be measured, and counts as the dark
-    /// background most terminals have.
+    /// Whether the app background is lighter than the body text, which decides
+    /// which of the two is a QR code's ink; an unmeasurable color counts as dark.
     pub(crate) fn background_is_lighter_than_text(&self) -> bool {
         let luma = |color: Color| {
             blendable_rgb(color).map(|(r, g, b)| {
@@ -798,11 +700,8 @@ impl Theme {
         }
     }
 
-    /// Build a [`Theme`] from a fully-resolved Opaline theme. Every field is
-    /// looked up via the `dux.<field>` namespace; defaults are injected by
-    /// [`register_dux_defaults`] before this is called, so missing tokens fall
-    /// back to standard Opaline semantic colors rather than the `FALLBACK`
-    /// gray.
+    /// Build a [`Theme`] from a fully-resolved Opaline theme, reading each
+    /// `dux.<field>` token that [`register_dux_defaults`] has filled in.
     pub(crate) fn from_opaline(theme: &OpalineTheme) -> Self {
         let pick = |token: &str| into_ratatui(theme.color(token));
         Self {
@@ -897,16 +796,14 @@ impl Theme {
         }
     }
 
-    /// Last-resort theme used when `theme::load` fails. Loads the bundled
-    /// `dux-dark.toml` which is embedded at compile time, so this never fails
-    /// in a correctly-built binary.
+    /// Last-resort theme: the bundled `dux-dark` embedded at compile time, so
+    /// it cannot fail to load.
     pub(crate) fn fallback() -> Self {
         load_from_str(DUX_DARK_TOML).expect("bundled dux-dark theme must always parse")
     }
 
-    /// The original dux dark palette. Kept for tests, snapshots, and any
-    /// future caller that wants the exact pre-Opaline default without
-    /// going through the loader. Equivalent to [`Self::fallback`].
+    /// The original dux dark palette, equivalent to [`Self::fallback`], kept
+    /// for tests and snapshots.
     #[cfg(test)]
     pub(crate) fn default_dark() -> Self {
         Self::fallback()
@@ -934,17 +831,8 @@ impl Theme {
         }
     }
 
-    /// Border style for one focusable control inside an overlay (a text field's
-    /// frame, a filter box's frame), where the unfocused state is the modal's
-    /// own `overlay_border`.
-    ///
-    /// Deliberately not `border_focused`: `overlay_border` defaults to it (see
-    /// `register_default_token`), so a focused/unfocused pair drawn from those
-    /// two tokens is one colour in the default theme. The focused state uses
-    /// the app's focused-control idiom instead, `button_active_fg` plus BOLD,
-    /// so the two states differ in colour and weight even if a theme maps the
-    /// colours together;
-    /// `the_overlay_field_focus_is_visible_in_every_loadable_theme` pins it.
+    /// Deliberately not `border_focused`, which `overlay_border` defaults to: the
+    /// focused state is `button_active_fg` plus BOLD, so the two always differ.
     pub(crate) fn overlay_field_border_style(&self, focused: FocusState) -> Style {
         if focused == FocusState::Focused {
             Style::default()
@@ -955,38 +843,20 @@ impl Theme {
         }
     }
 
-    /// The modal surface as a style: the dialog body text (`text_fg`) on the
-    /// modal background (`overlay_bg`). Every dialog surface is painted in it,
-    /// so body prose that sets no color of its own reads in the theme's text
-    /// color rather than the host terminal's default foreground.
+    /// The modal surface as a style: the dialog body text on the modal
+    /// background, so prose that sets no color reads in the theme's text color.
     pub(crate) fn overlay_surface_style(&self) -> Style {
         Style::default().fg(self.text_fg).bg(self.overlay_bg)
     }
 
-    /// The pane card surface as a style: the body text (`text_fg`) on
-    /// `pane_card_bg`. The card shares a modal's ring and title, but it is part
-    /// of the pane it sits in, so it is filled with the pane's surface rather
-    /// than the modal one.
+    /// The pane card surface: the body text on `pane_card_bg`, the pane's own
+    /// surface rather than the modal one.
     pub(crate) fn pane_card_surface_style(&self) -> Style {
         Style::default().fg(self.text_fg).bg(self.pane_card_bg)
     }
 
-    /// The style of a name chip: the dialog body's own colors swapped, the
-    /// modal surface (`overlay_bg`) on the body text (`text_fg`), with no bold.
-    /// A chip therefore reads exactly as well as the sentence around it and
-    /// stands off the surface by that same contrast in every theme, with no
-    /// token of its own to set. Callers never apply it by hand: the shared
-    /// `name_chip` component pads the name and applies it, so every name in
-    /// every dialog is the same shape.
-    ///
-    /// This style is also how a chip is RECOGNISED: `wrap_styled_lines` keeps
-    /// any span carrying [`NAME_CHIP_MARKER`] whole, never breaking a row
-    /// inside it, including a chip a caller has since restyled (the marker
-    /// survives `Style::patch`). It knows a chip by that marker rather than by
-    /// the two colors, which are ordinary theme colors a caret or a highlight
-    /// may share. Do not reuse this style for other text, or that text will
-    /// refuse to wrap; a look that merely resembles a chip needs a style of its
-    /// own.
+    /// The name chip style: the dialog body's colors swapped, carrying
+    /// [`NAME_CHIP_MARKER`] so the line wrapper keeps a chip unbroken.
     pub(crate) fn name_style(&self) -> Style {
         Style::default()
             .fg(self.overlay_bg)
@@ -1001,23 +871,16 @@ impl Theme {
             .add_modifier(Modifier::BOLD)
     }
 
-    /// The cursor on a picker row that cannot be picked: a bar in the dimmed
-    /// description tone with the modal surface as its text, so the row reads
-    /// as the one under the cursor and as unavailable at once, and never as
-    /// [`Self::selection_style`]'s pickable selection. Built from the two
-    /// colors a greyed-out row is already drawn in, swapped, so it is as
-    /// legible in every theme as that row is.
+    /// The cursor on a picker row that cannot be picked: the dimmed description
+    /// tone with the modal surface as its text, so it never reads as a pickable selection.
     pub(crate) fn unavailable_selection_style(&self) -> Style {
         Style::default()
             .fg(self.overlay_bg)
             .bg(self.hint_dim_desc_fg)
     }
 
-    /// A faint, theme-derived background for the accent-bar selection: the
-    /// theme's selection color blended a little over the app background, so it
-    /// always tracks whatever accent the active theme uses (no hardcoded tint).
-    /// Falls back to the plain app background when either color is not RGB (a
-    /// named ANSI color can't be blended predictably).
+    /// A faint accent-bar tint: the selection color blended a little over the
+    /// app background, falling back to the app background when either is not RGB.
     pub(crate) fn selection_bar_tint(&self) -> Color {
         blend_over(self.selection_bg, self.app_bg, 0.16)
     }
@@ -1039,11 +902,8 @@ impl Theme {
         }
     }
 
-    /// A key badge with no background of its own: it takes the background of
-    /// whatever it is painted over (a dialog, a pane, the footer bar), exactly
-    /// as the description beside it does. Naming a background here would be
-    /// wrong on every surface but that one; `Color::Reset` would be wrong on
-    /// all of them, since it falls through to the terminal default.
+    /// A key badge with no background of its own, so it takes the background of
+    /// whatever it is painted over.
     pub(crate) fn key_badge_default<'a>(&self, key: &'a str) -> Vec<Span<'a>> {
         badge_spans(key, self.hint_bracket_fg, self.hint_key_fg)
     }
@@ -1067,16 +927,8 @@ fn badge_spans(key: &str, bracket: Color, key_fg: Color) -> Vec<Span<'_>> {
     ]
 }
 
-/// What makes a style a name chip's: this modifier in the style's REMOVE set.
-///
-/// A chip is told apart structurally, never by its colors, because its colors
-/// are the dialog body's own swapped and anything else drawn in that pair (a
-/// text-input caret, in themes whose caret tokens resolve to it) would
-/// otherwise be kept whole by the wrapper as if it were a name. Removing
-/// `HIDDEN` paints nothing: a chip is never hidden, so the cell looks exactly
-/// as it would without the marker, and nothing else in dux removes it. The
-/// marker survives `Style::patch`, so a caller that restyles a chip (dims it
-/// for a disabled row) still has a chip.
+/// What makes a style a name chip's: this modifier in the style's REMOVE set, so
+/// a chip is told apart structurally rather than by its colors and survives `Style::patch`.
 pub(crate) const NAME_CHIP_MARKER: Modifier = Modifier::HIDDEN;
 
 /// Whether `style` is a name chip's: whether it carries [`NAME_CHIP_MARKER`].
@@ -1359,7 +1211,7 @@ mod tests {
             );
             // Not just the BOLD weight: the colours must differ too, so the cue
             // survives a terminal that renders bold as a font weight only (or
-            // ignores it). This holds for all 40 loadable themes today.
+            // ignores it).
             assert_ne!(
                 focused.fg, unfocused.fg,
                 "theme {} distinguishes a focused overlay field by weight alone; \

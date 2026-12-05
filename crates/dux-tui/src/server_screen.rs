@@ -1,29 +1,5 @@
-//! Server status screen shown by the binary while the TUI↔server flip is
-//! serving the web UI in this process.
-//!
-//! After a flip the App's terminal teardown (`ratatui::restore()`) has already
-//! run, so the terminal is back in cooked mode. This screen owns the full
-//! raw/alt-screen/hidden-cursor lifecycle while serving and restores all of it
-//! in `Drop` (best-effort, errors ignored), so no exit path, a panic included,
-//! leaves the user with a wedged terminal. [`restore_terminal`] is the same
-//! restore, exposed for the one exit that runs no destructor: a second stop
-//! signal mid-shutdown, which ends the process outright.
-//!
-//! Its log viewer shows the server's console, the very lines `dux server`
-//! prints, drawn from their segments through the theme rather than reworded or
-//! filtered. The viewer scrolls back through the user's scroll bindings; while
-//! it is scrolled back, new lines do not move what is on screen, and the panel
-//! says how many arrived below.
-//!
-//! The binary drives it as the `serve_with_engine` tick closure: every engine
-//! loop iteration calls [`ServerStatusScreen::tick`], which polls keys without
-//! blocking and redraws when the displayed uptime second changes, a line
-//! arrives, or the view scrolls, so the refresh cadence is wall-clock and event
-//! driven rather than tick driven.
-//!
-//! dux-web never sees crossterm or ratatui: the tick closure is a generic
-//! `FnMut`, wired up by the binary (`crates/dux/src/main.rs`), the only crate
-//! that depends on both.
+//! The server status screen the binary shows while the TUI↔server flip serves
+//! the web UI in this process, with a live view of the server's console.
 
 use crate::numeric::usize_to_u16_wrapping;
 use std::collections::VecDeque;
@@ -65,8 +41,7 @@ pub enum ServerScreenTick {
 }
 
 /// Semantic role for a header line, mapped to concrete [`Theme`] fields when
-/// building ratatui spans. Keeping the content builder ([`header_lines`])
-/// terminal-free and theme-free makes it unit-testable.
+/// building spans; keeping the content builder terminal-free makes it unit-testable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Role {
     /// The "dux" wordmark, accent-styled and bold.
@@ -84,9 +59,8 @@ enum Role {
 /// A single header line: a sequence of `(text, role)` segments.
 type ScreenLine = Vec<(String, Role)>;
 
-/// Where the log view sits, in wrapped rows counted up from the newest line, so
-/// a line arriving at the bottom does not move a view that is scrolled back
-/// unless the view is told how many rows arrived.
+/// Where the log view sits in wrapped rows counted up from the newest line, so
+/// a line arriving below does not move a scrolled-back view.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct LogScroll {
     /// Rows between the bottom of the view and the newest row. 0 follows.
@@ -100,9 +74,8 @@ impl LogScroll {
         self.offset == 0
     }
 
-    /// Lines arrived. Following, the view moves with them; scrolled back, it
-    /// holds still by moving its offset up past the rows they took, and counts
-    /// them.
+    /// Lines arrived: a following view moves with them; a scrolled-back one
+    /// moves its offset past the rows they took and counts them.
     fn lines_arrived(&mut self, lines: usize, rows: usize) {
         if !self.following() {
             self.offset += rows;
@@ -174,13 +147,8 @@ pub(crate) enum ExitKind {
     QuitProcess,
 }
 
-/// The viewer's own copy of the log, kept wrapped and ready to draw.
-///
-/// Built incrementally: each sync copies and wraps only the lines that arrived
-/// since the last one, and a line falling off the top of the buffer takes its
-/// rows with it, so a busy server costs the engine-loop thread per new line
-/// rather than per buffered line. Only a width change (or the startup lines
-/// being pinned) wraps everything again. Drawing clones only the rows in view.
+/// The viewer's own copy of the log, wrapped and ready to draw; a sync copies
+/// and wraps only the lines that arrived.
 struct LogView {
     capacity: usize,
     /// The width the rows were wrapped at; 0 until the first draw measures it.
@@ -244,9 +212,8 @@ impl LogView {
         wrap_styled_lines(&[log_line(line, theme)], self.width)
     }
 
-    /// Bring the copy up to date with `ring`. Copies only what arrived, unless
-    /// the startup lines were pinned since, which reshapes the whole log and
-    /// so is read whole (once, at startup).
+    /// Bring the copy up to date with `ring`, copying only what arrived; a
+    /// changed pin version reads the whole log again.
     fn sync(&mut self, ring: &ActivityRing, theme: &Theme) -> Arrived {
         if ring.pin_version() != self.pin_version {
             self.pin_version = ring.pin_version();
@@ -303,9 +270,8 @@ impl LogView {
             .collect();
     }
 
-    /// Whether the pinned startup stays on top while the rest scrolls: when it
-    /// fits in half the panel. A taller one scrolls with the log instead, so it
-    /// is never cut off on a small terminal (and still never evicted).
+    /// Whether the pinned startup stays on top while the rest scrolls: only
+    /// while it fits in half the panel.
     fn pinned_sticks(&self, panel_rows: usize) -> bool {
         self.pinned_rows.len() <= panel_rows / 2
     }
@@ -353,11 +319,8 @@ impl LogView {
     }
 }
 
-/// Where the status screen's terminal stands: held (drawing allowed) or handed
-/// back. A frame and a restore never overlap: drawing happens under the lock
-/// and only while held, and a restore takes the lock and marks the terminal
-/// released, so once a forced exit has given the terminal back no frame can
-/// land on the shell's screen behind it.
+/// Where the status screen's terminal stands: frames draw only while it is
+/// held, and a restore marks it released under the same lock.
 struct TerminalGate {
     released: Mutex<bool>,
 }
@@ -447,10 +410,8 @@ impl std::fmt::Debug for ServerStatusScreen {
 }
 
 impl ServerStatusScreen {
-    /// Enter the alternate screen + raw mode + hide the cursor, load the theme
-    /// and the key bindings, and draw the first frame. The caller (binary) falls
-    /// back to a plain line if this returns `Err`: the server must still run
-    /// even if the status screen cannot be set up.
+    /// Enter raw mode, the alternate screen and a hidden cursor, load the theme
+    /// and bindings, and draw the first frame; the binary falls back to a plain line.
     ///
     /// # Errors
     ///
@@ -467,9 +428,8 @@ impl ServerStatusScreen {
         // same warning, so the fallback warning string is dropped here.
         let (theme, _warning) = crate::theme::load_or_fallback(theme_name, paths);
 
-        // `Drop` only runs once `Self` is constructed, so a setup step that
-        // fails after raw mode is enabled must undo it by hand. `enter_terminal`
-        // does that cleanup on error.
+        // `Drop` runs only once `Self` exists, so `enter_terminal` undoes a
+        // partial setup itself when it fails.
         let terminal = enter_terminal()?;
         TERMINAL_GATE.hold();
 
@@ -497,10 +457,8 @@ impl ServerStatusScreen {
         Ok(screen)
     }
 
-    /// Non-blocking poll: drain pending input, act on exit and scroll keys, and
-    /// redraw when something visible changed. Returns the action the binary
-    /// should take. Rendering errors are swallowed: a failed redraw must not
-    /// crash the server or strand the user; the next tick retries.
+    /// Non-blocking poll: drain input, act on exit and scroll keys, and redraw
+    /// when something visible changed; a failed redraw is retried on the next tick.
     pub fn tick(&mut self) -> ServerScreenTick {
         let bindings = &self.bindings;
         let mut scrolls = Vec::new();
@@ -547,9 +505,8 @@ impl ServerStatusScreen {
         ServerScreenTick::Continue
     }
 
-    /// Show a persistent shutdown status line under the exit hints and redraw
-    /// immediately, picking up the matching log line the console just recorded.
-    /// Render errors are swallowed: the process is about to exit either way.
+    /// Show a persistent shutdown status line under the exit hints and redraw at
+    /// once, picking up the log line the console just recorded.
     pub fn show_shutdown_message(&mut self, message: impl Into<String>) {
         self.shutdown_done = self.shutdown_message.is_some();
         self.shutdown_message = Some(message.into());
@@ -558,11 +515,8 @@ impl ServerStatusScreen {
         let _ = self.draw(secs);
     }
 
-    /// One turn of the quit's wait for the children, on the thread the screen
-    /// lives on: read the keys (the terminal is in raw mode, so Ctrl-c is a key
-    /// here, not a signal), scroll the log on its scroll keys, redraw after a
-    /// resize, a scroll or when the log moved, and say whether a Ctrl-c asked to
-    /// stop waiting and quit now.
+    /// One turn of the quit's wait for the children: read keys (Ctrl-c is a key
+    /// in raw mode, not a signal), scroll the log, redraw, and report a force quit.
     pub fn shutdown_tick(&mut self) -> bool {
         let terminal = crate::terminal_input::terminal();
         let keys = &mut self.keys;
@@ -665,7 +619,6 @@ impl ServerStatusScreen {
                         ])
                         .split(area);
 
-                    // ── Header (centered, no border) ────────────────────────────
                     let header_text: Vec<Line<'_>> =
                         header.iter().map(|s| header_line(s, theme)).collect();
                     let header_para = Paragraph::new(header_text)
@@ -675,7 +628,6 @@ impl ServerStatusScreen {
                         .style(Style::default().bg(theme.app_bg));
                     frame.render_widget(header_para, chunks[0]);
 
-                    // ── Log panel (rounded, themed) ─────────────────────────────
                     measured = draw_log_panel(
                         frame,
                         chunks[1],
@@ -689,7 +641,6 @@ impl ServerStatusScreen {
                         },
                     );
 
-                    // ── Footer hints (centered) ─────────────────────────────────
                     let footer_para = Paragraph::new(footer)
                         .alignment(Alignment::Center)
                         .style(Style::default().bg(theme.app_bg));
@@ -706,18 +657,15 @@ impl ServerStatusScreen {
 }
 
 impl Drop for ServerStatusScreen {
-    /// Restore the terminal unconditionally and best-effort. Errors are ignored
-    /// because `Drop` cannot return them and a failed restore must not panic
-    /// during unwinding.
+    /// Restore the terminal unconditionally and best-effort; `Drop` cannot
+    /// return the error and must not panic during unwinding.
     fn drop(&mut self) {
         restore_terminal();
     }
 }
 
 /// Give the terminal back to the shell: leave the alternate screen, show the
-/// cursor, leave raw mode. Best-effort and done once, so it is safe to call
-/// from the status screen's `Drop` and again from a forced exit that runs no
-/// destructor, and no frame is drawn after it.
+/// cursor, leave raw mode. Safe after the first restore; no frame follows it.
 pub fn restore_terminal() {
     TERMINAL_GATE.release(|| {
         let _ = execute!(stdout(), terminal::LeaveAlternateScreen, cursor::Show);
@@ -738,10 +686,8 @@ struct ShutdownTurn {
     scrolls: Vec<Action>,
 }
 
-/// Fold the events waiting for a shutdown turn. The return keys (`q`, `Esc`)
-/// mean "back to dux", which a quit under way has no use for, so they are
-/// ignored. A read that fails ends the turn; the wait hands the screen another
-/// one on its next pass (every 50 ms), so a failing terminal never spins this.
+/// Fold the events waiting for a shutdown turn; the return keys mean "back to
+/// dux", which a quit under way has no use for, so they are ignored.
 fn shutdown_turn(
     events: impl Iterator<Item = std::io::Result<Event>>,
     bindings: &RuntimeBindings,
@@ -762,9 +708,8 @@ fn shutdown_turn(
     turn
 }
 
-/// The status screen's reader of its terminal. It starts with what the
-/// windowed interface left unread, and leaves what it does not read for the
-/// interface that comes back after it.
+/// The status screen's reader of its terminal: it starts with what the windowed
+/// interface left unread and leaves what it does not read for the interface after it.
 #[derive(Debug)]
 pub(crate) struct ScreenKeys {
     input: crate::terminal_input::TerminalInput,
@@ -794,8 +739,7 @@ impl ScreenKeys {
     }
 
     /// The next event of the bytes waiting, decoded as crossterm decodes them,
-    /// reading one more chunk from `terminal` when the decoded ones run out.
-    /// `None` once nothing more is ready.
+    /// reading one more chunk from `terminal` when they run out; `None` when none is ready.
     fn next_event(&mut self, terminal: BorrowedFd<'_>) -> Option<std::io::Result<Event>> {
         loop {
             if let Some(event) = self.input.next_event() {
@@ -847,9 +791,8 @@ fn read_ready_chunk(
     Ok(n > 0)
 }
 
-/// Act on the keys waiting on `terminal` with `on_key` until one of them asks
-/// to leave the screen, which leaves every byte after it unread. A read that
-/// fails ends the turn.
+/// Act on the keys waiting on `terminal` until one asks to leave the screen,
+/// leaving every byte after it unread; a failed read ends the turn.
 pub(crate) fn read_screen_keys(
     keys: &mut ScreenKeys,
     terminal: BorrowedFd<'_>,
@@ -865,13 +808,8 @@ pub(crate) fn read_screen_keys(
     None
 }
 
-/// Clamp the scroll position to what there is, and only then decide what the
-/// bottom border says, so the note describes the position actually drawn.
-/// Returns the first scrolling row to draw and the note, if any.
-///
-/// `lines_below` counts the lines after a given row; the new-lines count is
-/// capped at it, because a full buffer drops lines and more can have arrived
-/// than are still there to scroll to.
+/// Clamp the scroll position to what there is, then build the bottom-border note
+/// from the position actually drawn; returns the first scrolling row and its note.
 fn place_log(
     scroll: &mut LogScroll,
     viewport: usize,
@@ -885,9 +823,8 @@ fn place_log(
     (start, scrolled_back_note(scroll, end_label))
 }
 
-/// Enable raw mode, enter the alternate screen, hide the cursor, and build the
-/// ratatui terminal. On any failure after raw mode is enabled, undo the partial
-/// setup before returning the error.
+/// Enter raw mode, the alternate screen and a hidden cursor, undoing the partial
+/// setup if anything after raw mode fails.
 fn enter_terminal() -> Result<crate::screen_backend::ScreenTerminal> {
     terminal::enable_raw_mode()?;
     if let Err(err) = execute!(stdout(), terminal::EnterAlternateScreen, cursor::Hide) {
@@ -1029,11 +966,8 @@ fn wrapped_row_count(segments: &ScreenLine, inner_width: u16) -> u16 {
     usize_to_u16_wrapping(chars.div_ceil(width))
 }
 
-/// Map a key to what it does here. The return and quit keys are not bindings:
-/// the TUI keybinding system is not running in server mode, so `q`/`Q`/`Esc`
-/// return to the TUI and `Ctrl-c` quits, answered before the bindings are
-/// consulted. Everything else goes to the bindings, where the scroll actions
-/// live.
+/// Map a key to what it does here: the return and quit keys are answered before
+/// the bindings, since the TUI keybinding system is not running in server mode.
 fn screen_key(key: KeyEvent, bindings: &RuntimeBindings) -> Option<ScreenKey> {
     if let Some(exit) = action_for_key(key) {
         return Some(ScreenKey::Exit(exit));
@@ -1069,9 +1003,8 @@ fn action_for_key(key: KeyEvent) -> Option<ExitKind> {
     }
 }
 
-/// The note on the log panel's bottom border while it is scrolled back: how
-/// many lines arrived below, and which key follows the log again. `None` while
-/// following, when there is nothing to say.
+/// The note on the log panel's bottom border while scrolled back: how many lines
+/// arrived below and which key follows the log again; `None` while following.
 fn scrolled_back_note(scroll: &LogScroll, end_label: Option<&str>) -> Option<String> {
     if scroll.following() {
         return None;
@@ -1102,11 +1035,8 @@ fn format_uptime(secs: u64) -> String {
     }
 }
 
-/// Build the header content (logo, heading, URLs, uptime). The reachability
-/// note is not here: the startup banner pinned on top of the log carries it,
-/// with its warning glyph, word for word as `dux server` prints it, and the
-/// header repeating it was the same sentence twice on one screen (and three
-/// rows the log could use on a short terminal).
+/// Build the header content (logo, heading, URLs, uptime); the reachability note
+/// is left to the pinned startup banner, as `dux server` prints it.
 fn header_lines(urls: &[String], uptime_secs: u64) -> Vec<ScreenLine> {
     let mut lines: Vec<ScreenLine> = Vec::new();
 
@@ -1127,12 +1057,6 @@ fn header_lines(urls: &[String], uptime_secs: u64) -> Vec<ScreenLine> {
     lines
 }
 
-/// The footer's rows, each fitted to `width` columns: the log's scroll keys
-/// (read from the bindings, and only those that reach this screen), the two
-/// exit hints, and a muted shutdown status row once teardown has started.
-///
-/// The exit keys are not bindings: [`action_for_key`] answers them itself, so
-/// they are named as they are.
 /// Where the quit's shutdown stands, as the footer tells it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ShutdownPhase<'a> {
@@ -1226,9 +1150,8 @@ fn tone_color(theme: &Theme, tone: LogTone) -> ratatui::style::Color {
     }
 }
 
-/// A QR code's rich spelling is dark modules drawn on light (it is the same
-/// text `dux server` prints black on white), so the darker of the theme's text
-/// and background is the ink and the lighter is the paper.
+/// A QR code is dark modules on light (the text `dux server` prints black on
+/// white), so the darker of text and background is the ink.
 fn qr_style(theme: &Theme) -> Style {
     if theme.background_is_lighter_than_text() {
         Style::default().fg(theme.text_fg).bg(theme.app_bg)
@@ -1237,8 +1160,7 @@ fn qr_style(theme: &Theme) -> Style {
     }
 }
 
-/// The URLs the header lists: the serve's live list once it has published one
-/// (its listeners, this machine's `MagicDNS` URL, any `tailscale serve` route),
+/// The URLs the header lists: the serve's live list once it has published one,
 /// and the addresses captured as the flip started until then.
 fn header_urls(live: &[String], captured: &[String]) -> Vec<String> {
     if live.is_empty() {
@@ -1248,9 +1170,8 @@ fn header_urls(live: &[String], captured: &[String]) -> Vec<String> {
     }
 }
 
-/// Draw one server log line from its segments, with every segment's text
-/// exactly as `dux server` prints it (its rich spelling: the tone glyph, never
-/// color alone) and each role styled through the theme.
+/// Draw one server log line from its segments, each segment's text exactly as
+/// `dux server` prints it and styled through the theme.
 fn log_line(line: &LogLine, theme: &Theme) -> Line<'static> {
     let spans: Vec<Span<'static>> = line
         .segments
@@ -1291,18 +1212,15 @@ fn log_line(line: &LogLine, theme: &Theme) -> Line<'static> {
     Line::from(spans)
 }
 
-/// Every log line drawn and wrapped to `width`, one entry per screen row. The
-/// viewer no longer does this per frame ([`LogView`] wraps incrementally); it is
-/// kept for the tests and the benchmark that compare against it.
+/// Every log line drawn and wrapped to `width`, one entry per screen row; kept
+/// for the tests and benchmark that compare against the viewer.
 #[cfg(test)]
 fn wrapped_log_rows(lines: &[LogLine], theme: &Theme, width: usize) -> Vec<Line<'static>> {
     let drawn: Vec<Line<'static>> = lines.iter().map(|line| log_line(line, theme)).collect();
     wrap_styled_lines(&drawn, width)
 }
 
-// ---------------------------------------------------------------------------
 // The server log viewer
-// ---------------------------------------------------------------------------
 
 /// What a key did to the viewer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
