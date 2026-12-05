@@ -8,13 +8,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use dux_core::config::{DuxPaths, ProjectConfig, ProviderCommandConfig};
+use dux_core::config::{ProjectConfig, ProviderCommandConfig};
 use dux_core::engine::Engine;
 use dux_core::storage::SessionStore;
 use dux_web::bootstrap::bootstrap_engine;
 use dux_web::{ServerExit, ServerTick, serve_with_engine};
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
+#[path = "support/paths.rs"]
+mod paths;
+use paths::paths_in;
 
 fn sample_session(
     id: &str,
@@ -54,14 +57,7 @@ fn sample_session(
 fn build_engine() -> (Engine, dux_core::test_scratch::ScratchDir) {
     let tmp = dux_core::test_scratch::ScratchDir::new();
     let root = tmp.path().to_path_buf();
-    let paths = DuxPaths {
-        root: root.clone(),
-        config_path: root.join("config.toml"),
-        sessions_db_path: root.join("sessions.sqlite3"),
-        worktrees_root: root.join("worktrees"),
-        lock_path: root.join("dux.lock"),
-        socket_path: root.join("dux.sock"),
-    };
+    let paths = paths_in(&root);
     std::fs::create_dir_all(&paths.worktrees_root).expect("create the test directory");
     {
         let store = SessionStore::open(&paths.sessions_db_path).expect("open the session store");

@@ -25,14 +25,17 @@ use dux_web::engine_actor::spawn_engine_thread_with_tick;
 
 #[path = "support/engine_tick.rs"]
 mod engine_tick;
-use engine_tick::TEST_ENGINE_TICK;
 use dux_web::server::{AppState, RouterParams, build_app};
+use engine_tick::TEST_ENGINE_TICK;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
 const PASSWORD: &str = "orbit velvet quarry lantern cobalt";
 const OTHER_PASSWORD: &str = "harbor cinnamon glacier tundra mosaic";
+#[path = "support/paths.rs"]
+mod paths;
+use paths::paths_in;
 
 fn hash_of(password: &str) -> String {
     static HASHES: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
@@ -160,14 +163,7 @@ impl Dux {
     ) -> Self {
         let tmp = dux_core::test_scratch::ScratchDir::new();
         let root = tmp.path().to_path_buf();
-        let paths = dux_core::config::DuxPaths {
-            root: root.clone(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        };
+        let paths = paths_in(&root);
         std::fs::create_dir_all(&paths.worktrees_root).expect("create the test directory");
         std::fs::write(
             &paths.config_path,
@@ -3328,14 +3324,7 @@ async fn removing_a_ban_lifts_it_when_the_first_reload_landed() {
 async fn a_ban_held_in_memory_survives_a_new_serve_in_the_same_dux() {
     let tmp = dux_core::test_scratch::ScratchDir::new();
     let root = tmp.path().to_path_buf();
-    let paths = dux_core::config::DuxPaths {
-        root: root.clone(),
-        config_path: root.join("config.toml"),
-        sessions_db_path: root.join("sessions.sqlite3"),
-        worktrees_root: root.join("worktrees"),
-        lock_path: root.join("dux.lock"),
-        socket_path: root.join("dux.sock"),
-    };
+    let paths = paths_in(&root);
     std::fs::create_dir_all(&paths.worktrees_root).unwrap();
     std::fs::write(
         &paths.config_path,

@@ -6,17 +6,13 @@
 #[test]
 fn dux_server_starts_exactly_as_the_start_corpus_says() {
     let mut wrong = Vec::new();
+    #[path = "support/paths.rs"]
+    mod paths;
+    use paths::paths_in;
     for case in dux_core::start_check_fixtures::start_corpus() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let root = tmp.path();
-        let paths = dux_core::config::DuxPaths {
-            root: root.to_path_buf(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        };
+        let paths = paths_in(&root);
         std::fs::write(&paths.config_path, &case.text).expect("seed");
         // As `dux server` starts: the config read, the listener plan with no
         // command-line overrides, then the engine.

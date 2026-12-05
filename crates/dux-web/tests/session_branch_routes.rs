@@ -28,8 +28,8 @@ use dux_web::engine_actor::spawn_engine_thread_with_tick;
 
 #[path = "support/engine_tick.rs"]
 mod engine_tick;
-use engine_tick::TEST_ENGINE_TICK;
 use dux_web::server::{AppState, RouterParams, build_app};
+use engine_tick::TEST_ENGINE_TICK;
 use futures_util::StreamExt;
 
 #[path = "support/git.rs"]
@@ -38,6 +38,9 @@ use git_support::git;
 #[path = "support/serve.rs"]
 mod serve;
 use serve::serve_on_loopback;
+#[path = "support/paths.rs"]
+mod paths;
+use paths::paths_in;
 
 /// A managed agent on `branch_name`, born on `initial_branch`.
 fn managed_session(
@@ -198,14 +201,7 @@ async fn boot() -> Fixture {
     let folder = root.join("someones-folder");
     std::fs::create_dir_all(&folder).expect("create the test directory");
 
-    let paths = DuxPaths {
-        root: root.clone(),
-        config_path: root.join("config.toml"),
-        sessions_db_path: root.join("sessions.sqlite3"),
-        worktrees_root: root.join("worktrees"),
-        lock_path: root.join("dux.lock"),
-        socket_path: root.join("dux.sock"),
-    };
+    let paths = paths_in(&root);
     seed_store(&paths, &repo, &drifted_wt, &duxs_wt, &folder);
     let mut engine = bootstrap_engine(&paths).expect("bootstrap the test engine");
     dux_core::test_provider::defuse_config(&mut engine.config);

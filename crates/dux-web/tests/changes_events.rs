@@ -9,7 +9,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::extract::{Path, State};
 use axum::routing::{get, post};
-use dux_core::config::{DuxPaths, ProjectConfig};
+use dux_core::config::ProjectConfig;
 use dux_core::storage::SessionStore;
 use dux_core::wire::WireStatus;
 use dux_web::bootstrap::bootstrap_engine;
@@ -17,14 +17,17 @@ use dux_web::engine_actor::spawn_engine_thread_with_tick;
 
 #[path = "support/engine_tick.rs"]
 mod engine_tick;
-use engine_tick::TEST_ENGINE_TICK;
 use dux_web::event_bus::Event;
 use dux_web::server::{AppState, RouterParams, build_app};
+use engine_tick::TEST_ENGINE_TICK;
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
 #[path = "support/serve.rs"]
 mod serve;
 use serve::serve_on_loopback;
+#[path = "support/paths.rs"]
+mod paths;
+use paths::paths_in;
 
 fn now() -> chrono::DateTime<chrono::Utc> {
     chrono::Utc::now()
@@ -161,14 +164,7 @@ async fn boot() -> (SocketAddr, dux_core::test_scratch::ScratchDir) {
     std::fs::create_dir_all(&proj2).expect("create the test directory");
     init_repo_with_unstaged(&proj2);
 
-    let paths = DuxPaths {
-        root: root.clone(),
-        config_path: root.join("config.toml"),
-        sessions_db_path: root.join("sessions.sqlite3"),
-        worktrees_root: root.join("worktrees"),
-        lock_path: root.join("dux.lock"),
-        socket_path: root.join("dux.sock"),
-    };
+    let paths = paths_in(&root);
     std::fs::create_dir_all(&paths.worktrees_root).expect("create the test directory");
     {
         let store = SessionStore::open(&paths.sessions_db_path).expect("open the session store");

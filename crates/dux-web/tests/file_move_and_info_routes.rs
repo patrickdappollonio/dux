@@ -18,15 +18,15 @@ use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
 
 use axum::Router;
-use dux_core::config::{DuxPaths, ProjectConfig};
+use dux_core::config::ProjectConfig;
 use dux_core::storage::SessionStore;
 use dux_web::bootstrap::bootstrap_engine;
 use dux_web::engine_actor::spawn_engine_thread_with_tick;
 
 #[path = "support/engine_tick.rs"]
 mod engine_tick;
-use engine_tick::TEST_ENGINE_TICK;
 use dux_web::server::{AppState, RouterParams, build_app};
+use engine_tick::TEST_ENGINE_TICK;
 
 #[path = "support/sample_session.rs"]
 mod sample_session;
@@ -38,6 +38,9 @@ use git_support::git;
 #[path = "support/serve.rs"]
 mod serve;
 use serve::serve_on_loopback;
+#[path = "support/paths.rs"]
+mod paths;
+use paths::paths_in;
 
 /// Boot a server with one session (`s1`) whose worktree is a real git
 /// repository holding a committed file, a subdirectory to move into, and a
@@ -61,14 +64,7 @@ async fn boot() -> (
     git(&wt, &["add", "src/moveme.txt"]);
     git(&wt, &["commit", "-m", "init"]);
 
-    let paths = DuxPaths {
-        root: root.clone(),
-        config_path: root.join("config.toml"),
-        sessions_db_path: root.join("sessions.sqlite3"),
-        worktrees_root: root.join("worktrees"),
-        lock_path: root.join("dux.lock"),
-        socket_path: root.join("dux.sock"),
-    };
+    let paths = paths_in(&root);
     std::fs::create_dir_all(&paths.worktrees_root).expect("create the test directory");
     {
         let store = SessionStore::open(&paths.sessions_db_path).expect("open the session store");

@@ -4,17 +4,16 @@
 //! neither deletes nor moves the link: the occupancy check applies to a link
 //! that is an agent's folder as it does to any other folder.
 
-
 use axum::Router;
-use dux_core::config::{DuxPaths, ProjectConfig};
+use dux_core::config::ProjectConfig;
 use dux_core::storage::SessionStore;
 use dux_web::bootstrap::bootstrap_engine;
 use dux_web::engine_actor::spawn_engine_thread_with_tick;
 
 #[path = "support/engine_tick.rs"]
 mod engine_tick;
-use engine_tick::TEST_ENGINE_TICK;
 use dux_web::server::{AppState, RouterParams, build_app};
+use engine_tick::TEST_ENGINE_TICK;
 
 #[path = "support/editor_session.rs"]
 mod editor_session;
@@ -22,6 +21,9 @@ use editor_session::session;
 #[path = "support/serve.rs"]
 mod serve;
 use serve::serve_on_loopback;
+#[path = "support/paths.rs"]
+mod paths;
+use paths::paths_in;
 
 fn standalone(id: &str, folder: &str) -> dux_core::model::AgentSession {
     let mut s = session(id, "");
@@ -38,14 +40,7 @@ async fn serve(
     agent: dux_core::model::AgentSession,
 ) -> (reqwest::Client, String) {
     let root = tmp.path().to_path_buf();
-    let paths = DuxPaths {
-        root: root.clone(),
-        config_path: root.join("config.toml"),
-        sessions_db_path: root.join("sessions.sqlite3"),
-        worktrees_root: root.join("worktrees"),
-        lock_path: root.join("dux.lock"),
-        socket_path: root.join("dux.sock"),
-    };
+    let paths = paths_in(&root);
     std::fs::create_dir_all(&paths.worktrees_root).expect("create the test directory");
     {
         let store = SessionStore::open(&paths.sessions_db_path).expect("open the session store");

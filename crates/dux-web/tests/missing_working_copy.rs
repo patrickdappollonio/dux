@@ -9,7 +9,7 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use dux_core::config::{DuxPaths, ProjectConfig};
+use dux_core::config::ProjectConfig;
 use dux_core::storage::SessionStore;
 use dux_web::bootstrap::bootstrap_engine;
 use dux_web::changes::{PollTimings, with_poll_timings};
@@ -29,6 +29,9 @@ const TEST_POLL_TIMINGS: PollTimings = PollTimings {
 #[path = "support/serve.rs"]
 mod serve;
 use serve::serve_on_loopback;
+#[path = "support/paths.rs"]
+mod paths;
+use paths::paths_in;
 
 fn run_git(cwd: &Path, args: &[&str]) {
     let out = dux_core::test_git::fixture_git()
@@ -106,14 +109,7 @@ async fn boot_with_repo() -> (
     dux_core::git::add_worktree_new_branch_at(&repo, &worktree, "feat", Some("main"))
         .expect("the agent's working copy");
 
-    let paths = DuxPaths {
-        root: root.clone(),
-        config_path: root.join("config.toml"),
-        sessions_db_path: root.join("sessions.sqlite3"),
-        worktrees_root: root.join("worktrees"),
-        lock_path: root.join("dux.lock"),
-        socket_path: root.join("dux.sock"),
-    };
+    let paths = paths_in(&root);
     {
         let store = SessionStore::open(&paths.sessions_db_path).expect("open the session store");
         store

@@ -12,18 +12,21 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use dux_core::config::{DuxPaths, ProviderCommandConfig};
+use dux_core::config::ProviderCommandConfig;
 use dux_core::storage::SessionStore;
 use dux_web::bootstrap::bootstrap_engine;
 use dux_web::engine_actor::spawn_engine_thread_with_tick;
 
 #[path = "support/engine_tick.rs"]
 mod engine_tick;
-use engine_tick::TEST_ENGINE_TICK;
 use dux_web::server::router;
+use engine_tick::TEST_ENGINE_TICK;
 #[path = "support/serve.rs"]
 mod serve;
 use serve::serve_on_loopback;
+#[path = "support/paths.rs"]
+mod paths;
+use paths::paths_in;
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = dux_core::test_git::fixture_git()
@@ -108,14 +111,7 @@ async fn boot() -> Fixture {
     let (repo, feature_commit) = repo_on_a_feature_branch(tmp.path());
 
     let state = tmp.path().join("dux");
-    let paths = DuxPaths {
-        root: state.clone(),
-        config_path: state.join("config.toml"),
-        sessions_db_path: state.join("sessions.sqlite3"),
-        worktrees_root: state.join("worktrees"),
-        lock_path: state.join("dux.lock"),
-        socket_path: state.join("dux.sock"),
-    };
+    let paths = paths_in(&state);
     std::fs::create_dir_all(&paths.worktrees_root).expect("create the test directory");
     let mut engine = bootstrap_engine(&paths).expect("bootstrap the test engine");
     dux_core::test_provider::defuse_config(&mut engine.config);

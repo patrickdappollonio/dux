@@ -10,15 +10,15 @@
 use std::net::SocketAddr;
 
 use axum::Router;
-use dux_core::config::{DuxPaths, ProjectConfig, ProviderCommandConfig};
+use dux_core::config::{ProjectConfig, ProviderCommandConfig};
 use dux_core::storage::SessionStore;
 use dux_web::bootstrap::bootstrap_engine;
 use dux_web::engine_actor::spawn_engine_thread_with_tick;
 
 #[path = "support/engine_tick.rs"]
 mod engine_tick;
-use engine_tick::TEST_ENGINE_TICK;
 use dux_web::server::{AppState, RouterParams, build_app};
+use engine_tick::TEST_ENGINE_TICK;
 
 #[path = "support/sample_session.rs"]
 mod sample_session;
@@ -26,6 +26,9 @@ use sample_session::sample_session;
 #[path = "support/serve.rs"]
 mod serve;
 use serve::serve_on_loopback;
+#[path = "support/paths.rs"]
+mod paths;
+use paths::paths_in;
 
 /// Boot a server (auth OFF) with two sessions (`s1`, `s2`) in project `p1`. The
 /// provider `claude` is overridden to `cat` (a runnable program that holds its
@@ -61,14 +64,7 @@ async fn boot_full(
     std::fs::create_dir_all(&wt1).expect("create the test directory");
     std::fs::create_dir_all(&wt2).expect("create the test directory");
 
-    let paths = DuxPaths {
-        root: root.clone(),
-        config_path: root.join("config.toml"),
-        sessions_db_path: root.join("sessions.sqlite3"),
-        worktrees_root: root.join("worktrees"),
-        lock_path: root.join("dux.lock"),
-        socket_path: root.join("dux.sock"),
-    };
+    let paths = paths_in(&root);
     std::fs::create_dir_all(&paths.worktrees_root).expect("create the test directory");
     {
         let store = SessionStore::open(&paths.sessions_db_path).expect("open the session store");
@@ -151,14 +147,7 @@ async fn boot_with_broken_provider_and_claude(
     let wt1 = root.join("wt1");
     std::fs::create_dir_all(&wt1).expect("create the test directory");
 
-    let paths = DuxPaths {
-        root: root.clone(),
-        config_path: root.join("config.toml"),
-        sessions_db_path: root.join("sessions.sqlite3"),
-        worktrees_root: root.join("worktrees"),
-        lock_path: root.join("dux.lock"),
-        socket_path: root.join("dux.sock"),
-    };
+    let paths = paths_in(&root);
     std::fs::create_dir_all(&paths.worktrees_root).expect("create the test directory");
     {
         let store = SessionStore::open(&paths.sessions_db_path).expect("open the session store");

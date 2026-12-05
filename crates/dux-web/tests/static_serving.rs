@@ -58,15 +58,18 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use dux_core::config::DuxPaths;
 use dux_web::bootstrap::bootstrap_engine;
 use dux_web::engine_actor::spawn_engine_thread_with_tick;
 
 #[path = "support/engine_tick.rs"]
 mod engine_tick;
-use engine_tick::TEST_ENGINE_TICK;
+use dux_core::config::DuxPaths;
 use dux_web::server::router;
+use engine_tick::TEST_ENGINE_TICK;
 use tower::ServiceExt;
+#[path = "support/paths.rs"]
+mod paths;
+use paths::paths_in;
 
 /// Return early from a test that requires a genuine frontend build, printing why.
 /// Run with `cargo test -- --nocapture` to see the line; the build script's
@@ -109,14 +112,7 @@ macro_rules! require_real_ui_build {
 fn temp_paths() -> (dux_core::test_scratch::ScratchDir, DuxPaths) {
     let tmp = dux_core::test_scratch::ScratchDir::new();
     let root = tmp.path().to_path_buf();
-    let paths = DuxPaths {
-        root: root.clone(),
-        config_path: root.join("config.toml"),
-        sessions_db_path: root.join("sessions.sqlite3"),
-        worktrees_root: root.join("worktrees"),
-        lock_path: root.join("dux.lock"),
-        socket_path: root.join("dux.sock"),
-    };
+    let paths = paths_in(&root);
     std::fs::create_dir_all(&paths.worktrees_root).expect("create the test directory");
     (tmp, paths)
 }
