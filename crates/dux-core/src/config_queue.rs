@@ -348,10 +348,9 @@ impl ConfigWriteQueue {
     /// Test-only: a queue whose writer thread has already exited, so `save_eager`
     /// deterministically hits the dead-writer path.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn with_dead_writer(config_path: &std::path::Path) -> Self {
+    pub fn with_dead_writer() -> Self {
         let (tx, rx) = mpsc::channel::<WriteMsg>();
         drop(rx);
-        let _ = config_path;
         ConfigWriteQueue {
             tx,
             writer: None,
@@ -1138,9 +1137,7 @@ mod tests {
 
     #[test]
     fn save_eager_after_writer_gone_errors_not_hangs() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let path = dir.path().join("config.toml");
-        let q = ConfigWriteQueue::with_dead_writer(&path);
+        let q = ConfigWriteQueue::with_dead_writer();
         let err = q.save_eager(Config::default()).unwrap_err();
         assert!(err.to_lowercase().contains("writer"), "got: {err}");
     }
@@ -1315,9 +1312,7 @@ mod tests {
     /// with `is_acknowledged() == false`: the barrier is not effective.
     #[test]
     fn quiesce_not_acknowledged_on_dead_writer() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let path = dir.path().join("config.toml");
-        let q = ConfigWriteQueue::with_dead_writer(&path);
+        let q = ConfigWriteQueue::with_dead_writer();
         let guard = q.quiesce();
         assert!(
             !guard.is_acknowledged(),

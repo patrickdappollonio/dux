@@ -11708,7 +11708,7 @@ mod tests {
             .expect("record");
         let live_writer = std::mem::replace(
             &mut engine.config_writer,
-            crate::config_queue::ConfigWriteQueue::with_dead_writer(&engine.paths.config_path),
+            crate::config_queue::ConfigWriteQueue::with_dead_writer(),
         );
         while let Some(event) = try_recv_worker_event(&engine) {
             if matches!(event, WorkerEvent::ConfigReloadReady(_)) {

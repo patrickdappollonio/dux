@@ -2460,9 +2460,7 @@ async fn put_providers_config_write_failure_returns_500_full_sentence_and_rolls_
             seed_session(store, repo, "s1", "alpha", "mytool", vec!["mytool".into()]);
         },
         |engine| {
-            engine.config_writer = dux_core::config_queue::ConfigWriteQueue::with_dead_writer(
-                &engine.paths.config_path,
-            );
+            engine.config_writer = dux_core::config_queue::ConfigWriteQueue::with_dead_writer();
         },
     );
 

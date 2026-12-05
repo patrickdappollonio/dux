@@ -1934,9 +1934,7 @@ pub(crate) mod tests {
 
         // A failed global env save rolls back memory, so nothing changed for browsers.
         recorded.lock().expect("not poisoned").reactions.clear();
-        app.engine.config_writer = dux_core::config_queue::ConfigWriteQueue::with_dead_writer(
-            &app.engine.paths.config_path,
-        );
+        app.engine.config_writer = dux_core::config_queue::ConfigWriteQueue::with_dead_writer();
         app.open_configure_global_env();
         if let PromptState::ConfigureGlobalEnv { input, .. } = &mut app.prompt {
             input.set_text("BAZ=qux".to_string());

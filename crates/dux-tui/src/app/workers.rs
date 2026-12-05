@@ -2676,7 +2676,7 @@ mod tests {
         // and a reload somebody asks for later answers.
         let writer = std::mem::replace(
             &mut app.engine.config_writer,
-            dux_core::config_queue::ConfigWriteQueue::with_dead_writer(&paths.config_path),
+            dux_core::config_queue::ConfigWriteQueue::with_dead_writer(),
         );
         dismiss_and_reload(&mut app, NoAuthWarning::Shown);
         assert!(!app.engine.reloading, "the reload never started");
