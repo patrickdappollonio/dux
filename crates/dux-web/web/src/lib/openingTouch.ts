@@ -19,10 +19,6 @@ export function trackTouches(doc: Document = document): void {
   doc.addEventListener("touchcancel", end, { capture: true, passive: true })
 }
 
-export function touchIsDown(): boolean {
-  return touchDown
-}
-
 const SWALLOWED = ["click", "auxclick", "mouseup"] as const
 const RELEASES = ["touchend", "touchcancel"] as const
 const NEW_INPUT = ["touchstart", "pointerdown", "keydown"] as const

@@ -53,13 +53,6 @@ export function foldForDivider(
   return null
 }
 
-/** Returns true only when release stayed split; persisting a folded ratio would re-fold on restore. */
-export function shouldPersistDividerRatio(
-  fold: ComputerLayout | null,
-): boolean {
-  return fold === null
-}
-
 /** Mirrors `dux_core::agent_tabs::strips_shown`; both strips show together so heights align. */
 export function shouldShowStackStrips(
   tabs: AgentTabView[],

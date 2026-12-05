@@ -121,10 +121,6 @@ export function nextActiveId(
   return null
 }
 
-export function shouldConfirmClose(state: EditorTabsState, id: string): boolean {
-  return state.tabs.find((t) => t.id === id)?.dirty ?? false
-}
-
 export function shouldPromoteOnEdit(
   tab: EditorTab | undefined,
   newDirty: boolean,
