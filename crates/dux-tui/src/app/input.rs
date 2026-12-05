@@ -17884,8 +17884,6 @@ not_a_real_action = ["x"]
 
     #[test]
     fn open_rename_session_refuses_when_rename_in_flight() {
-        // The load-bearing user-facing overlap guard: a rename already in flight
-        // for this session must block opening a second rename prompt.
         let mut app = test_app(default_bindings());
         let sid = app.engine.sessions[0].id.clone();
         app.engine
@@ -17903,9 +17901,6 @@ not_a_real_action = ["x"]
 
     #[test]
     fn apply_rename_session_refuses_when_rename_in_flight() {
-        // Applying a rename while one is already in flight must refuse without
-        // touching the title, spawning a second worker, or stashing a second
-        // expected-branch entry.
         let mut app = test_app(default_bindings());
         let sid = app.engine.sessions[0].id.clone();
         let original_title = app.engine.sessions[0].title.clone();
@@ -18665,7 +18660,6 @@ not_a_real_action = ["x"]
             "the query should match nothing",
         );
 
-        // Navigation and Enter over the empty filtered list must not panic.
         app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
             .unwrap();
         app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE))
@@ -18673,7 +18667,6 @@ not_a_real_action = ["x"]
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .unwrap();
 
-        // The selection is still within bounds of whatever list is now showing.
         let len = app.left_items().len();
         assert!(
             len == 0 || app.selected_left < len,
@@ -18737,8 +18730,6 @@ not_a_real_action = ["x"]
         }
         assert_eq!(filtered_branches(&app), vec!["web".to_string()]);
 
-        // Enter activates the single filtered row and exits filter mode, keeping
-        // that agent selected in the restored full list.
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .unwrap();
         assert!(app.agent_filter.is_none(), "Enter should exit filter mode");
@@ -18753,7 +18744,6 @@ not_a_real_action = ["x"]
     #[test]
     fn cycle_agent_sort_advances_through_five_modes_and_writes_config() {
         let mut app = test_app(default_bindings());
-        // Default is "active".
         assert_eq!(app.engine.config.ui.agent_sort, "active");
 
         let expected = ["updated", "created", "name", "name_desc", "active"];
@@ -23760,10 +23750,7 @@ not_a_real_action = ["x"]
     }
 
     /// The same fixture with an explicit scrollback capacity, so a test can
-    /// SATURATE the history ring without feeding ten thousand lines. The
-    /// capacity is also written into config, because that is where the App
-    /// reads it from (see `App::snapshot_selection_origin`); leaving the two
-    /// out of step would make the fixture lie about which regime it is in.
+    /// SATURATE the history ring without feeding ten thousand lines.
     fn install_feedable_pty_with_scrollback(app: &mut App, scrollback: usize) {
         app.engine.config.ui.agent_scrollback_lines = scrollback;
         let slot_tab = app.engine.sessions[0].slot_tab_id().to_string();
