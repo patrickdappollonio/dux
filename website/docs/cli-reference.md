@@ -51,6 +51,7 @@ dux [OPTIONS] [COMMAND]
 
 - [`dux server`](#dux-server): Serve the web UI without the terminal UI, or inspect a running server.
 - [`dux config`](#dux-config): Manage the configuration file on this machine.
+- [`dux reload`](#dux-reload): Ask the running dux to read its config.toml again and print how it took it: applied, partly applied, or refused with its settings kept. It changes no setting, so unlike `dux config` it goes to whichever dux `--remote`, DUX_REMOTE or the saved default names.
 - [`dux projects`](#dux-projects): Projects dux knows about.
 - [`dux agents`](#dux-agents): Agents, their tabs and their worktrees.
 - [`dux terminals`](#dux-terminals): Terminals, project-owned, agent-owned and standalone.
@@ -233,6 +234,19 @@ dux config restore-docs [OPTIONS]
 | `--yes` |  | Apply it (writes a timestamped backup first). |
 | `--show` |  | Show the hidden values in the preview. |
 
+## `dux reload`
+
+Ask the running dux to read its config.toml again and print how it took it: applied, partly applied, or refused with its settings kept. It changes no setting, so unlike `dux config` it goes to whichever dux `--remote`, DUX_REMOTE or the saved default names.
+
+```text
+dux reload [OPTIONS]
+```
+
+| Flag | Value | Description |
+|---|---|---|
+| `--no-wait` |  | Print the operation id and return without waiting for the change. |
+| `--wait-timeout` | `<SECONDS>` | Wait at most this many seconds for the change to finish (at most a day). Not with `--no-wait`. |
+
 ## `dux projects`
 
 Projects dux knows about.
@@ -246,7 +260,9 @@ dux projects [OPTIONS] <COMMAND>
 - [`dux projects set`](#dux-projects-set): Change a project's settings: the provider its new agents use, whether its agents may reopen when dux starts, and the startup command run in each new worktree.
 - [`dux projects add`](#dux-projects-add): Add a project from a path and print its id last.
 - [`dux projects rm`](#dux-projects-rm): Remove a project. Its agents' worktrees stay on disk unless `--delete-worktrees` is given.
+- [`dux projects set-base`](#dux-projects-set-base): Switch a project's folder to another branch and make it the branch new agents start from. Asks first, naming the project and the branch, and prints how the checkout ended: git refuses a switch that would lose uncommitted changes in the folder, and a branch an agent has checked out cannot be the base.
 - [`dux projects worktrees`](#dux-projects-worktrees): The worktrees of a project.
+- [`dux projects startup`](#dux-projects-startup): The startup command a project runs in each new worktree.
 
 ### `dux projects ls`
 
@@ -340,6 +356,26 @@ dux projects rm [OPTIONS] <PROJECT>
 | `--wait-timeout` | `<SECONDS>` | Wait at most this many seconds for the change to finish (at most a day). Not with `--no-wait`. |
 | `--dangerously-ignore-connected` |  | Go ahead even though another device is driving the agent or terminal, or lost its connection while driving it. |
 
+### `dux projects set-base`
+
+Switch a project's folder to another branch and make it the branch new agents start from. Asks first, naming the project and the branch, and prints how the checkout ended: git refuses a switch that would lose uncommitted changes in the folder, and a branch an agent has checked out cannot be the base.
+
+```text
+dux projects set-base [OPTIONS] <PROJECT> <BRANCH>
+```
+
+| Argument | Description |
+|---|---|
+| `<PROJECT>` | Required. A project's id or name; a name two projects share is refused with both ids. |
+| `<BRANCH>` | Required. The branch to check out: a local branch, or one only origin has, which gets a local branch tracking it. |
+
+| Flag | Value | Description |
+|---|---|---|
+| `--yes` |  | Do not ask for confirmation (required without a terminal). |
+| `--no-wait` |  | Print the operation id and return without waiting for the change. |
+| `--wait-timeout` | `<SECONDS>` | Wait at most this many seconds for the change to finish (at most a day). Not with `--no-wait`. |
+| `--dangerously-ignore-connected` |  | Go ahead even though another device is driving the agent or terminal, or lost its connection while driving it. |
+
 ### `dux projects worktrees`
 
 The worktrees of a project.
@@ -369,6 +405,33 @@ dux projects worktrees ls [OPTIONS] <PROJECT>
 | `--format` | `<FORMAT>` | How to print the list: `table` to read, `json` for a script. One of `table`, `json`. Default: `table`. |
 | `-q`, `--quiet` |  | Print only the ids, one per line. |
 
+### `dux projects startup`
+
+The startup command a project runs in each new worktree.
+
+```text
+dux projects startup [OPTIONS] <COMMAND>
+```
+
+- [`dux projects startup logs`](#dux-projects-startup-logs): Print the newest log of the project's startup command, from any of its agents' worktrees.
+
+### `dux projects startup logs`
+
+Print the newest log of the project's startup command, from any of its agents' worktrees.
+
+```text
+dux projects startup logs [OPTIONS] <PROJECT>
+```
+
+| Argument | Description |
+|---|---|
+| `<PROJECT>` | Required. A project's id or name; a name two projects share is refused with both ids. |
+
+| Flag | Value | Description |
+|---|---|---|
+| `--list` |  | List the logs' names and times, newest first, instead of printing one. |
+| `--name` | `<LOG>` | Print the log of this name, as `--list` shows it, instead of the newest. |
+
 ## `dux agents`
 
 Agents, their tabs and their worktrees.
@@ -383,8 +446,10 @@ dux agents [OPTIONS] <COMMAND>
 - [`dux agents set`](#dux-agents-set): Change an agent's settings: the provider it runs and whether it may reopen when dux starts. A provider change takes effect when the agent next starts; a running agent keeps its current provider.
 - [`dux agents add`](#dux-agents-add): Create an agent and print its id last.
 - [`dux agents rm`](#dux-agents-rm): Delete an agent. With no branch flag, only the branch dux made for the agent goes with the worktree, and only while dux can prove it is still that branch; every other branch is kept. With no folder flag, a standalone agent's folder goes only when dux created it.
-- [`dux agents stop`](#dux-agents-stop): Stop everything an agent runs.
-- [`dux agents start`](#dux-agents-start): Start an agent.
+- [`dux agents stop`](#dux-agents-stop): Stop everything an agent runs. Its programs are asked to shut down and given the configured grace to do it, unless `--force` is given.
+- [`dux agents start`](#dux-agents-start): Start an agent, picking its conversation back up when its provider can.
+- [`dux agents recreate`](#dux-agents-recreate): Recreate an agent's working copy whose folder is gone, by checking its branch out again at the same path. Asks first, naming the agent, the folder and the branch, and prints how the checkout ended.
+- [`dux agents startup`](#dux-agents-startup): The startup command of an agent's project, as it runs in the agent's worktree.
 - [`dux agents tabs`](#dux-agents-tabs): An agent's provider tabs.
 - [`dux agents prs`](#dux-agents-prs): An agent's pull requests: the ones dux found on the branches its worktree has been on, and the ones you attached from any repository.
 
@@ -514,7 +579,7 @@ dux agents rm [OPTIONS] <AGENT>
 
 ### `dux agents stop`
 
-Stop everything an agent runs.
+Stop everything an agent runs. Its programs are asked to shut down and given the configured grace to do it, unless `--force` is given.
 
 ```text
 dux agents stop [OPTIONS] <AGENT>
@@ -526,6 +591,7 @@ dux agents stop [OPTIONS] <AGENT>
 
 | Flag | Value | Description |
 |---|---|---|
+| `--force` |  | End every program the agent runs at once, without waiting for them to shut down. Whatever they were doing is cut off. |
 | `--yes` |  | Do not ask for confirmation (required without a terminal). |
 | `--no-wait` |  | Print the operation id and return without waiting for the change. |
 | `--wait-timeout` | `<SECONDS>` | Wait at most this many seconds for the change to finish (at most a day). Not with `--no-wait`. |
@@ -533,10 +599,61 @@ dux agents stop [OPTIONS] <AGENT>
 
 ### `dux agents start`
 
-Start an agent.
+Start an agent, picking its conversation back up when its provider can.
 
 ```text
 dux agents start [OPTIONS] <AGENT>
+```
+
+| Argument | Description |
+|---|---|
+| `<AGENT>` | Required. An agent's id or name; a name two agents share is refused with both ids. |
+
+| Flag | Value | Description |
+|---|---|---|
+| `--force` |  | End the provider if it is running and start it fresh, without resuming its conversation. |
+| `--yes` |  | Do not ask for confirmation (required without a terminal). |
+| `--no-wait` |  | Print the operation id and return without waiting for the change. |
+| `--wait-timeout` | `<SECONDS>` | Wait at most this many seconds for the change to finish (at most a day). Not with `--no-wait`. |
+| `--dangerously-ignore-connected` |  | Go ahead even though another device is driving the agent or terminal, or lost its connection while driving it. |
+
+### `dux agents recreate`
+
+Recreate an agent's working copy whose folder is gone, by checking its branch out again at the same path. Asks first, naming the agent, the folder and the branch, and prints how the checkout ended.
+
+```text
+dux agents recreate [OPTIONS] <AGENT>
+```
+
+| Argument | Description |
+|---|---|
+| `<AGENT>` | Required. An agent's id or name; a name two agents share is refused with both ids. |
+
+| Flag | Value | Description |
+|---|---|---|
+| `--restart-tabs` |  | Also stop the agent's running tabs whose program cannot follow the recreated folder, and start them again once it is back. |
+| `--yes` |  | Do not ask for confirmation (required without a terminal). |
+| `--no-wait` |  | Print the operation id and return without waiting for the change. |
+| `--wait-timeout` | `<SECONDS>` | Wait at most this many seconds for the change to finish (at most a day). Not with `--no-wait`. |
+| `--dangerously-ignore-connected` |  | Go ahead even though another device is driving the agent or terminal, or lost its connection while driving it. |
+
+### `dux agents startup`
+
+The startup command of an agent's project, as it runs in the agent's worktree.
+
+```text
+dux agents startup [OPTIONS] <COMMAND>
+```
+
+- [`dux agents startup rerun`](#dux-agents-startup-rerun): Run the project's startup command again in an agent's worktree, and print how the run ended. Its output goes to the agent's startup command logs. With `--no-wait` it says the run started and how to read its log, then prints the operation id.
+- [`dux agents startup logs`](#dux-agents-startup-logs): Print the newest log of the startup command in an agent's worktree.
+
+### `dux agents startup rerun`
+
+Run the project's startup command again in an agent's worktree, and print how the run ended. Its output goes to the agent's startup command logs. With `--no-wait` it says the run started and how to read its log, then prints the operation id.
+
+```text
+dux agents startup rerun [OPTIONS] <AGENT>
 ```
 
 | Argument | Description |
@@ -549,6 +666,23 @@ dux agents start [OPTIONS] <AGENT>
 | `--no-wait` |  | Print the operation id and return without waiting for the change. |
 | `--wait-timeout` | `<SECONDS>` | Wait at most this many seconds for the change to finish (at most a day). Not with `--no-wait`. |
 | `--dangerously-ignore-connected` |  | Go ahead even though another device is driving the agent or terminal, or lost its connection while driving it. |
+
+### `dux agents startup logs`
+
+Print the newest log of the startup command in an agent's worktree.
+
+```text
+dux agents startup logs [OPTIONS] <AGENT>
+```
+
+| Argument | Description |
+|---|---|
+| `<AGENT>` | Required. An agent's id or name; a name two agents share is refused with both ids. |
+
+| Flag | Value | Description |
+|---|---|---|
+| `--list` |  | List the logs' names and times, newest first, instead of printing one. |
+| `--name` | `<LOG>` | Print the log of this name, as `--list` shows it, instead of the newest. |
 
 ### `dux agents tabs`
 

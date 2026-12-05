@@ -87,6 +87,9 @@ fn main() -> Result<()> {
         Some(commands::Command::Remote(remote)) => client_commands::finish_with(|_, err| {
             client_commands::remote(remote.command, &selection, err)
         }),
+        Some(commands::Command::Reload(reload)) => {
+            client_commands::finish(client_commands::reload(&reload, &selection))
+        }
         Some(commands::Command::Operations(operations)) => client_commands::finish_with_code(
             client_commands::operations(operations.command, &selection),
         ),

@@ -186,6 +186,7 @@ fn projects_agents_tabs_worktrees_and_terminals_through_a_running_dux() {
     let (project, agent) = a_project_and_an_agent_in_it(&root, &repo);
     project_settings_through_the_command_line(&root);
     agent_settings_and_rename_through_the_command_line(&root);
+    repairs_through_the_command_line(&root, port, &repo, &agent);
     the_agents_tabs(&root, port, &agent);
     a_project_terminal(&root);
     the_worktrees_then_the_delete(&root, port, &repo, &project, &agent);
@@ -538,6 +539,204 @@ fn rename_an_agent_and_its_branch(root: &Path, agent: &str) {
     ));
     let listed = ok(dux(root, &["agents", "ls", "-q"], "")).stdout();
     assert!(!listed.lines().any(|line| line == agent), "{listed}");
+}
+
+/// GET `path` from the dux serving on `port`, whatever it answers: a read that
+/// makes the dux look at something, as a browser's does.
+fn poke(port: u16, path: &str) {
+    use std::io::{Read, Write};
+    let mut stream =
+        std::net::TcpStream::connect(("127.0.0.1", port)).expect("reach the dux over HTTP");
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    )
+    .expect("send the request");
+    let mut reply = Vec::new();
+    stream.read_to_end(&mut reply).expect("read the reply");
+}
+
+/// A reload, of this dux and of a saved remote naming it; the base branch
+/// switched, refused and switched back; the startup command rerun and its
+/// logs read; a forced stop and start; and a working copy recreated once its
+/// folder is gone. Each prints how the work ended, not that it was asked for.
+fn repairs_through_the_command_line(root: &Path, port: u16, repo: &Path, agent: &str) {
+    let run = ok(dux(root, &["reload"], ""));
+    assert!(
+        run.stdout().starts_with("Configuration reloaded."),
+        "{}",
+        run.stdout()
+    );
+    ok(dux(
+        root,
+        &["remote", "add", "here", &format!("http://127.0.0.1:{port}")],
+        "",
+    ));
+    let run = ok(dux(root, &["--remote", "here", "reload"], ""));
+    assert!(
+        run.stdout().starts_with("Configuration reloaded."),
+        "{}",
+        run.stdout()
+    );
+    ok(dux(root, &["remote", "rm", "here"], ""));
+
+    git(repo, &["branch", "develop"]);
+    let run = ok(dux(
+        root,
+        &["projects", "set-base", "hello", "develop", "--yes"],
+        "",
+    ));
+    assert_eq!(
+        run.stdout(),
+        "Checked out \"develop\" for project \"hello\". New worktrees branch from \"develop\" \
+         now.\n"
+    );
+    assert_eq!(git(repo, &["symbolic-ref", "--short", "HEAD"]), "develop");
+    let refused = dux(
+        root,
+        &["projects", "set-base", "hello", "ghost", "--yes"],
+        "",
+    );
+    assert_eq!(refused.code(), 1, "{}", refused.stderr());
+    assert!(refused.stderr().contains("ghost"), "{}", refused.stderr());
+    ok(dux(
+        root,
+        &["projects", "set-base", "hello", "main", "--yes"],
+        "",
+    ));
+    assert_eq!(git(repo, &["symbolic-ref", "--short", "HEAD"]), "main");
+
+    ok(dux(
+        root,
+        &[
+            "projects",
+            "set",
+            "hello",
+            "--startup-command",
+            "echo provisioned",
+            "--yes",
+        ],
+        "",
+    ));
+    let run = ok(dux(
+        root,
+        &["agents", "startup", "rerun", agent, "--yes"],
+        "",
+    ));
+    assert_eq!(
+        run.stdout(),
+        "Startup command completed for project \"hello\". Open the agent's startup command \
+         logs to view the latest run.\n"
+    );
+    let newest = ok(dux(root, &["agents", "startup", "logs", agent], "")).stdout();
+    assert!(newest.contains("provisioned"), "{newest}");
+    let listed = ok(dux(
+        root,
+        &["agents", "startup", "logs", agent, "--list"],
+        "",
+    ))
+    .stdout();
+    let name = listed
+        .lines()
+        .nth(1)
+        .and_then(|row| row.split_whitespace().next())
+        .unwrap_or_else(|| panic!("a log is listed: {listed}"))
+        .to_string();
+    let named = ok(dux(
+        root,
+        &["agents", "startup", "logs", agent, "--name", &name],
+        "",
+    ))
+    .stdout();
+    assert_eq!(named, newest);
+    let project = ok(dux(root, &["projects", "startup", "logs", "hello"], "")).stdout();
+    assert!(project.contains("provisioned"), "{project}");
+    ok(dux(
+        root,
+        &["projects", "set", "hello", "--no-startup-command", "--yes"],
+        "",
+    ));
+
+    let run = ok(dux(
+        root,
+        &["agents", "stop", agent, "--force", "--yes"],
+        "",
+    ));
+    assert!(
+        !run.stdout().trim().is_empty(),
+        "the stop says how it ended"
+    );
+    let run = ok(dux(
+        root,
+        &["agents", "start", agent, "--force", "--yes"],
+        "",
+    ));
+    assert!(
+        !run.stdout().trim().is_empty(),
+        "the start says how it ended"
+    );
+
+    let run = ok(dux(
+        root,
+        &[
+            "agents",
+            "add",
+            "--project",
+            "hello",
+            "--name",
+            "repair-a",
+            "--yes",
+        ],
+        "",
+    ));
+    let repaired = last_line(&run);
+    let refused = dux(root, &["agents", "recreate", "repair-a", "--yes"], "");
+    assert_eq!(refused.code(), 1, "{}", refused.stderr());
+    assert!(
+        refused.stderr().contains("nothing to recreate"),
+        "{}",
+        refused.stderr()
+    );
+    let shown = ok(dux(root, &["agents", "show", "repair-a"], "")).stdout();
+    let worktree = shown
+        .lines()
+        .find_map(|line| line.strip_prefix("worktree_path: "))
+        .expect("the agent has a worktree")
+        .to_string();
+    ok(dux(root, &["agents", "stop", "repair-a", "--yes"], ""));
+    std::fs::remove_dir_all(&worktree).expect("remove the working copy");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        // The changes read is what makes dux look at the folder, as a
+        // browser showing the agent does.
+        poke(port, &format!("/api/v1/sessions/{repaired}/changes"));
+        let missing = get(port, "/api/v1/sessions")
+            .as_array()
+            .expect("the sessions are a list")
+            .iter()
+            .any(|a| a["id"] == repaired.as_str() && a["workspace"]["worktree_missing"] == true);
+        if missing {
+            break;
+        }
+        assert!(Instant::now() < deadline, "dux never saw the folder go");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let run = ok(dux(root, &["agents", "recreate", "repair-a", "--yes"], ""));
+    assert!(
+        run.stdout()
+            .starts_with("Recreated the working copy for agent \"repair-a\""),
+        "{}",
+        run.stdout()
+    );
+    assert!(
+        Path::new(&worktree).join(".git").exists(),
+        "the copy is back"
+    );
+    ok(dux(
+        root,
+        &["agents", "rm", "repair-a", "--delete-worktree", "--yes"],
+        "",
+    ));
 }
 
 /// The agent's only tab cannot be closed; a second one is stopped, over a
