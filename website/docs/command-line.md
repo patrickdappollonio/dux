@@ -77,6 +77,11 @@ environment) do not need dux running; [see below](#resources-kept-in-configtoml)
 | [`dux terminals rm <terminal>`](/docs/cli-reference#dux-terminals-rm) | Closes a terminal. With `--row`, closes the whole row it is a tab of, every tab of it. |
 | [`dux macros ls`](/docs/cli-reference#dux-macros-ls), `show`, `add`, `rm` | Macros. `add <name> <text>` takes `--surface agent`, `terminal` or `both` (`agent` by default) and replaces a macro of the same name. |
 | [`dux providers ls`](/docs/cli-reference#dux-providers-ls), `show <name>` | Providers, built-in and your own. |
+| [`dux providers add <name> --command <program>`](/docs/cli-reference#dux-providers-add) | Adds a provider. Its other settings are flags: `--arg` (once per argument), `--resume-arg`, `--resume-wait-timeout <ms>`, `--install-hint`, `--forward-scroll auto`, `always` or `never`, and `--file-drop-paste`. |
+| [`dux providers edit <name>`](/docs/cli-reference#dux-providers-edit) | Changes the settings named, built-in providers included, and leaves the rest as they are. `--arg` and `--resume-arg` replace the whole list; `--no-args`, `--no-resume-args` and `--no-install-hint` clear one. `--restore-shipped` puts a built-in provider back to the values dux ships. With no setting named it is a usage error. |
+| [`dux providers rename <name> <new-name>`](/docs/cli-reference#dux-providers-rename) | Renames a provider of your own. The default for new agents, and every project, agent and tab that uses it, follow it to the new name. |
+| [`dux providers rm <name>`](/docs/cli-reference#dux-providers-rm) | Removes a provider of your own. Every project, agent and tab that uses it moves to the default provider for new agents; a running one keeps it until it restarts. Removing the default itself needs `--default <provider>`, the one that takes its place. |
+| [`dux providers set-default <name>`](/docs/cli-reference#dux-providers-set-default) | Makes a provider the default for new agents. |
 | [`dux keys ls`](/docs/cli-reference#dux-keys-ls) | The terminal UI's keybindings. |
 | [`dux themes ls`](/docs/cli-reference#dux-themes-ls) | The themes dux can load, and which one is in use. |
 | [`dux env ls`](/docs/cli-reference#dux-env-ls), `set <name>`, `rm <name>` | The global environment. |
@@ -230,9 +235,9 @@ Then it waits until the change has really finished, not just started, and prints
 went: a deleted agent's worktree is gone and its branch is deleted or kept before the
 command returns. If part of a change failed, the command says which part and exits 1.
 
-Changing an agent's provider or auto-reopen, a tab's provider, and changing a project's
-settings, are saved before dux answers, so they have no separate operation to follow and
-take no `--no-wait` or `--wait-timeout`. `dux agents rename` is followed as an operation
+Changing an agent's provider or auto-reopen, a tab's provider, a project's settings, and
+every `dux providers` change are saved before dux answers, so they have no separate
+operation to follow and take no `--no-wait` or `--wait-timeout`. `dux agents rename` is followed as an operation
 like any other change; with `--rename-branch` the branch moves on a worker after dux
 accepts it, so the command waits for git's outcome and offers the same two flags.
 
@@ -299,9 +304,10 @@ The command line cannot take over. Add --dangerously-ignore-connected to make th
 That covers `dux agents start`, `stop`, `rm`, `rename` and `set`, `dux agents tabs add`,
 `set`, `start`, `stop`, `make-first` and `rm`, `dux terminals add --agent` and `--row`,
 and `dux terminals rm`, with or without `--row`. It also covers a command that would
-reach a driven agent without naming it: `dux projects rm` on the project it is in, and
-`dux agents start` on another agent that runs in the same folder, which would stop it;
-the refusal then names that agent. The command exits 3. The same flag,
+reach a driven agent without naming it: `dux projects rm` on the project it is in,
+`dux agents start` on another agent that runs in the same folder, which would stop it, and
+`dux providers rename` and `rm` on a provider the agent uses; the refusal then names that
+agent. The command exits 3. The same flag,
 `--dangerously-ignore-connected`, makes the change anyway. While nobody is driving, nothing
 is refused on this account.
 
@@ -310,15 +316,25 @@ is refused on this account.
 Macros, providers, keys, themes and the global environment live in `config.toml`, so on
 this machine their listings read the file itself, whether dux is running or not.
 
-Changes (`dux macros add` and `rm`, `dux env set` and `rm`) go through the running dux
-when there is one, so they apply at once, in the terminal UI and in every browser. With
-no dux running they edit the file, keeping its comments, and apply the next time dux
+Changes (`dux macros add` and `rm`, `dux env set` and `rm`, and `dux providers add`,
+`edit`, `rename`, `rm` and `set-default`) go through the running dux when there is one, so
+they apply at once, in the terminal UI and in every browser. With no dux running they edit
+the file, keeping its comments and any keys you added by hand, and apply the next time dux
 starts. Until such a change has been confirmed and written, dux cannot start on this
 machine (it says another dux is running and names the command's process), and a command
 that needs the running dux is refused with exit 3, saying the edit is in progress.
 
-Providers, keys and themes are read-only here: change a provider's fields with
-`dux config set`, and keys and themes in the terminal UI or the file.
+A provider change follows the same rules, and is refused with the same words, whether the
+running dux makes it or the file is edited. Through a running dux it is refused, exit 3,
+when the provider list changed after the command read it, and nothing is saved; run it
+again. Renaming or removing a provider asks first, naming every project, agent and tab
+that uses it, and is refused, exit 3, while another device drives an agent that uses it,
+unless you add `--dangerously-ignore-connected`. With dux stopped, the file holds only the
+projects: the agents and tabs are in dux's session database, which only a running dux
+changes, so any that used a renamed or removed provider keep its name, and when dux starts
+it runs the default provider for new agents in its place and says so.
+
+Keys and themes are read-only here: change them in the terminal UI or the file.
 
 The environment's values are usually secrets, so they are treated like it:
 
@@ -386,8 +402,9 @@ includes `dux config reset`: with a default remote saved, it refuses like every 
 (a reset removes it).
 
 The listings of macros, providers, keys, themes and the environment come from the remote's
-own config when a remote is selected, and so do the changes to macros and the
-environment.
+own config when a remote is selected, and so do the changes to macros, providers and the
+environment. A remote that does not answer stops the command; it never edits this
+machine's file instead.
 
 ### Signing in
 

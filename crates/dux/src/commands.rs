@@ -1123,13 +1123,12 @@ pub(crate) struct ProviderSettingsArgs {
     /// Show no install hint. Not with --install-hint.
     #[arg(long, conflicts_with = "install_hint")]
     pub no_install_hint: bool,
-    /// Whether scrolling in the agent pane goes to the program: auto when the
-    /// program asks for the mouse or owns the whole screen, always, or never.
+    /// Whether scrolling in the agent pane goes to the program; auto sends it
+    /// there when the program asks for the mouse or owns the whole screen.
     #[arg(long, value_name = "WHEN", value_parser = ["auto", "always", "never"])]
     pub forward_scroll: Option<String>,
     /// How the web UI writes the path of a file dropped or pasted into the
-    /// program's prompt: bare, single_quoted, double_quoted or
-    /// backslash_escaped.
+    /// program's prompt.
     #[arg(
         long,
         value_name = "FORMAT",
