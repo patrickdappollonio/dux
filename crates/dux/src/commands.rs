@@ -558,6 +558,14 @@ pub(crate) enum ProjectsSub {
         #[command(subcommand)]
         command: WorktreesSub,
     },
+    /// Place a project among projects.
+    Move {
+        /// A project's id or name; a name two projects share is refused with both ids.
+        project: String,
+        /// Where to: `top`, `bottom`, `up`, `down`, or a position counted from 1.
+        #[arg(value_name = "TO", value_parser = parse_move_to)]
+        to: dux_core::client::workspace::MoveTo,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -673,6 +681,24 @@ pub(crate) enum AgentsSub {
     Prs {
         #[command(subcommand)]
         command: PrsSub,
+    },
+    /// Place an agent in the sidebar, among the agents and terminal rows a
+    /// person sees. It switches the sidebar's sort to your own manual order.
+    Move {
+        /// An agent's id or name; a name two agents share is refused with both ids.
+        agent: String,
+        /// Where to: `top`, `bottom`, `up`, `down`, or a position counted from 1
+        /// among every agent and terminal row the sidebar shows.
+        #[arg(value_name = "TO", value_parser = parse_move_to)]
+        to: dux_core::client::workspace::MoveTo,
+    },
+    /// Choose how the sidebar sorts the agents and terminal rows it shows.
+    Sort {
+        /// The order to sort by: `active` (working and needs-attention rows
+        /// first), `updated`, `created`, `name` (A to Z), `name_desc` (Z to A),
+        /// or `manual` (the order you placed the rows in by hand).
+        #[arg(value_enum)]
+        mode: AgentSortArg,
     },
 }
 
@@ -818,6 +844,53 @@ fn parse_move_target(text: &str) -> Result<dux_core::wire::PullRequestMove, Stri
     }
 }
 
+/// The orders `dux agents sort` chooses between, each exactly as the engine
+/// spells it.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub(crate) enum AgentSortArg {
+    /// Working and needs-attention rows first, then the most recently updated.
+    Active,
+    /// Most recently updated first.
+    Updated,
+    /// Most recently created first.
+    Created,
+    /// By name, A to Z.
+    Name,
+    /// By name, Z to A.
+    #[value(name = "name_desc")]
+    NameDesc,
+    /// The order you placed the rows in by hand.
+    Manual,
+}
+
+impl AgentSortArg {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Updated => "updated",
+            Self::Created => "created",
+            Self::Name => "name",
+            Self::NameDesc => "name_desc",
+            Self::Manual => "manual",
+        }
+    }
+}
+
+/// `top`, `bottom`, `up`, `down`, or a position counted from 1.
+fn parse_move_to(text: &str) -> Result<dux_core::client::workspace::MoveTo, String> {
+    use dux_core::client::workspace::MoveTo;
+    match text {
+        "top" => Ok(MoveTo::Top),
+        "bottom" => Ok(MoveTo::Bottom),
+        "up" => Ok(MoveTo::Up),
+        "down" => Ok(MoveTo::Down),
+        _ => match text.parse::<usize>() {
+            Ok(position) if position >= 1 => Ok(MoveTo::Position(position)),
+            _ => Err("use top, bottom, up, down, or a position counted from 1".to_string()),
+        },
+    }
+}
+
 #[derive(Subcommand, Debug)]
 pub(crate) enum TabsSub {
     /// List an agent's tabs.
@@ -876,6 +949,16 @@ pub(crate) enum TabsSub {
         #[command(flatten)]
         guarded: GuardedChangeFlags,
     },
+    /// Move a tab among an agent's tabs.
+    Move {
+        /// An agent's id or name; a name two agents share is refused with both ids.
+        agent: String,
+        /// A tab's id or the label the tab strip shows it under.
+        tab: String,
+        /// Where to: `top`, `bottom`, `up`, `down`, or a position counted from 1.
+        #[arg(value_name = "TO", value_parser = parse_move_to)]
+        to: dux_core::client::workspace::MoveTo,
+    },
 }
 
 #[derive(Args, Debug)]
@@ -904,6 +987,16 @@ pub(crate) enum TerminalsSub {
         row: bool,
         #[command(flatten)]
         guarded: GuardedChangeFlags,
+    },
+    /// Place a project or standalone terminal row in the sidebar, among the
+    /// agents and the other terminal rows.
+    Move {
+        /// A terminal's id or the label the terminal list shows it under; a
+        /// terminal row's id works too, for a row with several tabs.
+        terminal: String,
+        /// Where to: `top`, `bottom`, `up`, `down`, or a position counted from 1.
+        #[arg(value_name = "TO", value_parser = parse_move_to)]
+        to: dux_core::client::workspace::MoveTo,
     },
 }
 
@@ -1429,6 +1522,19 @@ codes:
         &["agents", "prs", "sort", "a", "auto", "--yes"],
         &["agents", "prs", "move", "a", "418", "2"],
         &["agents", "prs", "move", "a", "#418", "top", "--no-wait"],
+        &["projects", "move", "p", "top"],
+        &["projects", "move", "p", "bottom"],
+        &["agents", "move", "a", "up"],
+        &["agents", "move", "a", "down", "--remote", "box"],
+        &["agents", "move", "a", "3"],
+        &["agents", "sort", "active"],
+        &["agents", "sort", "updated"],
+        &["agents", "sort", "created"],
+        &["agents", "sort", "name"],
+        &["agents", "sort", "name_desc"],
+        &["agents", "sort", "manual"],
+        &["agents", "tabs", "move", "a", "t", "bottom"],
+        &["terminals", "move", "t", "top"],
     ];
 
     const REFUSED_CHANGES: &[&[&str]] = &[
@@ -1497,6 +1603,14 @@ codes:
         &["agents", "prs", "move", "a", "418", "0"],
         &["agents", "prs", "move", "a", "418", "sideways"],
         &["agents", "prs", "sort", "a", "sideways"],
+        &["projects", "move", "p", "0"],
+        &["projects", "move", "p", "sideways"],
+        &["agents", "move", "a"],
+        &["agents", "move", "a", "0"],
+        &["agents", "move", "a", "sideways"],
+        &["agents", "sort", "sideways"],
+        &["agents", "tabs", "move", "a", "t", "sideways"],
+        &["terminals", "move", "t", "sideways"],
     ];
 
     #[test]
@@ -1506,6 +1620,30 @@ codes:
         }
         for args in REFUSED_CHANGES {
             assert!(parse(args).is_err(), "{args:?} should be refused");
+        }
+    }
+
+    #[test]
+    fn an_unknown_move_or_sort_lists_what_is_accepted() {
+        let move_error = error_text(&["agents", "move", "a", "sideways"]);
+        assert!(
+            move_error.contains("use top, bottom, up, down, or a position counted from 1"),
+            "{move_error}"
+        );
+        let sort_error = error_text(&["agents", "sort", "sideways"]);
+        assert!(sort_error.contains("possible values"), "{sort_error}");
+        for mode in [
+            "active",
+            "updated",
+            "created",
+            "name",
+            "name_desc",
+            "manual",
+        ] {
+            assert!(
+                sort_error.contains(mode),
+                "{mode} missing from {sort_error}"
+            );
         }
     }
 

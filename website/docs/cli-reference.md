@@ -246,6 +246,7 @@ dux projects [OPTIONS] <COMMAND>
 - [`dux projects add`](#dux-projects-add): Add a project from a path and print its id last.
 - [`dux projects rm`](#dux-projects-rm): Remove a project. Its agents' worktrees stay on disk unless `--delete-worktrees` is given.
 - [`dux projects worktrees`](#dux-projects-worktrees): The worktrees of a project.
+- [`dux projects move`](#dux-projects-move): Place a project among projects.
 
 ### `dux projects ls`
 
@@ -346,6 +347,19 @@ dux projects worktrees ls [OPTIONS] <PROJECT>
 | `--format` | `<FORMAT>` | How to print the list: `table` to read, `json` for a script. One of `table`, `json`. Default: `table`. |
 | `-q`, `--quiet` |  | Print only the ids, one per line. |
 
+### `dux projects move`
+
+Place a project among projects.
+
+```text
+dux projects move [OPTIONS] <PROJECT> <TO>
+```
+
+| Argument | Description |
+|---|---|
+| `<PROJECT>` | Required. A project's id or name; a name two projects share is refused with both ids. |
+| `<TO>` | Required. Where to: `top`, `bottom`, `up`, `down`, or a position counted from 1. |
+
 ## `dux agents`
 
 Agents, their tabs and their worktrees.
@@ -362,6 +376,8 @@ dux agents [OPTIONS] <COMMAND>
 - [`dux agents start`](#dux-agents-start): Start an agent.
 - [`dux agents tabs`](#dux-agents-tabs): An agent's provider tabs.
 - [`dux agents prs`](#dux-agents-prs): An agent's pull requests: the ones dux found on the branches its worktree has been on, and the ones you attached from any repository.
+- [`dux agents move`](#dux-agents-move): Place an agent in the sidebar, among the agents and terminal rows a person sees. It switches the sidebar's sort to your own manual order.
+- [`dux agents sort`](#dux-agents-sort): Choose how the sidebar sorts the agents and terminal rows it shows.
 
 ### `dux agents ls`
 
@@ -498,6 +514,7 @@ dux agents tabs [OPTIONS] <COMMAND>
 - [`dux agents tabs start`](#dux-agents-tabs-start): Start a tab.
 - [`dux agents tabs stop`](#dux-agents-tabs-stop): Stop a tab.
 - [`dux agents tabs make-first`](#dux-agents-tabs-make-first): Make a tab the agent's first tab: the one that starts and resumes the agent, whose provider becomes the agent's. Nothing restarts.
+- [`dux agents tabs move`](#dux-agents-tabs-move): Move a tab among an agent's tabs.
 
 ### `dux agents tabs ls`
 
@@ -619,6 +636,20 @@ dux agents tabs make-first [OPTIONS] <AGENT> <TAB>
 | `--no-wait` |  | Print the operation id and return without waiting for the change. |
 | `--wait-timeout` | `<SECONDS>` | Wait at most this many seconds for the change to finish (at most a day). Not with `--no-wait`. |
 | `--dangerously-ignore-connected` |  | Go ahead even though another device is driving the agent or terminal, or lost its connection while driving it. |
+
+### `dux agents tabs move`
+
+Move a tab among an agent's tabs.
+
+```text
+dux agents tabs move [OPTIONS] <AGENT> <TAB> <TO>
+```
+
+| Argument | Description |
+|---|---|
+| `<AGENT>` | Required. An agent's id or name; a name two agents share is refused with both ids. |
+| `<TAB>` | Required. A tab's id or the label the tab strip shows it under. |
+| `<TO>` | Required. Where to: `top`, `bottom`, `up`, `down`, or a position counted from 1. |
 
 ### `dux agents prs`
 
@@ -788,6 +819,31 @@ dux agents prs branches [OPTIONS] <AGENT>
 | `--format` | `<FORMAT>` | How to print the list: `table` to read, `json` for a script. One of `table`, `json`. Default: `table`. |
 | `-q`, `--quiet` |  | Print only the ids, one per line. |
 
+### `dux agents move`
+
+Place an agent in the sidebar, among the agents and terminal rows a person sees. It switches the sidebar's sort to your own manual order.
+
+```text
+dux agents move [OPTIONS] <AGENT> <TO>
+```
+
+| Argument | Description |
+|---|---|
+| `<AGENT>` | Required. An agent's id or name; a name two agents share is refused with both ids. |
+| `<TO>` | Required. Where to: `top`, `bottom`, `up`, `down`, or a position counted from 1 among every agent and terminal row the sidebar shows. |
+
+### `dux agents sort`
+
+Choose how the sidebar sorts the agents and terminal rows it shows.
+
+```text
+dux agents sort [OPTIONS] <MODE>
+```
+
+| Argument | Description |
+|---|---|
+| `<MODE>` | Required. The order to sort by: `active` (working and needs-attention rows first), `updated`, `created`, `name` (A to Z), `name_desc` (Z to A), or `manual` (the order you placed the rows in by hand). One of `active`, `updated`, `created`, `name`, `name_desc`, `manual`. |
+
 ## `dux terminals`
 
 Terminals, project-owned, agent-owned and standalone.
@@ -799,6 +855,7 @@ dux terminals [OPTIONS] <COMMAND>
 - [`dux terminals ls`](#dux-terminals-ls): List terminals.
 - [`dux terminals add`](#dux-terminals-add): Open a terminal and print its id last: in an agent's worktree, at a project's root as a new row, as a new tab of a terminal row with `--row`, or a standalone one when none is named.
 - [`dux terminals rm`](#dux-terminals-rm): Close a terminal, or with `--row` the whole terminal row it is a tab of.
+- [`dux terminals move`](#dux-terminals-move): Place a project or standalone terminal row in the sidebar, among the agents and the other terminal rows.
 
 ### `dux terminals ls`
 
@@ -854,6 +911,19 @@ dux terminals rm [OPTIONS] <TERMINAL>
 | `--no-wait` |  | Print the operation id and return without waiting for the change. |
 | `--wait-timeout` | `<SECONDS>` | Wait at most this many seconds for the change to finish (at most a day). Not with `--no-wait`. |
 | `--dangerously-ignore-connected` |  | Go ahead even though another device is driving the agent or terminal, or lost its connection while driving it. |
+
+### `dux terminals move`
+
+Place a project or standalone terminal row in the sidebar, among the agents and the other terminal rows.
+
+```text
+dux terminals move [OPTIONS] <TERMINAL> <TO>
+```
+
+| Argument | Description |
+|---|---|
+| `<TERMINAL>` | Required. A terminal's id or the label the terminal list shows it under; a terminal row's id works too, for a row with several tabs. |
+| `<TO>` | Required. Where to: `top`, `bottom`, `up`, `down`, or a position counted from 1. |
 
 ## `dux macros`
 

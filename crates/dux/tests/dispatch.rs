@@ -208,6 +208,16 @@ fn resource_commands_answer_with_no_dux_running_and_never_create_the_database() 
             NOT_RUNNING,
         ),
         (&["terminals", "ls", "-q"][..], 4, "", NOT_RUNNING),
+        (&["projects", "move", "p", "top"][..], 4, "", NOT_RUNNING),
+        (&["agents", "move", "a", "top"][..], 4, "", NOT_RUNNING),
+        (&["agents", "sort", "manual"][..], 4, "", NOT_RUNNING),
+        (
+            &["agents", "tabs", "move", "a", "t", "top"][..],
+            4,
+            "",
+            NOT_RUNNING,
+        ),
+        (&["terminals", "move", "t", "top"][..], 4, "", NOT_RUNNING),
         (
             &["macros", "show", "m"][..],
             1,

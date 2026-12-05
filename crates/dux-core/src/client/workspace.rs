@@ -16,11 +16,16 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::connect::Client;
+use super::connect::{Client, reply_sentence};
 use super::output::{self, Listing, Row, Shape};
-use super::transport::Method;
+use super::transport::{Method, Request, Response};
 use super::wait::{self, OperationRecord, RecordState, segment};
 use super::{CliError, Exit};
+use crate::flat_list::{AgentRowFacts, FlatRow, FlatSortMode, TerminalRowFacts};
+use crate::model::{
+    AgentSession, AgentWorkspace, BranchProvenance, FolderWorkspace, ManagedWorkspace,
+    ProviderKind, SessionStatus,
+};
 use crate::operations::CREATE_IN_FLIGHT_REFUSAL;
 use crate::pr_reference::TypedReference;
 use crate::prose::Prose;
@@ -231,6 +236,18 @@ struct Terminal {
     /// The terminal row a project or standalone terminal is a tab of.
     #[serde(default)]
     row: Option<RowPlace>,
+    #[serde(default)]
+    created_at: String,
+    #[serde(default)]
+    updated_at: String,
+    #[serde(default)]
+    working: bool,
+    #[serde(default)]
+    typing: bool,
+    /// The agent the terminal's row sits after in the agents list; `None` for
+    /// the top and for an agent's own terminal.
+    #[serde(default)]
+    list_after: Option<String>,
 }
 
 /// Where a project or standalone terminal sits in its terminal row.
@@ -297,6 +314,16 @@ struct Agent {
     provider: String,
     workspace: Workspace,
     status: String,
+    #[serde(default)]
+    slot_tab_id: String,
+    #[serde(default)]
+    working: bool,
+    #[serde(default)]
+    needs_attention: bool,
+    #[serde(default)]
+    created_at: String,
+    #[serde(default)]
+    updated_at: String,
     #[serde(default)]
     pr: Option<Pr>,
     #[serde(default)]
@@ -2950,6 +2977,811 @@ pub fn terminals_rm(
     .forced(if_attached))
 }
 
+// ---------------------------------------------------------------------------
+// Ordering the sidebar and an agent's tabs
+// ---------------------------------------------------------------------------
+
+/// Where a row goes: an edge, a step, or a position counted from 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoveTo {
+    /// The top of the list.
+    Top,
+    /// The bottom of the list.
+    Bottom,
+    /// One place toward the top.
+    Up,
+    /// One place toward the bottom.
+    Down,
+    /// A position counted from 1.
+    Position(usize),
+}
+
+/// Every `dux agents sort` mode, spelled as the engine spells it.
+pub const AGENT_SORT_MODES: [&str; 6] = [
+    "active",
+    "updated",
+    "created",
+    "name",
+    "name_desc",
+    "manual",
+];
+
+/// One row of the sidebar as the command line names it: an agent, or a
+/// project or standalone terminal row by the terminal that names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SidebarRow {
+    Agent(String),
+    Terminal { row_id: String, terminal_id: String },
+}
+
+impl SidebarRow {
+    fn agent_id(&self) -> Option<&str> {
+        match self {
+            Self::Agent(id) => Some(id),
+            Self::Terminal { .. } => None,
+        }
+    }
+}
+
+/// A project or standalone terminal row, folded from its tabs.
+struct ListTerminal {
+    row_id: String,
+    /// The tab the row is named after and moves by: the row's first tab.
+    terminal_id: String,
+    /// The first tab's place among the row's tabs.
+    tab_index: usize,
+    name: String,
+    created_at: chrono::DateTime<chrono::Utc>,
+    updated_at: chrono::DateTime<chrono::Utc>,
+    busy: bool,
+    after_agent: Option<String>,
+}
+
+/// What a move is computed against: the agents, the terminal rows and the
+/// sort mode as the running dux holds them.
+struct SidebarState {
+    sessions: Vec<Agent>,
+    terminals: Vec<Terminal>,
+    sort: String,
+}
+
+/// The complete row order the sidebar shows, plus the terminal rows it was
+/// built from.
+struct SidebarPlan {
+    rows: Vec<SidebarRow>,
+    list_terminals: Vec<ListTerminal>,
+}
+
+#[derive(Deserialize)]
+struct AgentSortRead {
+    #[serde(default = "default_agent_sort")]
+    agent_sort: String,
+}
+
+fn default_agent_sort() -> String {
+    "active".to_string()
+}
+
+fn time_or_epoch(text: &str) -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::parse_from_rfc3339(text)
+        .map_or(chrono::DateTime::<chrono::Utc>::MIN_UTC, |time| {
+            time.with_timezone(&chrono::Utc)
+        })
+}
+
+fn sidebar_state(client: &Client) -> Result<SidebarState, CliError> {
+    let sort: AgentSortRead = client.get_json("/api/v1/bootstrap")?;
+    Ok(SidebarState {
+        sessions: agents(client)?,
+        terminals: client.get_json("/api/v1/terminals")?,
+        sort: sort.agent_sort,
+    })
+}
+
+/// The core model's view of one agent, built from the wire's facts for the
+/// ordering decision alone.
+fn session_model(agent: &Agent) -> AgentSession {
+    let workspace = match &agent.workspace {
+        Workspace::Managed {
+            project_id,
+            branch_name,
+            worktree_path,
+        } => AgentWorkspace::Managed(ManagedWorkspace {
+            project_id: project_id.clone(),
+            project_path: None,
+            source_branch: String::new(),
+            branch_name: branch_name.clone(),
+            initial_branch: branch_name.clone(),
+            branch_provenance: BranchProvenance::Unknown,
+            worktree_path: worktree_path.clone(),
+        }),
+        Workspace::Folder { folder_path, .. } => {
+            AgentWorkspace::Folder(FolderWorkspace::chosen(folder_path.clone()))
+        }
+    };
+    AgentSession {
+        id: agent.id.clone(),
+        slot_tab_id: agent.slot_tab_id.clone(),
+        provider: ProviderKind::new(&agent.provider),
+        workspace,
+        title: agent.title.clone(),
+        started_providers: Vec::new(),
+        desired_running: false,
+        auto_reopen_enabled: false,
+        status: SessionStatus::from_str(&agent.status),
+        created_at: time_or_epoch(&agent.created_at),
+        updated_at: time_or_epoch(&agent.updated_at),
+        last_focused_tab: None,
+    }
+}
+
+/// The project and standalone terminal rows, folded from their tabs the way
+/// both surfaces fold them: named and created by the first tab, updated by the
+/// latest one, and busy while any tab works or takes typing.
+fn list_terminals(terminals: &[Terminal]) -> Vec<ListTerminal> {
+    let mut folded: Vec<ListTerminal> = Vec::new();
+    for terminal in terminals {
+        if matches!(terminal.owner, Owner::Session { .. }) {
+            continue;
+        }
+        let row_id = terminal
+            .row
+            .as_ref()
+            .map_or_else(|| terminal.id.clone(), |row| row.id.clone());
+        let tab_index = terminal.row.as_ref().map_or(0, |row| row.tab_index);
+        let created = time_or_epoch(&terminal.created_at);
+        let updated = time_or_epoch(&terminal.updated_at);
+        if let Some(existing) = folded.iter_mut().find(|row| row.row_id == row_id) {
+            existing.created_at = existing.created_at.min(created);
+            existing.updated_at = existing.updated_at.max(updated);
+            existing.busy |= terminal.working || terminal.typing;
+            if tab_index < existing.tab_index {
+                existing.tab_index = tab_index;
+                existing.terminal_id.clone_from(&terminal.id);
+                existing.name.clone_from(&terminal.label);
+            }
+            continue;
+        }
+        folded.push(ListTerminal {
+            row_id,
+            terminal_id: terminal.id.clone(),
+            tab_index,
+            name: terminal.label.clone(),
+            created_at: created,
+            updated_at: updated,
+            busy: terminal.working || terminal.typing,
+            after_agent: terminal.list_after.clone(),
+        });
+    }
+    folded
+}
+
+fn sidebar_plan(state: &SidebarState) -> SidebarPlan {
+    let models: Vec<AgentSession> = state.sessions.iter().map(session_model).collect();
+    let list_terminals = list_terminals(&state.terminals);
+    let facts: Vec<TerminalRowFacts<'_>> = list_terminals
+        .iter()
+        .map(|terminal| TerminalRowFacts {
+            name: &terminal.name,
+            created_at: terminal.created_at,
+            updated_at: terminal.updated_at,
+            busy: terminal.busy,
+            after_agent: terminal.after_agent.as_deref(),
+        })
+        .collect();
+    let mode = crate::config_effective::effective_agent_sort(&state.sort);
+    let hot: Vec<bool> = state
+        .sessions
+        .iter()
+        .map(|agent| agent.working || agent.needs_attention)
+        .collect();
+    let own_terminal: Vec<bool> = state
+        .sessions
+        .iter()
+        .map(|agent| !agent.terminals.is_empty())
+        .collect();
+    let flat = if mode == FlatSortMode::Manual {
+        crate::flat_list::manual_rows(&models, &facts)
+    } else {
+        let rows = crate::flat_list::order_rows(
+            &models,
+            &facts,
+            mode,
+            &AgentRowFacts {
+                is_hot: &|index| hot[index],
+                is_visible: &|_| true,
+                has_running_terminal: &|index| own_terminal[index],
+            },
+            &|_| true,
+        );
+        rows.main
+            .into_iter()
+            .chain(rows.inactive.into_iter().map(FlatRow::Agent))
+            .collect()
+    };
+    SidebarPlan {
+        rows: flat
+            .into_iter()
+            .map(|row| match row {
+                FlatRow::Agent(index) => SidebarRow::Agent(models[index].id.clone()),
+                FlatRow::Terminal(index) => SidebarRow::Terminal {
+                    row_id: list_terminals[index].row_id.clone(),
+                    terminal_id: list_terminals[index].terminal_id.clone(),
+                },
+            })
+            .collect(),
+        list_terminals,
+    }
+}
+
+/// The row `query` names, among the agents a sidebar is showing.
+fn select_agent<'a>(sessions: &'a [Agent], query: &str) -> Result<&'a Agent, CliError> {
+    let names: Vec<(String, String)> = sessions
+        .iter()
+        .map(|agent| (agent.id.clone(), agent.name()))
+        .collect();
+    let found = output::select("agent", query, &names, |name| &name.0, |name| &name.1)?;
+    let index = names
+        .iter()
+        .position(|name| name.0 == found.0)
+        .expect("selected");
+    Ok(&sessions[index])
+}
+
+/// The new order after moving the row at `from`, or `None` when it is already
+/// where it was asked to go.
+fn moved_row(
+    rows: &[SidebarRow],
+    from: usize,
+    to: MoveTo,
+) -> Result<Option<(Vec<SidebarRow>, usize)>, CliError> {
+    let len = rows.len();
+    let target = match to {
+        MoveTo::Top => 0,
+        MoveTo::Bottom => len - 1,
+        MoveTo::Up if from == 0 => return Ok(None),
+        MoveTo::Up => from - 1,
+        MoveTo::Down if from + 1 >= len => return Ok(None),
+        MoveTo::Down => from + 1,
+        MoveTo::Position(position) if position == 0 || position > len => {
+            return Err(CliError::new(
+                Exit::Usage,
+                format!(
+                    "The sidebar shows {len} rows, so position {position} is past the end. Use a position from 1 to {len}."
+                ),
+            ));
+        }
+        MoveTo::Position(position) => position - 1,
+    };
+    if target == from {
+        return Ok(None);
+    }
+    let mut moved = rows.to_vec();
+    let row = moved.remove(from);
+    moved.insert(target, row);
+    Ok(Some((moved, target)))
+}
+
+fn moved_project(
+    projects: &[String],
+    from: usize,
+    to: MoveTo,
+) -> Result<Option<(Vec<String>, usize)>, CliError> {
+    let len = projects.len();
+    let target = match to {
+        MoveTo::Top => 0,
+        MoveTo::Bottom => len - 1,
+        MoveTo::Up if from == 0 => return Ok(None),
+        MoveTo::Up => from - 1,
+        MoveTo::Down if from + 1 >= len => return Ok(None),
+        MoveTo::Down => from + 1,
+        MoveTo::Position(position) if position == 0 || position > len => {
+            return Err(CliError::new(
+                Exit::Usage,
+                format!(
+                    "There are {len} projects, so position {position} is past the end. Use a position from 1 to {len}."
+                ),
+            ));
+        }
+        MoveTo::Position(position) => position - 1,
+    };
+    if target == from {
+        return Ok(None);
+    }
+    let mut moved = projects.to_vec();
+    let project = moved.remove(from);
+    moved.insert(target, project);
+    Ok(Some((moved, target)))
+}
+
+fn moved_tab(
+    tabs: &[String],
+    from: usize,
+    to: MoveTo,
+    agent: &str,
+) -> Result<Option<(Vec<String>, usize)>, CliError> {
+    let len = tabs.len();
+    let target = match to {
+        MoveTo::Top => 0,
+        MoveTo::Bottom => len - 1,
+        MoveTo::Up if from == 0 => return Ok(None),
+        MoveTo::Up => from - 1,
+        MoveTo::Down if from + 1 >= len => return Ok(None),
+        MoveTo::Down => from + 1,
+        MoveTo::Position(position) if position == 0 || position > len => {
+            return Err(CliError::new(
+                Exit::Usage,
+                format!(
+                    "Agent {agent} has {len} tabs, so position {position} is past the end. Use a position from 1 to {len}."
+                ),
+            ));
+        }
+        MoveTo::Position(position) => position - 1,
+    };
+    if target == from {
+        return Ok(None);
+    }
+    let mut moved = tabs.to_vec();
+    let tab = moved.remove(from);
+    moved.insert(target, tab);
+    Ok(Some((moved, target)))
+}
+
+fn not_a_sidebar_row(kind: &str) -> String {
+    format!("The named {kind} is not a row the sidebar shows, so there is nothing to move.")
+}
+
+fn no_move_sentence(kind: &str, name: &str, from: usize, len: usize, to: MoveTo) -> String {
+    match to {
+        MoveTo::Top | MoveTo::Up if from == 0 => {
+            format!("{kind} {name} is already at the top of the sidebar, so nothing moved.\n")
+        }
+        MoveTo::Bottom | MoveTo::Down if from + 1 >= len => {
+            format!("{kind} {name} is already at the bottom of the sidebar, so nothing moved.\n")
+        }
+        MoveTo::Position(position) => format!(
+            "{kind} {name} is already at position {position} of {len} in the sidebar, so nothing moved.\n"
+        ),
+        _ => format!("{kind} {name} is already in that place in the sidebar, so nothing moved.\n"),
+    }
+}
+
+fn no_move_project_sentence(name: &str, from: usize, len: usize, to: MoveTo) -> String {
+    match to {
+        MoveTo::Top | MoveTo::Up if from == 0 => {
+            format!("Project {name} is already first among the projects, so nothing moved.\n")
+        }
+        MoveTo::Bottom | MoveTo::Down if from + 1 >= len => {
+            format!("Project {name} is already last among the projects, so nothing moved.\n")
+        }
+        MoveTo::Position(position) => format!(
+            "Project {name} is already at position {position} of {len} among the projects, so nothing moved.\n"
+        ),
+        _ => format!(
+            "Project {name} is already in that place among the projects, so nothing moved.\n"
+        ),
+    }
+}
+
+fn no_move_tab_sentence(label: &str, agent: &str, from: usize, len: usize, to: MoveTo) -> String {
+    match to {
+        MoveTo::Top | MoveTo::Up if from == 0 => format!(
+            "The {label} tab is already at the start of agent {agent}'s tabs, so nothing moved.\n"
+        ),
+        MoveTo::Bottom | MoveTo::Down if from + 1 >= len => format!(
+            "The {label} tab is already at the end of agent {agent}'s tabs, so nothing moved.\n"
+        ),
+        MoveTo::Position(position) => format!(
+            "The {label} tab is already at position {position} of {len} in agent {agent}'s tabs, so nothing moved.\n"
+        ),
+        _ => format!("The {label} tab is already in that place, so nothing moved.\n"),
+    }
+}
+
+fn sidebar_changed() -> CliError {
+    CliError::new(
+        Exit::Failed,
+        "The sidebar's list changed while this command was reading it, so nothing was moved. Run the command again to place the row from the new order.".to_string(),
+    )
+}
+
+fn projects_changed() -> CliError {
+    CliError::new(
+        Exit::Failed,
+        "The project list changed while this command was reading it, so nothing was moved. Run the command again to place the project from the new order.".to_string(),
+    )
+}
+
+fn tabs_changed() -> CliError {
+    CliError::new(
+        Exit::Failed,
+        "The agent's tabs changed while this command was reading them, so nothing was moved. Run the command again to place the tab from the new order.".to_string(),
+    )
+}
+
+/// A refusal whose new order no longer matches the list it was built from.
+fn order_changed(error: CliError) -> CliError {
+    let stale = error
+        .message
+        .contains("the new order must list exactly the current")
+        || error
+            .message
+            .contains("the new order contains duplicate ids")
+        || error
+            .message
+            .contains("tabs changed while you were moving one");
+    if error.exit == Exit::Failed && stale {
+        return CliError::new(
+            error.exit,
+            format!(
+                "{} The list changed while this command was moving the row, so the move did not finish. Run the command again to place it in the new order.",
+                error.message
+            ),
+        );
+    }
+    error
+}
+
+/// The refusal a plain change carries. A driven-row `423` is the engine's own
+/// sentence alone: these routes take no `--dangerously-ignore-connected`.
+fn plain_refusal(client: &Client, reply: &Response) -> CliError {
+    if reply.status == 423 {
+        return CliError::new(Exit::Refused, reply_sentence(reply));
+    }
+    client.refusal(reply)
+}
+
+/// Send one change whose route answers `200` and records no operation.
+fn plain_change(client: &Client, path: &str, body: &Value) -> Result<(), CliError> {
+    let reply = client.send(Request {
+        method: Method::Post,
+        path: path.to_string(),
+        body: Some(body.to_string().into_bytes()),
+        bearer: None,
+        timeout: None,
+    })?;
+    if (200..300).contains(&reply.status) {
+        return Ok(());
+    }
+    Err(plain_refusal(client, &reply))
+}
+
+/// Read the list again and refuse when the rows it shows moved under the
+/// command: nothing is sent, so nothing is half-applied.
+fn ensure_sidebar_unchanged(client: &Client, before: &SidebarPlan) -> Result<(), CliError> {
+    let after = sidebar_state(client)?;
+    let after_plan = sidebar_plan(&after);
+    if after_plan.rows != before.rows {
+        return Err(sidebar_changed());
+    }
+    Ok(())
+}
+
+fn apply_sidebar_order(
+    client: &Client,
+    state: &SidebarState,
+    plan: &SidebarPlan,
+    new_rows: &[SidebarRow],
+) -> Result<(), CliError> {
+    let stored_agents: Vec<String> = state
+        .sessions
+        .iter()
+        .map(|agent| agent.id.clone())
+        .collect();
+    let new_agents: Vec<String> = new_rows
+        .iter()
+        .filter_map(|row| row.agent_id().map(str::to_string))
+        .collect();
+    let current_list_terminals: Vec<String> = plan
+        .list_terminals
+        .iter()
+        .map(|terminal| terminal.terminal_id.clone())
+        .collect();
+    let new_list_terminals: Vec<String> = new_rows
+        .iter()
+        .filter_map(|row| match row {
+            SidebarRow::Terminal { terminal_id, .. } => Some(terminal_id.clone()),
+            SidebarRow::Agent(_) => None,
+        })
+        .collect();
+    let after_of: BTreeMap<&str, Option<&str>> = plan
+        .list_terminals
+        .iter()
+        .map(|terminal| (terminal.row_id.as_str(), terminal.after_agent.as_deref()))
+        .collect();
+    let listed: std::collections::HashSet<&str> =
+        new_list_terminals.iter().map(String::as_str).collect();
+    let mut terminal_order = new_list_terminals.clone();
+    terminal_order.extend(
+        state
+            .terminals
+            .iter()
+            .filter(|terminal| !listed.contains(terminal.id.as_str()))
+            .map(|terminal| terminal.id.clone()),
+    );
+    let mut placements: Vec<(String, Option<String>)> = Vec::new();
+    let mut after: Option<String> = None;
+    for row in new_rows {
+        match row {
+            SidebarRow::Agent(id) => after = Some(id.clone()),
+            SidebarRow::Terminal {
+                row_id,
+                terminal_id,
+            } => {
+                let current = after_of.get(row_id.as_str()).copied().flatten();
+                if current != after.as_deref() {
+                    placements.push((terminal_id.clone(), after.clone()));
+                }
+            }
+        }
+    }
+    // The terminal order is the one the row guard answers for, so it goes
+    // first: a refusal there leaves everything else unchanged.
+    if new_list_terminals != current_list_terminals {
+        plain_change(
+            client,
+            "/api/v1/terminals/reorder",
+            &json!({ "terminal_ids": terminal_order }),
+        )
+        .map_err(order_changed)?;
+    }
+    if new_agents != stored_agents {
+        plain_change(
+            client,
+            "/api/v1/sessions/reorder-global",
+            &json!({ "session_ids": new_agents }),
+        )
+        .map_err(order_changed)?;
+    }
+    for (terminal_id, anchor) in placements {
+        plain_change(
+            client,
+            "/api/v1/terminals/place",
+            &json!({ "terminal_id": terminal_id, "after_agent": anchor }),
+        )
+        .map_err(order_changed)?;
+    }
+    if state.sort != "manual" {
+        plain_change(
+            client,
+            "/api/v1/ui/agent-sort",
+            &json!({ "sort": "manual" }),
+        )
+        .map_err(order_changed)?;
+    }
+    Ok(())
+}
+
+/// `dux agents move <agent> <to>`.
+///
+/// # Errors
+///
+/// Fails when the dux cannot be reached or refuses, `query` names no single
+/// agent, `to` is a position past the sidebar's rows, or the list changed while
+/// the command was reading it.
+pub fn agents_move(client: &Client, query: &str, to: MoveTo) -> Result<String, CliError> {
+    let state = sidebar_state(client)?;
+    let agent = select_agent(&state.sessions, query)?;
+    let name = agent.name();
+    let plan = sidebar_plan(&state);
+    let from = plan
+        .rows
+        .iter()
+        .position(|row| row.agent_id() == Some(agent.id.as_str()))
+        .ok_or_else(|| CliError::new(Exit::Failed, not_a_sidebar_row("agent")))?;
+    let Some((rows, index)) = moved_row(&plan.rows, from, to)? else {
+        return Ok(no_move_sentence("Agent", &name, from, plan.rows.len(), to));
+    };
+    ensure_sidebar_unchanged(client, &plan)?;
+    apply_sidebar_order(client, &state, &plan, &rows)?;
+    Ok(format!(
+        "Moved agent {name} to position {} of {} in the sidebar. The sidebar is now in your own manual order.\n",
+        index + 1,
+        rows.len()
+    ))
+}
+
+/// `dux terminals move <terminal> <to>`.
+///
+/// # Errors
+///
+/// Fails when the dux cannot be reached or refuses, `query` names no single
+/// project or standalone terminal row, `to` is a position past the sidebar's
+/// rows, or the list changed while the command was reading it.
+pub fn terminals_move(client: &Client, query: &str, to: MoveTo) -> Result<String, CliError> {
+    let state = sidebar_state(client)?;
+    let named_row = state
+        .terminals
+        .iter()
+        .filter_map(|terminal| terminal.row.as_ref())
+        .find(|row| row.id == query)
+        .map(|row| row.id.clone());
+    let row_id = if let Some(row_id) = named_row {
+        row_id
+    } else {
+        let terminal = output::select(
+            "terminal",
+            query,
+            &state.terminals,
+            |terminal| &terminal.id,
+            |terminal| &terminal.label,
+        )?;
+        match &terminal.owner {
+            Owner::Session { .. } => {
+                return Err(CliError::new(
+                    Exit::Usage,
+                    format!(
+                        "Terminal {} belongs to an agent, so it has no row of its own in the sidebar: it docks under the agent. Move the agent instead, or reorder the agent's tabs with dux agents tabs move.",
+                        terminal.label
+                    ),
+                ));
+            }
+            Owner::Project { .. } | Owner::Standalone { .. } => match &terminal.row {
+                Some(row) => row.id.clone(),
+                None => {
+                    return Err(CliError::new(
+                        Exit::Usage,
+                        format!(
+                            "Terminal {} has no row in the sidebar, so there is nothing to move there.",
+                            terminal.label
+                        ),
+                    ));
+                }
+            },
+        }
+    };
+    let plan = sidebar_plan(&state);
+    let from = plan
+        .rows
+        .iter()
+        .position(|row| matches!(row, SidebarRow::Terminal { row_id: id, .. } if id == &row_id))
+        .ok_or_else(|| CliError::new(Exit::Failed, not_a_sidebar_row("terminal")))?;
+    let name = plan
+        .list_terminals
+        .iter()
+        .find(|terminal| terminal.row_id == row_id)
+        .map_or_else(|| row_id.clone(), |terminal| terminal.name.clone());
+    let Some((rows, index)) = moved_row(&plan.rows, from, to)? else {
+        return Ok(no_move_sentence(
+            "Terminal row",
+            &name,
+            from,
+            plan.rows.len(),
+            to,
+        ));
+    };
+    ensure_sidebar_unchanged(client, &plan)?;
+    apply_sidebar_order(client, &state, &plan, &rows)?;
+    Ok(format!(
+        "Moved terminal row {name} to position {} of {} in the sidebar. The sidebar is now in your own manual order.\n",
+        index + 1,
+        rows.len()
+    ))
+}
+
+/// `dux projects move <project> <to>`.
+///
+/// # Errors
+///
+/// Fails when the dux cannot be reached or refuses, `query` names no single
+/// project, `to` is a position past the projects, or the list changed while the
+/// command was reading it.
+pub fn projects_move(client: &Client, query: &str, to: MoveTo) -> Result<String, CliError> {
+    let listed = projects(client)?;
+    let project = find_project(&listed, query)?;
+    let name = project.name.clone();
+    let ids: Vec<String> = listed.iter().map(|project| project.id.clone()).collect();
+    let from = ids.iter().position(|id| id == &project.id).ok_or_else(|| {
+        CliError::new(
+            Exit::Failed,
+            "The named project is not in the project list.",
+        )
+    })?;
+    let Some((moved, index)) = moved_project(&ids, from, to)? else {
+        return Ok(no_move_project_sentence(&name, from, ids.len(), to));
+    };
+    let now: Vec<String> = projects(client)?
+        .iter()
+        .map(|project| project.id.clone())
+        .collect();
+    if now != ids {
+        return Err(projects_changed());
+    }
+    plain_change(
+        client,
+        "/api/v1/projects/reorder",
+        &json!({ "project_ids": moved }),
+    )
+    .map_err(order_changed)?;
+    Ok(format!(
+        "Moved project {name} to position {} of {} among projects.\n",
+        index + 1,
+        moved.len()
+    ))
+}
+
+/// `dux agents tabs move <agent> <tab> <to>`.
+///
+/// # Errors
+///
+/// Fails when the dux cannot be reached or refuses, `query` names no single
+/// agent or the tab no single tab of it, `to` is a position past its tabs, or
+/// its tabs changed while the command was reading them.
+pub fn tabs_move(
+    client: &Client,
+    query: &str,
+    tab_query: &str,
+    to: MoveTo,
+) -> Result<String, CliError> {
+    let agent = find_agent(client, query)?;
+    let name = agent.name();
+    let tab_ids: Vec<String> = agent.tabs.iter().map(|tab| tab.id.clone()).collect();
+    let (tab, label) = find_tab(&agent, tab_query)?;
+    let moved_id = tab.id.clone();
+    let from = tab_ids
+        .iter()
+        .position(|id| id == &moved_id)
+        .ok_or_else(|| CliError::new(Exit::Failed, "The named tab is not in the agent's strip."))?;
+    if tab_ids.len() < 2 {
+        return Ok(format!(
+            "Agent {name} has only one tab, so there is nothing to move.\n"
+        ));
+    }
+    let Some((order, index)) = moved_tab(&tab_ids, from, to, &name)? else {
+        return Ok(no_move_tab_sentence(&label, &name, from, tab_ids.len(), to));
+    };
+    let now: Vec<String> = find_agent(client, query)?
+        .tabs
+        .iter()
+        .map(|tab| tab.id.clone())
+        .collect();
+    if now != tab_ids {
+        return Err(tabs_changed());
+    }
+    plain_change(
+        client,
+        &format!("/api/v1/sessions/{}/tabs/reorder", segment(&agent.id)),
+        &json!({ "tab_ids": order }),
+    )
+    .map_err(order_changed)?;
+    let mut sentence = format!(
+        "Moved the {label} tab to position {} of {} in agent {name}'s tabs.",
+        index + 1,
+        order.len()
+    );
+    if agent.slot_tab_id == moved_id {
+        sentence
+            .push_str(" It is still the agent's first tab, which starts and resumes the agent.");
+    }
+    Ok(sentence + "\n")
+}
+
+/// `dux agents sort <mode>`.
+///
+/// # Errors
+///
+/// Fails when the dux cannot be reached or refuses, or `mode` is not one of
+/// [`AGENT_SORT_MODES`].
+pub fn agents_sort(client: &Client, mode: &str) -> Result<String, CliError> {
+    if !AGENT_SORT_MODES.contains(&mode) {
+        return Err(CliError::new(
+            Exit::Usage,
+            format!(
+                "There is no sidebar sort \"{mode}\". Choose one of: {}.",
+                AGENT_SORT_MODES.join(", ")
+            ),
+        ));
+    }
+    let current: AgentSortRead = client.get_json("/api/v1/bootstrap")?;
+    if current.agent_sort == mode {
+        return Ok(format!(
+            "The sidebar already sorts by \"{mode}\", so nothing changed.\n"
+        ));
+    }
+    plain_change(client, "/api/v1/ui/agent-sort", &json!({ "sort": mode }))?;
+    Ok(format!("The sidebar now sorts by \"{mode}\".\n"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4854,5 +5686,467 @@ mod terminal_row_tests {
             "the question names every tab it closes: {}",
             row.question
         );
+    }
+}
+
+#[cfg(test)]
+mod ordering_tests {
+    use super::*;
+    use crate::client::connect::{Target, connect};
+    use crate::client::test_server::{FakeDux, Reply, Seen, private_dir};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const BUILD: &str = r#"{"version":"v1","process":"p","api":1}"#;
+
+    struct Dux {
+        fake: FakeDux,
+        client: Client,
+        _lock: crate::lockfile::SingleInstanceLock,
+        _dir: tempfile::TempDir,
+    }
+
+    fn agent(id: &str, title: &str, slot: &str, tabs: &[&str]) -> String {
+        let tabs: Vec<Value> = tabs
+            .iter()
+            .map(|tab| json!({ "id": tab, "provider": "claude", "created_at_ms": 0 }))
+            .collect();
+        json!({
+            "id": id,
+            "title": title,
+            "provider": "claude",
+            "workspace": {
+                "kind": "managed",
+                "project_id": "p1",
+                "branch_name": title,
+                "worktree_path": format!("/wt/{id}"),
+            },
+            "status": "active",
+            "working": false,
+            "needs_attention": false,
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z",
+            "slot_tab_id": slot,
+            "tabs": tabs,
+        })
+        .to_string()
+    }
+
+    fn owner(kind: &str) -> Value {
+        match kind {
+            "session" => json!({ "kind": "session", "session_id": "a1" }),
+            "project" => json!({ "kind": "project", "project_id": "p1" }),
+            _ => json!({ "kind": "standalone", "cwd_label": "~/x" }),
+        }
+    }
+
+    fn terminal(
+        id: &str,
+        kind: &str,
+        label: &str,
+        row: Option<(&str, usize)>,
+        list_after: Option<&str>,
+    ) -> String {
+        let mut value = json!({
+            "id": id,
+            "owner": owner(kind),
+            "label": label,
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z",
+            "working": false,
+            "typing": false,
+            "list_after": list_after,
+        });
+        if let Some((row_id, tab_index)) = row {
+            value["row"] = json!({
+                "id": row_id,
+                "tab_index": tab_index,
+                "tab_count": 1,
+            });
+        }
+        value.to_string()
+    }
+
+    /// A stand-in dux holding the successive `/sessions` answers, one
+    /// `/terminals` answer and one sort mode; anything else is `answer`.
+    fn dux(
+        sessions: Vec<String>,
+        terminals: &[String],
+        sort: &str,
+        answer: impl Fn(&Seen) -> Reply + Send + Sync + 'static,
+    ) -> Dux {
+        let dir = private_dir();
+        let socket = dir.path().join("dux.sock");
+        let bootstrap = format!(r#"{{"agent_sort":"{sort}"}}"#);
+        let terminals_body = format!("[{}]", terminals.join(","));
+        let reads = Arc::new(AtomicUsize::new(0));
+        let fake = FakeDux::unix(&socket, move |seen| match seen.path.as_str() {
+            "/api/v1/build" => Reply::json(200, BUILD),
+            "/api/v1/bootstrap" => Reply::json(200, &bootstrap),
+            "/api/v1/sessions" => {
+                let read = reads.fetch_add(1, Ordering::SeqCst);
+                let body = sessions
+                    .get(read.min(sessions.len().saturating_sub(1)))
+                    .map_or("[]", String::as_str);
+                Reply::json(200, body)
+            }
+            "/api/v1/terminals" => Reply::json(200, &terminals_body),
+            _ => answer(seen),
+        });
+        let lock_path = dir.path().join("dux.lock");
+        let lock = crate::lockfile::SingleInstanceLock::acquire(&lock_path).unwrap();
+        std::fs::write(
+            &lock_path,
+            format!(
+                "{}\ncontrol-socket={}\n",
+                std::process::id(),
+                socket.display()
+            ),
+        )
+        .unwrap();
+        let client = connect(&Target::Local, &lock_path).unwrap();
+        Dux {
+            fake,
+            client,
+            _lock: lock,
+            _dir: dir,
+        }
+    }
+
+    fn posts(dux: &Dux) -> Vec<Seen> {
+        dux.fake
+            .seen()
+            .into_iter()
+            .filter(|seen| seen.method == "POST")
+            .collect()
+    }
+
+    fn body(seen: &Seen) -> Value {
+        serde_json::from_str(&seen.body).expect("a JSON body")
+    }
+
+    fn two_agents() -> Vec<String> {
+        vec![
+            agent("a1", "alpha", "a1-slot", &["a1-slot"]),
+            agent("a2", "zeta", "a2-slot", &["a2-slot"]),
+        ]
+    }
+
+    /// One `/sessions` answer holding `agents`.
+    fn sessions(agents: &[String]) -> String {
+        format!("[{}]", agents.join(","))
+    }
+
+    #[test]
+    fn a_move_to_the_next_row_reorders_the_agents_and_switches_the_sort() {
+        let dux = dux(vec![sessions(&two_agents())], &[], "name", |_| {
+            Reply::json(200, "")
+        });
+        let moved = agents_move(&dux.client, "alpha", MoveTo::Down).unwrap();
+        assert_eq!(
+            moved,
+            "Moved agent alpha to position 2 of 2 in the sidebar. The sidebar is now in your own manual order.\n"
+        );
+        let posts = posts(&dux);
+        assert_eq!(posts.len(), 2, "{posts:?}");
+        assert_eq!(posts[0].path, "/api/v1/sessions/reorder-global");
+        assert_eq!(body(&posts[0]), json!({ "session_ids": ["a2", "a1"] }));
+        assert_eq!(posts[1].path, "/api/v1/ui/agent-sort");
+        assert_eq!(body(&posts[1]), json!({ "sort": "manual" }));
+    }
+
+    #[test]
+    fn a_move_that_changes_nothing_says_so_and_sends_nothing() {
+        let dux = dux(vec![sessions(&two_agents())], &[], "name", |_| {
+            Reply::json(200, "")
+        });
+        let moved = agents_move(&dux.client, "alpha", MoveTo::Up).unwrap();
+        assert_eq!(
+            moved,
+            "Agent alpha is already at the top of the sidebar, so nothing moved.\n"
+        );
+        assert!(posts(&dux).is_empty(), "{:?}", posts(&dux));
+    }
+
+    #[test]
+    fn a_position_past_the_last_row_is_refused_before_anything_is_sent() {
+        let dux = dux(vec![sessions(&two_agents())], &[], "manual", |_| {
+            Reply::json(200, "")
+        });
+        let refused = agents_move(&dux.client, "alpha", MoveTo::Position(9)).unwrap_err();
+        assert_eq!(refused.exit, Exit::Usage);
+        assert_eq!(
+            refused.message,
+            "The sidebar shows 2 rows, so position 9 is past the end. Use a position from 1 to 2."
+        );
+        assert!(posts(&dux).is_empty(), "{:?}", posts(&dux));
+    }
+
+    #[test]
+    fn a_terminal_row_moves_by_its_anchor_among_the_agents() {
+        let dux = dux(
+            vec![sessions(&two_agents())],
+            &[terminal(
+                "t1",
+                "project",
+                "Terminal 1",
+                Some(("trow-1", 0)),
+                None,
+            )],
+            "manual",
+            |_| Reply::json(200, ""),
+        );
+        let moved = terminals_move(&dux.client, "t1", MoveTo::Down).unwrap();
+        assert_eq!(
+            moved,
+            "Moved terminal row Terminal 1 to position 2 of 3 in the sidebar. The sidebar is now in your own manual order.\n"
+        );
+        let posts = posts(&dux);
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(posts[0].path, "/api/v1/terminals/place");
+        assert_eq!(
+            body(&posts[0]),
+            json!({ "terminal_id": "t1", "after_agent": "a1" })
+        );
+    }
+
+    #[test]
+    fn an_agents_own_terminal_is_refused_with_where_to_move_it_instead() {
+        let dux = dux(
+            vec![sessions(&two_agents())],
+            &[terminal("t1", "session", "Terminal 1", None, None)],
+            "manual",
+            |_| Reply::json(200, ""),
+        );
+        let refused = terminals_move(&dux.client, "t1", MoveTo::Top).unwrap_err();
+        assert_eq!(refused.exit, Exit::Usage);
+        assert!(
+            refused.message.contains("belongs to an agent")
+                && refused.message.contains("dux agents tabs move"),
+            "{}",
+            refused.message
+        );
+        assert!(posts(&dux).is_empty(), "{:?}", posts(&dux));
+    }
+
+    #[test]
+    fn a_list_that_changed_while_it_was_read_moves_nothing() {
+        let first = two_agents();
+        let mut second = two_agents();
+        second.push(agent("a3", "third", "a3-slot", &["a3-slot"]));
+        let dux = dux(
+            vec![sessions(&first), sessions(&second)],
+            &[],
+            "name",
+            |_| Reply::json(200, ""),
+        );
+        let refused = agents_move(&dux.client, "alpha", MoveTo::Down).unwrap_err();
+        assert_eq!(refused.exit, Exit::Failed);
+        assert!(
+            refused
+                .message
+                .contains("changed while this command was reading it"),
+            "{}",
+            refused.message
+        );
+        assert!(posts(&dux).is_empty(), "{:?}", posts(&dux));
+    }
+
+    #[test]
+    fn a_driven_terminal_order_is_refused_before_the_agents_move() {
+        let dux = dux(
+            vec![sessions(&two_agents())],
+            &[
+                terminal(
+                    "t1",
+                    "project",
+                    "Terminal 1",
+                    Some(("trow-1", 0)),
+                    Some("a1"),
+                ),
+                terminal(
+                    "t2",
+                    "project",
+                    "Terminal 2",
+                    Some(("trow-2", 0)),
+                    Some("a1"),
+                ),
+            ],
+            "manual",
+            |seen| match seen.path.as_str() {
+                "/api/v1/terminals/reorder" => Reply::json(
+                    423,
+                    "Terminal row Terminal 1 is being driven by another device, so nothing was reordered.",
+                ),
+                _ => Reply::json(200, ""),
+            },
+        );
+        let refused = terminals_move(&dux.client, "t1", MoveTo::Down).unwrap_err();
+        assert_eq!(refused.exit, Exit::Refused);
+        assert!(
+            refused.message.contains("another device"),
+            "{}",
+            refused.message
+        );
+        assert!(
+            !refused.message.contains("--dangerously-ignore-connected"),
+            "the command takes no force flag: {}",
+            refused.message
+        );
+        let posts = posts(&dux);
+        assert_eq!(posts.len(), 1, "the gated reorder went first: {posts:?}");
+        assert_eq!(posts[0].path, "/api/v1/terminals/reorder");
+    }
+
+    #[test]
+    fn a_tab_moves_within_the_strip_and_the_slot_keeps_its_role() {
+        let dux = dux(
+            vec![sessions(&[agent(
+                "a1",
+                "alpha",
+                "a1-slot",
+                &["a1-slot", "a1-t2", "a1-t3"],
+            )])],
+            &[],
+            "manual",
+            |_| Reply::json(200, ""),
+        );
+        let moved = tabs_move(&dux.client, "a1", "a1-t2", MoveTo::Up).unwrap();
+        assert!(
+            moved.starts_with("Moved the ")
+                && moved.contains("to position 1 of 3 in agent alpha's tabs."),
+            "{moved}"
+        );
+        let posts = posts(&dux);
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(posts[0].path, "/api/v1/sessions/a1/tabs/reorder");
+        assert_eq!(
+            body(&posts[0]),
+            json!({ "tab_ids": ["a1-t2", "a1-slot", "a1-t3"] })
+        );
+
+        let moved = tabs_move(&dux.client, "a1", "a1-slot", MoveTo::Down).unwrap();
+        assert!(
+            moved.contains("It is still the agent's first tab"),
+            "{moved}"
+        );
+    }
+
+    #[test]
+    fn a_reorder_refused_as_stale_says_to_run_it_again() {
+        let dux = dux(
+            vec![sessions(&two_agents())],
+            &[],
+            "name",
+            |seen| match seen.path.as_str() {
+                "/api/v1/sessions/reorder-global" => Reply::json(
+                    400,
+                    "Cannot reorder agents: the new order must list exactly the current agents (expected 2 ids, got 2).",
+                ),
+                _ => Reply::json(200, ""),
+            },
+        );
+        let refused = agents_move(&dux.client, "alpha", MoveTo::Down).unwrap_err();
+        assert_eq!(refused.exit, Exit::Failed);
+        assert!(
+            refused
+                .message
+                .contains("the new order must list exactly the current agents")
+                && refused.message.contains("Run the command again"),
+            "{}",
+            refused.message
+        );
+        let posts = posts(&dux);
+        assert_eq!(
+            posts.len(),
+            1,
+            "nothing follows the refused reorder: {posts:?}"
+        );
+        assert_eq!(posts[0].path, "/api/v1/sessions/reorder-global");
+    }
+
+    #[test]
+    fn a_multi_tab_terminal_row_is_one_sidebar_row_and_one_terminal_order() {
+        let dux = dux(
+            vec![sessions(&two_agents())],
+            &[
+                terminal("t1", "project", "Terminal 1", Some(("trow-1", 0)), None),
+                terminal("t2", "project", "Terminal 2", Some(("trow-1", 1)), None),
+                terminal("t3", "project", "Terminal 3", Some(("trow-3", 0)), None),
+                terminal("t4", "session", "Terminal 4", None, None),
+            ],
+            "manual",
+            |_| Reply::json(200, ""),
+        );
+        let moved = terminals_move(&dux.client, "t1", MoveTo::Down).unwrap();
+        assert_eq!(
+            moved,
+            "Moved terminal row Terminal 1 to position 2 of 4 in the sidebar. The sidebar is now in your own manual order.\n"
+        );
+        let posts = posts(&dux);
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(posts[0].path, "/api/v1/terminals/reorder");
+        assert_eq!(
+            body(&posts[0]),
+            json!({ "terminal_ids": ["t3", "t1", "t2", "t4"] })
+        );
+    }
+
+    #[test]
+    fn a_project_moves_among_projects_in_one_request() {
+        let dux = dux(Vec::new(), &[], "manual", |seen| match seen.path.as_str() {
+            "/api/v1/projects" => Reply::json(
+                200,
+                r#"[{"id":"p1","name":"one","path":"/src/one"},{"id":"p2","name":"two","path":"/src/two"}]"#,
+            ),
+            _ => Reply::json(200, ""),
+        });
+        let moved = projects_move(&dux.client, "two", MoveTo::Top).unwrap();
+        assert_eq!(
+            moved,
+            "Moved project two to position 1 of 2 among projects.\n"
+        );
+        let posts = posts(&dux);
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(posts[0].path, "/api/v1/projects/reorder");
+        assert_eq!(body(&posts[0]), json!({ "project_ids": ["p2", "p1"] }));
+    }
+
+    #[test]
+    fn the_sort_names_the_mode_it_now_holds_and_refuses_an_unknown_one() {
+        let dux = dux(Vec::new(), &[], "active", |_| Reply::json(200, ""));
+        assert_eq!(
+            agents_sort(&dux.client, "active").unwrap(),
+            "The sidebar already sorts by \"active\", so nothing changed.\n"
+        );
+        assert!(posts(&dux).is_empty(), "{:?}", posts(&dux));
+
+        assert_eq!(
+            agents_sort(&dux.client, "manual").unwrap(),
+            "The sidebar now sorts by \"manual\".\n"
+        );
+        let posts = posts(&dux);
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(posts[0].path, "/api/v1/ui/agent-sort");
+        assert_eq!(body(&posts[0]), json!({ "sort": "manual" }));
+
+        let refused = agents_sort(&dux.client, "sideways").unwrap_err();
+        assert_eq!(refused.exit, Exit::Usage);
+        assert!(
+            refused
+                .message
+                .contains("active, updated, created, name, name_desc, manual"),
+            "{}",
+            refused.message
+        );
+    }
+
+    #[test]
+    fn the_commands_accept_exactly_the_engine_s_agent_sorts() {
+        let engine: Vec<&str> = crate::config_effective::AGENT_SORTS
+            .iter()
+            .map(|(name, _)| *name)
+            .collect();
+        assert_eq!(AGENT_SORT_MODES.to_vec(), engine);
     }
 }

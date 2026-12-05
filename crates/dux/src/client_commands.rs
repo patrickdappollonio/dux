@@ -643,6 +643,14 @@ fn read_on_dux(
     read(&client)
 }
 
+/// Send one change whose route answers `200` and records no operation.
+fn plain_on_dux(
+    selection: &Selection,
+    change: impl FnOnce(&connect::Client) -> Result<String, CliError>,
+) -> Result<String, CliError> {
+    read_on_dux(selection, change)
+}
+
 /// Plan a change on the running dux, ask about it, send it and, unless told
 /// not to, wait for how it ended.
 fn change_on_dux(
@@ -736,6 +744,9 @@ pub(crate) fn projects(
         } => read_on_dux(selection, |client| {
             workspace::worktrees_ls(client, &project, shape(&list))
         }),
+        ProjectsSub::Move { project, to } => plain_on_dux(selection, |client| {
+            workspace::projects_move(client, &project, to)
+        }),
     }
 }
 
@@ -809,6 +820,12 @@ pub(crate) fn agents(
         }
         AgentsSub::Tabs { command } => tabs(command, selection, err),
         AgentsSub::Prs { command } => prs(command, selection, err),
+        AgentsSub::Move { agent, to } => plain_on_dux(selection, |client| {
+            workspace::agents_move(client, &agent, to)
+        }),
+        AgentsSub::Sort { mode } => plain_on_dux(selection, |client| {
+            workspace::agents_sort(client, mode.as_str())
+        }),
     }
 }
 
@@ -958,6 +975,9 @@ fn tabs(command: TabsSub, selection: &Selection, err: &mut impl Write) -> Result
         } => guarded_on_dux(selection, err, &guarded, |client, force| {
             workspace::tabs_make_first(client, &agent, &tab, force)
         }),
+        TabsSub::Move { agent, tab, to } => plain_on_dux(selection, |client| {
+            workspace::tabs_move(client, &agent, &tab, to)
+        }),
     }
 }
 
@@ -995,6 +1015,9 @@ pub(crate) fn terminals(
                 workspace::terminals_rm(client, &terminal, what, force)
             })
         }
+        TerminalsSub::Move { terminal, to } => plain_on_dux(selection, |client| {
+            workspace::terminals_move(client, &terminal, to)
+        }),
     }
 }
 
