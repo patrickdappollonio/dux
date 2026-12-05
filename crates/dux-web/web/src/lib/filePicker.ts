@@ -12,15 +12,14 @@ export function pickFiles(input: HTMLInputElement): Promise<File[]> {
   return new Promise<File[]>((resolve) => {
     const finish = (files: File[]) => {
       input.removeEventListener("change", onChange)
-      input.removeEventListener("cancel", onCancel)
+      input.removeEventListener("cancel", abandon)
       if (pending.get(input) === abandon) pending.delete(input)
       resolve(files)
     }
     const onChange = () => finish(Array.from(input.files ?? []))
-    const onCancel = () => finish([])
     const abandon = () => finish([])
     input.addEventListener("change", onChange)
-    input.addEventListener("cancel", onCancel)
+    input.addEventListener("cancel", abandon)
     pending.set(input, abandon)
     // Re-picking the same file otherwise fires no `change` at all.
     input.value = ""

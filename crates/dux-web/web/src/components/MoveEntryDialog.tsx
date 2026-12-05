@@ -100,9 +100,7 @@ function MoveEntryDialogBody({
 }: MoveEntryDialogProps & { onClosed: () => void }) {
   const open = liveTarget !== null
   // The entry this open is about; the last one is kept while the close animates.
-  const [last, setLast] = useState(liveTarget)
-  if (liveTarget !== null && liveTarget !== last) setLast(liveTarget)
-  const target = liveTarget ?? last ?? { path: "", isDir: false }
+  const target = useHeldWhileClosed(open, liveTarget) ?? { path: "", isDir: false }
   const isDirty = useHeldWhileClosed(open, liveDirty)
   const [dir, setDir] = useState(() => parentDir(target.path))
   const [submitting, setSubmitting] = useState(false)

@@ -7,6 +7,7 @@ import { ProviderIcon } from "@/components/ProviderIcon"
 import { Modal, ModalGroupHeading, useModalLifetime } from "@/components/modal"
 import { RowStateWord } from "@/components/RowStateWord"
 import { EmptyState } from "@/components/ui/empty"
+import { scrollListMoveTarget } from "@/components/ui/scroll-list"
 import { useIsMobile } from "@/hooks/use-mobile"
 import {
   agentChangeBlockReason,
@@ -250,15 +251,10 @@ function moveFocusAmongRows(event: KeyboardEvent<HTMLElement>) {
   if (rows.length === 0) return
   const at = rows.indexOf(document.activeElement as HTMLButtonElement)
   const next =
-    event.key === "Home"
-      ? 0
-      : event.key === "End"
-        ? rows.length - 1
-        : event.key === "ArrowDown"
-          ? Math.min(at + 1, rows.length - 1)
-          : at < 0
-            ? rows.length - 1
-            : Math.max(at - 1, 0)
+    event.key === "ArrowUp" && at < 0
+      ? rows.length - 1
+      : scrollListMoveTarget(event.key, at, rows.length)
+  if (next === null) return
   event.preventDefault()
   rows[next]?.focus()
 }

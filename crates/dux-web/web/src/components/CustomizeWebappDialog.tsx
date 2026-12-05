@@ -19,6 +19,7 @@ import {
   notifyWarning,
 } from "@/lib/notify"
 
+import { joinWords } from "@/lib/changedFiles"
 import { unsavedChangesLabel } from "@/lib/unsavedChanges"
 import { ExplainedWhenDisabled } from "@/components/ExplainedWhenDisabled"
 import { Modal, useModalLifetime, type ModalCloseReason } from "@/components/modal"
@@ -27,7 +28,6 @@ import {
   TOPIC_ICON,
   buildWrites,
   defaultValueText,
-  listNames,
   resetValue,
   rowMatches,
   rowMeta,
@@ -270,7 +270,7 @@ function saveConfirmation(
   const quiet = saved.filter((d) => d.writeTarget === "settings")
   const plain = quiet.filter((d) => !broughtIn.some((b) => b.d.key === d.key))
   const parts: string[] = []
-  if (plain.length > 0) parts.push(`Saved ${listNames(plain.map((d) => d.label))}.`)
+  if (plain.length > 0) parts.push(`Saved ${joinWords(plain.map((d) => d.label))}.`)
   for (const { d, value, typed } of broughtIn) {
     parts.push(broughtIntoRangeSentence(d, value, typed, saved.includes(d)))
   }
@@ -278,7 +278,7 @@ function saveConfirmation(
     parts.push(
       already.length === 1
         ? `${already[0].label} was already set that way, so it was not saved again.`
-        : `${listNames(already.map((d) => d.label))} were already set that way, so they were not saved again.`,
+        : `${joinWords(already.map((d) => d.label))} were already set that way, so they were not saved again.`,
     )
   }
   if (quiet.some((d) => d.surface !== "tui")) {
@@ -291,7 +291,7 @@ function saveConfirmation(
     parts.push("A running terminal app applies it now too.")
   } else if (later.length > 0 && live.length > 0) {
     parts.push(
-      `A running terminal app applies ${listNames(live.map((d) => d.label))} now, and the rest after its next config reload or restart.`,
+      `A running terminal app applies ${joinWords(live.map((d) => d.label))} now, and the rest after its next config reload or restart.`,
     )
   } else if (later.length > 0) {
     parts.push("A running terminal app applies it after its next config reload or restart.")
@@ -1104,14 +1104,6 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
     )?.focus()
   })
 
-  // Refuse to write before the config is loaded: the form seeds from `bootstrap`,
-  // so a null one would persist fallback defaults over the real configuration.
-  const requireBootstrap = (): boolean => {
-    if (bootstrap) return true
-    notifyError("Instance settings aren't loaded yet, try again in a moment.")
-    return false
-  }
-
   // Runs after other writes because a password change signs every browser out.
   const savePassword = async (write: { current?: string; next: string }): Promise<boolean> => {
     const answer = await changePassword(write)
@@ -1150,7 +1142,12 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
 
   const save = async () => {
     if (savingRef.current) return
-    if (!requireBootstrap() || !bootstrap) return
+    // Refuse to write before the config is loaded: the form seeds from `bootstrap`,
+    // so a null one would persist fallback defaults over the real configuration.
+    if (!bootstrap) {
+      notifyError("Instance settings aren't loaded yet, try again in a moment.")
+      return
+    }
     // Validated before other writes so an invalid password leaves nothing half-saved.
     const editable =
       authStatus !== null && (authStatus.password_set || authStatus.can_set_first_password)
@@ -1502,7 +1499,7 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
   const partialNotice =
     partialSave === null ? null : (
       <p role="status" className="text-xs text-dux-warning">
-        {`Part of the save went through. Saved: ${listNames(labelsOf(partialSave.saved))}. Not saved: ${listNames(labelsOf(partialSave.failed))}, still marked unsaved; Save tries ${partialSave.failed.length === 1 ? "it" : "them"} again.`}
+        {`Part of the save went through. Saved: ${joinWords(labelsOf(partialSave.saved))}. Not saved: ${joinWords(labelsOf(partialSave.failed))}, still marked unsaved; Save tries ${partialSave.failed.length === 1 ? "it" : "them"} again.`}
       </p>
     )
 
@@ -1688,7 +1685,7 @@ function ConfirmResetAll({
       }
       description={
         <>
-          {listNames(shown)} {count === 1 ? "goes" : "go"} back to what dux ships
+          {joinWords(shown)} {count === 1 ? "goes" : "go"} back to what dux ships
           with. <InlineCode>config.toml</InlineCode> is written when you save.
         </>
       }

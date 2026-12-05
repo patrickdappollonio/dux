@@ -24,17 +24,6 @@ function renderNameChips(names: readonly string[]): ReactNode {
   ))
 }
 
-function uniqueTabAgentNames(provider: DraftProvider): string[] {
-  const seen = new Set<string>()
-  const names: string[] = []
-  for (const tab of provider.usage.tabs) {
-    if (seen.has(tab.agent_name)) continue
-    seen.add(tab.agent_name)
-    names.push(tab.agent_name)
-  }
-  return names
-}
-
 /** Confirms reverting a built-in provider to shipped settings; rendered as a
  * sibling of the editor modal so it draws its own backdrop. */
 export function ConfirmResetProvider({
@@ -124,7 +113,7 @@ export function ConfirmDeleteProvider({
   const projectNames = provider?.usage.projects.map((p) => p.name) ?? []
   const agentNames = provider?.usage.agents.map((a) => a.name) ?? []
   const tabCount = provider?.usage.tabs.length ?? 0
-  const tabAgentNames = provider ? uniqueTabAgentNames(provider) : []
+  const tabAgentNames = provider ? [...new Set(provider.usage.tabs.map((tab) => tab.agent_name))] : []
 
   const confirmDisabledReason =
     isDefault && pickedCandidate === null

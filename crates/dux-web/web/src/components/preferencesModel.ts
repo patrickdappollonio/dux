@@ -94,12 +94,6 @@ export function settingsLabel(count: number): string {
   return count === 1 ? "1 setting" : `${count} settings`
 }
 
-// "A", "A and B", "A, B and C".
-export function listNames(names: string[]): string {
-  if (names.length <= 1) return names.join("")
-  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`
-}
-
 export function searchWords(query: string): string[] {
   return normalizeQuery(query).split(/\s+/).filter((w) => w !== "")
 }

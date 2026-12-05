@@ -1,4 +1,4 @@
-import { useRef, useState } from "react"
+import { useRef } from "react"
 import type { ReactNode } from "react"
 import { ArrowUpToLine, Copy, SquareSlash, Trash2 } from "lucide-react"
 
@@ -8,7 +8,7 @@ import {
   type ListDetailHandle,
 } from "@/components/ListDetailDialog"
 import { useSessionState } from "@/components/listDetailState"
-import { Modal, useModalLifetime } from "@/components/modal"
+import { Modal, useHeldWhileClosed, useModalLifetime } from "@/components/modal"
 import { LIST_DETAIL_CONTROL_HEIGHT, SegmentedChoice } from "@/components/SegmentedChoice"
 import {
   addItem,
@@ -394,9 +394,7 @@ function ConfirmDeleteMacro({
   finalFocus: () => HTMLElement | boolean
 }) {
   // The macro it asked about, kept while the close animates.
-  const [last, setLast] = useState(live)
-  if (live !== null && live !== last) setLast(live)
-  const macro = live ?? last
+  const macro = useHeldWhileClosed(live !== null, live)
   const name = macro?.name.trim() ?? ""
   return (
     <Modal

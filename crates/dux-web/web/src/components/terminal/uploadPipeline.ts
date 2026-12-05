@@ -257,7 +257,7 @@ export function useUploadPipeline(deps: UploadPipelineDeps): UploadPipeline {
     }
 
     const ctx: DropContext = {
-      kind: kind === "agent" ? "agent" : "terminal",
+      kind,
       delivery: sink.delivery,
       pastedTextChars,
     }
