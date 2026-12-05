@@ -1,14 +1,6 @@
 //! Release notes: parsing a GitHub release body into the shape the what's-new
-//! screen renders, fetching a release, and caching it on disk.
-//!
-//! [`load_release_notes`] is the entry point both surfaces call. It asks for the
-//! RUNNING version's own tag, because the screen must describe the version the
-//! user actually has, not whatever GitHub published most recently.
-//! [`fetch_latest`] exists for the one case with no tag to ask for: a development
-//! build.
-//!
-//! Every `fetch_*` / `load_*` function here BLOCKS. They must only ever be called
-//! from a background worker, never from a UI thread.
+//! screen renders, fetching one release, and caching it on disk. Retrieval
+//! blocks, so it runs only on a background worker.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -18,8 +10,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 /// The trimmed shape of a GitHub release body: everything the what's-new screen
-/// needs and nothing it doesn't. Living in core means the TUI and the web render
-/// identical data and neither needs a Markdown renderer.
+/// needs and nothing it doesn't.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ParsedBody {
     /// The release headline, from the leading `## ...` line.
@@ -31,86 +22,47 @@ pub struct ParsedBody {
 }
 
 impl ParsedBody {
-    /// Whether there is anything to render UNDER the title.
-    ///
-    /// The headline is deliberately excluded: both screens render it as their
-    /// title, so a release whose body is only a headline leaves the body area
-    /// empty, and an empty body area with no explanation is the failure this
-    /// predicate exists to detect. See [`ReleaseNotes::has_renderable_body`],
-    /// which is the one the screens actually call.
-    ///
-    /// Delegates rather than repeating the rule, so this and
-    /// [`ReleaseNotes::has_renderable_body`] cannot drift apart with only one of
-    /// them under test.
+    /// Whether there is anything to render under the title; the headline is
+    /// excluded, since both screens render it as the title.
     pub fn has_renderable_body(&self) -> bool {
         body_is_renderable(&self.paragraphs, &self.sections)
     }
 }
 
-/// THE predicate: whether a parsed body has anything worth putting under the
-/// title. The single definition behind both `has_renderable_body` methods and the
-/// thing `hasRenderableBody` in `crates/dux-web/web/src/lib/releaseNotes.ts`
-/// mirrors.
+/// Whether a parsed body has anything worth putting under the title: the one
+/// definition behind both `has_renderable_body` methods and the web mirror.
 pub(crate) fn body_is_renderable(paragraphs: &[String], sections: &[String]) -> bool {
     has_content(paragraphs) || has_content(sections)
 }
 
-/// Whether any entry carries text a reader would actually see. A vector of empty
-/// strings is not content: a release heading that was entirely inline markup
-/// collapses to `""`, and rendering that as a lone blank bullet is the same empty
-/// screen with extra steps.
+/// Whether any entry carries text a reader would actually see; empty strings are
+/// not content.
 fn has_content(entries: &[String]) -> bool {
     entries.iter().any(|entry| entry_is_renderable(entry))
 }
 
-/// The code points BOTH surfaces treat as invisible.
-///
-/// Neither language's own `trim` can be the definition, because they trim
-/// DIFFERENT sets: Rust trims U+0085 (next line) and JavaScript does not;
-/// JavaScript trims U+FEFF (byte-order mark) and Rust does not. Left to their own
-/// trims, the same release body empties out on one surface and keeps a body on the
-/// other, and the two screens disagree about whether to show the no-notes
-/// explanation.
-///
-/// The set is Unicode `White_Space` (exactly what `char::is_whitespace` answers,
-/// U+0085 included) plus the zero-width characters, which are worse than
-/// whitespace: they render as literally nothing. The web declares the same set as
-/// `INVISIBLE_CODE_POINTS`, and a test here reads that declaration back.
-///
-/// Sharing the SET is not enough on its own: every matcher must call this
-/// function, [`html_line_break_at`]'s gap check included, or `<br` U+0085 `/>` and
-/// `<br` U+FEFF `/>` land on opposite answers. `tests/fixtures/
-/// release_notes_cross_language.json` pins the ANSWERS from both languages rather
-/// than only the set.
+/// The code points both surfaces treat as invisible: Unicode `White_Space` plus
+/// the zero-width characters, which the web declares as `INVISIBLE_CODE_POINTS`.
+/// Every matcher must use this, since the two languages' own `trim` sets differ.
 pub(crate) fn is_invisible_char(c: char) -> bool {
     c.is_whitespace() || matches!(c, '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}')
 }
 
 /// Whether one parsed entry (an intro paragraph or a feature title) is worth
-/// rendering.
-///
-/// Emptiness is not enough of a test. The release pipeline appends a horizontal
-/// rule before its `## Installation` section, so the commonest degraded body in
-/// practice parses to a headline plus a paragraph of `---`, and rendering a title
-/// above a lone dash-run is the blank panel with one extra character. HTML line
-/// breaks and comments are the same story: legal in a release body, meaningless
-/// to a parser that renders plain text.
+/// rendering: not empty, and not a Markdown thematic break.
 fn entry_is_renderable(entry: &str) -> bool {
     let visible = strip_invisible_markup(entry);
     !visible.is_empty() && !is_thematic_break(&visible)
 }
 
-/// Drops HTML comments, HTML line breaks, and every invisible code point, leaving
-/// what a reader would actually see. Char-based throughout (see
-/// [`parse_release_body`]).
+/// Drops HTML comments, HTML line breaks and every invisible code point, leaving
+/// what a reader would see; char-based throughout.
 fn strip_invisible_markup(entry: &str) -> String {
     let chars: Vec<char> = entry.chars().collect();
     let mut out = String::with_capacity(entry.len());
     let mut i = 0;
     while i < chars.len() {
         if matches_at(&chars, i, "<!--") {
-            // An unterminated comment swallows the rest, which is what a Markdown
-            // renderer does with it too.
             i = match find_at(&chars, i + 4, "-->") {
                 Some(close) => close + 3,
                 None => chars.len(),
@@ -129,15 +81,9 @@ fn strip_invisible_markup(entry: &str) -> String {
     out
 }
 
-/// The index just past a `<br>`, `<br/>`, or `<br />` starting at `i`, if there is
-/// one. Case-insensitive, because release bodies are hand-written HTML-in-Markdown.
-///
-/// The gaps are measured with [`is_invisible_char`], NOT with `char::is_whitespace`.
-/// Asking each language what whitespace is, is the very bug the shared set exists to
-/// close: `char::is_whitespace` covers U+0085 and excludes U+FEFF, and JavaScript's
-/// `\s` does the opposite, so `<br` U+0085 `/>` was empty here and renderable in the
-/// browser while `<br` U+FEFF `/>` was the reverse. The cases are in
-/// `tests/fixtures/release_notes_cross_language.json`, which both surfaces read.
+/// The index just past a `<br>`, `<br/>`, or `<br />` starting at `i`;
+/// case-insensitive, because release bodies are hand-written HTML-in-Markdown.
+/// The gaps use [`is_invisible_char`], not `char::is_whitespace`.
 fn html_line_break_at(chars: &[char], i: usize) -> Option<usize> {
     if chars.get(i) != Some(&'<') {
         return None;
@@ -168,8 +114,7 @@ fn html_line_break_at(chars: &[char], i: usize) -> Option<usize> {
 }
 
 /// Whether the visible remainder is a Markdown thematic break: three or more of
-/// the same `-`, `*`, or `_`. The spaced forms (`- - -`) arrive here already
-/// closed up, because the spaces are invisible and have been dropped.
+/// the same `-`, `*`, or `_`.
 fn is_thematic_break(visible: &str) -> bool {
     let mut chars = visible.chars();
     let Some(first) = chars.next() else {
@@ -192,18 +137,9 @@ fn find_at(chars: &[char], from: usize, needle: &str) -> Option<usize> {
     (from..chars.len()).find(|i| matches_at(chars, *i, needle))
 }
 
-/// Splits a release body into headline, intro paragraphs, and feature titles.
-///
-/// Stops at the SECOND `## ` heading, which is where the machine-written tail
-/// begins: both generators APPEND, GitHub's auto-generated `## What's Changed`
-/// commit list landing after every human-written section and the release workflow
-/// then appending a horizontal rule and `## Installation`. That direction is why
-/// the human's own `## ` line comes first and is therefore the headline, and why a
-/// body with no human `## ` line hands the headline to the boilerplate rather than
-/// merely stopping early.
-///
-/// Char-based throughout: release prose is full of multi-byte punctuation and byte
-/// slicing would panic mid-character.
+/// Splits a release body into headline, intro paragraphs and feature titles,
+/// stopping at the second `## ` heading, where the machine-written tail begins.
+/// Char-based throughout: release prose is full of multi-byte punctuation.
 pub fn parse_release_body(body: &str) -> ParsedBody {
     let mut notes = ParsedBody::default();
     let mut para = String::new();
@@ -223,7 +159,7 @@ pub fn parse_release_body(body: &str) -> ParsedBody {
 
         if let Some(rest) = trimmed.strip_prefix("## ") {
             if seen_top_heading {
-                break; // "What's Changed" / "Installation": stop here.
+                break;
             }
             seen_top_heading = true;
             notes.headline = strip_inline_markup(rest);
@@ -238,8 +174,8 @@ pub fn parse_release_body(body: &str) -> ParsedBody {
             flush(&mut para, &mut notes.paragraphs);
             continue;
         }
-        // Only collect prose before the first feature section; the bodies of the
-        // sections themselves are what we deliberately drop.
+        // Section bodies are deliberately dropped; only prose before the first
+        // feature section is kept.
         if notes.sections.is_empty() {
             if !para.is_empty() {
                 para.push(' ');
@@ -259,35 +195,23 @@ fn flush(para: &mut String, out: &mut Vec<String>) {
 }
 
 /// Removes the Markdown syntax the screens cannot render, keeping the readable
-/// text: `*`, `` ` ``, and `_` are dropped, and `[text](url)` keeps `text`.
-///
-/// Char-based throughout (see [`parse_release_body`]).
-///
-/// The `]` lookahead is cached behind a FORWARD-ONLY cursor (`next_close` plus a
-/// never-decreasing `scan_pos`), so a run of unmatched `[` costs one pass over
-/// the string instead of one pass PER bracket. Semantics are unchanged: only the
-/// FIRST `]` after the bracket is considered, the next char must be `(` for it to
-/// count as a link, and anything else emits a literal `[`.
+/// text: `*`, `` ` `` and `_` are dropped, and `[text](url)` keeps `text`.
+/// A forward-only cursor keeps a run of unmatched `[` to one pass over the string.
 fn strip_inline_markup(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let chars: Vec<char> = s.chars().collect();
     let mut i = 0;
-    // The first `]` at or after `scan_pos`, and how far the `]` scan has reached.
-    // `scan_pos` never decreases, which is what bounds the total scanning work to
-    // O(n) no matter how many unmatched brackets appear or how far away the `]`
-    // sits.
+    // The next `]` to consider and how far the scan has got; the scan never goes
+    // backwards, which bounds the total work to one pass.
     let mut next_close: Option<usize> = None;
     let mut scan_pos = 0usize;
     while i < chars.len() {
         match chars[i] {
             '*' | '`' | '_' => {}
             '[' => {
-                // `[text](url)`: keep `text`, drop the target.
                 if next_close.is_none_or(|j| j < i) {
-                    // Resume from wherever the scan left off; never restart at
-                    // `i` alone, or the work becomes quadratic again. Anything
-                    // between the last known `]` and `i` is already behind the
-                    // bracket, so skipping it cannot change the answer.
+                    // Resume from where the scan stopped, not from the bracket:
+                    // restarting at each one is quadratic.
                     let mut j = scan_pos.max(i);
                     while j < chars.len() && chars[j] != ']' {
                         j += 1;
@@ -296,8 +220,6 @@ fn strip_inline_markup(s: &str) -> String {
                         next_close = Some(j);
                         scan_pos = j + 1;
                     } else {
-                        // No `]` remains anywhere; the cursor parks at the end so
-                        // every later bracket resolves in constant time.
                         next_close = None;
                         scan_pos = chars.len();
                     }
@@ -309,8 +231,6 @@ fn strip_inline_markup(s: &str) -> String {
                     while k < chars.len() && chars[k] != ')' {
                         k += 1;
                     }
-                    // Materialized only for a real link, so the total text copied
-                    // is bounded by the input: a match jumps `i` past `k`.
                     out.extend(chars[i + 1..j].iter());
                     i = k + 1;
                     continue;
@@ -323,10 +243,6 @@ fn strip_inline_markup(s: &str) -> String {
     }
     out
 }
-
-// ---------------------------------------------------------------------------
-// The model
-// ---------------------------------------------------------------------------
 
 /// One release, trimmed to what the what's-new screen renders.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -345,34 +261,21 @@ pub struct ReleaseNotes {
 }
 
 /// What the what's-new screen says when [`ReleaseNotes::has_renderable_body`] is
-/// false: the release exists, its body had nothing the screen could read, and the
-/// full notes are one click away. Never an empty pane with no explanation.
-///
-/// The TUI renders this string directly. The web keeps its own copy in
-/// `crates/dux-web/web/src/lib/releaseNotes.ts` (a TS surface cannot import a Rust
-/// const), which `FirstLoadDialog.tsx` imports; if you reword one, reword the
-/// other. `the_web_mirror_of_the_no_notes_surface_has_not_drifted` reads that file
-/// and fails if you do not.
+/// false: the release exists, its body had nothing readable, and the full notes
+/// are one click away. The web keeps its own copy, which a test compares.
 pub const NO_NOTES_EXPLANATION: &str =
     "This release published no notes we could read. Open the full notes to see what changed.";
 
 impl ReleaseNotes {
-    /// Whether the what's-new screen has anything to render under its title.
-    ///
-    /// `false` means the release body was empty, or shaped in a way the parser
-    /// could not read as prose or feature titles (see the required format in
-    /// `CONTRIBUTING.md`). BOTH surfaces must then show an explanation and a link
-    /// to the full notes instead of an empty pane: the TUI does it in
-    /// `whats_new_lines`, and the web in `FirstLoadDialog`. Living here rather
-    /// than being re-derived per surface is what keeps them saying the same thing.
+    /// Whether the what's-new screen has anything to render under its title;
+    /// `false` means both surfaces show the explanation and a link to the full notes.
     pub fn has_renderable_body(&self) -> bool {
         body_is_renderable(&self.paragraphs, &self.sections)
     }
 }
 
-/// The subset of GitHub's release payload dux reads. `#[serde(default)]` on the
-/// optional fields keeps a payload with extra keys (GitHub sends dozens) working
-/// while a payload with no `tag_name` at all is rejected as not-a-release.
+/// The subset of GitHub's release payload dux reads; optional fields default, so
+/// extra keys are ignored while a payload without `tag_name` is rejected.
 #[derive(Deserialize)]
 struct ApiRelease {
     tag_name: String,
@@ -382,18 +285,12 @@ struct ApiRelease {
     html_url: Option<String>,
 }
 
-// ---------------------------------------------------------------------------
-// Fetching
-// ---------------------------------------------------------------------------
-
-/// Connect and total-request budget. Short on purpose: this runs at startup and
-/// its failure mode (show nothing, try again next launch) is cheap, so waiting is
-/// worse than giving up.
+/// Connect and total-request budget: short on purpose, since this runs at startup
+/// and giving up costs only an empty screen until the next launch.
 pub const FETCH_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Hard ceiling on the response body dux will read into memory. A release body
-/// is a few kilobytes; 512 KiB is generous and still bounds a hostile or broken
-/// endpoint.
+/// Hard ceiling on the response body dux reads into memory: a release body is a
+/// few kilobytes, and this bounds a hostile or broken endpoint.
 pub const MAX_BODY_BYTES: usize = 512 * 1024;
 
 /// The `User-Agent` dux presents. GitHub rejects API requests that send none.
@@ -401,10 +298,8 @@ fn user_agent() -> String {
     format!("dux/{} (+{})", crate::display_version(), crate::urls::REPO)
 }
 
-/// The latest-release endpoint under `api_base`.
-///
-/// `api_base` is injectable so tests can point at a local server; production
-/// callers pass [`crate::urls::GITHUB_API_BASE`].
+/// The latest-release endpoint under `api_base`, which is injectable so tests can
+/// point at a local server.
 pub(crate) fn latest_release_endpoint(api_base: &str) -> String {
     format!(
         "{}/repos/{}/releases/latest",
@@ -413,9 +308,8 @@ pub(crate) fn latest_release_endpoint(api_base: &str) -> String {
     )
 }
 
-/// The endpoint for ONE release, looked up by its tag. This is the endpoint the
-/// automatic startup path uses, because the screen must describe the version the
-/// user is actually running.
+/// The endpoint for one release, by tag: the automatic startup path's endpoint,
+/// since the screen describes the version the user is running.
 pub(crate) fn tag_release_endpoint(api_base: &str, tag: &str) -> String {
     format!(
         "{}/repos/{}/releases/tags/{}",
@@ -425,12 +319,8 @@ pub(crate) fn tag_release_endpoint(api_base: &str, tag: &str) -> String {
     )
 }
 
-/// Whether `tag` is safe to interpolate into a URL path.
-///
-/// dux's own tags are `vX.Y.Z`, but this is a guard, not a formality: a tag
-/// containing `/` or `..` would rewrite the request path (`../../users/x`), and a
-/// tag with a `?` or `#` would truncate it. Anything outside this set can never
-/// name a dux release, so refusing it is both safe and definitive.
+/// Whether `tag` is safe to interpolate into a URL path: a `/` or `..` would
+/// rewrite it and a `?` or `#` would truncate it.
 fn is_path_safe_tag(tag: &str) -> bool {
     !tag.is_empty()
         && tag
@@ -438,10 +328,8 @@ fn is_path_safe_tag(tag: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+'))
 }
 
-/// Why a fetch did not produce notes.
-///
-/// Split into two variants because the caller must treat them oppositely: see
-/// [`crate::first_load::NotesOutcome`], which this maps onto.
+/// Why a fetch did not produce notes; the two variants are treated oppositely, as
+/// [`crate::first_load::NotesOutcome`] maps them.
 #[derive(Debug)]
 pub enum FetchError {
     /// GitHub answered definitively: no release exists for this tag (HTTP 404).
@@ -509,15 +397,11 @@ fn agent(api_base: &str) -> ureq::Agent {
     let mut builder = ureq::Agent::config_builder()
         .timeout_connect(Some(FETCH_TIMEOUT))
         .timeout_global(Some(FETCH_TIMEOUT))
-        // ureq's default turns a non-2xx into an opaque error; dux inspects the
-        // status itself so the message can name it (and call out a rate limit),
-        // per "prefer explicit failure with context".
+        // Non-2xx is not an error here: dux inspects the status to name it, and to
+        // call out a rate limit.
         .http_status_as_error(false);
-    // ureq reads HTTP(S)_PROXY from the environment and does NOT exempt
-    // loopback unless NO_PROXY says so. Nobody proxies a request to their own
-    // machine, and honoring a corporate proxy for 127.0.0.1 would break both
-    // the tests and any local-mirror setup, so clear it for loopback bases only.
-    // A real https://api.github.com fetch keeps the environment proxy.
+    // ureq honours HTTP(S)_PROXY for loopback too; clearing it for loopback bases
+    // keeps local mirrors and tests off a corporate proxy.
     if is_loopback_base(api_base) {
         builder = builder.proxy(None);
     }
@@ -533,9 +417,8 @@ fn is_loopback_base(base: &str) -> bool {
         .split('/')
         .next()
         .unwrap_or_default();
-    // Strip the port, then the IPv6 brackets. Order matters: `[::1]:8080` has
-    // colons inside the host, so the bracket form must be handled explicitly
-    // rather than by splitting on the last colon.
+    // Strip the port, then the IPv6 brackets: `[::1]:8080` has colons inside the
+    // host, so the bracket form needs handling before any colon split.
     let host = if let Some(rest) = authority.strip_prefix('[') {
         rest.split_once(']').map_or(rest, |(h, _)| h)
     } else {
@@ -547,16 +430,8 @@ fn is_loopback_base(base: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
-/// Fetches ONE release by its tag. BLOCKING: worker only.
-///
-/// **This is the automatic startup path.** The what's-new screen must describe
-/// the version the user is actually running, so it asks for that tag by name. The
-/// `/releases/latest` endpoint would be wrong here: a user who upgrades to v0.7.0
-/// while v0.8.0 is already published would be shown v0.8.0's features, which they
-/// do not have.
-///
-/// A tag with no published release is a definitive
-/// [`FetchError::NoSuchRelease`], not a transient failure.
+/// The running version's release, fetched by tag. BLOCKING: worker only, and
+/// `/releases/latest` would describe a version the user does not have.
 ///
 /// # Errors
 ///
@@ -564,8 +439,8 @@ fn is_loopback_base(base: &str) -> bool {
 /// [`FetchError`] when the request or its answer fails.
 pub fn fetch_release_by_tag(api_base: &str, tag: &str) -> Result<ReleaseNotes, FetchError> {
     if !is_path_safe_tag(tag) {
-        // Definitive: such a string cannot name a dux release, and re-asking is
-        // pointless. Never interpolated into the URL, so it cannot rewrite the path.
+        // Such a string can never name a dux release, so the answer is definitive,
+        // and it is never interpolated into the URL.
         return Err(FetchError::NoSuchRelease {
             tag: tag.to_string(),
         });
@@ -574,16 +449,8 @@ pub fn fetch_release_by_tag(api_base: &str, tag: &str) -> Result<ReleaseNotes, F
     fetch_release(api_base, &url, Some(tag))
 }
 
-/// Fetches and parses the repository's NEWEST release. BLOCKING: worker only.
-///
-/// **This serves the case where there is no running release to ask for**: a
-/// development build (`DUX_DISPLAY_VERSION == "development"`) has no tag, so when
-/// the user explicitly opens the release notes there, the newest published
-/// release is the only sensible answer. The automatic startup path uses
-/// [`fetch_release_by_tag`] instead.
-///
-/// Unauthenticated: GitHub serves this endpoint with no token at a 60
-/// requests/hour per-IP limit, which is why [`load_or_fetch_tag`] caches.
+/// Fetches and parses the repository's newest release, for a development build
+/// with no tag to ask for. BLOCKING: worker only.
 ///
 /// # Errors
 ///
@@ -593,8 +460,8 @@ pub fn fetch_latest(api_base: &str) -> Result<ReleaseNotes, FetchError> {
     fetch_release(api_base, &url, None)
 }
 
-/// The shared request/parse path. `tag` is `Some` when the caller asked for one
-/// specific release, which is what makes a 404 definitive rather than transient.
+/// The shared request/parse path; `tag` is `Some` when the caller asked for one
+/// release, which makes a 404 definitive rather than transient.
 fn fetch_release(api_base: &str, url: &str, tag: Option<&str>) -> Result<ReleaseNotes, FetchError> {
     let mut response = agent(api_base)
         .get(url)
@@ -607,16 +474,14 @@ fn fetch_release(api_base: &str, url: &str, tag: Option<&str>) -> Result<Release
 
     let status = response.status().as_u16();
     if status == 404 {
-        // GitHub's definitive "there is no such release". Legitimate and common:
-        // a locally built or not-yet-published tagged binary has no release page.
+        // A 404 is GitHub's definitive "no such release"; a locally built tag has none.
         return Err(FetchError::NoSuchRelease {
             tag: tag.unwrap_or("latest").to_string(),
         });
     }
     if !(200..300).contains(&status) {
-        // 403/429 from the unauthenticated endpoint is almost always the 60
-        // requests/hour per-IP limit, so say so rather than leaving the reader
-        // guessing at a bare number. Everything here is retryable.
+        // 403/429 is almost always the unauthenticated 60/hour per-IP limit, so the
+        // message says so; everything here is retryable.
         let hint = if status == 403 || status == 429 {
             " (GitHub's unauthenticated API allows 60 requests per hour per IP; \
              dux caches the notes to stay well under it)"
@@ -652,8 +517,6 @@ fn from_api(release: ApiRelease) -> ReleaseNotes {
         headline: parsed.headline,
         paragraphs: parsed.paragraphs,
         sections: parsed.sections,
-        // Prefer the API's own link; fall back to the releases index when the
-        // payload omits it or leaves it blank.
         html_url: release
             .html_url
             .filter(|u| !u.trim().is_empty())
@@ -661,24 +524,12 @@ fn from_api(release: ApiRelease) -> ReleaseNotes {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Caching
-// ---------------------------------------------------------------------------
-
-/// How long a cached copy is trusted before dux refetches.
-///
-/// Six hours. Live fetching is the point of the feature: a typo in the release
-/// body gets fixed within hours of publishing, and a cache that outlived the fix
-/// would pin the mistake on screen, so the window has to be short. Six hours
-/// also keeps dux to at most four requests a day per machine against the
-/// unauthenticated 60/hour per-IP limit, however many times dux is launched, and
-/// it comfortably covers a single working session (the realistic case: launch,
-/// glance at the notes, dismiss, relaunch a dozen times).
+/// How long a cached copy is trusted before dux refetches: six hours keeps a fixed
+/// typo from being pinned on screen and stays under GitHub's rate limit.
 pub const CACHE_TTL: Duration = Duration::from_hours(6);
 
-/// The cache file inside the dux state directory (`DuxPaths::root`).
-///
-/// Derived, disposable state: deleting it costs one HTTP request.
+/// The cache file inside the dux state directory (`DuxPaths::root`); deleting it
+/// costs one HTTP request.
 pub fn cache_path(root: &Path) -> PathBuf {
     root.join("release_notes.json")
 }
@@ -695,18 +546,16 @@ pub enum CacheLookup {
     Missing,
 }
 
-/// A single cached release. One entry, not a map: only the newest release is
-/// ever fetched and only the running version is ever consulted, so a second row
-/// could never be the one we want.
+/// A single cached release: one entry, not a map, since only the running version
+/// is ever consulted.
 #[derive(Serialize, Deserialize)]
 struct CacheFile {
     fetched_at: DateTime<Utc>,
     notes: ReleaseNotes,
 }
 
-/// Looks up `version` in the cache. Never fails: an unreadable or corrupt file
-/// is a [`CacheLookup::Missing`], because the fallback (one HTTP request) is
-/// cheaper than surfacing an error nobody can act on.
+/// Looks up `version` in the cache, never failing: an unreadable or corrupt file
+/// reads as `Missing`, since a refetch is cheaper than an error nobody can act on.
 pub fn cached_notes(path: &Path, version: &str, ttl: Duration, now: DateTime<Utc>) -> CacheLookup {
     let Ok(raw) = std::fs::read_to_string(path) else {
         return CacheLookup::Missing;
@@ -717,8 +566,7 @@ pub fn cached_notes(path: &Path, version: &str, ttl: Duration, now: DateTime<Utc
     if file.notes.version != version {
         return CacheLookup::Missing;
     }
-    // `to_std` errors on a negative span, which is a clock that moved backwards;
-    // treat that as "age unknown" and refetch rather than trusting the entry.
+    // A negative span means the clock moved backwards: treat the age as unknown.
     let fresh = (now - file.fetched_at).to_std().is_ok_and(|age| age < ttl);
     if fresh {
         CacheLookup::Fresh(file.notes)
@@ -745,16 +593,9 @@ pub fn write_cache(path: &Path, notes: &ReleaseNotes, now: DateTime<Utc>) -> Res
     std::fs::write(path, json).with_context(|| format!("failed to write {}", path.display()))
 }
 
-/// The whole startup path for ONE tag: cache first, network second, stale cache
-/// as a last resort. BLOCKING: worker only.
-///
-/// `tag` is BOTH the cache key and what gets requested, which is the point: the
-/// fetched notes always carry the tag that was asked for, so the entry written
-/// here is the entry the next launch looks up and the TTL actually takes effect.
-///
-/// A definitive [`FetchError::NoSuchRelease`] is returned as-is and does NOT fall
-/// back to a stale entry: there is no release, so there is nothing to be stale
-/// about.
+/// The startup path for one tag: cache first, network second, stale cache as a
+/// last resort. BLOCKING: worker only. `tag` is both the cache key and the
+/// request, so the stored entry is the one the next launch looks up.
 ///
 /// # Errors
 ///
@@ -778,8 +619,7 @@ pub fn load_or_fetch_tag(
                 "the by-tag endpoint must return the tag we asked for, or the \
                  cache key and the stored tag would disagree"
             );
-            // A failed cache write must not fail the fetch: the notes are in
-            // hand and the only cost is refetching next time.
+            // A failed cache write must not fail the fetch; the only cost is a refetch.
             if let Err(err) = write_cache(cache, &notes, now) {
                 crate::logger::warn(&format!("failed to cache release notes: {err:#}"));
             }
@@ -793,14 +633,9 @@ pub fn load_or_fetch_tag(
     }
 }
 
-/// THE entry point both surfaces call. BLOCKING: worker only.
-///
-/// - A real release build asks for **its own tag**, cached under `root`, so the
-///   screen describes the version the user is running and links to that release.
-/// - A **development build** has no tag to ask for, so it falls back to the newest
-///   published release. This can only be reached by an explicit user action (a dev
-///   build never auto-shows the what's-new screen), and it is deliberately
-///   uncached: there is no stable key to file it under.
+/// The entry point both surfaces call. BLOCKING: worker only. A release build asks
+/// for its own tag and caches it under `root`; a development build has no tag, so
+/// it fetches the newest release and caches nothing.
 ///
 /// # Errors
 ///
@@ -809,16 +644,9 @@ pub fn load_release_notes(root: &Path, running_version: &str) -> Result<ReleaseN
     load_release_notes_from(crate::urls::GITHUB_API_BASE, root, running_version)
 }
 
-/// [`load_release_notes`] with the API base injected, for tests and for the web
-/// server's integration suite.
-///
-/// This exists so the dev-build-versus-tag dispatch above lives in exactly ONE
-/// place. A surface that hardcoded its own copy of that `if` (because it needed
-/// to point a test at a local server) would silently keep the old behaviour the
-/// next time the rule changed. Pass [`crate::urls::GITHUB_API_BASE`] for the real
-/// thing; `load_release_notes` is the convenience wrapper that does.
-///
-/// BLOCKING: worker only.
+/// [`load_release_notes`] with the API base injected, for tests and the web
+/// server's suite. The dev-build-versus-tag dispatch lives here alone, so a
+/// surface cannot keep its own copy of the rule. BLOCKING: worker only.
 ///
 /// # Errors
 ///

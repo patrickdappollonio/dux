@@ -1,25 +1,6 @@
-//! SIGUSR1: "config.toml changed, reload it", for a person reloading by hand
-//! with `kill -USR1 <pid>` after editing the file.
-//!
-//! `dux config set` and dux's own reloads (a password change, a ban) do not use
-//! it: they ask the running dux over its control socket and hear how the reload
-//! went (see [`crate::client::reload`]). Not SIGHUP, which a terminal sends its
-//! processes when it closes. There is deliberately no file watcher: it would turn
-//! the explicit reload model of every setting into an implicit one and could
-//! apply a file halfway through an editor's save.
-//!
-//! The receiver: [`install`] puts a handler in place that only sets a flag
-//! (all a signal handler may safely do), as early as the process starts and
-//! BEFORE dux takes its single-instance lock, because SIGUSR1's default
-//! action is to terminate and a person signals whoever holds that lock. Each
-//! serving mode drains the flag with [`take_pending`] and runs its own
-//! existing reload path: the terminal UI's loop (which also covers its
-//! background server), and the engine actor's reload arm for `dux server`
-//! and the start-web-server flip.
-//!
-//! The lock helpers here ([`lock_holder`], [`dux_may_be_running`]) say who
-//! holds `dux.lock`, which the command line reads to tell a dux that is not
-//! running from one that cannot be asked.
+//! SIGUSR1 asks a running dux to reload `config.toml`, for a person reloading by
+//! hand with `kill -USR1 <pid>`. The handler only sets a flag and is installed
+//! before the single-instance lock, so a signal never terminates the process.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,10 +14,8 @@ fn pending() -> &'static Arc<AtomicBool> {
 
 static INSTALLED: OnceLock<Result<(), String>> = OnceLock::new();
 
-/// Install the SIGUSR1 handler. Idempotent: the first call registers it and
-/// every later call returns that first answer. Never unregistered, so a
-/// signal between one serving mode and the next (a flip back to the terminal
-/// UI) is recorded rather than killing the process.
+/// Install the SIGUSR1 handler; idempotent, so every later call returns the first
+/// answer. Never unregistered.
 ///
 /// # Errors
 ///
@@ -57,17 +36,14 @@ pub(crate) fn is_installed() -> bool {
     matches!(INSTALLED.get(), Some(Ok(())))
 }
 
-/// Whether a SIGUSR1 arrived since the last call. Clears the flag, so exactly
-/// one serving mode acts on each signal (several signals before the next
-/// check are one reload, which is all they could ask for).
+/// Whether a SIGUSR1 arrived since the last call, clearing the flag so exactly one
+/// serving mode acts on each signal.
 pub fn take_pending() -> bool {
     pending().swap(false, Ordering::SeqCst)
 }
 
-/// Whether a dux may be running: something holds `lock_path`, or the lock
-/// cannot be checked at all (its file unreadable, the holder's process id
-/// unreadable). Fails closed, for refusals that protect a running dux, and
-/// does not check the process name: a held lock is reason enough.
+/// Whether a dux may be running: something holds `lock_path`, or the lock cannot
+/// be checked at all. Fails closed, for refusals that protect a running dux.
 pub fn dux_may_be_running(lock_path: &Path) -> bool {
     !matches!(holder(lock_path), Holder::None)
 }
@@ -118,12 +94,8 @@ fn holder_with_table(lock_path: &Path, table: Option<&str>) -> Holder {
     holder_by_probe(lock_path)
 }
 
-/// The Linux answer, read without touching the lock: `/proc/locks` lists
-/// every flock with its holder's PID and the device and inode of its file.
-/// Only a positive answer counts. No matching line is NOT "not running":
-/// on btrfs and overlayfs `stat` reports a different device number than
-/// the kernel prints there, and a holder in another PID namespace shows as 0,
-/// so every miss falls back to the portable probe.
+/// The Linux answer, read without touching the lock: a positive match in
+/// `/proc/locks`, where any miss falls back to the probe.
 fn holder_from_proc_locks(lock_path: &Path, table: &str) -> Option<u32> {
     let stat = rustix::fs::stat(lock_path).ok()?;
     let (major, minor, inode) = (
@@ -134,9 +106,8 @@ fn holder_from_proc_locks(lock_path: &Path, table: &str) -> Option<u32> {
     flock_holder_in(table, major, minor, inode).filter(|pid| *pid != 0)
 }
 
-/// The PID holding a FLOCK on the file with this device and inode, from the
-/// text of `/proc/locks`. Only an exclusive (WRITE) lock counts, which is
-/// the one dux takes; lines for waiters (`->`) are skipped.
+/// The PID holding an exclusive FLOCK on the file with this device and inode, from
+/// `/proc/locks`; waiter lines (`->`) are skipped.
 fn flock_holder_in(table: &str, major: u32, minor: u32, inode: u64) -> Option<u32> {
     for line in table.lines() {
         if line.contains("->") {

@@ -1,14 +1,5 @@
 //! The checks the web routes make for a command before handing it to the
-//! engine, so that the git and filesystem reads behind them run on the
-//! blocking pool rather than on the engine thread.
-//!
-//! Each check is the same one the engine's wire handler makes when it is
-//! given a command with no check attached (a direct `apply_wire` caller), and
-//! refuses with the same sentence, so a refusal is still a synchronous answer
-//! to the request. The result rides the command in a field a client cannot
-//! set (`serde(skip)`), and the engine re-checks only what can change in
-//! memory between the two (the registered projects, the agents holding a
-//! worktree), which needs no I/O.
+//! engine, so the git and filesystem reads run on the blocking pool.
 
 use std::path::{Path, PathBuf};
 
@@ -93,8 +84,7 @@ pub fn check_add_project(path: &str, registered: &[String]) -> anyhow::Result<Ad
 
 fn plain_add_checked(validated: PathBuf) -> anyhow::Result<AddProjectChecked> {
     let branch = git::current_branch_opt(&validated)?;
-    // A plain add is the dialog's unticked box: the folder stays where it is
-    // and new worktrees branch from it.
+    // The add dialog's unticked box: the folder stays where it is.
     let base = crate::project_browser::project_base_for_add(
         &validated,
         branch.as_deref(),
@@ -120,9 +110,6 @@ pub fn check_add_project_checkout_default(
 ) -> anyhow::Result<CheckoutDefaultChecked> {
     let validated = crate::project_browser::validate_add_path(path, registered)
         .map_err(|e| anyhow::anyhow!(e))?;
-    // A confirmed unborn repo has no default branch to check out; reject
-    // explicitly rather than relying on `branch_warning_kind` to bail with a
-    // less specific message. Fail open on an indeterminate git result.
     if git::repo_commit_state(&validated) == git::CommitState::Unborn {
         anyhow::bail!(
             "\"{}\" has no commits yet, so there's no default branch to check out. Create an initial commit first.",
@@ -150,10 +137,8 @@ pub fn check_add_project_create_initial_commit(
 ) -> anyhow::Result<InitialCommitChecked> {
     let validated = crate::project_browser::validate_add_path(path, registered)
         .map_err(|e| anyhow::anyhow!(e))?;
-    // Handle the race where a commit landed between the client's inspect and
-    // this request. Fail-closed commit state: only Unborn proceeds to the
-    // bootstrap; a now-Born repo is just registered (no commit needed), and an
-    // indeterminate git state is a hard, synchronous error.
+    // A commit may have landed since the client looked; only a still-Unborn repo
+    // bootstraps.
     match git::repo_commit_state(&validated) {
         git::CommitState::Unborn => {}
         git::CommitState::Born => {
@@ -166,8 +151,6 @@ pub fn check_add_project_create_initial_commit(
             );
         }
     }
-    // Real branch the commit will land on (propagate a git error rather than
-    // silently defaulting the branch, matching the sibling add paths).
     let branch = git::current_branch_opt(&validated)?.unwrap_or_default();
     let leading_branch = crate::project_browser::leading_branch_for_project(
         &validated,

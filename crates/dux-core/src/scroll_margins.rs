@@ -1,61 +1,13 @@
-//! Tracks the scrolling region (the DECSTBM top and bottom margins) a child
-//! program has in effect.
-//!
-//! A program that pins a header or a status bar narrows the region so only the
-//! middle of the screen scrolls. The region is terminal state rather than screen
-//! content, so a repaint that rebuilds cells does not carry it, and a web client
-//! that resets before applying the replay comes back with the full screen
-//! scrolling again.
-//!
-//! The terminal engine dux drives keeps its region in a private field with no
-//! accessor, so this module runs a second parser over the same bytes and keeps its
-//! own copy. It drives `Handler`, whose methods have empty default bodies, so an
-//! observer implements only the callbacks that can move the region. It touches no
-//! grid and allocates nothing per byte.
-//!
-//! Two copies of one value can drift, so this module mirrors the engine rather
-//! than the specification. It moves the region wherever the engine does:
-//!
-//! - construction, which starts at the whole screen
-//! - a resize, which widens back to the whole screen at the new height, but ONLY
-//!   when a dimension actually changed: the engine compares both dimensions and
-//!   returns before touching its region when neither moved
-//! - a full reset (RIS), which widens back to the whole screen
-//! - `set_scrolling_region`, including the engine's own clamping and its refusal
-//!   of an inverted pair
-//! - column mode (DECCOLM, `CSI ? 3 h` and `CSI ? 3 l`), which widens back to the
-//!   whole screen as a side effect. The engine does that by calling its own
-//!   `set_scrolling_region` directly rather than dispatching through the parser,
-//!   so no `set_scrolling_region` callback carries it and the observer has to
-//!   watch the private-mode callbacks to see it at all
-//!
-//! Only the explicit set is a program saying something; the rest are the engine
-//! acting on its own. An observer that watched the set alone would report a region
-//! the program no longer has after any of them, and restoring a stale region is
-//! worse than restoring none. The tests in `pty` drive each of those sites through
-//! both this tracker and a live terminal and assert they agree, which is what
-//! keeps the mirror honest as the dependency changes.
-//!
-//! Column mode is not exotic. The standard terminal description for xterm carries
-//! it in its initialisation and reset strings, so a routine terminal-initialising
-//! command emits it inside an agent's session with no full reset around it.
-//!
-//! A soft reset (DECSTR, `CSI ! p`) is deliberately not in that list: the parser
-//! version in use does not decode it at all, so it reaches neither the engine nor
-//! this observer and moves no region on either side. Adding it here alone would
-//! create exactly the divergence the mirror exists to prevent.
+//! Tracks the DECSTBM scrolling region a child program has in effect. The
+//! terminal engine keeps its region private, so this runs a second parser over
+//! the same bytes, and the `pty` tests check the copy against a live terminal.
 
 use alacritty_terminal::vte::ansi::{
     Handler, NamedPrivateMode, PrivateMode, Processor, StdSyncHandler,
 };
 
-/// The scrolling region in effect, in grid rows.
-///
-/// `start` is the first row of the region and `end` is one past its last, the
-/// same half-open form the terminal engine keeps internally so the two can be
-/// compared directly without a conversion that could itself be wrong. `screen_lines`
-/// travels with the pair because whether a region is "the whole screen" is only
-/// answerable against a height.
+/// The scrolling region in effect, in grid rows: `start` is the first row and
+/// `end` one past its last, the engine's half-open form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ScrollRegion {
     pub start: i32,
@@ -83,18 +35,8 @@ impl ScrollRegion {
         self.start == 0 && self.end == self.screen_lines
     }
 
-    /// The DECSTBM sequence that puts a client's region where this one is.
-    ///
-    /// The whole screen is written as the parameterless reset rather than as an
-    /// explicit `1;rows` pair, so it lands correctly even on a client whose own
-    /// height has not caught up with ours yet.
-    ///
-    /// An empty region is written the same way. The engine clamps both margins to
-    /// the screen height and so can end up with `start == end` when a program asks
-    /// for a region that starts below the last row. There is no DECSTBM spelling
-    /// for an empty region, and a client handed the inverted pair that would
-    /// describe it rejects the sequence and keeps the whole screen, so this emits
-    /// the whole screen directly rather than relying on that rejection.
+    /// The DECSTBM sequence for this region; the whole screen and an empty region
+    /// both use the parameterless reset, since a client rejects an inverted pair.
     pub(crate) fn decstbm_sequence(&self) -> String {
         if self.is_full_screen() || self.start >= self.end {
             "\x1b[r".to_string()
@@ -112,16 +54,8 @@ struct RegionObserver {
 }
 
 impl RegionObserver {
-    /// The region side effect of column mode (DECCOLM), which the engine runs on
-    /// both polarities of the sequence.
-    ///
-    /// The engine ignores the column count itself (it will not switch a font) but
-    /// still runs the rest of DECCOLM, and the first of those is widening the
-    /// region back to the whole screen. It spells that as its own
-    /// `set_scrolling_region(1, None)`, an ordinary method call rather than a
-    /// parser dispatch, so nothing arrives at this observer as a set. Spell it
-    /// the same way here rather than assigning the full screen directly, so the
-    /// two stay identical if the engine's clamping ever changes.
+    /// The region side effect of column mode (DECCOLM), on both polarities: it
+    /// goes through `set_scrolling_region` so the engine's clamping stays mirrored.
     fn column_mode(&mut self, mode: PrivateMode) {
         if matches!(mode, PrivateMode::Named(NamedPrivateMode::ColumnMode)) {
             self.set_scrolling_region(1, None);
@@ -141,10 +75,8 @@ impl Handler for RegionObserver {
     }
 
     fn set_scrolling_region(&mut self, top: usize, bottom: Option<usize>) {
-        // Mirrors the engine's own handler, clamping included: an omitted bottom
-        // means the last row, an inverted pair is refused outright, and both
-        // margins are clamped to the screen height (to the height itself, not to
-        // the last row, which is how a region can come out empty).
+        // Clamp to the height itself, not the last row, which is how a region can
+        // come out empty.
         let bottom = bottom.unwrap_or_else(|| {
             usize::try_from(self.region.screen_lines).expect("a screen has a non-negative height")
         });
@@ -156,10 +88,6 @@ impl Handler for RegionObserver {
         self.region.end = crate::numeric::grid_i32(bottom).min(screen_lines);
     }
 
-    /// A full reset (RIS) widens the region back to the whole screen. Nothing
-    /// downstream says so, which is why this has to be mirrored: without it the
-    /// tracker keeps reporting the margins the program had before the reset, and
-    /// a repaint would hand a client a region the program has already given up.
     fn reset_state(&mut self) {
         self.region = ScrollRegion::full_lines(self.region.screen_lines);
     }
@@ -170,9 +98,8 @@ impl Handler for RegionObserver {
 pub(crate) struct ScrollRegionTracker {
     parser: Processor<StdSyncHandler>,
     observer: RegionObserver,
-    /// Both dimensions, because the engine decides whether a resize touches its
-    /// region by comparing both of them. Only the height reaches the region
-    /// itself; the width is carried solely to answer "did anything change".
+    /// Both dimensions: only the height reaches the region, but the engine decides
+    /// whether a resize touches it by comparing both.
     rows: u16,
     cols: u16,
 }
@@ -195,18 +122,9 @@ impl ScrollRegionTracker {
         self.parser.advance(&mut self.observer, bytes);
     }
 
-    /// Follow the terminal through a resize, which widens the region back to the
-    /// whole screen at the new height.
-    ///
-    /// A resize to the size already in effect is not a resize: the engine compares
-    /// both dimensions up front and returns before it reaches its region, so this
-    /// returns too. That guard is why this takes a width it otherwise has no use
-    /// for, and it is load bearing. A browser client sends its size on every
-    /// reconnect, tab focus, visibility change and input claim, nearly always the
-    /// size already in effect; widening on those would leave this reporting the
-    /// whole screen while the child still had its margins. A width-only change IS
-    /// a real resize and does widen the region, so comparing heights alone would
-    /// not do.
+    /// Follow the terminal through a resize, widening the region to the whole screen
+    /// at the new height. A size already in effect changes nothing, because the
+    /// engine returns before it reaches its region.
     pub(crate) fn resize(&mut self, rows: u16, cols: u16) {
         if self.rows == rows && self.cols == cols {
             return;
