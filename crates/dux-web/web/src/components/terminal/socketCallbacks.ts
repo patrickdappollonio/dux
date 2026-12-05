@@ -10,6 +10,7 @@ import type { AttachReplay } from "./attachReplay"
 import type { ConnectionIdentity } from "./channels"
 import type { LiveSettings } from "./liveValues"
 import type { ResizeCoordinator } from "./resizeCoordinator"
+import type { Grid } from "./viewerGrid"
 
 type TerminalSocketCallbackOptions = {
   pty: PtySocket
@@ -28,7 +29,7 @@ type TerminalSocketCallbackOptions = {
     ownerDevice?: string,
   ) => void
   noteRemotePtyGrid: (
-    grid: { rows: number; cols: number } | null,
+    grid: Grid | null,
     fromHandshake: boolean,
   ) => void
   noteSocketOpen: () => void

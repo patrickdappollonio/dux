@@ -1,6 +1,8 @@
 // Synchronous mutable channels shared between terminal machines mid-frame;
 // one-way read-only settings belong in `liveValues.ts`.
 
+export type Disposable = { dispose: () => void }
+
 /** Synchronous box for hot-path reads without subscription overhead. */
 export type Channel<T> = {
   read: () => T

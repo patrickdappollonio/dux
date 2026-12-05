@@ -4,13 +4,11 @@ import type { Terminal } from "@xterm/xterm"
 import type { Heartbeat } from "@/lib/heartbeat"
 import type { PtySocket } from "@/lib/ptySocket"
 
-import type { ConnectionIdentity, TakeoverIntent } from "./channels"
+import type { ConnectionIdentity, Disposable, TakeoverIntent } from "./channels"
 import type { LinkPress } from "./linkPress"
 import type { ResizeCoordinator } from "./resizeCoordinator"
 import { retireConnectionIdentity } from "./socketCallbacks"
 import { disposeTerminalSetup, type TerminalSetup } from "./terminalSetup"
-
-type Disposable = { dispose: () => void }
 
 type TerminalLifecycleCleanupOptions = {
   resize: ResizeCoordinator

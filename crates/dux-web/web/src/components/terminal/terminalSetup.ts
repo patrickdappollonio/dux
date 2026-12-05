@@ -17,12 +17,11 @@ import {
   xtermScrollbarWidth,
 } from "./constants"
 import { createLinkPress, type LinkPress } from "./linkPress"
-import type { OwnershipVerdict } from "./channels"
+import type { Disposable, OwnershipVerdict } from "./channels"
 import type { LiveSettings } from "./liveValues"
 import type { ResizeCoordinator } from "./resizeCoordinator"
+import type { Grid } from "./viewerGrid"
 import { attachWebglRenderer } from "./webglRenderer"
-
-type Disposable = { dispose: () => void }
 
 export type TerminalSetup = {
   term: Terminal
@@ -131,7 +130,7 @@ type OpenTerminalOptions = {
   container: HTMLDivElement
   resize: ResizeCoordinator
   termRef: RefObject<Terminal | null>
-  noteLocalGrid: (grid: { rows: number; cols: number }) => void
+  noteLocalGrid: (grid: Grid) => void
 }
 
 export function openTerminal(options: OpenTerminalOptions): Disposable {

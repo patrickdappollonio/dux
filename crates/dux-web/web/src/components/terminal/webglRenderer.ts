@@ -3,6 +3,8 @@
 import { WebglAddon } from "@xterm/addon-webgl"
 import type { Terminal } from "@xterm/xterm"
 
+import type { Disposable } from "./channels"
+
 export type RendererChoice =
   | { renderer: "webgl" }
   | { renderer: "dom"; reason: "no-webgl2" | "gl-gave-up" }
@@ -46,8 +48,6 @@ export function detectWebgl2(): boolean {
     return false
   }
 }
-
-type Disposable = { dispose: () => void }
 
 export type ContextLossSource = Disposable & {
   onContextLoss: (listener: () => void) => unknown
