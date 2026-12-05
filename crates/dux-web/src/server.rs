@@ -3777,6 +3777,7 @@ mod tests {
     use super::*;
 
     use crate::pty_owners::WriteClaim;
+    use crate::test_support::test_engine_handle;
     use tower::ServiceExt; // for `oneshot`
 
     #[test]
@@ -3829,25 +3830,6 @@ mod tests {
             Message::Close(None) => {}
             other => panic!("expected a plain close on shutdown, got {other:?}"),
         }
-    }
-
-    /// Boot a minimal headless engine handle for routing-only tests. The handle
-    /// just needs to exist: these tests assert on routing and the middleware
-    /// (host allowlist / origin check), which answer before the request would
-    /// reach the engine.
-    fn test_engine_handle(tmp: &std::path::Path) -> crate::engine_actor::EngineHandle {
-        let paths = dux_core::config::DuxPaths {
-            root: tmp.to_path_buf(),
-            config_path: tmp.join("config.toml"),
-            sessions_db_path: tmp.join("sessions.sqlite3"),
-            worktrees_root: tmp.join("worktrees"),
-            lock_path: tmp.join("dux.lock"),
-            socket_path: tmp.join("dux.sock"),
-        };
-        std::fs::create_dir_all(&paths.worktrees_root).unwrap();
-        let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
-        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
-        handle
     }
 
     async fn patch_project_provider(
@@ -4291,18 +4273,11 @@ mod tests {
     /// paths need not exist: the spine projection reads in-memory engine state, not
     /// the filesystem.
     fn seeded_engine_handle(tmp: &std::path::Path) -> crate::engine_actor::EngineHandle {
-        use dux_core::config::{DuxPaths, ProjectConfig};
+        use dux_core::config::ProjectConfig;
         use dux_core::storage::SessionStore;
 
         let root = tmp.to_path_buf();
-        let paths = DuxPaths {
-            root: root.clone(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         {
             let store = SessionStore::open(&paths.sessions_db_path).unwrap();
@@ -7435,18 +7410,11 @@ mod tests {
     fn seeded_engine_handle_two_sessions(
         tmp: &std::path::Path,
     ) -> crate::engine_actor::EngineHandle {
-        use dux_core::config::{DuxPaths, ProjectConfig};
+        use dux_core::config::ProjectConfig;
         use dux_core::storage::SessionStore;
 
         let root = tmp.to_path_buf();
-        let paths = DuxPaths {
-            root: root.clone(),
-            config_path: root.join("config.toml"),
-            sessions_db_path: root.join("sessions.sqlite3"),
-            worktrees_root: root.join("worktrees"),
-            lock_path: root.join("dux.lock"),
-            socket_path: root.join("dux.sock"),
-        };
+        let paths = crate::test_support::test_paths(&root);
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         {
             let store = SessionStore::open(&paths.sessions_db_path).unwrap();
