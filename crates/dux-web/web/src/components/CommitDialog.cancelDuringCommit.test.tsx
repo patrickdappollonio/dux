@@ -68,7 +68,6 @@ describe("cancelling while a commit runs", () => {
       target: { value: "commit for A" },
     })
     fireEvent.click(screen.getByRole("button", { name: "Commit" }))
-    // The user presses Cancel while the commit is in flight.
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
     expect(screen.queryByPlaceholderText("Commit message…")).toBeNull()
     await act(async () => {

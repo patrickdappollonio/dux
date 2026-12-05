@@ -1,19 +1,11 @@
-// The editor's text encodings, as pure decisions: what an encoding is called on
-// screen, which ones the menus offer, what a save leaves the buffer in, and the
-// per-file "this was a guess" notice the person has already dismissed.
-//
-// The server decides how a file decodes (a byte-order mark, else UTF-8, else
-// windows-1252 as a flagged fallback) and answers with the WHATWG name it used.
-// Nothing here guesses: the person is the one who can tell that a file is really
-// Shift_JIS, and these lists are where they say so.
+// Pure encoding menus, display labels, and notice helpers; the server handles
+// decoding and returns canonical WHATWG encoding names.
 
 import { chip, prose, type Prose } from "./prose"
 import type { UnwritableReason } from "./fileApi"
 import { assertNever } from "./assertNever"
 import type { LaneOp } from "./editorLane"
 
-// What a save writes: the encoding's WHATWG name, and whether the bytes start
-// with its byte-order mark.
 export interface SaveEncoding {
   encoding: string
   bom: boolean
@@ -21,8 +13,6 @@ export interface SaveEncoding {
 
 export const UTF8 = "UTF-8"
 
-// What a read or a save of a plain file means. Also the answer for a buffer that
-// predates encodings, which only ever held UTF-8.
 export const PLAIN_UTF8: SaveEncoding = { encoding: UTF8, bom: false }
 
 interface EncodingEntry {
@@ -31,10 +21,7 @@ interface EncodingEntry {
   label: string
 }
 
-// The encodings the menus offer: the Unicode ones first, then the legacy
-// encodings people still meet in old source trees, grouped by script. Every
-// name is one the server resolves; anything it reports outside this list is
-// still labelled by its own name.
+// Menu order: Unicode first, then legacy encodings grouped by script (all server-supported).
 export const EDITOR_ENCODINGS: readonly EncodingEntry[] = [
   { name: "UTF-8", label: "UTF-8" },
   { name: "UTF-16LE", label: "UTF-16 LE" },
@@ -79,9 +66,8 @@ function entryLabel(name: string): string {
   return EDITOR_ENCODINGS.find((e) => e.name === name)?.label ?? name
 }
 
-// The name the status bar and the notice use: short, with the mark spelled out
-// for UTF-8, where it is the only thing that differs from a plain file. UTF-16
-// always has one when dux opened it by itself, so it goes unsaid there.
+// Short label for the status bar and notices; spells out BOM only for UTF-8
+// because auto-detected UTF-16 always carries one.
 export function encodingLabel(encoding: string, bom: boolean): string {
   if (encoding === UTF8) return bom ? "UTF-8 with BOM" : "UTF-8"
   const short = SHORT_LABELS[encoding] ?? entryLabel(encoding).replace(/ \(.*\)$/, "")
@@ -97,9 +83,8 @@ export function isUtf16(encoding: string): boolean {
 export const REOPEN_CHOICES: readonly { encoding: string; label: string }[] =
   EDITOR_ENCODINGS.map((e) => ({ encoding: e.name, label: e.label }))
 
-// The rows "Save with encoding" offers. UTF-8 comes with and without a mark;
-// UTF-16 always writes one, because a UTF-16 file without a mark would come
-// back on the next open as a file full of NULs, which is to say binary.
+// UTF-16 always writes a BOM so the next open recognises it instead of seeing
+// raw NUL bytes and classifying the file as binary.
 export const SAVE_CHOICES: readonly (SaveEncoding & { label: string })[] = [
   { encoding: UTF8, bom: false, label: "UTF-8" },
   { encoding: UTF8, bom: true, label: "UTF-8 with BOM" },
@@ -114,10 +99,6 @@ export function sameSaveEncoding(a: SaveEncoding, b: SaveEncoding): boolean {
   return a.encoding === b.encoding && a.bom === b.bom
 }
 
-// What a buffer holds after a successful save in `saved`. An ordinary save keeps
-// the buffer as it was; a conversion moves it to the new encoding and, because
-// the person chose it, it is no longer a guess, and the next read asks for it by
-// name (a Shift_JIS file has no mark to be recognised by).
 export interface BufferEncodingFields {
   encoding: string
   bom: boolean
@@ -125,6 +106,8 @@ export interface BufferEncodingFields {
   encodingRequested: string | null
 }
 
+// Ordinary saves leave state intact; conversions clear fallback and record
+// `encodingRequested` so future reloads keep encodings that have no BOM.
 export function encodingAfterSave(
   prev: BufferEncodingFields,
   saved: SaveEncoding,
@@ -140,12 +123,6 @@ export function encodingAfterSave(
   }
 }
 
-// The toast for a save refused because the text holds a character the encoding
-// has no bytes for. It names the character as a chip with its code point (the
-// character alone may be invisible, or look like one the encoding does have),
-// says where it is, that nothing was written, and both ways forward. "Save with
-// encoding" is the item's name in the status bar's encoding menu, which every
-// screen carries.
 export function unmappableNotice(
   path: string,
   refusal: { character: string; line: number; column: number; encoding: string },
@@ -158,14 +135,8 @@ export function unmappableNotice(
   return prose`Couldn't save ${chip(path)}: ${chip(refusal.character)}${hex} on line ${refusal.line}, column ${refusal.column} can't be written in ${encodingLabel(refusal.encoding, false)}, so nothing was written. Remove it, or use Save with encoding to convert the file to UTF-8.`
 }
 
-// --- The encoding notices ----------------------------------------------------
-//
-// The amber notices above the text: facts about how this file was read that
-// decide what a save would do, told before anything is written. Each one is
-// dismissed per file for the page session (a dismissal outlives the editor
-// being closed and reopened, the way a draft does, and a page reload asks
-// again), except the read-only one, which is the only place the reason a file
-// cannot be saved is spelled out on every screen.
+// Dismissals last for the page session (surviving editor close/reopen);
+// `unwritable` notices are non-dismissable because they explain why saving is blocked.
 
 export type EncodingNoticeKind =
   | "fallback"
@@ -218,9 +189,6 @@ export function resetEncodingNotices(): void {
   dismissedNotices.clear()
 }
 
-// Every notice the file's facts call for, in reading order, minus the ones the
-// person has waved off. The status bar is named as the way out on every
-// screen, since the encoding selector is on the bar on a phone too.
 export function encodingNotices(
   path: string,
   facts: NoticeFacts,
@@ -273,9 +241,6 @@ export function encodingNotices(
   return all.filter((n) => !n.dismissable || !dismissed(n.kind))
 }
 
-// What the encoding menu says while the open file is busy, by what it is busy
-// with. A freshness check only looks at the disk and reloads nothing, so it
-// says "checked", not "reloaded".
 export function encodingBusyReason(op: LaneOp): string {
   switch (op) {
     case "save":

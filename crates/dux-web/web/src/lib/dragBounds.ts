@@ -7,14 +7,8 @@ interface Box {
   bottom: number
 }
 
-// dnd-kit's autoscroll follows the pointer: it scrolls while the pointer is
-// near an edge of the scroller, and stops only when the scroller itself reports
-// that it is at its end. A row dragged by its own transform extends the
-// scroller's scrollable overflow, so each scroll step moves that end further
-// away and it is never reached: the list scrolls away for as long as the pointer
-// is held outside it. Keeping the dragged box inside the scroller's own box
-// leaves the content's real extent as the only end there is, so a drag near an
-// edge still autoscrolls until the list's real end.
+// Clamps dragged rows inside their scroll container so the transformed row does
+// not expand overflow and cause dnd-kit autoscroll to run away past the list end.
 
 function clampAxis(delta: number, start: number, end: number, low: number, high: number): number {
   const min = low - start
@@ -24,7 +18,6 @@ function clampAxis(delta: number, start: number, end: number, low: number, high:
   return Math.min(Math.max(delta, min), max)
 }
 
-/** `transform` moved the least that puts `rect`, shifted by it, inside `bounds`. */
 export function clampToBounds<T extends { x: number; y: number }>(
   transform: T,
   rect: Box,
@@ -37,7 +30,6 @@ export function clampToBounds<T extends { x: number; y: number }>(
   }
 }
 
-/** Keeps the dragged box inside the first ancestor that scrolls. */
 export const restrictToScrollContainer: Modifier = ({
   transform,
   draggingNodeRect,

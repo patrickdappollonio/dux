@@ -86,21 +86,15 @@ import { REVEAL_ROW } from "@/lib/hoverReveal"
 import type { PrBranchesView, PrKeyView, PrView, SessionView } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
-// The toolbar's one height token: the view switch and the Sort control sit
-// side by side at it, lifted to the touch floor on a coarse pointer.
+// Matches TabsList's height beside the sort control.
 const HEADER_HEIGHT = "h-9 pointer-coarse:h-10"
-// A view tab fills its list beside a mouse and takes the 40px floor under a
-// finger. The selected one is a filled segment in the foreground tone, which
-// the primitive's own faint tint does not read as on this dialog's surface.
+// Solid active fill: the tab primitive's default tint is too faint on this surface.
 const VIEW_TRIGGER =
   "pointer-coarse:h-10 data-active:bg-foreground data-active:text-background dark:data-active:bg-foreground dark:data-active:text-background data-active:hover:text-background dark:data-active:hover:text-background"
 
 type View = "prs" | "branches"
 
-// Every pull request an agent has, in two views: the list in the agent's order
-// with a way to hide, detach, reorder and show again, and the branch log that
-// says which branch each was found on. Keyed to its agent, so it closes itself
-// when the agent leaves the spine.
+// Agent pull-request list and branch log dialog; closes if its agent disappears.
 export function PullRequestsDialog() {
   const open = useDux().pullRequestsTarget !== null
   const life = useModalLifetime(open)
@@ -207,7 +201,6 @@ function PullRequests({ open, onClosed }: { open: boolean; onClosed: () => void 
               </TabsTrigger>
             </TabsList>
           </Tabs>
-          {/* Sort orders the pull requests view and nothing in the other. */}
           {view === "prs" ? (
             <SortControl sessionId={session.id} manual={manual} phone={phone} />
           ) : null}
@@ -243,10 +236,7 @@ function PullRequests({ open, onClosed }: { open: boolean; onClosed: () => void 
   )
 }
 
-// The order control, modelled on the agents pane's Sort: a static trigger,
-// with the active mode marked in its menu.
-// On a phone the word goes, so the row fits the narrowest screen beside the two
-// view tabs, whose counts are data and stay.
+// Omits the "Sort" text on phones so the toolbar fits beside the view tabs.
 function SortControl({
   sessionId,
   manual,
@@ -300,9 +290,7 @@ function PullRequestsView({
   visible: PrView[]
   hidden: PrView[]
 }) {
-  // A drop is shown at once, ahead of the server: the order it left, tied to
-  // the revision it was made against. A new revision means the server has
-  // answered (or something else changed the list), and its order wins again.
+  // Optimistic drag order keyed by revision; any newer server revision supersedes it.
   const [dropped, setDropped] = useState<{ revision: number; ids: string[] } | null>(
     null,
   )
@@ -386,8 +374,6 @@ function PullRequestsView({
   )
 }
 
-// Both views' lists. The modal's body is what scrolls, with its own padding
-// between the scrollbar and the rows' trailing controls.
 const LIST = "flex flex-col gap-1"
 
 function PrRowText({ pr, muted = false }: { pr: PrView; muted?: boolean }) {
@@ -421,9 +407,8 @@ function PrRowText({ pr, muted = false }: { pr: PrView; muted?: boolean }) {
             </Badge>
           ) : null}
         </span>
-        {/* One line, whatever the width: the branch name is what gives way,
-          * and each separator travels with the detail after it so none is
-          * ever left at a line's end. */}
+        {/* Single-line details where only the branch truncates; each item owns
+          * its leading bullet so hidden items leave no trailing separator. */}
         <span
           data-slot="pr-details"
           className={cn(
@@ -440,7 +425,6 @@ function PrRowText({ pr, muted = false }: { pr: PrView; muted?: boolean }) {
           ) : origin?.kind === "attached" ? (
             <Detail>attached by you</Detail>
           ) : null}
-          {/* On a phone the state and the branch are what the line keeps. */}
           {activity ? <Detail className="max-md:hidden">{activity}</Detail> : null}
         </span>
       </span>
@@ -496,7 +480,6 @@ function SortablePrRow({
   } = useSortable({ id })
   const reducedMotion = usePrefersReducedMotion()
   const style: CSSProperties = {
-    // Vertical reorder list: lock the drag to the Y axis.
     transform: transform ? `translate3d(0, ${Math.round(transform.y)}px, 0)` : undefined,
     // An inline transition outranks any `motion-reduce:` class, so it goes here.
     transition: reducedMotion ? undefined : transition,
@@ -653,9 +636,7 @@ function HiddenSection({ sessionId, hidden }: { sessionId: string; hidden: PrVie
 
 type BranchesState = { data: PrBranchesView | null; error: string | null }
 
-// The branch log, read while the dialog is open and read again whenever the
-// agent's pull requests, their order or its branch list move, which is what
-// `pr_revision` counts.
+// Refetches whenever the agent's PR list, order, or branch list changes.
 function useBranches(sessionId: string | null, revision: number): BranchesState {
   const [state, setState] = useState<BranchesState>({ data: null, error: null })
   useEffect(() => {
@@ -707,7 +688,6 @@ function BranchesView({
       return own !== null && samePrKey(own, key)
     })
   const find = (key: PrKeyView) => lookup(prs, key)
-  // Why a hidden one is hidden, in the words the list uses; null when shown.
   const hiddenWords = (key: PrKeyView) => {
     const pr = lookup(hidden, key)
     if (!pr) return null
@@ -762,8 +742,6 @@ function BranchesView({
                   ) : null}
                 </span>
               </span>
-              {/* The chips are 40px square at least under a finger, with
-                  gap-2 between neighbours on either axis. */}
               <span className="flex shrink-0 flex-wrap items-center justify-end gap-2 text-sm">
                 {branch.prs.length === 0 ? (
                   <span className="text-muted-foreground">No pull request</span>

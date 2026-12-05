@@ -295,7 +295,6 @@ function terminal() {
   }
 }
 
-/// `n` characters of ordinary text, and the one clipboard item that carries it.
 function long(n: number, ch = "x"): string {
   return ch.repeat(n)
 }
@@ -400,7 +399,6 @@ describe("a long text paste onto an agent", () => {
     expect(clipboardPasteAction([TEXT_ITEM], emoji, agent(1000), NOW)).toEqual({
       kind: "xterm",
     })
-    // And it does fire once the CHARACTER count is over.
     expect(
       clipboardPasteAction([TEXT_ITEM], long(1001, "🙂"), agent(1000), NOW).kind,
     ).toBe("upload")

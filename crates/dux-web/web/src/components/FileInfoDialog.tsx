@@ -27,9 +27,6 @@ type InfoResult =
   | { kind: "error"; message: string }
   | { kind: "vanished" }
 
-// What a failed read means for the panel. A 404 says the entry is GONE, which the
-// vanished-target guard dismisses on; anything else is an answer the user needs to
-// read, so the panel stays open carrying it.
 function infoResultFromError(e: unknown): InfoResult {
   if (e instanceof FileApiError && e.status === 404) return { kind: "vanished" }
   return {
@@ -44,13 +41,7 @@ interface FileInfoDialogProps {
   onClose: () => void
 }
 
-// Read-only "File info…" panel for one worktree entry. It fetches its own facts,
-// since none of them live in the ViewModel, which is also what its vanished
-// target keys on: a 404 dismisses the panel, while a 400 is a REFUSAL and stays on
-// screen with its reason. There is no poll and no subscription, so the facts are as
-// fresh as the last fetch, and only opening and the window regaining focus trigger
-// one, so a file deleted while this tab keeps focus is not noticed. The server
-// stats a symlink itself, never its target.
+// Read-only entry info dialog; fetches on open and window focus (404 dismisses, other errors stay visible).
 export function FileInfoDialog(props: FileInfoDialogProps) {
   const life = useModalLifetime(props.target !== null)
   // Keyed by the open, so an answer from an earlier open (a path that was gone
@@ -69,14 +60,12 @@ function FileInfoPanel({
   if (target !== null && target !== last) setLast(target)
   const open = target !== null
   const path = (target ?? last)?.path ?? null
-  // Tagged with the path it describes, so "still loading" is DERIVED from the tag
-  // rather than a synchronous setState in an effect body, which cascades renders.
+  // Tagged with its path so loading state is derived without a setState in the effect.
   const [loaded, setLoaded] = useState<{
     path: string
     result: InfoResult
   } | null>(null)
-  // Bumped to ask again for the SAME path, and deliberately not part of the
-  // `loaded` tag: a revalidation keeps the facts it has rather than flashing.
+  // Bumped on revalidation; omitted from the cached result key so existing facts stay visible while refetching.
   const [revalidateNonce, setRevalidateNonce] = useState(0)
   const result = loaded !== null && loaded.path === path ? loaded.result : null
   const info = result?.kind === "ok" ? result.info : null
@@ -100,8 +89,6 @@ function FileInfoPanel({
     }
   }, [open, root, path, revalidateNonce])
 
-  // The panel's only revalidation signal: a returned-to tab is when the facts are
-  // most likely stale, and it costs one request rather than a running timer.
   useEffect(() => {
     if (!open || path === null) return
     const revalidate = () => setRevalidateNonce((n) => n + 1)

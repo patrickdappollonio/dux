@@ -298,7 +298,6 @@ describe("changes slice: request state machine", () => {
     const mod = await loadStore()
     mod.selectSession("s1")
     expect(pendingChanges).toHaveLength(1)
-    // An event for a session we are NOT viewing must not trigger a fetch.
     mod.eventsSocket.onEvent({ event: "session.changes", id: "s2", rev: 5 })
     expect(pendingChanges).toHaveLength(1)
     pendingChanges[0].d.resolve(
@@ -323,13 +322,11 @@ describe("changes slice: request state machine", () => {
     const mod = await loadStore()
     mod.selectSession("s1")
     const first = pendingChanges[0]
-    // Switch away before the first fetch resolves.
     mod.selectSession("s2")
     first.d.resolve(
       changesResponse({ rev: 5, staged: [file("stale")], unstaged: [] }),
     )
     await tick()
-    // The slice still belongs to s2 and stayed in its loading window.
     expect(mod.getSnapshot().changes.sessionId).toBe("s2")
     expect(mod.getSnapshot().changes.phase).toBe("loading")
   })
@@ -344,7 +341,6 @@ describe("changes slice: reconnect", () => {
     )
     await tick()
     const before = pendingChanges.length
-    // Simulate the events socket reopening: the store's onOpen refetches.
     mod.eventsSocket.onOpen()
     expect(pendingChanges.length).toBe(before + 1)
     expect(mod.getSnapshot().changes.phase).toBe("loading")
@@ -365,7 +361,6 @@ describe("changes slice: subscribe catch-up", () => {
   it("a revless session.changes event triggers loadChanges regardless of the current rev", async () => {
     const mod = await loadStore()
     mod.selectSession("s1")
-    // First fetch resolves: the pane is loaded with rev 7.
     pendingChanges[0].d.resolve(
       changesResponse({ rev: 7, staged: [], unstaged: [] }),
     )
@@ -385,7 +380,6 @@ describe("changes slice: subscribe catch-up", () => {
   it("a revless session.changes event also triggers loadChanges from the loading phase", async () => {
     const mod = await loadStore()
     mod.selectSession("s1")
-    // The initial fetch is still in-flight (loading phase, rev = 0).
     expect(mod.getSnapshot().changes.phase).toBe("loading")
 
     const before = pendingChanges.length

@@ -64,9 +64,7 @@ const FILTERS: readonly ListDetailFilter<DraftMacro, MacroFilter>[] = [
 
 const DESCRIPTION = "Text you send to an agent or a terminal from its Macros… button."
 
-// The macro editor: list and editor side by side on a computer; on a phone the
-// list, and the editor as a second step of the same cover. Nothing is written
-// until Save sends the whole list.
+// Drafts macro edits locally; nothing is written until Save sends the full list.
 export function MacrosDialog() {
   const { macrosDialogOpen } = useDux()
   const life = useModalLifetime(macrosDialogOpen)
@@ -79,11 +77,8 @@ function MacrosEditor({ open, onClosed }: { open: boolean; onClosed: () => void 
   const state = useDux()
   const { bootstrap, macrosDraft, macrosConflict } = state
   const loading = bootstrap === null
-  // One editing session for the local draft: an opening, or a reload inside
-  // one, once the macros have loaded.
   const draftSession = `${loading ? "loading" : "loaded"}:${state.macrosDraftEpoch}`
-  // Read once per session. The dots and the change count compare against the
-  // list its edits were made against, and Save sends that list's version.
+  // Frozen per session so background bootstrap updates do not shift baseline or version.
   const [start] = useSessionState(draftSession, () => {
     const edit =
       macrosDraft ??
@@ -148,7 +143,6 @@ function MacrosEditor({ open, onClosed }: { open: boolean; onClosed: () => void 
         onClose={(reason) => {
           if (reason !== "back" || changes === 0) closeMacrosDialog()
         }}
-        // Where the opener asked, else where the modal chooses.
         finalFocus={() => macrosDialogReturnFocus() ?? true}
         session={String(state.macrosDraftEpoch)}
         controllerRef={controller}
@@ -289,8 +283,6 @@ function MacrosEditor({ open, onClosed }: { open: boolean; onClosed: () => void 
   )
 }
 
-// The problem to show under the list: the first one, leaving out a macro
-// added here and not typed into yet, which only Save's own hint mentions.
 function visibleProblem(
   items: DraftMacro[],
   touched: ReadonlySet<number>,
@@ -305,15 +297,11 @@ function visibleProblem(
     : { message: found.message, key: shown[found.index].key, field: found.field }
 }
 
-// What an empty list says: a search found nothing, or the filter lists no
-// macro (with no search, there is none to speak of).
 function emptyListText(needle: string, filter: MacroFilter): string {
   if (needle !== "") return "No macro matches the search."
   return filter === "terminal" ? "No macro is shown on terminals." : "No macro is shown on agents."
 }
 
-// The selected macro's editor: its name with the `⋯` of its actions, where it
-// is shown, and its text. Every keystroke changes only the draft.
 function MacroFields({
   macro,
   problemField,
@@ -324,7 +312,6 @@ function MacroFields({
   onChange,
 }: {
   macro: DraftMacro
-  // The field the shown problem is about, when it is about this macro.
   problemField: "name" | "text" | "surface" | null
   problemId: string
   phone: boolean
@@ -394,9 +381,7 @@ function MacroFields({
   )
 }
 
-// Delete only takes the macro out of the draft; Save is what writes it. A
-// sibling of the editor's modal, never inside it: a dialog nested in another
-// draws no overlay of its own.
+// Rendered as a sibling of the editor modal: Base UI draws no overlay for a nested dialog.
 function ConfirmDeleteMacro({
   macro: live,
   onCancel,

@@ -4,11 +4,8 @@ import { CheckboxRow } from "@/components/CheckboxRow"
 import { Notice } from "@/components/Notice"
 import { type Prose, renderProse } from "@/lib/prose"
 
-// The server will not make a review copy nobody agreed to. A push from the
-// agent would land on the copy, not on the pull request, so the warning stays
-// in view and the box starts unticked. Without `onAgreedChange` there is
-// nothing to agree to (every name the copy could take is taken), so only the
-// sentence shows.
+// Warns that pushes land on a review copy rather than the PR and asks for
+// opt-in; omit `onAgreedChange` when no copy name is available.
 export function ReviewCopyQuestion({
   warning,
   agreed,

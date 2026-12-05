@@ -112,10 +112,8 @@ function editorSelectionActive(
   }
 }
 
-// Questions the open buffer against disk when the changes broadcast moves its
-// file's signal, on a revisit, and when its tab becomes active, mount included.
-// Each trigger is one metadata check, never a read: a clean buffer reloads in
-// place, a dirty one, or one with a selection, gets a banner instead.
+/** Checks the active file buffer's disk metadata on changes, revisit, and tab
+ * activation; reloads clean buffers or raises a banner if dirty or selected. */
 export function useEditorDiskFreshness({
   root,
   activeTab,
@@ -131,10 +129,8 @@ export function useEditorDiskFreshness({
   reloadFileInPlace,
 }: UseEditorDiskFreshnessOptions): void {
   const inFlightRef = useRef<Map<string, string>>(new Map())
-  // Tabs asked to check again while their check was out. The check in flight
-  // may have been asked before whatever the user came back for, so its answer
-  // cannot stand in for the later ask; every ask made meanwhile folds into one
-  // more check once it settles.
+  // Coalesces triggers arriving while a check is in flight into one follow-up
+  // check, since the in-flight response may predate the new event.
   const recheckRef = useRef<Map<string, string>>(new Map())
 
   function adoptFreshnessSignal(

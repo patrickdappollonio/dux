@@ -5,9 +5,6 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import type { DuxState } from "@/lib/store"
 import type { AgentTabView } from "@/lib/types"
 
-// Override `useDux` so the dialog reads our seeded spine + close target, and
-// spy `closeCloseTab` so the vanished-target guard is observable; the other
-// real store exports stay intact.
 let mockState: DuxState
 vi.mock("@/lib/store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/store")>()
@@ -81,7 +78,6 @@ describe("ConfirmCloseTabDialog", () => {
     ])
     render(<ConfirmCloseTabDialog />)
     expect(screen.getByText(/last live tab, so the agent detaches/)).toBeTruthy()
-    // The provider name is named in the body.
     expect(screen.getByText(/This ends the/).textContent).toContain(
       "This ends the claude session",
     )
@@ -153,7 +149,6 @@ describe("ConfirmCloseTabDialog", () => {
     expect(body.textContent).toMatch(
       /Codex takes its place as the agent’s first tab/,
     )
-    // The tab's name is the shared chip.
     expect(screen.getByText("Codex", { selector: "code" })).toBeTruthy()
   })
 
@@ -224,7 +219,6 @@ describe("ConfirmCloseTabDialog", () => {
     expect(body.textContent).toMatch(
       /Codex takes its place as the agent’s first tab/,
     )
-    // The tab's name is the shared chip.
     expect(screen.getByText("Codex", { selector: "code" })).toBeTruthy()
   })
 

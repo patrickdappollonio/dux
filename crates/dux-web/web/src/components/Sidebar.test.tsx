@@ -645,13 +645,10 @@ describe("AppSidebar flat agent row", () => {
         <AppSidebar />
       </SidebarProvider>,
     )
-    // The Folder outline icon is present on the row's project label.
     expect(container.querySelectorAll("svg.lucide-folder").length).toBeGreaterThan(0)
     // The state word for an active, non-working agent is "Idle".
     expect(screen.getByText("Idle")).toBeTruthy()
-    // The row itself exposes no "Project actions" trigger (display-only label).
     expect(screen.queryByLabelText("Project actions")).toBeNull()
-    // Project actions live in the agent ⋯ menu, under a "Project…" submenu.
     fireEvent.click(screen.getByLabelText("Session actions"))
     expect(screen.getByText(/^Project[ …]/)).toBeTruthy()
   })
@@ -696,10 +693,8 @@ describe("AppSidebar resize affordances", () => {
       </SidebarProvider>,
     )
 
-    // No click-to-collapse rail near the splitter.
     expect(container.querySelector('[data-sidebar="rail"]')).toBeNull()
 
-    // Drag-to-resize handle is present.
     expect(
       container.querySelector('[data-sidebar="resize-handle"]'),
     ).toBeTruthy()
@@ -718,10 +713,7 @@ describe("AppSidebar resize affordances", () => {
       </SidebarProvider>,
     )
 
-    // Collapsed to the icon rail...
     expect(container.querySelector('[data-collapsible="icon"]')).toBeTruthy()
-    // ...and a dedicated expand control is present, so the sidebar can be
-    // reopened without relying on the edge handle alone.
     expect(
       container.querySelector('[aria-label="Expand sidebar"]'),
     ).toBeTruthy()
@@ -997,8 +989,6 @@ describe("AppSidebar resize affordances", () => {
       </SidebarProvider>,
     )
 
-    // Collapsed: the drag handle is gone, replaced by an expand-only strip; the
-    // old collapse rail is still absent.
     expect(
       container.querySelector('[data-sidebar="resize-handle"]'),
     ).toBeNull()
@@ -1512,7 +1502,6 @@ describe("AppSidebar auto-collapse on narrow drag", () => {
     pressEdge(handle)
     releaseEdge(320)
 
-    // Stays expanded: the drag handle remains, no expand edge appears.
     expect(localStorage.getItem("dux:sidebar-width")).toBe("20rem")
     expect(
       container.querySelector('[data-sidebar="resize-handle"]'),
@@ -2034,7 +2023,6 @@ describe("AppSidebar expanded agent row vitals tooltip", () => {
       t.textContent?.includes("Branch"),
     )
     expect(vitalsTooltip).toBeTruthy()
-    // Status line + project name from the row context.
     expect(vitalsTooltip?.textContent).toContain("Repo")
     expect(vitalsTooltip?.textContent?.toLowerCase()).toContain("active")
   })

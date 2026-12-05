@@ -36,27 +36,16 @@ const EMPTY_SUMMARY = {
 
 interface Props {
   open: boolean
-  // The agent whose working copy the discard writes to.
   sessionId: string
-  // The checked paths, which may name a file that has already left the list.
   paths: string[]
-  // The live unstaged files. The rows the dialog opens on are taken from
-  // them at that moment; afterwards they only say which rows are still there
-  // and whether one changed kind.
   unstaged: ChangedFileView[]
   onCancel: () => void
-  // The paths to discard, and what each folder among them was when the
-  // dialog opened (its kind and file count), which is what the user confirmed.
+  // Called with discardable paths and each folder's kind/count as confirmed at open.
   onConfirm: (paths: string[], confirmations: Record<string, DiscardConfirmation>) => void
 }
 
-// Confirmation before discarding a whole checked selection. The rows are
-// taken from the live list when the dialog OPENS, and the copy and the request
-// both come from them: an untracked file is permanently deleted, a tracked one
-// is restored from its last committed state. A row that has since left the
-// list is dropped, and one that has changed kind (a folder turned repository)
-// closes the dialog with a notice, because what the user would be confirming
-// is no longer what is there.
+// Snapshots selected rows on open so copy and confirmation match what the user
+// reviewed; closes with a warning if a folder changes kind or grows while open.
 export function ConfirmDiscardFilesDialog({
   open,
   sessionId,
@@ -65,8 +54,6 @@ export function ConfirmDiscardFilesDialog({
   onCancel,
   onConfirm,
 }: Props) {
-  // The rows as they were when the dialog opened, captured on the render
-  // that opens it and dropped on the one that closes it.
   const [openedOn, setOpenedOn] = useState<ChangedFileView[] | null>(null)
   if (open && openedOn === null) {
     const checked = new Set(paths)
@@ -84,18 +71,13 @@ export function ConfirmDiscardFilesDialog({
     notifyWarning(changedWhileOpen(changed.before, changed.now))
     onCancel()
   }, [changed, onCancel])
-  // The dialog stays mounted beside a list that can hold tens of thousands of
-  // files, so the intersection is recomputed only when the opened-on rows or
-  // the list move, never on a render that changed neither. A closed dialog,
-  // the usual state, never walks the list at all.
+  // Memoized because the dialog stays mounted beside potentially huge unstaged lists.
   const summary = useMemo(() => {
     if (rows.length === 0) {
       return { ...EMPTY_SUMMARY, targets: NO_TARGETS, leftOut: NO_REASONS }
     }
     const present = new Set(unstaged.map((f) => f.path))
     const selected = rows.filter((f) => present.has(f.path))
-    // Rows a delete would not act on are left out of the count and of the
-    // request, and named with their reason, rather than sent to be refused.
     const leftOut: Prose[] = []
     const targets: ChangedFileView[] = []
     for (const f of selected) {
@@ -103,8 +85,6 @@ export function ConfirmDiscardFilesDialog({
       if (reason === null) targets.push(f)
       else leftOut.push(reason)
     }
-    // A folded folder counts the files inside it; a repository of its own is
-    // counted apart, because it goes with its history.
     let untracked = 0
     let tracked = 0
     let repositories = 0
@@ -117,8 +97,6 @@ export function ConfirmDiscardFilesDialog({
       if (f.kind === "nested_repository") {
         repositories += 1
       } else if (fileStatusMeta(f.status).kind === "untracked") {
-        // A folder delete keeps the bare repositories inside, whose files
-        // the row counts, so only the rest is said to go.
         untracked += deletableFileCount(f)
         if (f.kind === "directory") {
           folders += 1
@@ -193,7 +171,6 @@ export function ConfirmDiscardFilesDialog({
       )
     }
   }
-  // The rows left out name their folders, so they are prose with chips.
   const leftOutSentence: Prose | null =
     leftOut.length > 0
       ? prose`${formatRegularCount(leftOut.length, "selected row")} ${
@@ -208,8 +185,6 @@ export function ConfirmDiscardFilesDialog({
     <Modal
       kind="confirm"
       open={open && changed === null}
-      // Closes itself once every checked path has left the unstaged list, rather
-      // than lingering with copy about files that are no longer there.
       vanished={targets.length + leftOut.length === 0}
       onClose={onCancel}
       row={{ sessionId }}

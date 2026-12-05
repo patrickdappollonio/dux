@@ -5,39 +5,27 @@ import type { ChangesSliceView } from "@/lib/editorBuffers"
 import { changedPathsFrom, dirsToRefetch } from "@/lib/fileTreeFreshness"
 import { useRevisit } from "@/hooks/use-revisit"
 
-// A batch of directories the tree should refetch in place, identified by a
-// nonce so a repeat of the same set still lands.
+/** Directories to refetch; `nonce` ensures identical repeats still trigger. */
 export interface FileTreeRefresh {
   dirs: readonly string[]
   nonce: number
 }
 
 interface UseFileTreeFreshnessOptions {
-  // This editor's changed-files slice, or null when it is not this root's.
   slice: ChangesSliceView | null
-  // The tree's loaded directories, as the tree last reported them.
   loadedDirsRef: RefObject<readonly string[]>
-  // The active editor tab's identity, "" when there is none. Switching tabs is
-  // the third trigger the open buffers ride, and the tree rides it too.
   activeTabKey: string
-  // Fires once per batch the tree is asked to refetch, whatever asked for it.
-  // The flat search index answers the same question about the same worktree
-  // off a different endpoint, so it has to be re-walked on the same triggers.
   onRefreshRequested: () => void
 }
 
 interface FileTreeFreshness {
   refresh: FileTreeRefresh | null
   onRefreshSettled: (nonce: number) => void
-  // The explorer menu's Refresh files: every loaded directory, on demand.
   refreshAllLoadedDirs: () => void
 }
 
-// Keeps the editor's file tree in step with files nobody in this browser wrote,
-// on events rather than a poll: the changed-files broadcast tells it which
-// directories git saw an entry appear in or leave, and a revisit refetches
-// every loaded one, which is how a file git never reports (an ignored one)
-// still shows up.
+/** Refreshes loaded tree directories on changed-files diffs, tab switches,
+ * and window revisits (which catch ignored files git does not report). */
 export function useFileTreeFreshness({
   slice,
   loadedDirsRef,
@@ -46,16 +34,11 @@ export function useFileTreeFreshness({
 }: UseFileTreeFreshnessOptions): FileTreeFreshness {
   const [refresh, setRefresh] = useState<FileTreeRefresh | null>(null)
   const nonceRef = useRef(0)
-  // The nonce of the revisit refresh still in flight, so a second revisit
-  // arriving behind it asks for nothing. Released on the settle, on a newer
-  // request replacing it, and on the tree unmounting with it outstanding.
+  // In-flight gated refresh nonce; deduplicates overlapping revisits/tab switches.
   const revisitNonceRef = useRef<number | null>(null)
-  // The changed paths as of the last slice seen. Null until one arrives: the
-  // first slice is the baseline the tree was already fetched against.
+  // Null until the first loaded slice, which is treated as the baseline.
   const seenPathsRef = useRef<readonly string[] | null>(null)
 
-  // Read through a ref so an inline arrow from the caller cannot make the
-  // request path depend on render identity.
   const onRefreshRequestedRef = useRef(onRefreshRequested)
   useEffect(() => {
     onRefreshRequestedRef.current = onRefreshRequested
@@ -64,9 +47,8 @@ export function useFileTreeFreshness({
   function request(dirs: readonly string[]): number {
     nonceRef.current += 1
     const nonce = nonceRef.current
-    // A newer batch replaces the one the gate is holding, which the tree may
-    // never have seen at all: the settle that eventually arrives names this
-    // nonce, so holding the older one would arm the gate for good.
+    // Replacing refresh state drops any older pending nonce, so clear the gate
+    // before its missed settle can wedge future gated refreshes.
     revisitNonceRef.current = null
     setRefresh({ dirs: [...dirs], nonce })
     onRefreshRequestedRef.current()
@@ -83,8 +65,7 @@ export function useFileTreeFreshness({
 
   useRevisit(() => refreshLoadedDirs(true))
 
-  // Tab activation, the buffers' third trigger. The first render is skipped:
-  // the tree is fetching its directories for the first time anyway.
+  // Skip mount: the tree already fetches its initial directories then.
   const seenTabKeyRef = useRef<string | null>(null)
   useEffect(() => {
     const previous = seenTabKeyRef.current

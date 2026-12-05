@@ -1,21 +1,13 @@
-// Pure helpers that say WHERE a search matched a displayed string, so the one
-// highlight component (`MatchHighlight`) can light it. Every range is in code
-// points (start inclusive, end exclusive), because labels and paths carry emoji
-// and CJK and a UTF-16 index would land a highlight mid-character. Each surface
-// picks the helper that mirrors its own filter, so what lights up is always the
-// reason the row is shown.
+// Pure search-match range helpers for `MatchHighlight`.
+// Ranges are code-point indices (start inclusive, end exclusive), not UTF-16.
 
 export interface CharRange {
   start: number
   end: number
 }
 
-// The field lowered the way a filter's own `toLowerCase()` lowers it, as code
-// points, with the source index of each one. Lowercasing a whole string can
-// expand a code point ("İ" becomes two) and can depend on context (a final "Σ"
-// becomes "ς", not "σ"), so the lowered points come from the whole string and
-// the source of each from lowering the field one code point at a time, which
-// gives the same lengths.
+// Lowers `field` to code points alongside each point's source index, using
+// whole-string lowering so context-dependent folds (e.g. final "Σ") match filters.
 export function loweredWithSource(field: string): { lowered: string[]; sourceIndex: number[] } {
   const sourceIndex: number[] = []
   Array.from(field).forEach((ch, index) => {
@@ -74,11 +66,8 @@ export function matchCharRanges(field: string, needles: readonly string[]): Char
   return mergeRanges(found)
 }
 
-// cmdk's scorer (`command-score` as the installed cmdk ships it), ported so
-// the macro list can light the letters it matched rather than guess at them.
-// The weights and the walk are cmdk's, including where it skips a step; the
-// port only also records which letters each step consumed. Like cmdk it walks
-// UTF-16 units of the lowered text.
+// Port of cmdk's `command-score` (UTF-16 units) extended to return the
+// matched character indices for highlighting in the macro list.
 const SCORE_CONTINUE = 1
 const SCORE_SPACE_WORD_JUMP = 0.9
 const SCORE_NON_SPACE_WORD_JUMP = 0.8
@@ -168,11 +157,8 @@ function commandScore(text: string, query: string): Placed {
   return walk(0, 0)
 }
 
-/** The letters the macro list's own match lit in `text` for its search
- * `query`, by cmdk's scorer: "gco" on "git checkout" lights the g, the c of
- * checkout and its o, and the swapped pair in "rnu" lights "Run". Empty when
- * cmdk would not keep the row, and when its lowered text does not line up with
- * the text shown, where the letters could not be placed truthfully. */
+/** Code-point ranges matched by cmdk's scorer in `text` for `query`.
+ * Returns `[]` on miss, untrimmed `text`, or length-changing lowercase folds. */
 export function cmdkMatchRanges(text: string, query: string): CharRange[] {
   // cmdk trims an item's value and scores the search as typed.
   if (query.length === 0 || text !== text.trim()) return []

@@ -5,8 +5,6 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import type { DuxState } from "@/lib/store"
 import type { TerminalView } from "@/lib/types"
 
-// Override `useDux` so the dialog reads our seeded spine + delete target, and spy
-// `deleteTerminal`, while the other real store exports stay intact.
 let mockState: DuxState
 vi.mock("@/lib/store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/store")>()
@@ -64,8 +62,6 @@ function seed(terminal: TerminalView) {
   } as unknown as DuxState
 }
 
-// Seed a PROJECT-owned terminal: it carries a project owner, and no session
-// owns it.
 function seedProjectTerminal(terminal: TerminalView) {
   mockState = {
     deleteTerminalTarget: terminal.id,
@@ -224,7 +220,6 @@ describe("ConfirmDeleteTerminalRowDialog", () => {
     expect(screen.getByRole("heading").textContent).toBe("Close all 2 tabs of Terminal 1?")
     seedRow("trow-1", [null])
     rerender(<ConfirmDeleteTerminalRowDialog />)
-    // One tab left reads as the close of one terminal does.
     expect(screen.getByRole("heading").textContent).toBe("Close Terminal 1?")
     expect(screen.getByRole("button", { name: "Close terminal" })).toBeTruthy()
   })

@@ -259,7 +259,6 @@ describe("store providers dialog", () => {
     expect(store.getSnapshot().providersDialogOpen).toBe(false)
     expect(store.getSnapshot().providersDraft).toBeNull()
 
-    // A failed read surfaces providersLoadError; retryLoadProviders recovers.
     holdRead = null
     failRead = "Could not read config.toml."
     store.openProvidersDialog()
@@ -408,12 +407,10 @@ describe("store providers dialog", () => {
       expect(store.getSnapshot().providersDraft).not.toBeNull()
     })
 
-    // First save fails with 423 driven-row refusal.
     putOutcome = { kind: "driven", message: "Another device is driving refactor." }
     await store.saveProviders(store.getSnapshot().providersDraft!)
     expect(store.getSnapshot().providersDrivenRefusal).toBe("Another device is driving refactor.")
 
-    // Starting a retry clears the old refusal immediately; a 400 error leaves no stale notice behind.
     let releasePut!: () => void
     holdPut = new Promise<void>((resolve) => {
       releasePut = resolve
@@ -424,7 +421,6 @@ describe("store providers dialog", () => {
     expect(store.getSnapshot().providersDrivenRefusal).toBeNull()
     expect(store.getSnapshot().providersConflict).toBeNull()
 
-    // While Save is in flight, setAsideProvidersDraft and reloadProvidersDraft are ignored.
     fetchMock.mockClear()
     store.setAsideProvidersDraft(store.getSnapshot().providersDraft!, 1)
     expect(store.getSnapshot().providersDialogOpen).toBe(true)
@@ -439,7 +435,6 @@ describe("store providers dialog", () => {
     expect(store.getSnapshot().providersConflict).toBeNull()
     expect(notifySpies.notifyError).toHaveBeenCalledWith("Provider \"aider\" has no command.")
 
-    // While a reload GET is in flight, providersReloading is true and a second reload or save is ignored.
     let releaseRead!: () => void
     holdRead = new Promise<void>((resolve) => {
       releaseRead = resolve
@@ -483,7 +478,6 @@ describe("store providers dialog", () => {
       action: expect.objectContaining({ label: "Restore" }),
     })
 
-    // Reopening via Restore brings the draft back without fetching again.
     fetchMock.mockClear()
     store.restoreSetAsideProviders()
     expect(store.getSnapshot().providersDialogOpen).toBe(true)
@@ -493,7 +487,6 @@ describe("store providers dialog", () => {
     expect(notifySpies.dismissNotification).toHaveBeenCalledWith("providers-set-aside")
     expect(fetchMock).not.toHaveBeenCalled()
 
-    // Set aside edits made against an older baseline version than bootstrap, then reopen via openProvidersDialog.
     const behindEdit = {
       ...edited,
       baseline: { ...edited.baseline, version: "v0" },

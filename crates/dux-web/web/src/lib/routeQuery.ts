@@ -1,27 +1,11 @@
-// The query tail every address may carry after its position: theater on a pane,
-// and the editor's view of the file on screen. One splitter reads it and one
-// builder writes it, so a theater tail and an editor tail can never be built
-// separately and glued together.
-//
-//   #/agent/s1?view=theater
-//   #/agent/s1/editor/file/notes.md?view=preview&line=12&top=4&lang=python&enc=Shift_JIS
-//
-// Only the keys below make a tail a query (see `QUERY_PART`).
-// `view` is one key for both meanings: theater is only ever written on a pane's
-// address and preview only on an editor's, so a position carries at most one.
-// The first value of a repeated key is the one read, and when that first value
-// is invalid the key is dropped rather than falling back to a later one.
-//
-// Pure, and free of the store, because the store reads it at module init to
-// pick the boot shell.
+// Pure parser and builder for hash query tails (pane theater and editor view).
+// Kept free of the store so the store can read it at module init.
 
 import { REOPEN_CHOICES } from "./editorEncoding"
 import { isImagePreviewPath, previewKind } from "./editorPreview"
 
-// The editor's view of its active file, beyond which file and which mode. `line`
-// is the cursor line and `top` the first visible line, both counted from 1: a
-// scroll position as a line rather than pixels, so it means the same place on a
-// screen of another size.
+// Editor view state encoded in the URL query; `line` (cursor) and `top`
+// (first visible line) are 1-based line numbers.
 export interface EditorViewState {
   preview: boolean
   line: number | null
@@ -38,18 +22,12 @@ export const DEFAULT_EDITOR_VIEW: EditorViewState = {
   encoding: null,
 }
 
-// A tail is a query only when every `&`-separated part is `key=value` with a
-// key dux writes. Anything else is part of the position: dux encodes every `?`
-// it writes, so a raw one in some other shape is a hand-written path such as
-// `a?b.md` or `a?b=c.md`. A known key with a value it cannot use still makes a
-// query, and only that value is dropped.
+// Only known keys form a query tail; anything else after `?` stays part of
+// a literal hand-written path (e.g. `a?b.md` or `a?b=c.md`).
 const QUERY_PART = /^(?:view|line|top|lang|enc)=[^&]*$/
 
-/**
- * Split the tail off a raw hash, before anything is decoded. The values stay
- * encoded, first value per key, so each field decodes its own and a malformed
- * escape costs only that field.
- */
+/** Splits a query tail off a raw hash before decoding, keeping the first
+ * raw value per key so one malformed escape only drops that field. */
 export function splitRouteQuery(raw: string): {
   hash: string
   params: Map<string, string>
@@ -99,10 +77,7 @@ function encodingName(value: string | null): string | null {
     : null
 }
 
-/**
- * The view a tail describes for the file `path` in `mode`, in canonical form
- * (see `canonicalEditorView`).
- */
+/** Parses editor view query params for `path` in `mode` into canonical form. */
 export function editorViewFromQuery(
   params: ReadonlyMap<string, string>,
   mode: "file" | "diff",
@@ -117,15 +92,8 @@ export function editorViewFromQuery(
   })
 }
 
-/**
- * The canonical view: only what the file can carry, and `undefined` when that
- * is nothing at all, so an address with no view state and a route with none
- * are the same thing. A pathless editor carries nothing; a non-SVG image is
- * always its own preview and has no text, so it carries nothing either; preview
- * needs a file with a preview kind; the cursor and scroll exist in file mode
- * only. Every address the parser produces is in this form, and
- * parse(write(view)) == view holds over it.
- */
+/** Drops fields invalid for `mode`/`path` and returns `undefined` when
+ * all fields are default, so `parse(write(view)) == view` holds. */
 export function canonicalEditorView(
   mode: "file" | "diff",
   path: string | null,
@@ -158,10 +126,8 @@ export function sameEditorView(
   )
 }
 
-/**
- * Put the tail on a position. The home address never carries one. `view` is
- * written as given, so the caller hands over a canonical view.
- */
+/** Appends a query tail to a non-empty position (home never carries one).
+ * Writes `view` as given; callers pass a canonical view. */
 export function withRouteQuery(
   position: string,
   query: { theater: boolean; view?: EditorViewState },

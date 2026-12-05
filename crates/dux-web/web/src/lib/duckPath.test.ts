@@ -29,7 +29,6 @@ describe("committed DUCK_PATH", () => {
 
   it("only contains SVG-path characters (no attribute-breakout)", () => {
     const path = committedDuckPath()
-    // path data is commands + numbers + whitespace/commas/signs/dots only
     expect(path).toMatch(/^[MLCZmlcz0-9.,\s-]+$/)
     expect(path).not.toContain('"')
     expect(path).not.toContain("<")

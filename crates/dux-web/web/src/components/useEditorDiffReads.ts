@@ -18,8 +18,7 @@ interface UseEditorDiffReadsOptions {
   activeBuffer: TabBuffer | undefined
   tabsRef: RefObject<readonly EditorTab[]>
   buffersRef: RefObject<Map<string, TabBuffer>>
-  // The encoding chosen for each open path when no buffer carries it yet (an
-  // address that names one, or a rename), the same map the file reads use.
+  // Fallback per-path encoding map shared with file reads before a buffer exists.
   encodingChoicesRef: RefObject<Map<string, string>>
   loadedSignalRef: RefObject<string>
   setBuffers: Dispatch<SetStateAction<Map<string, TabBuffer>>>
@@ -52,8 +51,6 @@ function withDiffResult(
   const base = diffResultBase(previous, tabs, request)
   if (base === null) return previous
   const next = new Map(previous)
-  // One shape or the other, never both: a head answer leaves no sides behind
-  // for the diff editor to render from a previous read of the same tab.
   const head = isDiffHeadAnswer(answer)
   next.set(request.tabId, {
     ...base,
@@ -107,8 +104,6 @@ export function useEditorDiffReads({
 
   function loadDiffBuffer(tabId: string, path: string): void {
     const request = nextRequest(tabId, path)
-    // The encoding the person reopened this file in, so the diff shows the
-    // same characters the editor tab does.
     const buffer = buffersRef.current.get(tabId)
     const encoding =
       (buffer !== undefined && !isBufferStale(buffer, path)
@@ -175,10 +170,6 @@ export function useEditorDiffReads({
     })
   }
 
-  // Read the diff again in exactly `encoding`, the large-file view's way to
-  // correct how the patch's lines were decoded. On success the buffer asks for
-  // it from then on; a refusal (bytes not valid in it) leaves the diff on
-  // screen as it was and says why, the way a refused reopen of a file does.
   function reloadDiffAs(tabId: string, path: string, encoding: string): void {
     const request = nextRequest(tabId, path)
     fileApi

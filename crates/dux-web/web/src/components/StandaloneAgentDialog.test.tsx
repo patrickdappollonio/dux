@@ -103,7 +103,6 @@ beforeEach(() => {
   recordedAgents = {}
 })
 
-// Open the dialog and go to its existing-folder step.
 function renderOnFolderStep() {
   const view = render(<StandaloneAgentDialog />)
   fireEvent.click(screen.getByRole("button", { name: "Use an existing folder or project…" }))

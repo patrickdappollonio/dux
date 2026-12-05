@@ -19,7 +19,7 @@ import {
 // 20px. The odd column width is the real shape of the bug this measures against:
 // the PANE CONTAINER on the same phone is 374px wide (the scrollbar gutter), so
 // a helper that divided the container would put every cell in the wrong place
-// by the far side of the row. See the header comment in `lib/termmouse.ts`.
+// by the far side of the row. See `lib/termselect.ts`.
 const SCREEN = { left: 14, top: 100, width: 361, height: 480 }
 const GRID = { cols: 80, rows: 24 }
 
@@ -60,7 +60,6 @@ describe("pointToCell", () => {
   })
 })
 
-/** Builds a row of single-width cells from an ASCII string. */
 function ascii(text: string): RowCell[] {
   return [...text].map((chars) => ({ chars, width: 1 }))
 }

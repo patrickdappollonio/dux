@@ -7,11 +7,8 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 
-// The single Tooltip wrapper used everywhere a browser-native `title=` hover
-// hint would otherwise go, since browser tooltips render irregularly across
-// platforms. `children` becomes the TooltipTrigger through base-ui's render
-// prop. An empty or nullish `content` renders the trigger bare, so a hint
-// derived from possibly-absent data is a no-op rather than an empty popup.
+// Tooltip wrapper replacing native `title=` attributes; renders `children` bare
+// when `content` is empty or nullish instead of showing an empty popup.
 export function SimpleTooltip({
   content,
   children,
@@ -25,12 +22,10 @@ export function SimpleTooltip({
   children: React.ReactElement
   side?: React.ComponentProps<typeof TooltipContent>["side"]
   delay?: number
-  /** Controlled mode, for a caller that must veto or force the popup (a hint
-   * shown only while its text is clipped, or while an ancestor has focus). */
+  /** Controlled open state when a caller vetoes or forces the popup. */
   open?: boolean
   onOpenChange?: (open: boolean) => void
-  /** False keeps the card for keyboard focus alone, for a trigger whose mouse
-   * hover already reveals something bigger. */
+  /** When false, opens on keyboard focus only and ignores mouse hover. */
   openOnHover?: boolean
 }) {
   if (content === null || content === undefined || content === "") {

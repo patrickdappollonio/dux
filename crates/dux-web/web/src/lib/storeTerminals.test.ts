@@ -159,7 +159,6 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     } as unknown as Response
   }
   if (u.endsWith("/terminals")) {
-    // POST create.
     if (createGate) await createGate
     return {
       ok: true,
@@ -283,7 +282,6 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-// Load the store and wait for the initial spine to settle.
 async function loadStore() {
   const mod = await import("./store")
   await vi.waitFor(() => {
@@ -477,7 +475,6 @@ describe("store companion-terminal lifecycle", () => {
         owner: { kind: "standalone" },
       })
     })
-    // No owner id anywhere in the address: that is the whole shape of it.
     const post = find(
       (u, init) => u === "/api/v1/terminals" && init?.method === "POST",
     )
@@ -508,8 +505,6 @@ describe("store companion-terminal lifecycle", () => {
   })
 
   it("stopAllRunning deletes project terminals too", async () => {
-    // "Force stop everything" must cover project terminals too, not only sessions'
-    // terminals.
     spineBody = {
       projects: [{ id: "p1", name: "Repo" }],
       sessions: [{ id: "s1", project_id: "p1" }],
@@ -924,7 +919,6 @@ describe("store terminal reorder overlay", () => {
     const mod = await loadStore()
     mod.reorderTerminals(["t2", "t1"])
     await tick()
-    // Spine still reflects the OLD order (t1 before t2): overlay must persist.
     spineBody = {
       projects: [{ id: "p1", name: "Repo" }],
       sessions: [{ id: "s1", project_id: "p1" }],
@@ -956,16 +950,12 @@ describe("store terminal reorder overlay", () => {
     const mod = await loadStore()
     mod.reorderTerminals(["t2", "t1"])
     expect(mod.getSnapshot().pendingTerminalOrder).toEqual(["t2", "t1"])
-    // The rejected POST clears the overlay so the UI snaps back to server order.
     await vi.waitFor(() => {
       expect(mod.getSnapshot().pendingTerminalOrder).toBeNull()
     })
   })
 })
 
-// An agent's stack: which layout it opens in when one of its terminals is
-// brought to the front, how focus moves between its parts, and how its dock
-// reorders.
 describe("store agent stack", () => {
   function withSessionStatus(status: string, terminals: unknown[] = []) {
     spineBody = {

@@ -1,26 +1,19 @@
-// Pure cadence and visibility decisions for the Task Manager's stats poll. Each poll costs
-// the server a full process-table walk, so a closed dialog polls nothing and so does a
-// backgrounded tab, where the dialog stays mounted but nobody can see it.
+// Task Manager polling cadence and visibility rules; each poll walks the
+// server process table, so closed dialogs and hidden tabs do not poll.
 
-/** How often to re-sample while the dialog is open and visible, in ms. Must match the
- * server's resource cache TTL (`CACHE_TTL` in `crates/dux-web/src/resource_routes.rs`);
- * polling faster only re-fetches the same cached sample, and nothing enforces the pair. */
+/** Poll interval in ms; matches `CACHE_TTL` in `crates/dux-web/src/resource_routes.rs`
+ * (faster polling only re-fetches the same cached sample). */
 export const RESOURCE_POLL_INTERVAL_MS = 1000
 
 export interface PollContext {
-  /** Whether the Task Manager dialog is open. */
   open: boolean
-  /** `document.hidden`: the browser tab is backgrounded. */
   hidden: boolean
 }
 
-// Whether a poll should run right now.
 export function shouldPoll(ctx: PollContext): boolean {
   return ctx.open && !ctx.hidden
 }
 
-// How long to wait before the next sample. The delay shrinks by the time already spent
-// fetching, so a slow round-trip does not stretch the cadence and never schedules into the past.
 export function nextPollDelay(
   intervalMs: number,
   elapsedMs: number,

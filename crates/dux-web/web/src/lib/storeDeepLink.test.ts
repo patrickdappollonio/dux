@@ -12,10 +12,11 @@ import type { Spine } from "./workspaceApi"
 // Deep-linking: a tiny hash router mirrors the selected target into
 // `location.hash` (#/agent/<id> | #/agent/<id>/terminal/<tid>). On load the hash
 // is parsed and, once the first spine lands, the selection is restored (falling
-// back to the agent when the terminal id is gone; rendering the not-found screen
-// when the session id is gone). On selection change the hash is rewritten:
-// pushed when the destination is a different screen, replaced when it is not.
-// See `storeRouting.test.ts` for the history-stack behavior that rests on it.
+// back to the session-slot tab when an extra tab id is gone; rendering the
+// not-found screen when the session or terminal id is gone). On selection change
+// the hash is rewritten: pushed when the destination is a different position,
+// replaced when it is not. See `storeRouting.test.ts` for the history-stack
+// behavior that rests on it.
 
 function makeSpine(
   sessions: {
@@ -349,8 +350,6 @@ describe("deep-link restore on load", () => {
   it("is a one-shot: a later spine refetch does not re-restore", async () => {
     const mod = await loadStore("#/agent/s1", [{ id: "s1", project_id: "p1" }])
     expect(mod.getSnapshot().selectedTarget).not.toBeNull()
-    // The user navigates away, then a spine refetch arrives; it must NOT yank
-    // the selection back to the boot deep-link.
     mod.selectSession(null)
     spineBody = makeSpine([{ id: "s1", project_id: "p1" }])
     mod.eventsSocket.onEvent({ event: "sessions.changed" })
@@ -362,9 +361,9 @@ describe("deep-link restore on load", () => {
 })
 
 // The URL is written on every selection change. Moving to another position
-// (home to an agent, one agent to another, an agent back to home) pushes an
-// entry so the browser's Back unwinds it; moving within the agent already
-// focused, a tab switch above all, replaces the current entry.
+// (home to an agent, one agent to another, an agent back to home, or switching
+// tabs) pushes an entry so the browser's Back unwinds it; moving within the
+// same position replaces the current entry.
 describe("selection writes the hash", () => {
   it("selecting an agent from home pushes #/agent/<id>", async () => {
     const mod = await loadStore("", [{ id: "s1", project_id: "p1" }])

@@ -3,9 +3,6 @@ import { InlineCode } from "@/components/ui/inline-code"
 import { closeEditorCloseTab, editorCloseTab, useDux } from "@/lib/store"
 import { rootKey } from "@/lib/editorRoot"
 
-// Confirmation before closing a DIRTY editor tab; a clean one closes with no
-// dialog (`shouldConfirmClose`). Follows the destructive-confirm template, and the
-// vanished-target guard self-closes it if the tab is closed or saved elsewhere.
 export function ConfirmCloseEditorTabDialog() {
   const { editorCloseTabTarget, editorTabs } = useDux()
 
@@ -13,8 +10,7 @@ export function ConfirmCloseEditorTabDialog() {
     ? editorTabs[rootKey(editorCloseTabTarget.root)]
     : undefined
   const tab = tabsState?.tabs.find((t) => t.id === editorCloseTabTarget?.tabId)
-  // If the tab stopped being dirty (saved elsewhere) the dialog self-closes
-  // rather than lingering on a discard prompt with nothing left to discard.
+  // Treat a tab saved elsewhere as vanished so the discard prompt self-closes.
   const present = tab !== undefined && tab.dirty
 
   const path = tab?.path ?? ""

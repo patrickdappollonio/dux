@@ -5,12 +5,8 @@ import { Button } from "@/components/ui/button"
 import { CopyDetails } from "@/components/CopyDetails"
 import { messageOf, type Caught } from "@/lib/errorText"
 
-// The last-resort boundary around everything main.tsx renders. Without it a
-// render exception outside the inner ChunkBoundary areas unmounts the whole
-// tree into a blank page. Unlike ChunkBoundary it never reloads by itself: the
-// only automatic reload in the app is the one for a new server run, so here
-// the reload is a button the user presses. It raises no toast either, because
-// the toast host may be part of what crashed.
+// Top-level boundary around main.tsx; unlike ChunkBoundary it reloads only
+// on button press and raises no toast, since the toast host may have crashed.
 
 type State = { caught: Caught | null }
 

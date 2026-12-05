@@ -8,23 +8,10 @@ import { DOCS_AGENT_TABS_CLOSING } from "@/lib/docs"
 import { renderProse } from "@/lib/prose"
 import { closeCloseTab, closeTab, useDux } from "@/lib/store"
 
-// Confirmation before closing a tab. The agent's first tab reaches this dialog
-// like any other: the session slot is a pointer, so closing the tab holding it
-// hands the slot to the leftmost other tab rather than being refused.
-//
-// Two gestures deliberately do not come here. An agent's only tab has no
-// successor, so the strip's menu item is disabled with the reason rather than
-// opening a dialog the server would refuse. The Task Manager's row for the
-// first tab is a Stop, because a process monitor ends a process rather than
-// deleting the row it shows numbers for (ConfirmStopAgentDialog).
-//
-// The copy states only the consequences that apply (`closeTabConsequences`),
-// and Cancel is the default focus.
 export function ConfirmCloseTabDialog() {
   const { closeTabTarget, spine, pendingTabOrder, pendingSlotTab } = useDux()
 
-  // The strip as the screen shows it, so the tab named as taking the slot is the
-  // leftmost one the user sees, not the one the server's older order has first.
+  // Apply pending tab order so the named successor matches the strip on screen.
   const listed = closeTabTarget
     ? spine?.sessions.find((s) => s.id === closeTabTarget.sessionId)
     : undefined
@@ -39,17 +26,11 @@ export function ConfirmCloseTabDialog() {
   const tab = closeTabTarget
     ? session?.tabs.find((t) => t.id === closeTabTarget.tabId)
     : undefined
-  // The successor is named the way the strip labels it, so the disambiguating
-  // suffix survives when two tabs share a provider. The server builds its
-  // post-close status from the same rule, so the confirmation and the toast
-  // after it cannot name different tabs.
   const { sessionLabel, willDetach, successorLabel } = closeTabConsequences(
     session,
     tab,
   )
 
-  // Closes the dialog when the tab (or its whole session) vanishes from the
-  // ViewModel.
   const isOpen = closeTabTarget !== null && tab !== undefined
   const { blockers, pending, cancelRef, confirm } = useAttachedOverride(
     isOpen,

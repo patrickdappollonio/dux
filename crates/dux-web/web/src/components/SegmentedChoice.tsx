@@ -6,8 +6,6 @@ import type { FieldWiring } from "@/components/ui/form-group"
 import { tabsListVariants } from "@/components/ui/tabs"
 import { cn } from "@/lib/utils"
 
-// The one height token of the controls that sit together (search, New, the
-// filter, the name field and its `⋯`): 32px for a mouse, 40px under a finger.
 export const LIST_DETAIL_CONTROL_HEIGHT = "h-8 max-md:h-10 pointer-coarse:h-10"
 
 export interface SegmentedChoiceOption<T extends string> {
@@ -50,11 +48,8 @@ export function SegmentedChoice<T extends string>({
         width === "full" ? "w-full shrink-0" : "w-fit max-w-full",
       )}
     >
-      {/* Each choice fills the group's height less 3px padding (>=34px under a
-          finger), and its invisible margin reaches the edges (>=40px tap area).
-          Items size from their own text (`flex-initial`/`flex-auto`, never `flex-1`),
-          so uneven labels like "Send to the program" beside "Automatic" are not
-          squeezed into equal columns and forced to wrap when there is room. */}
+      {/* Pseudo-element extends hit area over the 3px padding to 40px on touch.
+          Options size to their text rather than equal columns so uneven labels wrap less. */}
       {options.map((option) => (
         <Radio.Root
           key={option.value}
