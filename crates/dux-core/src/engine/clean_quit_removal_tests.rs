@@ -5,19 +5,13 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::engine::Engine;
-use crate::engine::test_support::{agent_worktree, repo, sample_project, test_engine};
+use crate::engine::test_support::{agent_worktree, kill, repo, sample_project, test_engine};
 use crate::ids::TabId;
 use crate::pty::PtyClient;
 
 /// Running and not a zombie, on any platform.
 fn alive(pid: i32) -> bool {
     u32::try_from(pid).is_ok_and(crate::file_drop::process_can_answer)
-}
-
-fn kill(pid: i32) {
-    if let Some(pid) = rustix::process::Pid::from_raw(pid) {
-        let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
-    }
 }
 
 fn wait_for_pid(pidfile: &Path) -> i32 {

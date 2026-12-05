@@ -239,6 +239,13 @@ pub(crate) fn spawn_cat(cwd: &Path) -> PtyClient {
     PtyClient::spawn_with_env("cat", &[], cwd, 24, 80, 1000, &[]).expect("spawn cat")
 }
 
+/// Send `SIGKILL` to the process `pid`, ignoring an id that names no process.
+pub(crate) fn kill(pid: i32) {
+    if let Some(pid) = rustix::process::Pid::from_raw(pid) {
+        let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+    }
+}
+
 /// A Support-tab record (`agent_tabs` entry) owned by `session_id`.
 pub(crate) fn sample_tab(id: &str, session_id: &str, provider: &str, sort_order: i64) -> AgentTab {
     AgentTab {

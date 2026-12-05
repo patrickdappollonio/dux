@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::engine::test_support::{
-    agent_worktree, git, repo, sample_project, sample_session, sample_standalone_session,
+    agent_worktree, git, kill, repo, sample_project, sample_session, sample_standalone_session,
     test_engine,
 };
 use crate::engine::{BeginDeleteSessionOutcome, Engine};
@@ -52,12 +52,6 @@ fn leaderless_job_in(cwd: &Path, pidfile: &Path) -> (ProcessSession, i32) {
 fn alive(pid: i32) -> bool {
     rustix::process::Pid::from_raw(pid)
         .is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
-}
-
-fn kill(pid: i32) {
-    if let Some(pid) = rustix::process::Pid::from_raw(pid) {
-        let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
-    }
 }
 
 /// Register `session` for `owner` and record what its leader left running,

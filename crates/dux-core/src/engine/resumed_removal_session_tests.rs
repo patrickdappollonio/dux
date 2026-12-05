@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::engine::test_support::{
-    agent_worktree, repo, sample_project, sample_standalone_session, test_engine,
+    agent_worktree, kill, repo, sample_project, sample_standalone_session, test_engine,
 };
 use crate::engine::{BeginDeleteSessionOutcome, Engine};
 use crate::ids::TabId;
@@ -54,12 +54,6 @@ fn leaderless_job_in(cwd: &Path, pidfile: &Path) -> (ProcessSession, i32) {
 fn alive(pid: i32) -> bool {
     rustix::process::Pid::from_raw(pid)
         .is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
-}
-
-fn kill(pid: i32) {
-    if let Some(pid) = rustix::process::Pid::from_raw(pid) {
-        let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
-    }
 }
 
 /// The deleted agent's CLI, still running, so the removal is parked waiting
