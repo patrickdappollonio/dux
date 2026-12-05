@@ -81,7 +81,7 @@ and the shutdown when you stop it.
 The flags:
 
 ```text
-dux server [OPTIONS]
+dux server [OPTIONS] [COMMAND]
 
   --bind <ADDR:PORT>   Bind this exact address, overriding [server] host+port.
                        An IP:port socket (hostnames are NOT resolved), e.g.
@@ -90,6 +90,9 @@ dux server [OPTIONS]
   --no-tailscale       Skip Tailscale detection this run.
   -h, --help           Print help and exit.
 ```
+
+The optional `[COMMAND]` is `logs` or `connections`, the server's own log and who is
+connected; both are covered below.
 
 Precedence: `--bind` wins over everything, then `--port` overrides just the port on top
 of the configured host, then `[server] host` and `port` from your config. When Tailscale
