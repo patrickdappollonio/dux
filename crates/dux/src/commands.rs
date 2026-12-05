@@ -1059,21 +1059,26 @@ pub(crate) enum ProvidersSub {
     /// their defaults.
     Add(AddProviderArgs),
     /// Change one or more settings of a provider, built-in ones included;
-    /// settings not given stay as they are.
+    /// settings not given stay as they are, and --arg or --resume-arg replaces
+    /// the whole list it names.
     Edit(EditProviderArgs),
-    /// Rename a provider of your own. The default for new agents, and every
-    /// project, agent and tab that uses it, move to the new name with it.
+    /// Rename a provider of your own. The default for new agents moves to the
+    /// new name with it. With dux running, so does every project, agent and tab
+    /// that uses it; with dux stopped, only the projects in config.toml do, and
+    /// agents and tabs keep the old name until a running dux changes them.
     Rename {
         /// The provider's name now.
         name: String,
         /// Its new name: ASCII letters, digits, hyphens and underscores.
         new_name: String,
         #[command(flatten)]
-        guarded: GuardedConfirmFlags,
+        guarded: ProviderGuardFlags,
     },
-    /// Remove a provider of your own. Every project, agent and tab that uses
-    /// it moves to the default provider for new agents; a running one keeps it
-    /// until it restarts.
+    /// Remove a provider of your own. With dux running, every project, agent
+    /// and tab that uses it moves to the default provider for new agents, and
+    /// a running one keeps it until it restarts; with dux stopped, only the
+    /// projects in config.toml move, and agents and tabs keep the removed name
+    /// until a running dux changes them.
     #[command(visible_alias = "remove")]
     Rm {
         /// The provider's name, as `dux providers ls` lists it.
@@ -1083,7 +1088,7 @@ pub(crate) enum ProvidersSub {
         #[arg(long, value_name = "PROVIDER")]
         default: Option<String>,
         #[command(flatten)]
-        guarded: GuardedConfirmFlags,
+        guarded: ProviderGuardFlags,
     },
     /// Make a provider the default for new agents.
     SetDefault {
@@ -1094,18 +1099,29 @@ pub(crate) enum ProvidersSub {
     },
 }
 
+/// [`ConfirmFlags`] for a provider change that moves what agents use.
+#[derive(Args, Debug)]
+pub(crate) struct ProviderGuardFlags {
+    #[command(flatten)]
+    pub confirm: ConfirmFlags,
+    /// Go ahead even though another device is driving an agent that uses the
+    /// provider, or lost its connection while driving it.
+    #[arg(long)]
+    pub dangerously_ignore_connected: bool,
+}
+
 /// The settings `dux providers add` and `dux providers edit` take.
 #[derive(Args, Debug)]
 pub(crate) struct ProviderSettingsArgs {
     /// An argument every launch passes to the program; repeat it for each, in
-    /// order. Replaces the arguments the provider has.
+    /// order.
     #[arg(long = "arg", value_name = "ARG", allow_hyphen_values = true)]
     pub args: Vec<String>,
     /// Pass the program no arguments. Not with --arg.
     #[arg(long, conflicts_with = "args")]
     pub no_args: bool,
     /// An argument added when dux resumes an earlier conversation; repeat it
-    /// for each, in order. Replaces the resume arguments the provider has.
+    /// for each, in order.
     #[arg(long = "resume-arg", value_name = "ARG", allow_hyphen_values = true)]
     pub resume_args: Vec<String>,
     /// Resume with no added arguments, for a program that cannot resume a

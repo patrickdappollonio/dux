@@ -14,7 +14,7 @@ use std::io::Write;
 
 use crate::commands::{
     AddAgentArgs, AgentsSub, ChangeFlags, ConnectionsSub, EnvSub, Format, GuardedChangeFlags,
-    GuardedConfirmFlags, KeysSub, ListFlags, MacrosSub, OperationsSub, ProjectsSub, ProvidersSub,
+    GuardedConfirmFlags, KeysSub, ListFlags, MacrosSub, OperationsSub, ProjectsSub, ProviderGuardFlags, ProvidersSub,
     PrsSub, RemoteSource, RemoteSub, ServerSub, TabsSub, TerminalsSub, ThemesSub, WorktreesSub,
 };
 
@@ -579,7 +579,7 @@ pub(crate) fn providers(
 ) -> Result<String, CliError> {
     use dux_core::client::providers::Change;
     let unguarded = workspace::IfAttached::Refuse;
-    let guarded = |flags: &GuardedConfirmFlags| {
+    let guarded = |flags: &ProviderGuardFlags| {
         if flags.dangerously_ignore_connected {
             workspace::IfAttached::GoAhead
         } else {

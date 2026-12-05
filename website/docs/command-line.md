@@ -79,8 +79,8 @@ environment) do not need dux running; [see below](#resources-kept-in-configtoml)
 | [`dux providers ls`](/docs/cli-reference#dux-providers-ls), `show <name>` | Providers, built-in and your own. |
 | [`dux providers add <name> --command <program>`](/docs/cli-reference#dux-providers-add) | Adds a provider. Its other settings are flags: `--arg` (once per argument), `--resume-arg`, `--resume-wait-timeout <ms>`, `--install-hint`, `--forward-scroll auto`, `always` or `never`, and `--file-drop-paste`. |
 | [`dux providers edit <name>`](/docs/cli-reference#dux-providers-edit) | Changes the settings named, built-in providers included, and leaves the rest as they are. `--arg` and `--resume-arg` replace the whole list; `--no-args`, `--no-resume-args` and `--no-install-hint` clear one. `--restore-shipped` puts a built-in provider back to the values dux ships. With no setting named it is a usage error. |
-| [`dux providers rename <name> <new-name>`](/docs/cli-reference#dux-providers-rename) | Renames a provider of your own. The default for new agents, and every project, agent and tab that uses it, follow it to the new name. |
-| [`dux providers rm <name>`](/docs/cli-reference#dux-providers-rm) | Removes a provider of your own. Every project, agent and tab that uses it moves to the default provider for new agents; a running one keeps it until it restarts. Removing the default itself needs `--default <provider>`, the one that takes its place. |
+| [`dux providers rename <name> <new-name>`](/docs/cli-reference#dux-providers-rename) | Renames a provider of your own. The default for new agents follows it to the new name. With dux running, so does every project, agent and tab that uses it; with dux stopped, only the projects in `config.toml` do, and agents and tabs keep the old name until a running dux changes them. |
+| [`dux providers rm <name>`](/docs/cli-reference#dux-providers-rm) | Removes a provider of your own. With dux running, every project, agent and tab that uses it moves to the default provider for new agents, and a running one keeps it until it restarts; with dux stopped, only the projects in `config.toml` move, and agents and tabs keep the removed name until a running dux changes them. Removing the default itself needs `--default <provider>`, the one that takes its place. |
 | [`dux providers set-default <name>`](/docs/cli-reference#dux-providers-set-default) | Makes a provider the default for new agents. |
 | [`dux keys ls`](/docs/cli-reference#dux-keys-ls) | The terminal UI's keybindings. |
 | [`dux themes ls`](/docs/cli-reference#dux-themes-ls) | The themes dux can load, and which one is in use. |
@@ -325,14 +325,20 @@ machine (it says another dux is running and names the command's process), and a 
 that needs the running dux is refused with exit 3, saying the edit is in progress.
 
 A provider change follows the same rules, and is refused with the same words, whether the
-running dux makes it or the file is edited. Through a running dux it is refused, exit 3,
-when the provider list changed after the command read it, and nothing is saved; run it
-again. Renaming or removing a provider asks first, naming every project, agent and tab
-that uses it, and is refused, exit 3, while another device drives an agent that uses it,
-unless you add `--dangerously-ignore-connected`. With dux stopped, the file holds only the
-projects: the agents and tabs are in dux's session database, which only a running dux
-changes, so any that used a renamed or removed provider keep its name, and when dux starts
-it runs the default provider for new agents in its place and says so.
+running dux makes it or the file is edited; a change those rules refuse is refused before
+anything is asked. Through a running dux it is refused, exit 3, when the provider list
+changed after the command read it, and nothing is saved; run it again. It is refused, exit
+3, while dux is in the middle of another change to an agent, a tab or a project, or is
+reloading its configuration; nothing is saved, and the same command works again shortly.
+Renaming or removing a provider asks first, naming every project, agent and tab that uses
+it, and is refused, exit 3, while another device drives an agent that uses it, unless you
+add `--dangerously-ignore-connected`. With dux stopped, the file holds only the projects:
+the agents and tabs are in dux's session database, which only a running dux changes, so
+any that used a renamed or removed provider keep its name, and when dux starts it runs the
+default provider for new agents in its place and says so. A project that `config.toml`
+lists without a default provider, or does not list at all, takes its default provider from
+that database when dux starts, so it may keep the old name the same way. Every other
+provider's section of the file is left exactly as it was.
 
 Keys and themes are read-only here: change them in the terminal UI or the file.
 

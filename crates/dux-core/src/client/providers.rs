@@ -211,12 +211,14 @@ fn sessions_unseen(place: Place<'_>, entry: &ProviderEntryView) -> Option<String
     };
     (!entry.built_in).then(|| {
         format!(
-            "dux is not running, so this changes {} alone. Agents and tabs are kept in dux's \
-             session database, which only a running dux changes: any that use {} keep that \
-             name, and when dux starts it runs the default provider for new agents in its \
-             place and says so.",
-            stopped.paths().config_path.display(),
-            entry.name
+            "dux is not running, so this changes {path} alone. Agents and tabs are kept in \
+             dux's session database, which only a running dux changes: any that use {name} \
+             keep that name, and when dux starts it runs the default provider for new agents \
+             in its place and says so. A project that config.toml lists without a default \
+             provider, or does not list at all, takes its default provider from that database \
+             when dux starts, so it may keep {name} the same way.",
+            path = stopped.paths().config_path.display(),
+            name = entry.name
         )
     })
 }
