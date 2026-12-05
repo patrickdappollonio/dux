@@ -29,6 +29,9 @@ type ClientWs =
 const FIREFOX: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0";
 const SAFARI: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 \
                       (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+#[path = "support/serve.rs"]
+mod serve;
+use serve::serve_on_loopback;
 
 /// A server with project `p1` and agent `s1`, whose working copy is a git
 /// repository with one committed file, `f.txt`, changed on disk. `s1` runs
@@ -127,18 +130,7 @@ async fn boot_with_terminal(
     engine.config.terminal.args = args.iter().map(|arg| (*arg).to_string()).collect();
     let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
     let app = router(handle);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind a loopback port");
-    let addr = listener.local_addr().expect("read the bound address");
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        .expect("serve the test router");
-    });
+    let addr = serve_on_loopback(app).await;
     (addr, tmp)
 }
 

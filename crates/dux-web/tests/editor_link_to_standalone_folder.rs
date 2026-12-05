@@ -4,7 +4,6 @@
 //! neither deletes nor moves the link: the occupancy check applies to a link
 //! that is an agent's folder as it does to any other folder.
 
-use std::net::SocketAddr;
 
 use axum::Router;
 use dux_core::config::{DuxPaths, ProjectConfig};
@@ -20,6 +19,9 @@ use dux_web::server::{AppState, RouterParams, build_app};
 #[path = "support/editor_session.rs"]
 mod editor_session;
 use editor_session::session;
+#[path = "support/serve.rs"]
+mod serve;
+use serve::serve_on_loopback;
 
 fn standalone(id: &str, folder: &str) -> dux_core::model::AgentSession {
     let mut s = session(id, "");
@@ -71,18 +73,7 @@ async fn serve(
         Router::<AppState>::new(),
         RouterParams::plain_http(),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind a loopback port");
-    let addr: SocketAddr = listener.local_addr().expect("read the bound address");
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        .expect("serve the test router");
-    });
+    let addr = serve_on_loopback(app).await;
     let client = reqwest::Client::new();
     let resp = client
         .post(format!("http://{addr}/api/v1/projects/p1/terminals"))

@@ -26,6 +26,9 @@ const TEST_POLL_TIMINGS: PollTimings = PollTimings {
     idle: Duration::from_millis(200),
     existence: Duration::from_millis(40),
 };
+#[path = "support/serve.rs"]
+mod serve;
+use serve::serve_on_loopback;
 
 fn run_git(cwd: &Path, args: &[&str]) {
     let out = dux_core::test_git::fixture_git()
@@ -139,18 +142,7 @@ async fn boot_with_repo() -> (
     let app = with_poll_timings(TEST_POLL_TIMINGS, || {
         build_app(handle, axum::Router::new(), RouterParams::plain_http())
     });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind a loopback port");
-    let addr = listener.local_addr().expect("read the bound address");
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        .expect("serve the test router");
-    });
+    let addr = serve_on_loopback(app).await;
     (addr, tmp, worktree, repo)
 }
 

@@ -24,6 +24,9 @@ use dux_web::engine_actor::spawn_engine_thread_with_tick;
 mod engine_tick;
 use engine_tick::TEST_ENGINE_TICK;
 use dux_web::server::{AppState, RouterParams, build_app};
+#[path = "support/serve.rs"]
+mod serve;
+use serve::serve_on_loopback;
 
 /// Run a git command that cannot read the developer's configuration. The
 /// production read is deliberately left alone: a rewrite SHOULD apply there,
@@ -136,18 +139,7 @@ async fn boot_with_lookup(
         Router::<AppState>::new(),
         RouterParams::plain_http(),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind a loopback port");
-    let addr = listener.local_addr().expect("read the bound address");
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        .expect("serve the test router");
-    });
+    let addr = serve_on_loopback(app).await;
     (addr, tmp)
 }
 

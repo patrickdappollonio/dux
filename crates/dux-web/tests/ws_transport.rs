@@ -17,6 +17,9 @@ use engine_tick::TEST_ENGINE_TICK;
 use dux_web::server::router;
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
+#[path = "support/serve.rs"]
+mod serve;
+use serve::serve_on_loopback;
 
 fn sample_session(
     id: &str,
@@ -126,18 +129,7 @@ async fn boot_with_extra_sessions(
     engine.config.terminal.args = vec![];
     let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
     let app = router(handle);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind a loopback port");
-    let addr = listener.local_addr().expect("read the bound address");
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        .expect("serve the test router");
-    });
+    let addr = serve_on_loopback(app).await;
     (addr, tmp)
 }
 
@@ -214,18 +206,7 @@ async fn boot_with_repo() -> (SocketAddr, dux_core::test_scratch::ScratchDir) {
     engine.config.terminal.args = vec![];
     let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
     let app = router(handle);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind a loopback port");
-    let addr = listener.local_addr().expect("read the bound address");
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        .expect("serve the test router");
-    });
+    let addr = serve_on_loopback(app).await;
     (addr, tmp)
 }
 
@@ -513,18 +494,7 @@ async fn boot_for_create_agent_window(
         ),
         None => router(handle),
     };
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind a loopback port");
-    let addr = listener.local_addr().expect("read the bound address");
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        .expect("serve the test router");
-    });
+    let addr = serve_on_loopback(app).await;
     (addr, tmp)
 }
 
@@ -787,18 +757,7 @@ async fn boot_with_gated_startup_command() -> (
     engine.config.startup_command_terminal.args = vec!["-c".to_string()];
     let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
     let app = router(handle);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind a loopback port");
-    let addr = listener.local_addr().expect("read the bound address");
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        .expect("serve the test router");
-    });
+    let addr = serve_on_loopback(app).await;
     (addr, gate, tmp)
 }
 
@@ -2251,18 +2210,7 @@ async fn boot_two_sessions() -> (SocketAddr, dux_core::test_scratch::ScratchDir)
     engine.config.terminal.args = vec![];
     let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
     let app = router(handle);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind a loopback port");
-    let addr = listener.local_addr().expect("read the bound address");
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        .expect("serve the test router");
-    });
+    let addr = serve_on_loopback(app).await;
     (addr, tmp)
 }
 

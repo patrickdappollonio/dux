@@ -19,6 +19,9 @@ use engine_tick::TEST_ENGINE_TICK;
 use dux_web::server::router;
 use reqwest::Method;
 use serde_json::{Value, json};
+#[path = "support/serve.rs"]
+mod serve;
+use serve::serve_on_loopback;
 
 /// A server with project `p1`, agent `s1` and a limit of three tabs a row.
 async fn boot() -> (SocketAddr, dux_core::test_scratch::ScratchDir) {
@@ -86,18 +89,7 @@ async fn boot() -> (SocketAddr, dux_core::test_scratch::ScratchDir) {
     engine.config.ui.agent_tabs_max = 3;
     let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
     let app = router(handle);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind a loopback port");
-    let addr = listener.local_addr().expect("read the bound address");
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        .expect("serve the test router");
-    });
+    let addr = serve_on_loopback(app).await;
     (addr, tmp)
 }
 

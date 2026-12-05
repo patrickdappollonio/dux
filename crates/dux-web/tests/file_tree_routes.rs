@@ -18,6 +18,9 @@ use dux_web::server::{AppState, RouterParams, build_app};
 #[path = "support/sample_session.rs"]
 mod sample_session;
 use sample_session::sample_session;
+#[path = "support/serve.rs"]
+mod serve;
+use serve::serve_on_loopback;
 
 /// Boot a server with one session (`s1`) whose worktree holds a dotfile, a
 /// plain file, and a subdirectory with a child file, so the tree listing has
@@ -67,18 +70,7 @@ async fn boot() -> (SocketAddr, dux_core::test_scratch::ScratchDir) {
         Router::<AppState>::new(),
         RouterParams::plain_http(),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind a loopback port");
-    let addr = listener.local_addr().expect("read the bound address");
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        .expect("serve the test router");
-    });
+    let addr = serve_on_loopback(app).await;
     (addr, tmp)
 }
 

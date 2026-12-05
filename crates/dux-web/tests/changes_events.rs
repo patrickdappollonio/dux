@@ -22,6 +22,9 @@ use dux_web::event_bus::Event;
 use dux_web::server::{AppState, RouterParams, build_app};
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
+#[path = "support/serve.rs"]
+mod serve;
+use serve::serve_on_loopback;
 
 fn now() -> chrono::DateTime<chrono::Utc> {
     chrono::Utc::now()
@@ -215,18 +218,7 @@ async fn boot() -> (SocketAddr, dux_core::test_scratch::ScratchDir) {
     let probe = probe_routes();
     let app = build_app(handle, probe, RouterParams::plain_http());
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind a loopback port");
-    let addr = listener.local_addr().expect("read the bound address");
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        .expect("serve the test router");
-    });
+    let addr = serve_on_loopback(app).await;
     (addr, tmp)
 }
 

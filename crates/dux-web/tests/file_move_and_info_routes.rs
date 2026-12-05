@@ -35,6 +35,9 @@ use sample_session::sample_session;
 #[path = "support/git.rs"]
 mod git_support;
 use git_support::git;
+#[path = "support/serve.rs"]
+mod serve;
+use serve::serve_on_loopback;
 
 /// Boot a server with one session (`s1`) whose worktree is a real git
 /// repository holding a committed file, a subdirectory to move into, and a
@@ -93,18 +96,7 @@ async fn boot() -> (
         Router::<AppState>::new(),
         RouterParams::plain_http(),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind a loopback port");
-    let addr = listener.local_addr().expect("read the bound address");
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        .expect("serve the test router");
-    });
+    let addr = serve_on_loopback(app).await;
     (addr, tmp, wt)
 }
 
