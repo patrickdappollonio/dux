@@ -1147,7 +1147,7 @@ fn acquire_ws_permit(
 }
 
 /// The 403 answering a WebSocket upgrade whose `Origin` is not this server's.
-fn cross_origin_upgrade_refused() -> Response {
+pub(crate) fn cross_origin_upgrade_refused() -> Response {
     (
         StatusCode::FORBIDDEN,
         "cross-origin WebSocket upgrade rejected",
