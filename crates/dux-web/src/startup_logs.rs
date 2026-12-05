@@ -254,14 +254,9 @@ mod tests {
     use super::*;
     use axum::body::to_bytes;
     use axum::http::Request;
-    use std::path::Path;
     use tower::ServiceExt;
 
-    use crate::test_support::router_no_auth;
-
-    fn paths_for(root: &Path) -> DuxPaths {
-        crate::test_support::test_paths(root)
-    }
+    use crate::test_support::{router_no_auth, test_paths};
 
     /// Write two log files (an older and a newer) for project `p1` / session `s1`.
     /// Returns the newest file's name so assertions can target it.
@@ -279,7 +274,7 @@ mod tests {
     #[test]
     fn collect_logs_lists_newest_first_and_preloads_selected() {
         let tmp = tempfile::tempdir().unwrap();
-        let paths = paths_for(tmp.path());
+        let paths = test_paths(tmp.path());
         let newest = seed_two_logs(&paths);
 
         let reply = collect_logs(&paths, agent_scope("s1")).expect("collect");
@@ -293,7 +288,7 @@ mod tests {
     #[test]
     fn collect_logs_empty_returns_no_entries_and_no_selection() {
         let tmp = tempfile::tempdir().unwrap();
-        let paths = paths_for(tmp.path());
+        let paths = test_paths(tmp.path());
         let reply = collect_logs(&paths, agent_scope("s1")).expect("collect");
         assert!(reply.entries.is_empty());
         assert!(reply.selected.is_none());
@@ -302,7 +297,7 @@ mod tests {
     #[test]
     fn read_named_log_returns_requested_file() {
         let tmp = tempfile::tempdir().unwrap();
-        let paths = paths_for(tmp.path());
+        let paths = test_paths(tmp.path());
         seed_two_logs(&paths);
 
         let reply = read_named_log(&paths, agent_scope("s1"), "20260101T000000Z-feat.log")
@@ -315,7 +310,7 @@ mod tests {
     #[test]
     fn read_named_log_empty_name_returns_newest() {
         let tmp = tempfile::tempdir().unwrap();
-        let paths = paths_for(tmp.path());
+        let paths = test_paths(tmp.path());
         let newest = seed_two_logs(&paths);
         let reply = read_named_log(&paths, agent_scope("s1"), "")
             .expect("read")
@@ -327,7 +322,7 @@ mod tests {
     #[test]
     fn read_named_log_rejects_unknown_or_traversal_name() {
         let tmp = tempfile::tempdir().unwrap();
-        let paths = paths_for(tmp.path());
+        let paths = test_paths(tmp.path());
         seed_two_logs(&paths);
         // A name not among the listed files (including a traversal attempt) yields
         // None: the membership check keeps reads inside the agent's log dir.
@@ -374,7 +369,7 @@ mod tests {
     #[test]
     fn collect_logs_project_scope_spans_every_session_newest_first() {
         let tmp = tempfile::tempdir().unwrap();
-        let paths = paths_for(tmp.path());
+        let paths = test_paths(tmp.path());
         seed_run(
             &paths,
             "s1",
@@ -408,7 +403,7 @@ mod tests {
     #[test]
     fn collect_logs_project_scope_empty_returns_no_entries_and_no_selection() {
         let tmp = tempfile::tempdir().unwrap();
-        let paths = paths_for(tmp.path());
+        let paths = test_paths(tmp.path());
         let reply = collect_logs(&paths, project_scope()).expect("collect");
         assert!(reply.entries.is_empty());
         assert!(reply.selected.is_none());
@@ -417,7 +412,7 @@ mod tests {
     #[test]
     fn read_named_log_project_scope_finds_a_run_in_any_session() {
         let tmp = tempfile::tempdir().unwrap();
-        let paths = paths_for(tmp.path());
+        let paths = test_paths(tmp.path());
         seed_run(
             &paths,
             "s1",
@@ -450,7 +445,7 @@ mod tests {
     #[test]
     fn read_named_log_project_scope_rejects_unknown_or_traversal_name() {
         let tmp = tempfile::tempdir().unwrap();
-        let paths = paths_for(tmp.path());
+        let paths = test_paths(tmp.path());
         seed_run(
             &paths,
             "s1",
@@ -479,7 +474,7 @@ mod tests {
     #[test]
     fn read_named_log_project_scope_duplicate_name_resolves_to_the_newest() {
         let tmp = tempfile::tempdir().unwrap();
-        let paths = paths_for(tmp.path());
+        let paths = test_paths(tmp.path());
         seed_run(
             &paths,
             "s1",
@@ -576,7 +571,7 @@ mod tests {
     #[test]
     fn a_failed_read_reports_the_cause_without_the_server_path() {
         let tmp = tempfile::tempdir().unwrap();
-        let paths = paths_for(tmp.path());
+        let paths = test_paths(tmp.path());
         let dir = dux_core::startup::agent_log_dir(&paths, "p1", "s1");
         std::fs::create_dir_all(dir.join("20260101T000000Z-feat.log")).unwrap();
 

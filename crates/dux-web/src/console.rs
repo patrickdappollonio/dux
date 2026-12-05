@@ -879,6 +879,7 @@ pub(crate) fn strip_ansi(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::test_paths;
     use dux_core::serve_log::ListenerRow;
     use std::time::Duration;
 
@@ -986,10 +987,6 @@ mod tests {
     }
 
     // ── Banner + events through the writer ─────────────────────────────────
-
-    fn test_paths(root: &std::path::Path) -> dux_core::config::DuxPaths {
-        crate::test_support::test_paths(root)
-    }
 
     fn sample_banner() -> Banner {
         Banner {

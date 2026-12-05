@@ -121,14 +121,7 @@ mod tests {
     #[test]
     fn the_test_boot_cannot_launch_a_real_agent_cli() {
         let tmp = tempfile::tempdir().unwrap();
-        let paths = dux_core::config::DuxPaths {
-            root: tmp.path().to_path_buf(),
-            config_path: tmp.path().join("config.toml"),
-            sessions_db_path: tmp.path().join("sessions.sqlite3"),
-            worktrees_root: tmp.path().join("worktrees"),
-            lock_path: tmp.path().join("dux.lock"),
-            socket_path: tmp.path().join("dux.sock"),
-        };
+        let paths = super::test_paths(tmp.path());
         std::fs::create_dir_all(&paths.worktrees_root).unwrap();
         let engine = super::bootstrap_test_engine(&paths).unwrap();
         dux_core::test_provider::assert_fixture_config_is_harmless(&engine.config);

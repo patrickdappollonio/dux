@@ -3136,7 +3136,7 @@ mod tests {
         Reachability, bind_plan_addrs, plain_http_banner, reachability, safety_note,
         tailscale_bind_warning,
     };
-    use dux_core::config::{DuxPaths, PlanAddr, TailscaleMode};
+    use dux_core::config::{PlanAddr, TailscaleMode};
     use dux_core::engine::Command;
 
     #[tokio::test]
@@ -4222,10 +4222,6 @@ mod tests {
         );
     }
 
-    fn paths_in(root: &std::path::Path) -> DuxPaths {
-        crate::test_support::test_paths(root)
-    }
-
     /// `dux server`'s console keeps `server.log` beside printing, at the path
     /// `[server] log_path` names.
     #[test]
@@ -4233,7 +4229,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut config = dux_core::config::Config::default();
         config.server.log_path = "logs/web.log".to_string();
-        let (console, access_log) = super::build_console(&config, &paths_in(dir.path()));
+        let (console, access_log) =
+            super::build_console(&config, &crate::test_support::test_paths(dir.path()));
         assert_eq!(access_log, crate::server::AccessLog::On);
         console.error("listener lost");
         console.flush();
@@ -4252,8 +4249,11 @@ mod tests {
         std::fs::write(&blocker, "a file where the log's folder should be").unwrap();
         let mut config = dux_core::config::Config::default();
         config.server.log_path = blocker.join("server.log").to_string_lossy().into_owned();
-        assert!(super::open_server_log(&config, &paths_in(dir.path())).is_none());
-        let (console, _) = super::build_console(&config, &paths_in(dir.path()));
+        assert!(
+            super::open_server_log(&config, &crate::test_support::test_paths(dir.path())).is_none()
+        );
+        let (console, _) =
+            super::build_console(&config, &crate::test_support::test_paths(dir.path()));
         console.info("still printing");
         console.flush();
     }
