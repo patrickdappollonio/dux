@@ -9,12 +9,7 @@ import { AttachedSection } from "@/components/AttachedSection"
 import { guardedConfirmAction } from "@/components/guardedConfirmAction"
 import { Modal } from "@/components/modal"
 import { useAttachedOverride } from "@/hooks/use-attached-override"
-import {
-  folderWorkspace,
-  managedWorkspace,
-  sessionLabel,
-  type AgentWorkspaceWire,
-} from "@/lib/agentWorkspace"
+import { folderWorkspace, managedWorkspace, sessionLabel } from "@/lib/agentWorkspace"
 import {
   boxCountFailures,
   branchesCheckFailedProse,
@@ -43,7 +38,6 @@ import {
   type OfferedBranch,
   sessionsApi,
 } from "@/lib/sessionsApi"
-import type { SessionView } from "@/lib/types"
 import { closeDelete, deleteSession, useDux } from "@/lib/store"
 
 // Branch offer lifecycle; checkboxes are enabled only once `ready` pins each
@@ -206,22 +200,6 @@ function branchAnswers(
   }
 }
 
-type ManagedWorkspace = Extract<AgentWorkspaceWire, { kind: "managed" }>
-
-interface DeleteSessionView {
-  name: string | undefined
-  managed: ManagedWorkspace | null
-  folder: Extract<AgentWorkspaceWire, { kind: "folder" }> | null
-}
-
-function deleteSessionView(session: SessionView | undefined): DeleteSessionView {
-  return {
-    name: session ? sessionLabel(session) : undefined,
-    managed: session ? managedWorkspace(session.workspace) : null,
-    folder: session ? folderWorkspace(session.workspace) : null,
-  }
-}
-
 // Animates height via CSS grid rows; top padding lives inside so closed collapses to 0px.
 function Collapse({ open, children }: { open: boolean; children: ReactNode }) {
   return (
@@ -351,7 +329,9 @@ export function DeleteSessionDialog() {
   const session = spine?.sessions.find((s) => s.id === deleteTarget)
   const ours = entry !== null && entry.target === deleteTarget ? entry : null
   const offer = ours?.offer ?? PENDING
-  const { name, managed, folder } = deleteSessionView(session)
+  const name = session ? sessionLabel(session) : undefined
+  const managed = session ? managedWorkspace(session.workspace) : null
+  const folder = session ? folderWorkspace(session.workspace) : null
   const ready = offer.state === "ready" ? offer.offer : null
   const current = ready?.current ?? null
   const others = ready?.others ?? []

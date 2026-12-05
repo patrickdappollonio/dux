@@ -1104,14 +1104,6 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
     )?.focus()
   })
 
-  // Refuse to write before the config is loaded: the form seeds from `bootstrap`,
-  // so a null one would persist fallback defaults over the real configuration.
-  const requireBootstrap = (): boolean => {
-    if (bootstrap) return true
-    notifyError("Instance settings aren't loaded yet, try again in a moment.")
-    return false
-  }
-
   // Runs after other writes because a password change signs every browser out.
   const savePassword = async (write: { current?: string; next: string }): Promise<boolean> => {
     const answer = await changePassword(write)
@@ -1150,7 +1142,12 @@ function PreferencesForm({ open, onClosed }: { open: boolean; onClosed: () => vo
 
   const save = async () => {
     if (savingRef.current) return
-    if (!requireBootstrap() || !bootstrap) return
+    // Refuse to write before the config is loaded: the form seeds from `bootstrap`,
+    // so a null one would persist fallback defaults over the real configuration.
+    if (!bootstrap) {
+      notifyError("Instance settings aren't loaded yet, try again in a moment.")
+      return
+    }
     // Validated before other writes so an invalid password leaves nothing half-saved.
     const editable =
       authStatus !== null && (authStatus.password_set || authStatus.can_set_first_password)
