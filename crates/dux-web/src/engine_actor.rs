@@ -15,7 +15,7 @@ use dux_core::engine::{
     Command, Engine, EventReaction, InFlightKey, ProjectPersistenceView, PrunedPtyKind,
 };
 use dux_core::ids::{TabId, TabIdRef};
-use dux_core::model::TerminalOwner;
+use dux_core::model::{TerminalOwner, TerminalRoute};
 use dux_core::operations::{OperationKind, OperationView};
 use dux_core::pty::{PtyClient, PtyViewerGuard};
 use dux_core::status_text::StatusText;
@@ -1641,6 +1641,14 @@ impl EngineHandle {
             return None;
         }
         rx.await.unwrap_or(None)
+    }
+
+    /// Whether companion terminal `terminal_id` exists and is owned at `route`, so a
+    /// nested route can refuse a terminal that belongs elsewhere.
+    pub async fn terminal_at_route(&self, terminal_id: &str, route: TerminalRoute<'_>) -> bool {
+        self.terminal_owner_of(terminal_id.to_string())
+            .await
+            .is_some_and(|owner| owner.is_at_route(route))
     }
 
     /// The owner (session or project) of companion terminal `terminal_id`, or `None`

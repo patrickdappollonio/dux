@@ -1416,9 +1416,12 @@ async fn ws_terminal_pty_upgrade(
         return (StatusCode::NOT_FOUND, "unknown session").into_response();
     }
     // An unknown terminal, one owned elsewhere, or a project terminal is a 404.
-    match state.engine.terminal_owner_of(tid.clone()).await {
-        Some(owner) if owner.is_at_route(dux_core::model::TerminalRoute::Session(&id)) => {}
-        _ => return (StatusCode::NOT_FOUND, "unknown terminal").into_response(),
+    if !state
+        .engine
+        .terminal_at_route(&tid, dux_core::model::TerminalRoute::Session(&id))
+        .await
+    {
+        return (StatusCode::NOT_FOUND, "unknown terminal").into_response();
     }
     let Some(permit) = acquire_ws_permit(
         &state.ws_terminal_semaphore,
@@ -1464,9 +1467,12 @@ async fn ws_project_terminal_pty_upgrade(
         return crate::rest_common::unknown_project();
     }
     // An unknown terminal, a session-owned one, or another project's is a 404.
-    match state.engine.terminal_owner_of(tid.clone()).await {
-        Some(owner) if owner.is_at_route(dux_core::model::TerminalRoute::Project(&id)) => {}
-        _ => return (StatusCode::NOT_FOUND, "unknown terminal").into_response(),
+    if !state
+        .engine
+        .terminal_at_route(&tid, dux_core::model::TerminalRoute::Project(&id))
+        .await
+    {
+        return (StatusCode::NOT_FOUND, "unknown terminal").into_response();
     }
     let terminal_row = state.engine.terminal_row_of(tid.clone()).await;
     let Some(permit) = acquire_ws_permit(
@@ -1509,9 +1515,12 @@ async fn ws_standalone_terminal_pty_upgrade(
     if !crate::rest_common::id_within_bound(&tid) {
         return (StatusCode::NOT_FOUND, "unknown terminal").into_response();
     }
-    match state.engine.terminal_owner_of(tid.clone()).await {
-        Some(owner) if owner.is_at_route(dux_core::model::TerminalRoute::Standalone) => {}
-        _ => return (StatusCode::NOT_FOUND, "unknown terminal").into_response(),
+    if !state
+        .engine
+        .terminal_at_route(&tid, dux_core::model::TerminalRoute::Standalone)
+        .await
+    {
+        return (StatusCode::NOT_FOUND, "unknown terminal").into_response();
     }
     let terminal_row = state.engine.terminal_row_of(tid.clone()).await;
     let Some(permit) = acquire_ws_permit(
