@@ -54,7 +54,6 @@ function project(id: string): Spine["projects"][number] {
   } as unknown as Spine["projects"][number]
 }
 
-// A project-owned terminal in the spine's flat, owner-tagged collection.
 function projectTerm(id: string, projectId: string): Spine["terminals"][number] {
   return {
     id,
@@ -69,7 +68,6 @@ let spineFetches = 0
 let spineShouldFail = false
 
 const fetchMock = vi.fn(async (url: string) => {
-  // The public status route answers as every dux does: no password here.
   if (String(url).includes("/api/v1/auth/status")) {
     return new Response(
       JSON.stringify({ password_set: false, required_here: false, signed_in: false }),
@@ -179,7 +177,6 @@ describe("spine slice", () => {
     const s = mod.getSnapshot().spine
     expect(s?.projects.map((p) => p.id)).toEqual(["p1"])
     expect(s?.sessions.map((x) => x.id)).toEqual(["s1"])
-    // Exactly one spine GET on boot.
     expect(spineFetches).toBe(1)
   })
 
@@ -339,7 +336,6 @@ describe("spine slice", () => {
   it("an unrelated event does not refetch the spine", async () => {
     const mod = await loadStore()
     const before = spineFetches
-    // A session.changes event for an unselected session must not touch the spine.
     mod.eventsSocket.onEvent({ event: "session.changes", id: "s-x", rev: 1 })
     expect(spineFetches).toBe(before)
   })
@@ -349,7 +345,6 @@ describe("spine slice", () => {
     await pushSpine(mod, makeSpine({ sessions: [session("s1", "p1")] }))
     mod.selectSession("s1")
     expect(mod.getSnapshot().selectedSessionId).toBe("s1")
-    // The session is gone in the next spine; the selection must clear.
     await pushSpine(mod, makeSpine({ sessions: [] }))
     expect(mod.getSnapshot().selectedSessionId).toBeNull()
     expect(mod.getSnapshot().selectedTarget).toBeNull()
@@ -374,7 +369,6 @@ describe("spine slice", () => {
       terminalId: "pt1",
       owner: { kind: "project", projectId: "p1" },
     })
-    // A refresh that still carries the terminal must NOT eject the selection.
     await pushSpine(
       mod,
       makeSpine({

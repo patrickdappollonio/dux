@@ -50,8 +50,6 @@ function makeSpine(
       status: s.status ?? "active",
       tabs: [{ id: s.id }, ...(s.tabs ?? []).map((id) => ({ id }))],
     })) as unknown as Spine["sessions"],
-    // Every terminal, of every owner, in one flat owner-tagged collection: the
-    // sessions' terminals in session order, then the projects' in project order.
     terminals: [
       ...sessions.flatMap((s) =>
         (s.terminals ?? []).map((id) => ({
@@ -84,7 +82,6 @@ let pushedUrls: string[] = []
 let replacedUrls: string[] = []
 
 const fetchMock = vi.fn(async (url: string) => {
-  // The public status route answers as every dux does: no password here.
   if (String(url).includes("/api/v1/auth/status")) {
     return new Response(
       JSON.stringify({ password_set: false, required_here: false, signed_in: false }),
@@ -446,7 +443,6 @@ describe("reconnect deep-link guard rails", () => {
     expect(mod.getSnapshot().selectedTarget).toBeNull()
     await consumeBootOpen(mod)
 
-    // Reconnect: nothing was deep-linked, so nothing is armed or restored.
     spineBody = makeSpine([{ id: "s1", project_id: "p1", status: "active" }])
     mod.eventsSocket.onOpen()
     await settle()

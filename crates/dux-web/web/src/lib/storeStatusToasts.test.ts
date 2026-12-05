@@ -35,7 +35,6 @@ vi.mock("sonner", () => {
 let statusClearSeconds = 6
 
 const fetchMock = vi.fn(async (url: string) => {
-  // The public status route answers as every dux does: no password here.
   if (String(url).includes("/api/v1/auth/status")) {
     return new Response(
       JSON.stringify({ password_set: false, required_here: false, signed_in: false }),
@@ -145,7 +144,7 @@ function status(
   // COMPATIBILITY shape rather than the current server's: `WireStatus.sticky`
   // carries `#[serde(default)]`, so a current server sends the field on every
   // frame. A frame without one comes from a server that predates it, and the
-  // third test below is what pins that reading.
+  // absent-`sticky` test below is what pins that reading.
   const extra = sticky === undefined ? {} : { sticky }
   mod.eventsSocket.onEvent(
     key == null
@@ -173,7 +172,6 @@ describe("engine status → sonner toast routing", () => {
       description: expect.anything(),
     })
 
-    // Success replaces it on the same id, should fire toast.success with 6s.
     status(mod, "pull", "info", "Pulled.")
     expect(toast.success).toHaveBeenCalledWith("Pulled.", {
       id: "pull",
@@ -181,7 +179,6 @@ describe("engine status → sonner toast routing", () => {
       description: expect.anything(),
     })
 
-    // Clear dismisses the toast by key.
     statusCleared(mod, "pull")
     expect(toast.dismiss).toHaveBeenCalledWith("pull")
   })
@@ -226,7 +223,6 @@ describe("engine status → sonner toast routing", () => {
     const mod = await loadStore()
     const { toast } = await import("sonner")
 
-    // Set an anonymous busy first.
     status(mod, null, "busy", "Uploading…")
     expect(toast.loading).toHaveBeenCalledWith("Uploading…", {
       id: "dux-anon-status",
@@ -234,7 +230,6 @@ describe("engine status → sonner toast routing", () => {
       description: expect.anything(),
     })
 
-    // Clear dismisses the anonymous slot.
     statusCleared(mod, null)
     expect(toast.dismiss).toHaveBeenCalledWith("dux-anon-status")
   })
@@ -252,8 +247,6 @@ describe("engine status → sonner toast routing", () => {
     const mod = await loadStore()
 
     status(mod, "sl-key", "info", "Status bar message.")
-    // The store carries no statusLine field; toasts are the sole web status
-    // surface.
     expect(mod.getSnapshot()).not.toHaveProperty("statusLine")
   })
 
@@ -482,7 +475,6 @@ describe("engine status → sonner toast routing", () => {
       description: expect.anything(),
     })
 
-    // The async success final reuses the same id, swapping spinner → check.
     status(mod, "delete:s1", "info", "Agent and worktree removed.")
     expect(toast.success).toHaveBeenCalledWith("Agent and worktree removed.", {
       id: "delete:s1",
