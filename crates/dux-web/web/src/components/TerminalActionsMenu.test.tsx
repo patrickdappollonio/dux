@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 
 import type { TerminalOwnerRef } from "@/lib/store"
+import { installBootStubs } from "@/test/bootStubs"
 
 // THE TERMINAL'S OWN ACTIONS, on their own. The merged pane menu's suite covers
 // where these rows appear; what is pinned here is what they DO and what they
@@ -25,20 +26,7 @@ vi.mock("@/lib/store", async (importOriginal) => {
   }
 })
 
-function installStubs() {
-  const mem = new Map<string, string>()
-  vi.stubGlobal("localStorage", {
-    getItem: (k: string) => mem.get(k) ?? null,
-    setItem: (k: string, v: string) => void mem.set(k, String(v)),
-    removeItem: (k: string) => void mem.delete(k),
-    clear: () => mem.clear(),
-  })
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(() => Promise.reject(new Error("offline test"))),
-  )
-}
-installStubs()
+installBootStubs()
 
 const { TerminalActionsMenu } = await import("./TerminalActionsMenu")
 const { MenuReasonsHead } = await import("./MenuReason")

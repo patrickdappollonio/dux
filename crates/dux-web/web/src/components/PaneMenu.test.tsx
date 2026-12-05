@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import type { DuxState } from "@/lib/store"
 import type { SessionView } from "@/lib/types"
 import { stubCoarsePointer, type MatchMediaStub } from "@/test/matchMedia"
+import { installBootStubsAndMatchMedia } from "@/test/bootStubs"
 
 // THE PANE'S ONE MENU. What is pinned here is that it is ONE menu: the docked
 // flap, the floating pill and the desktop pane header open the same body under
@@ -19,33 +20,7 @@ vi.mock("@/lib/store", async (importOriginal) => {
   return { ...actual, useDux: () => mockState }
 })
 
-function installStubs() {
-  const mem = new Map<string, string>()
-  vi.stubGlobal("localStorage", {
-    getItem: (k: string) => mem.get(k) ?? null,
-    setItem: (k: string, v: string) => void mem.set(k, String(v)),
-    removeItem: (k: string) => void mem.delete(k),
-    clear: () => mem.clear(),
-  })
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(() => Promise.reject(new Error("offline test"))),
-  )
-  vi.stubGlobal(
-    "matchMedia",
-    vi.fn((query: string) => ({
-      matches: false,
-      media: query,
-      onchange: null,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      addListener: () => {},
-      removeListener: () => {},
-      dispatchEvent: () => false,
-    })),
-  )
-}
-installStubs()
+installBootStubsAndMatchMedia()
 const { MobileActionFlap } = await import("./MobileActionFlap")
 const { TheaterPill } = await import("./TheaterPill")
 const { PaneMenu, PaneMenuBody, PANE_MENU_AGENT_LABEL } = await import(
@@ -115,7 +90,7 @@ let media: MatchMediaStub | null = null
 const desktopWidth = window.innerWidth
 
 beforeEach(() => {
-  installStubs()
+  installBootStubsAndMatchMedia()
   mockState = makeState(false)
   resetPaneInputGroups()
   resetAttachCapabilities()

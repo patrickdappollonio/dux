@@ -6,6 +6,7 @@ import type { DragEndEvent } from "@dnd-kit/core"
 import type { DuxState } from "@/lib/store"
 import type { EditedMacro, MacrosEdit } from "@/lib/macros"
 import type { MacroView } from "@/lib/types"
+import { installBootStubsAndMatchMedia } from "@/test/bootStubs"
 
 // dnd-kit cannot run a real drag under jsdom (it measures rects), so
 // DndContext is a passthrough that captures `onDragEnd`, and the tests end a
@@ -69,33 +70,7 @@ vi.mock("@/lib/store", async (importOriginal) => {
 
 // The store touches localStorage/fetch at import time; stub the browser
 // globals BEFORE the module graph evaluates.
-function installStubs() {
-  const mem = new Map<string, string>()
-  vi.stubGlobal("localStorage", {
-    getItem: (k: string) => mem.get(k) ?? null,
-    setItem: (k: string, v: string) => void mem.set(k, String(v)),
-    removeItem: (k: string) => void mem.delete(k),
-    clear: () => mem.clear(),
-  })
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(() => Promise.reject(new Error("offline test"))),
-  )
-  vi.stubGlobal(
-    "matchMedia",
-    vi.fn((query: string) => ({
-      matches: false,
-      media: query,
-      onchange: null,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      addListener: () => {},
-      removeListener: () => {},
-      dispatchEvent: () => false,
-    })),
-  )
-}
-installStubs()
+installBootStubsAndMatchMedia()
 const { MacrosDialog } = await import("./MacrosDialog")
 const { listDetailDragId } = await import("./listDetailState")
 const { openModals } = await import("@/lib/modalHistory")
@@ -199,7 +174,7 @@ function save(): HTMLElement {
 }
 
 beforeEach(() => {
-  installStubs()
+  installBootStubsAndMatchMedia()
   phone = false
   dragEndHandlers.length = 0
   saveMacrosMock.mockReset()
