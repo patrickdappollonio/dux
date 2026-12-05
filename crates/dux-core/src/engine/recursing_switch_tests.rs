@@ -198,7 +198,7 @@ fn refused_base_branch_switch_removes_the_branch_it_created() {
     );
 }
 
-// ---- `submodule.recurse = true` in the user's GLOBAL config ----
+// ---- `submodule.recurse = true` in the user's global config ----
 //
 // Each scenario runs in a child test process whose HOME and global git config
 // are a scratch folder holding `submodule.recurse = true`, so the setting is

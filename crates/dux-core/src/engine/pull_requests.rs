@@ -62,9 +62,8 @@ impl<'a> OwnRepository<'a> {
         }
     }
 
-    /// Whether `row` lives in the agent's own repository. An attached-only
-    /// row is not, until the repository is read, since it may come from
-    /// anywhere.
+    /// Whether `row` lives in the agent's own repository; an attached-only row
+    /// is not, until the repository is read, since it may come from anywhere.
     pub(crate) fn holds(self, row: &AgentPr) -> bool {
         match self {
             Self::Read(own) => own.holds(&row.host, &row.owner_repo),
@@ -84,7 +83,6 @@ pub(crate) fn pr_label(own: OwnRepository<'_>, row: &AgentPr) -> String {
     }
 }
 
-/// "1 pull request", "3 pull requests".
 pub(crate) fn pull_request_count(n: usize) -> String {
     if n == 1 {
         "1 pull request".to_string()
@@ -169,7 +167,7 @@ impl PrChange {
     }
 }
 
-/// How a move reads: "to the top", "up", "down", "to position 2".
+/// How a move reads, for the sentence a move answers with.
 fn move_words(to: MoveTo) -> String {
     match to {
         MoveTo::Top => "to the top".to_string(),
@@ -197,8 +195,7 @@ const SWITCHED_REPLACING: &str = " and switched to your own order, starting from
                                   screen; the order you had saved before is replaced.";
 
 /// What an attach says: that it added the pull request, or that the agent
-/// already had it. `earlier` is whether the row was there before and, if so,
-/// whether it was attached.
+/// already had it; `earlier` says whether the row was there and attached.
 pub(crate) fn attach_message(
     agent: &str,
     own: Option<&GitHubRemote>,
@@ -262,9 +259,8 @@ pub(crate) enum AttachedBefore {
 }
 
 impl Engine {
-    /// How the surfaces name one of `session_id`'s pull requests: `#418` in
-    /// the agent's own repository, `acme/infra#77` from any other, exactly as
-    /// the status messages about it do.
+    /// How the surfaces name one of `session_id`'s pull requests: `#418` in the
+    /// agent's own repository, `acme/infra#77` from any other.
     pub fn pull_request_label(&self, session_id: &str, row: &AgentPr) -> String {
         let rows = self
             .agent_prs
@@ -276,9 +272,8 @@ impl Engine {
         )
     }
 
-    /// The agent a pull-request change is for, its rows and its preferences,
-    /// or the refusal: an unknown agent, a standalone one, or an attach still
-    /// resolving for it (which owns its pull requests until it lands).
+    /// The agent a pull-request change is for, its rows and preferences, or the
+    /// refusal: an unknown agent, a standalone one, or an attach still resolving.
     fn begin_pr_change(&self, session_id: &str) -> anyhow::Result<PrChange> {
         let Some(session) = self.sessions.iter().find(|s| s.id == session_id) else {
             anyhow::bail!("unknown session: {session_id}");
@@ -316,10 +311,7 @@ impl Engine {
     }
 
     /// The rows and preferences a change to an agent's pull requests starts
-    /// from: memory whenever it holds the agent's rows, because a change
-    /// whose save failed lives only there until a restart, and the session
-    /// database when it does not (the integration is off, or nothing was
-    /// loaded for the agent).
+    /// from: memory when it holds them, else the session database.
     pub(crate) fn pr_change_base(
         &self,
         session_id: &str,
@@ -337,12 +329,9 @@ impl Engine {
         Ok((rows, prefs))
     }
 
-    /// Store a change and, with the GitHub integration on, mirror it in
-    /// memory. Memory takes it even when the write fails, so what the user
-    /// just did holds until a restart; the failure is the sentence that says
-    /// so. With the integration off memory holds no pull requests, because
-    /// nothing shows them, so a change that could not be saved did not
-    /// happen, and the failure says only that.
+    /// Stores a change and, with the GitHub integration on, mirrors it in memory
+    /// even when the write fails, so it holds until a restart; off, a failed
+    /// write changed nothing, and the failure says only that.
     pub(crate) fn commit_pr_change(
         &mut self,
         session_id: &str,
@@ -390,9 +379,8 @@ impl Engine {
         }
     }
 
-    /// Detach a pull request the user attached. One the sync also found stays
-    /// in the list as found; one only attached leaves it. A pull request only
-    /// found has nothing to detach and is left as it is, which the answer says.
+    /// Detaches a pull request the user attached; one the sync also found stays
+    /// as found, and one only found is left as it is, which the answer says.
     ///
     /// # Errors
     ///
@@ -530,9 +518,8 @@ impl Engine {
         Ok(self.finish_pr_change(session_id, change, StatusUpdate::info(done)))
     }
 
-    /// Flip `[ui] hide_finished_pull_requests`, save it, and say what it now
-    /// does. Nothing is written to any pull request, so turning it off brings
-    /// every finished one back at once.
+    /// Flips `[ui] hide_finished_pull_requests`, saves it, and says what it now
+    /// does; nothing is written to any pull request, so turning it off restores them.
     pub fn toggle_hide_finished_pull_requests(&mut self) -> StatusUpdate {
         let next = !self.config.ui.hide_finished_pull_requests;
         self.config.ui.hide_finished_pull_requests = next;
@@ -544,9 +531,8 @@ impl Engine {
         }])
     }
 
-    /// Order an agent's pull requests automatically or in the user's own
-    /// order. Neither touches the saved manual order, so choosing Manual again
-    /// brings it back.
+    /// Orders an agent's pull requests automatically or in the user's own order;
+    /// neither touches the saved manual order, so Manual brings it back.
     ///
     /// # Errors
     ///
@@ -663,9 +649,8 @@ impl Engine {
         }
     }
 
-    /// Put the agent's visible pull requests in the order a drag left them.
-    /// The order must name exactly the visible ones; a list that changed under
-    /// the drag is answered with a warning and left as it is.
+    /// Puts the agent's visible pull requests in the order a drag left them; a
+    /// list that changed under the drag is answered with a warning and left as it is.
     ///
     /// # Errors
     ///
@@ -744,15 +729,11 @@ impl Engine {
         }
     }
 
-    /// Every branch the agent's worktree has been on, the one checked out now
-    /// first and the rest newest first, each with its pull requests, and every
-    /// other pull request the agent has, shown or hidden, so none is missing
-    /// from the view: attached ones, and found ones whose head is a branch the
-    /// list leaves out (the leading branch, found while the worktree was on
-    /// it) or not known yet. A pull request is on a branch when it lives in
-    /// the agent's own repository and GitHub's head branch is the branch's
-    /// name or one of the names it had before a rename; a head of the same
-    /// name in another repository is another branch.
+    /// Every branch the agent's worktree has been on, the current one first,
+    /// each with its pull requests, plus every pull request on no listed branch.
+    ///
+    /// A pull request is on a branch when it lives in the agent's own
+    /// repository and its head is that branch's name now or before a rename.
     ///
     /// # Errors
     ///
@@ -761,9 +742,9 @@ impl Engine {
         let managed =
             self.branch_git_workspace(session_id, PR_FEATURE, STANDALONE_ADD_AS_PROJECT_REMEDY)?;
         let current = managed.branch_name.as_str();
-        // The sync never tracks the project's leading branch, so the view
-        // does not list it either, unless the worktree is on it right now.
-        // Unknown, nothing is excluded by name.
+        // The sync never tracks the project's leading branch, so the view leaves
+        // it out too, unless the worktree is on it right now; unknown, nothing
+        // is excluded.
         let leading = self
             .projects
             .iter()
@@ -841,13 +822,8 @@ impl Engine {
         })
     }
 
-    /// The open or draft pull request on the branch the agent is on, under
-    /// its name now or any it had before a rename, in the agent's own
-    /// repository, for the rename dialog's warning. While no pull request
-    /// says which branch it is on yet (one carried over from before
-    /// pull requests were kept per row, until its first refresh), the open or
-    /// draft one shown stands in, unless it is known to live elsewhere. From
-    /// what the sync already knows; nothing is asked of GitHub.
+    /// The open or draft pull request on the agent's current branch, under its
+    /// name now or any it had before a rename, for the rename dialog's warning.
     pub fn rename_open_pull_request(&self, session_id: &str) -> Option<u64> {
         let current = self
             .sessions

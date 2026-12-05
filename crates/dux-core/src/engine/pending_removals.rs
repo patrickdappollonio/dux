@@ -2,12 +2,11 @@
 //!
 //! A delete with "delete the worktree" removes the agent's record at once and
 //! the worktree only after the agent's processes are gone, which takes up to
-//! the close grace. A quit, a crash or a forced exit inside that window used
-//! to lose the removal: the worktree and the branch stayed, and no agent was
-//! left to delete them from. The request is therefore written to SQLite when
-//! the delete is accepted and cleared when the removal has run. A clean quit
-//! finishes it inside the shutdown wait; anything else is finished by the next
-//! start, in a background worker, with a status saying so.
+//! the close grace. The request is written to SQLite when the delete is
+//! accepted and cleared when the removal has run; a quit, a crash or a forced
+//! exit inside that window is then finished by the next start, in a background
+//! worker, with a status saying so. A clean quit finishes it inside the
+//! shutdown wait instead.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -18,30 +17,13 @@ use crate::status_text::StatusText;
 use crate::storage::PendingWorktreeRemoval;
 use crate::worker::WorkerEvent;
 
-/// How long a quit waits for git once the agent's processes are gone. git's
-/// own work on a worktree is seconds at most; this bounds a git that hangs on
-/// a lock rather than an ordinary removal, which is then finished by the next
-/// start instead.
+/// How long a quit waits for git to remove a worktree once the agent's
+/// processes are gone; a git that hangs on a lock is finished by the next start.
 const QUIT_GIT_WAIT: Duration = Duration::from_secs(30);
 
 impl Engine {
-    /// What occupies `folder` (the folder itself, or anything inside it) for
-    /// a removal, or `None` when it is free. THE occupancy question: the agent
-    /// delete (at dispatch, under its claim), a removal finished at the next
-    /// start, the project cascade (which goes through the agent delete) and the
-    /// worktree manager all ask this, so they cannot disagree about what is in
-    /// the way. In order:
-    ///
-    /// - an agent record, live or dormant, managed or standalone, other than
-    ///   `removing`, whose folder is in or under `folder`. A standalone one is
-    ///   reported first: dux never removes its folder or stops it to make way;
-    /// - an agent being created in it (a create holds its path until its launch
-    ///   lands in `sessions`);
-    /// - a live PTY dux runs in it (a terminal, a tab);
-    /// - a PTY still stopping in it, when `stopping` says those occupy. An agent
-    ///   delete ENDS the stopping processes of agents already deleted (a
-    ///   sibling that shared the worktree); the manager, which ends nothing,
-    ///   treats them as in the way.
+    /// What occupies `folder` or anything inside it, or `None` when it is free:
+    /// the one occupancy question every removal path asks, so none can disagree.
     pub(crate) fn folder_occupant(
         &self,
         folder: &std::path::Path,
@@ -66,9 +48,6 @@ impl Engine {
         )
     }
 
-    /// The sentence for an agent delete's removal that must not run because the
-    /// folder is occupied (see [`Self::folder_occupant`]), or `None` when it is
-    /// free.
     pub(crate) fn worktree_occupied_message(
         &self,
         session_id: &str,
@@ -79,17 +58,11 @@ impl Engine {
         Some(occupant.kept_message(&crate::home_path::shorten_home(folder)))
     }
 
-    /// Write a removal down until it has run. A failure to write is logged and
-    /// the removal goes ahead: losing it only on a crash is no worse than
-    /// before.
+    /// Writes the removal down until it has run. A failure to write is logged
+    /// and the removal goes ahead, since only a crash would then lose it.
     pub(crate) fn record_pending_removal(&self, label: &str, removal: &DeferredWorktreeRemoval) {
         // Everything the live dispatch would end, so a removal finished at the
-        // next start ends exactly the same set: the agent's own sessions, and
-        // every session dux registered in the folder (a closed terminal's, an
-        // agent deleted earlier with its worktree kept), with what dux has
-        // already recorded as running in them. The snapshot thread adds what
-        // it sees once it has looked, and a survivor recorded later for this
-        // folder is added as it lands.
+        // next start ends exactly the same set of sessions.
         let mut sessions = removal.processes.sessions.clone();
         sessions
             .extend(self.process_sessions_in(std::path::Path::new(&removal.managed.worktree_path)));
@@ -142,12 +115,8 @@ impl Engine {
         }
     }
 
-    /// Finish, before dux exits, every worktree removal a delete has started:
-    /// wait out the agents' processes (the reaper force-kills each at its own
-    /// deadline), hand the removals to their workers, and wait for those, all
-    /// bounded. Called from the shutdown wait, so a clean quit leaves nothing
-    /// half done. A second interrupt (`abort`) stops waiting; whatever is left
-    /// stays recorded and the next start finishes it.
+    /// Finishes every worktree removal a delete has started, bounded: a second
+    /// interrupt stops the wait and leaves the rest for the next start.
     pub(crate) fn finish_pending_worktree_removals(&mut self, abort: Option<&AtomicBool>) {
         let aborted = || abort.is_some_and(|flag| flag.load(Ordering::SeqCst));
         if self.pending_group_removals.is_empty()
@@ -216,10 +185,8 @@ impl Engine {
         }
     }
 
-    /// Finish the worktree removals an earlier run of dux accepted and never
-    /// completed (it quit, crashed or was killed in the middle), each in a
-    /// background worker, with a status on both surfaces. A removal whose
-    /// directory another agent now works in is refused out loud and forgotten.
+    /// Finishes the removals an earlier run accepted and never completed: each
+    /// runs in a background worker, and an occupied folder is refused and forgotten.
     pub(crate) fn resume_pending_worktree_removals(&mut self) {
         let rows = match self.session_store.load_pending_worktree_removals() {
             Ok(rows) => rows,
@@ -294,10 +261,8 @@ impl Engine {
         let _ = self
             .worker_tx
             .send(WorkerEvent::PollerStatus(op.pending_status()));
-        // The registry the live run had for this folder, rebuilt from the row
-        // with the same types, so the resumed removal asks the same questions:
-        // which sessions to end, what was recorded running in them, and which
-        // belong to a standalone agent (never ended; they keep the folder).
+        // Rebuilt from the row so the resumed removal asks the same questions the
+        // live run did.
         let row_registry =
             crate::process_sessions::AgentProcessRegistry::from_snapshot(&row.process_registry);
         let folder = std::path::Path::new(&row.managed.worktree_path);
@@ -308,10 +273,9 @@ impl Engine {
         sessions.retain(|session| !standalone.contains(session));
         sessions.sort_by_key(|session| session.sid);
         sessions.dedup();
-        // Sessions an earlier run recorded: a leaderless one is acted on only
-        // through the processes the delete saw in it, never on its number,
-        // which an unrelated program may hold by now. A session from another
-        // boot is void altogether.
+        // Sessions an earlier run recorded: a leaderless one is acted on through
+        // the processes the delete saw in it, never on its number, and another
+        // boot's is void.
         let snapshot = std::sync::OnceLock::new();
         let _ = snapshot.set(row.process_snapshot.clone());
         let processes = RemovalProcesses {
@@ -359,12 +323,8 @@ impl Engine {
 }
 
 impl Engine {
-    /// Every PTY dux still has a process for in `folder` or inside it, whoever
-    /// owns it: a live agent tab, a terminal, or one that is terminating (an
-    /// agent deleted a moment ago, worktree kept, whose CLI is still stopping).
-    /// Read from the engine's own maps, so it needs no look at the process
-    /// table and is cheap on the engine thread. Each comes with what to call it
-    /// and whether it is stopping.
+    /// Every PTY dux has a process for in `folder` or inside it, whoever owns
+    /// it, read from the engine's own maps rather than the process table.
     pub(crate) fn pty_occupants_in(
         &self,
         folder: &std::path::Path,
@@ -417,9 +377,8 @@ impl Engine {
         found
     }
 
-    /// Every process session a removal of `folder` must end first: each one
-    /// dux registered as started there (any agent, a deleted one included,
-    /// terminals and startup commands too) and each PTY still running there.
+    /// Every process session a removal of `folder` must end first: each one dux
+    /// registered as started there, and each PTY still running there.
     pub(crate) fn process_sessions_in(
         &self,
         folder: &std::path::Path,
@@ -436,14 +395,7 @@ impl Engine {
     }
 
     /// Every folder something occupies, with why, from the same sources as
-    /// [`Self::folder_occupant`] (as the manager sees them: stopping processes
-    /// occupy), each with the agent it belongs to when it is an agent's own:
-    /// its record, or one of its own tabs running there. The worktree
-    /// manager's listing marks a row in use when one of these is the row's
-    /// folder or inside it, except the agent that holds the row itself (see
-    /// [`crate::worktree_manager::in_use_by`]): that row is listed as held.
-    /// The removal guard does not read this; it asks the occupancy rule,
-    /// which counts the holding agent.
+    /// [`Self::folder_occupant`], each with the agent it belongs to when it has one.
     pub fn busy_folders(&self) -> Vec<crate::worktree_manager::BusyFolder> {
         let mut found: Vec<crate::worktree_manager::BusyFolder> = self
             .sessions
@@ -488,10 +440,8 @@ impl Engine {
     }
 }
 
-/// What [`occupant_in`] decides from: the agents (live or dormant), the
-/// projects by name and repository path, the path registry, and the PTYs dux
-/// runs, each with the folder it started in, what to call it, and whether it
-/// is stopping.
+/// The facts [`occupant_in`] decides from, so the engine thread and a removal
+/// worker can ask the same question.
 pub(crate) struct OccupancyFacts<'a> {
     pub(crate) agents: &'a [crate::model::AgentSession],
     pub(crate) projects: &'a [(String, String)],
@@ -504,10 +454,8 @@ pub(crate) struct OccupancyFacts<'a> {
     )>,
 }
 
-/// THE occupancy rule (see `Engine::folder_occupant`), on facts handed in, so
-/// the engine thread and a removal worker reading the session database ask it
-/// the same way. Every test is containment, never path equality: anything
-/// whose folder is `folder` or anywhere inside it occupies it.
+/// The one occupancy rule (see [`Engine::folder_occupant`]) on facts handed
+/// in, so threads ask it the same way: every test is containment, never equality.
 pub(crate) fn occupant_in(
     folder: &std::path::Path,
     removing: Option<&str>,
@@ -564,8 +512,8 @@ pub(crate) fn occupant_in(
         .map(|(_, _, what, _)| Occupant::Process(what))
 }
 
-/// What keeps the folder dux created for standalone agent `owner` from being
-/// deleted, by [`occupant_in`] over recorded `agents` and `projects` (name, path).
+/// Why the folder dux created for standalone agent `owner` cannot be deleted,
+/// or `None`: [`occupant_in`] over the recorded agents and projects.
 pub fn created_folder_occupant(
     folder: &std::path::Path,
     owner: &str,
@@ -586,9 +534,8 @@ pub fn created_folder_occupant(
     .map(|occupant| occupant.reason())
 }
 
-/// The spellings a path can be stored or typed under, without following a
-/// link at its end: as written (lexically normalized), and with its parent
-/// resolved and its own name kept.
+/// The spellings a path can be stored under without following a link at its
+/// end: as written, and with its parent resolved and its own name kept.
 fn literal_spellings(path: &std::path::Path) -> Vec<std::path::PathBuf> {
     let lexical: std::path::PathBuf = path.components().collect();
     let mut spellings = vec![lexical];
@@ -598,10 +545,8 @@ fn literal_spellings(path: &std::path::Path) -> Vec<std::path::PathBuf> {
     spellings
 }
 
-/// Whether `stored` (an agent's folder, a project's repository, a folder a
-/// session was started in, as dux recorded it) IS the symbolic link at
-/// `link`, or is recorded through it, compared without following the link,
-/// under every spelling of both.
+/// Whether `stored` is the symbolic link at `link` or is recorded through it,
+/// compared without following the link under every spelling of both.
 pub fn recorded_at_or_through_link(link: &std::path::Path, stored: &std::path::Path) -> bool {
     let links = literal_spellings(link);
     literal_spellings(stored).iter().any(|stored| {
@@ -611,10 +556,8 @@ pub fn recorded_at_or_through_link(link: &std::path::Path, stored: &std::path::P
     })
 }
 
-/// THE occupancy rule for deleting or moving a symbolic link: the link's own
-/// path, never followed (removing or moving a link leaves its target where it
-/// is). An agent whose folder, or a project whose repository, is the link or
-/// is recorded through it lives there; so does an agent being created there.
+/// The occupancy rule for deleting or moving a symbolic link: judged at the
+/// link's own path, never followed, for anything recorded there or through it.
 pub(crate) fn link_occupant_in(
     link: &std::path::Path,
     removing: Option<&str>,
@@ -648,11 +591,8 @@ pub(crate) fn link_occupant_in(
         .then_some(Occupant::BeingCreated)
 }
 
-/// [`occupant_in`] from a worker thread: the agents and projects as the
-/// session database has them now (each is written there on the engine thread
-/// before it appears anywhere else), and the path registry. The PTYs are the
-/// worker's own business (it ends or counts their processes itself). A
-/// database that cannot be read fails closed, with why.
+/// [`occupant_in`] from a worker thread, over the agents and projects the
+/// session database holds now; a database that cannot be read fails closed.
 pub(crate) fn stored_occupant(
     db_path: &std::path::Path,
     ops: &crate::worktree_ops::WorktreeOps,
@@ -717,8 +657,7 @@ pub(crate) enum Occupant {
         label: String,
         directory: String,
         standalone: bool,
-        /// The agent's folder IS the folder asked about (it holds it), rather
-        /// than one inside it.
+        /// The agent's folder is the folder asked about, not one inside it.
         exact: bool,
     },
     /// A dux project's repository is the folder, or is inside it.
@@ -731,9 +670,8 @@ pub(crate) enum Occupant {
 }
 
 impl Occupant {
-    /// What the worktree manager answers when this is in the way of a
-    /// removal: an agent whose own worktree it is holds it; anything else
-    /// makes it busy, with what.
+    /// What the worktree manager answers: an agent whose own worktree this is
+    /// holds it; anything else makes it busy, with what.
     pub(crate) fn manager_outcome(&self) -> crate::worktree_manager::RemovalOutcome {
         match self {
             Occupant::Agent {
@@ -855,8 +793,7 @@ impl Occupant {
 
 impl Engine {
     /// What a worker that pulls into or switches a checkout needs to refuse a
-    /// move that would make git delete a folder something lives in (see
-    /// [`crate::checkout_move`]).
+    /// move that would make git delete a folder something lives in.
     pub(crate) fn spawn_gate(&self) -> crate::process_sessions::SpawnGate {
         crate::process_sessions::SpawnGate::new(
             self.process_registry.clone(),
@@ -879,12 +816,8 @@ impl Engine {
         )
     }
 
-    /// Everything that would make deleting or moving `target` (and all that
-    /// is under it) destroy something in use: an agent of any kind living
-    /// there (a standalone agent's folder, another agent's worktree), an
-    /// agent being created there, a terminal or tab running there, an
-    /// operation holding a path there, or a process session dux recorded
-    /// there. The one rule every destructive file operation asks.
+    /// Everything that would make deleting or moving `target` destroy something
+    /// in use; the one rule every destructive file operation asks.
     pub fn destructive_check(
         &self,
         target: &std::path::Path,
@@ -892,7 +825,7 @@ impl Engine {
         // Asked once, so every answer below is about the same kind of entry.
         let link = is_symlink(target);
         let occupant = if link {
-            // A link: what is recorded AT the link's own path or through it,
+            // A link: what is recorded at the link's own path or through it,
             // never what its target holds (that stays where it is).
             let projects: Vec<(String, String)> = self
                 .projects

@@ -161,7 +161,7 @@ fn the_manager_refuses_a_worktree_a_new_agent_is_being_created_in() {
     );
 }
 
-/// Deleting an agent but KEEPING its worktree stops its process with a grace
+/// Deleting an agent but keeping its worktree stops its process with a grace
 /// period. Until that process has exited it is still running in the folder,
 /// so a worktree-manager removal decided "from live state" must not run
 /// `git worktree remove --force` under it, the same rule the agent-delete

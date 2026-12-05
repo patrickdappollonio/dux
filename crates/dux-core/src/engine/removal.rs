@@ -28,9 +28,8 @@ use crate::worktree_ops::{HoldOwner, HoldRefused, RemovalClaim, WorktreeOpKind, 
 pub struct RemovalCoordination {
     /// The registry itself, shared by handle with workers and the web routes.
     pub ops: WorktreeOps,
-    /// A worktree-removing delete announces its removal the moment it begins,
-    /// keyed by session id, so the folder is "being removed" through the whole
-    /// grace period; the claim moves into the removal worker when it runs.
+    /// A worktree-removing delete announces its removal at once, keyed by session
+    /// id, so the folder is "being removed" through the whole grace period.
     pub(crate) claims: HashMap<String, RemovalClaim>,
     /// Project deletions in progress, by project id.
     pub(crate) project_deletions: HashMap<String, ProjectDeletion>,
@@ -105,7 +104,6 @@ pub(crate) struct ProjectDeletion {
     persist_failure: Option<(String, String)>,
 }
 
-/// " and its agent" / " and its 3 agents" / "".
 pub(crate) fn removed_agents_detail(removed: usize) -> String {
     match removed {
         0 => String::new(),
@@ -191,9 +189,8 @@ impl Engine {
         &self.removal_coordination.ops
     }
 
-    /// Hold `worktree` for a git change made in it (stage, unstage, discard),
-    /// for as long as the guard lives: a removal of the worktree waits for it,
-    /// and one already under way refuses it with a sentence.
+    /// Holds `worktree` for a git change made in it (stage, unstage, discard) for
+    /// as long as the guard lives; a removal waits for it, or refuses it if under way.
     ///
     /// # Errors
     ///
@@ -209,23 +206,13 @@ impl Engine {
             .map_err(|refused| anyhow::anyhow!(refused.sentence(what).to_string()))
     }
 
-    /// Claim everything a startup-command rerun needs before it starts, or
-    /// the ONE sentence that says why it may not, decided here for both
-    /// surfaces:
-    ///
-    /// - the agent's one run at a time (its process registry): a second rerun
-    ///   while the first is going is refused;
-    /// - a hold on the worktree, so a removal waits for the run, and a
-    ///   worktree already being removed is not provisioned again.
-    ///
-    /// The two refusals cannot both apply to one request: the first is taken
-    /// before the hold is asked for, and a refused hold gives the run claim
-    /// back on the spot.
+    /// Claims everything a startup-command rerun needs before it starts: the
+    /// agent's one run at a time, and a hold that makes a removal wait for it.
     ///
     /// # Errors
     ///
-    /// Returns the sentence to show when the agent's startup command is already
-    /// running or a removal of its worktree is under way.
+    /// Returns the sentence to show when the startup command is already running
+    /// or a removal of the worktree is under way.
     pub fn claim_startup_rerun(
         &self,
         session_id: &str,
@@ -248,9 +235,8 @@ impl Engine {
         Duration::from_secs(u64::from(self.config.removal_wait_seconds))
     }
 
-    /// Register `path` for the operation behind the in-flight `key`. Released
-    /// by [`Engine::clear_in_flight`] for that key, so every completion path
-    /// that already clears the key releases the path too.
+    /// Registers `path` for the operation behind the in-flight `key`; every path
+    /// that clears the key releases it too.
     #[must_use = "a refused hold must be answered, never dropped"]
     pub(crate) fn hold_path_for_in_flight(
         &self,
@@ -276,10 +262,8 @@ impl Engine {
         drop(self.note_create_finished_holding(op_id));
     }
 
-    /// [`Engine::note_create_finished`], keeping the create's hold on its
-    /// folder until the returned guard drops. A create that lands writes its
-    /// agent's row AFTER this: a removal re-checking the folder under its
-    /// claim must find either the hold or the row, never neither.
+    /// [`Engine::note_create_finished`], keeping the create's hold on its folder
+    /// until the returned guard drops, so a removal finds the hold or the row.
     pub(crate) fn note_create_finished_holding(&mut self, op_id: &str) -> CreateHoldRelease {
         let release = CreateHoldRelease {
             ops: self.removal_coordination.ops.clone(),
@@ -316,9 +300,8 @@ impl Engine {
             .contains_key(project_id)
     }
 
-    /// Announce the removal of a deleted agent's worktree now, at the start of
-    /// its delete, so nothing new starts in the folder through the grace
-    /// period. The claim travels to the removal worker.
+    /// Announces the removal of a deleted agent's worktree at the start of its
+    /// delete, so nothing new starts there; the claim travels to the worker.
     pub(crate) fn announce_session_removal(
         &mut self,
         session_id: &str,
@@ -337,12 +320,8 @@ impl Engine {
             .insert(session_id.to_string(), label);
     }
 
-    /// `Command::DeleteProject`: delete a project, every agent in it and their
-    /// worktrees. The records go at once; each worktree goes through the same
-    /// deferred, worker-run removal a single agent delete takes, so it waits
-    /// for that agent's processes and for any operation in flight in it. One
-    /// keyed busy covers the whole cascade and one final names every worktree
-    /// that could not be removed.
+    /// `Command::DeleteProject`: deletes a project, every agent in it and their
+    /// worktrees through one deferred removal each, under one busy and one final.
     pub(crate) fn delete_project_with_worktrees(
         &mut self,
         project_id: &str,
@@ -416,8 +395,7 @@ impl Engine {
             });
             if let Err(err) = timer {
                 // Without the timer the deletion proceeds at once, which the
-                // launch-ready defence covers exactly as it covers a create
-                // that outlasts the wait.
+                // launch-ready defence covers a create that outlasts the wait too.
                 crate::logger::error(&format!(
                     "Could not start the project deletion's wait: {err}; proceeding now"
                 ));
@@ -479,10 +457,8 @@ impl Engine {
                 .iter()
                 .find(|session| &session.id == session_id)
                 .map_or_default(|session| session.directory().to_string());
-            // `None` for the branch: the project-removal dialog asks about the
-            // project rather than each agent's branch, so the provenance default
-            // stands. That is what keeps a project removal from taking a user's
-            // `develop` with it.
+            // `None` for the branch: the dialog asks about the project, not each
+            // agent's branch, so the provenance default keeps a user's `develop`.
             match self.begin_delete_session(
                 session_id,
                 crate::engine::WorktreeOnDelete::Remove,
@@ -568,9 +544,8 @@ impl Engine {
             .map(|op| op.resolve(&outcome).into_reaction())
     }
 
-    /// A cascade member's worktree removal finished. Answers `None` when the
-    /// session is not part of a project deletion, so the ordinary single-delete
-    /// report runs instead.
+    /// A cascade member's worktree removal finished; `None` when the session is
+    /// not part of a project deletion, so the single-delete report runs instead.
     pub(crate) fn cascade_removal_completed(
         &mut self,
         session_id: &str,
@@ -646,12 +621,8 @@ impl Engine {
         ])))
     }
 
-    /// An agent finished launching for a project that was deleted while it was
-    /// being created. Stop it through the same deferred path a delete takes:
-    /// SIGTERM now, and once it has exited remove the worktree, but only when
-    /// this launch made it, and its branch only when dux minted it (the
-    /// provenance default, with nobody asked). Answers the sentence the
-    /// create's final says.
+    /// Stops an agent that finished launching for a project deleted while it was
+    /// being created, through the same deferred path a delete takes.
     pub(crate) fn stop_create_for_deleted_project(
         &mut self,
         session: &crate::model::AgentSession,
@@ -705,9 +676,8 @@ impl Engine {
             "agent {} finished launching after its project was deleted; stopping it",
             session.id
         ));
-        // The process joins the providers map only to be handed straight to the
-        // deferred close, which takes it out again. With a worktree to remove it
-        // goes through the same process-session wait a delete takes.
+        // The process joins the providers map only to be handed to the deferred
+        // close, which takes it out again.
         let process = client.process_session();
         self.providers.insert(tab_id.clone(), client);
         let owner = super::TerminatingOwner {
@@ -754,12 +724,8 @@ impl Engine {
         }
     }
 
-    /// Decide a worktree-manager removal against LIVE state, at the moment it
-    /// is asked for, never against the listing the user was looking at: an
-    /// agent holding the folder now, one being created on it now, or a removal
-    /// of it already under way (its agent was just deleted) refuses it. An
-    /// admitted removal is announced before this returns, so from here on
-    /// nothing new starts in the folder. `None` for an unknown project.
+    /// Decides a worktree-manager removal against live state and, when admitted,
+    /// announces it; an occupant, a create or a removal under way refuses it.
     pub fn admit_manager_removal(
         &self,
         project_id: &str,
@@ -774,16 +740,12 @@ impl Engine {
             .find(|project| project.id == project_id)?
             .clone();
         // Nothing is claimed for a path that cannot be one of this project's
-        // managed worktrees: it must lie strictly inside the project's folder
-        // under dux's worktrees root and must not hold the project's own
-        // checkout. Git's own listing decides the rest on the worker, still
-        // before anything is ended.
+        // managed worktrees; git's listing decides the rest on the worker.
         if !could_be_managed_worktree(&self.paths.worktrees_root, &project, requested) {
             return Some(RemovalAdmission::Refused(RemovalOutcome::NotManaged));
         }
-        // Nothing is claimed here: the claim is taken on the worker, once
-        // git's own listing has confirmed the path is a worktree of this
-        // project, and re-validated under it there.
+        // The claim is taken on the worker, once git's listing has confirmed the
+        // path is a worktree of this project, and re-validated under it.
         if self.removal_coordination.ops.is_being_removed(requested) {
             return Some(RemovalAdmission::Refused(RemovalOutcome::BeingRemoved));
         }
@@ -821,12 +783,8 @@ impl Engine {
 }
 
 impl Engine {
-    /// Decide a Delete folder request for a left-over folder against LIVE
-    /// state, the same way [`Self::admit_manager_removal`] does: outside the
-    /// project's worktrees root, already being removed, or occupied (an
-    /// agent, a standalone agent, a running terminal, an agent being created,
-    /// a project) refuses it. The worker checks the record, the disk and git.
-    /// `None` for an unknown project.
+    /// Decides a Delete folder request against live state, as
+    /// [`Self::admit_manager_removal`] does; `None` for an unknown project.
     pub fn admit_leftover_removal(
         &self,
         project_id: &str,
@@ -841,9 +799,8 @@ impl Engine {
             .iter()
             .find(|project| project.id == project_id)?
             .clone();
-        // A folder that holds the project's own repository is refused with
-        // that reason, before the containment rule says the same thing less
-        // truthfully.
+        // A folder that holds the project's own repository is refused with that
+        // reason, before the containment rule says the same thing less truthfully.
         if crate::worktree_ops::folder_contains(requested, Path::new(&project.path)) {
             return Some(LeftoverAdmission::Refused(
                 LeftoverRemovalOutcome::HoldsProjectCheckout,
@@ -882,10 +839,8 @@ impl Engine {
     }
 }
 
-/// Whether `requested` can be one of `project`'s managed worktrees at all,
-/// decided from paths alone: strictly inside the project's folder under the
-/// worktrees root, and not containing the project's own checkout. A cheap
-/// refusal before anything is claimed; git's listing is the full answer.
+/// Whether `requested` can be one of `project`'s managed worktrees, from paths
+/// alone; the full answer is git's listing.
 fn could_be_managed_worktree(
     worktrees_root: &Path,
     project: &crate::model::Project,
@@ -1027,8 +982,8 @@ mod tests {
         matches!(event, WorkerEvent::WorktreeRemoveWaiting { .. })
     }
 
-    /// Item 10: a delete that finds a pull running in the worktree waits for it,
-    /// says so, and removes the worktree once the pull's completion lands.
+    /// A delete that finds a pull running in the worktree waits for it, says so,
+    /// and removes the worktree once the pull's completion lands.
     #[test]
     fn a_removal_waits_for_a_pull_running_in_the_worktree() {
         let (mut engine, tmp) = test_engine();
@@ -1074,9 +1029,9 @@ mod tests {
         assert!(!branch_exists(&repo, "agent"));
     }
 
-    /// Item 10: a rename that was running when the delete began moves the
-    /// branch; the removal deletes it by its NEW name rather than leaving it
-    /// behind and deleting a name that is already gone.
+    /// A rename running when the delete began moves the branch; the removal
+    /// deletes it by its new name rather than leaving it and deleting a name
+    /// that is already gone.
     #[test]
     fn a_removal_deletes_the_branch_by_the_name_a_running_rename_gave_it() {
         let (mut engine, tmp) = test_engine();
@@ -1125,9 +1080,9 @@ mod tests {
         assert!(!branch_exists(&repo, "old"));
     }
 
-    /// Item 8: a delete during "Recreate the working copy" waits for the
-    /// recreate, then removes the copy it put back, instead of removing the
-    /// missing folder and leaving the recreated one behind.
+    /// A delete during "Recreate the working copy" waits for the recreate, then
+    /// removes the copy it put back, instead of removing the missing folder and
+    /// leaving the recreated one behind.
     #[test]
     fn a_delete_waits_for_a_recreate_and_removes_the_recreated_copy() {
         let (mut engine, tmp) = test_engine();
@@ -1164,8 +1119,8 @@ mod tests {
         assert!(!worktree.exists(), "the recreated copy is removed too");
     }
 
-    /// Item 9: the deferred removal's last-moment occupancy check counts an
-    /// agent being created on the worktree, not only agents already listed.
+    /// The deferred removal's last-moment occupancy check counts an agent being
+    /// created on the worktree, not only agents already listed.
     #[test]
     fn a_deferred_removal_keeps_a_worktree_an_agent_is_being_created_on() {
         let (mut engine, tmp) = test_engine();
@@ -1196,10 +1151,10 @@ mod tests {
         assert!(worktree.exists());
     }
 
-    /// Item 2: a project delete removes its records at once, under ONE keyed
-    /// busy, and each worktree through the deferred removal: a worktree with a
-    /// pull in flight waits for it rather than being removed under it on the
-    /// engine thread. One final, on the busy's key, ends it.
+    /// A project delete removes its records at once, under one keyed busy, and
+    /// each worktree through the deferred removal: a worktree with a pull in
+    /// flight waits for it rather than being removed under it on the engine
+    /// thread. One final, on the busy's key, ends it.
     #[test]
     fn a_project_delete_waits_for_each_worktree_and_reports_once() {
         let (mut engine, tmp) = test_engine();
@@ -1265,8 +1220,8 @@ mod tests {
         assert!(!branch_exists(&repo, "one") && !branch_exists(&repo, "two"));
     }
 
-    /// Item 2: a worktree that cannot be removed is named in the cascade's one
-    /// final, with git's reason, and the other worktrees still go.
+    /// A worktree that cannot be removed is named in the cascade's one final,
+    /// with git's reason, and the other worktrees still go.
     #[test]
     fn a_project_delete_names_each_worktree_it_could_not_remove() {
         let (mut engine, tmp) = test_engine();
@@ -1296,9 +1251,8 @@ mod tests {
         assert!(worktrees[1].exists());
     }
 
-    /// Item 2: a live agent's worktree is not removed while its process is in
-    /// its grace period; the cascade goes through the same deferred path a
-    /// single delete takes.
+    /// A live agent's worktree is not removed while its process is in its grace
+    /// period; the cascade goes through the same deferred path a delete takes.
     #[test]
     fn a_project_delete_lets_a_running_agent_exit_before_removing_its_worktree() {
         let (mut engine, tmp) = test_engine();
@@ -1330,8 +1284,8 @@ mod tests {
         assert!(worktrees[0].exists(), "and its worktree waits for it");
     }
 
-    /// Item 7: a project delete while an agent is being created in it waits for
-    /// that create, then takes the new agent with the rest.
+    /// A project delete while an agent is being created in it waits for that
+    /// create, then takes the new agent with the rest.
     #[test]
     fn a_project_delete_waits_for_an_agent_being_created_in_it() {
         let (mut engine, tmp) = test_engine();
@@ -1391,7 +1345,7 @@ mod tests {
         assert!(!worktrees[0].exists() && !worktrees[1].exists());
     }
 
-    /// Item 7: no new agent is created in a project being deleted.
+    /// No new agent is created in a project being deleted.
     #[test]
     fn no_agent_is_created_in_a_project_being_deleted() {
         let (mut engine, tmp) = test_engine();
@@ -1528,10 +1482,9 @@ mod tests {
         assert!(!status.message.contains("left on disk"), "{status:?}");
     }
 
-    /// Item 7's defence: a create that outlasted the wait lands for a project
-    /// that is gone. Nothing is committed, the process is stopped, and the
-    /// worktree this launch made goes with the branch dux minted, once the
-    /// process has exited.
+    /// A create that outlasted the wait lands for a project that is gone:
+    /// nothing is committed, the process is stopped, and the worktree this
+    /// launch made goes with the branch dux minted, once the process has exited.
     #[test]
     fn a_launch_for_a_deleted_project_is_stopped_and_its_worktree_taken_back() {
         let (mut engine, tmp) = test_engine();
@@ -1607,8 +1560,8 @@ mod tests {
         assert!(!branch_exists(&repo, "late"));
     }
 
-    /// Item 9: a worktree whose agent was just deleted is listed as being
-    /// removed and cannot be removed a second time from the manager.
+    /// A worktree whose agent was just deleted is listed as being removed and
+    /// cannot be removed a second time from the manager.
     #[test]
     fn the_manager_shows_a_pending_removal_and_refuses_a_second_one() {
         let (mut engine, tmp) = test_engine();
@@ -1644,9 +1597,9 @@ mod tests {
         assert!(worktree.exists());
     }
 
-    /// Item 9: "attached" is judged at the moment of removal, from live state:
-    /// an agent being created on the worktree counts, though no snapshot of
-    /// the sessions lists it yet.
+    /// Whether a worktree is attached is judged at the moment of removal, from
+    /// live state: an agent being created on the worktree counts, though no
+    /// snapshot of the sessions lists it yet.
     #[test]
     fn the_manager_refuses_a_worktree_an_agent_is_being_created_on() {
         let (mut engine, tmp) = test_engine();
@@ -1675,9 +1628,9 @@ mod tests {
         ));
     }
 
-    /// Item 9: an admitted manager removal waits for the operations running in
-    /// the worktree, and refuses new ones from the moment it has claimed the
-    /// folder (on the worker, after git's listing confirmed it).
+    /// An admitted manager removal waits for the operations running in the
+    /// worktree, and refuses new ones from the moment it has claimed the folder
+    /// (on the worker, after git's listing confirmed it).
     #[test]
     fn a_manager_removal_waits_for_work_in_the_worktree() {
         let (mut engine, tmp) = test_engine();

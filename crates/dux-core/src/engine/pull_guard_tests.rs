@@ -541,7 +541,7 @@ fn a_switch_checks_the_commit_git_actually_checks_out() {
     );
 }
 
-/// An incoming submodule BELOW the link (`alone/sub`): git replaces the link
+/// An incoming submodule below the link (`alone/sub`): git replaces the link
 /// on its way with a real folder, so the link is judged as the standalone
 /// agent's folder and the pull is refused.
 #[test]
@@ -574,7 +574,7 @@ fn a_submodule_below_a_linked_standalone_folder_is_refused() {
     assert!(error.contains("standalone agent"), "{error}");
 }
 
-/// A submodule at a REAL folder's path is checked out into that folder, so
+/// A submodule at a real folder's path is checked out into that folder, so
 /// git removes nothing and the pull goes ahead even with a project inside.
 #[test]
 fn a_submodule_at_a_real_folder_removes_nothing_and_the_pull_goes_ahead() {
