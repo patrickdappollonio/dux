@@ -1,6 +1,5 @@
-//! GitHub CLI (`gh`) integration helpers used by the PR-sync worker
-//! (`spawn_pr_sync_worker`, `spawn_initial_pr_refresh`, `spawn_pr_check_for_session`).
-//! All helpers shell out to `gh` and parse JSON; no UI deps.
+//! GitHub CLI (`gh`) integration used by the PR-sync worker, which shells out to
+//! `gh` and parses JSON.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -21,42 +20,33 @@ use crate::worker::{
 };
 
 /// Live GraphQL rate-limit snapshot parsed from a batched query's top-level
-/// `rateLimit` field. Lets the PR-sync loop back off before it exhausts the
-/// GraphQL points budget (typically 5000/hour, higher on GitHub Enterprise Cloud).
+/// `rateLimit` field, so the loop can back off before the quota is exhausted.
 #[derive(Clone, Debug)]
 pub(crate) struct RateLimitInfo {
     pub remaining: i64,
     pub(crate) reset_at: Option<chrono::DateTime<chrono::Utc>>,
-    /// What this one query cost, in GraphQL points. Already asked for, and what
-    /// the cycle summary reports: the widened discovery window is a cost
-    /// question, so the log has to be able to answer it.
+    /// What this one query cost, in GraphQL points.
     pub cost: Option<i64>,
 }
 
 /// Per-host outcome of a sync cycle, used to drive the per-host backoff. Only
-/// hosts that were actually queried this cycle appear (a host skipped because it
-/// is already backed off, or one with only zero-network sessions, is absent, so
-/// its backoff window is left untouched rather than spuriously cleared).
+/// hosts actually queried appear, so a skipped host's backoff window is untouched.
 pub(crate) struct HostSignal {
     pub host: String,
     pub rate: Option<RateLimitInfo>,
-    /// A whole-call failure (spawn error / timeout / unparseable-or-null data) on
+    /// A whole-call failure (spawn error, timeout, unparseable or null data) on
     /// at least one of this host's chunks.
     pub(crate) hard_failed: bool,
-    /// The failure looked like GitHub rate-limiting (a 403 / secondary limit, or a
-    /// `RATE_LIMITED` GraphQL error), as opposed to a network/`gh` error. Lets the
-    /// status message say so instead of a vague "network or gh error".
+    /// The failure looked like GitHub rate-limiting rather than a network or
+    /// `gh` error, so the status message can say which.
     pub rate_limited: bool,
 }
 
-/// One sync's answers, one per agent it covered, plus a per-host signal for
-/// every host actually queried.
+/// One sync's answers per agent, plus a per-host signal for every host queried.
 pub(crate) type PrSyncReport = (Vec<PrStatusResult>, Vec<HostSignal>);
 
-/// One chunk's outcome: the answers it brought back (by question index), the
-/// chunk's `rateLimit` snapshot, whether the whole call hard-failed, and
-/// whether that failure looked like rate-limiting. Aggregated per host by
-/// `run_entries`.
+/// One chunk's outcome: answers by question index, its `rateLimit` snapshot,
+/// whether the call hard-failed, and whether that looked like rate-limiting.
 type ChunkOutcome = (
     Vec<(usize, QuestionAnswer)>,
     Option<RateLimitInfo>,
@@ -64,69 +54,45 @@ type ChunkOutcome = (
     bool,
 );
 
-/// Snapshot of the active per-host backoff windows (`host -> until`) passed into
-/// a sync so backed-off hosts are skipped (their questions go unasked and every
-/// pull request keeps what it last knew) without another `gh` call.
+/// Active per-host backoff windows (`host -> until`); a backed-off host is
+/// skipped, so its pull requests keep what they last knew.
 pub(crate) type BackoffSnapshot = std::collections::HashMap<String, Instant>;
 
 /// GraphQL `rateLimit.remaining` floor below which the loop pauses polling
 /// until the quota resets.
 pub(crate) const RATE_LIMIT_BACKOFF_FLOOR: i64 = 100;
 
-/// Max GraphQL aliases per `gh api graphql` invocation. A question emits one or
-/// two aliases; capping the batch keeps every query ~1 GraphQL point AND stays
-/// well under Linux's ~128 KiB per-argv-entry limit for the inlined `-f query=`
-/// arg.
+/// Max GraphQL aliases per `gh api graphql` invocation: a question emits one
+/// or two, and the inlined query must stay under the per-argv-entry limit.
 const MAX_ALIASES_PER_QUERY: usize = 100;
 
-/// How many of a branch's pull requests the discovery alias asks for. The
-/// connection answers oldest-first by creation date and the alias walks it from
-/// the newest end, so this is "the most recently created N pull requests on this
-/// branch name". A branch reused a couple of times needs a handful.
-///
-/// What the window cannot see is an older pull request behind twenty newer ones
-/// on the same name. One the agent already has is still refreshed by its
-/// number, so the window only bounds what discovery can add.
-///
-/// The cost, measured rather than assumed: the query still bills one GraphQL
-/// point, exactly as `first: 1` did, so the quota is unaffected. What grows is
-/// the response body, up to about 17x on a hot ref that really does have twenty
-/// pull requests, worth roughly 5% of the call's wall time. Most refs have one.
+/// How many of a branch's newest pull requests its discovery alias asks for.
+/// A pull request the agent already has is refreshed by number, so the window
+/// only bounds what discovery can add.
 const DISCOVERY_WINDOW: usize = 20;
 
-/// How many of the most recently created pull requests with a given head name
-/// the head-name lookup asks for. It runs only for a branch whose ref may be
-/// gone, and every candidate still has to pass the checks in
-/// [`select_head_name_matches`], so a handful covers a name reused a few times.
+/// How many of the newest pull requests with a given head name the head-name
+/// lookup asks for; every candidate still has to pass `select_head_name_matches`.
 const HEAD_NAME_WINDOW: usize = 5;
 
-/// How much earlier than a branch's birth a pull request may claim to have been
-/// opened and still be counted as the branch's. GitHub stamps `createdAt` with
-/// its own clock and dux stamps the branch with this machine's, so an exact
-/// comparison would refuse the agent's own pull request on a machine whose
-/// clock runs a little fast.
+/// Clock slack when matching a pull request's `createdAt` to the branch's birth:
+/// GitHub and this machine stamp their times from different clocks.
 const HEAD_NAME_CLOCK_SLACK: chrono::TimeDelta = chrono::TimeDelta::minutes(5);
 
 /// What every pull-request node in a sync query asks for.
 const PR_NODE_FIELDS: &str = "number state isDraft title url createdAt updatedAt closedAt \
 mergedAt headRefName headRefOid repository { nameWithOwner }";
 
-/// Hard wall-clock cap on a single `gh` invocation. A hung `gh` (stalled TCP,
-/// DNS hang, credential-helper prompt) must not park a worker thread: we bail
-/// fast and let the next cycle retry rather than block for long.
+/// Hard wall-clock cap on a single `gh` invocation, so a hung `gh` cannot park
+/// a worker thread; the next cycle retries.
 pub(crate) const GH_CALL_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// After we kill a timed-out/failed `gh`, how long to wait for its output-reader
-/// threads to drain before abandoning them (they finish on their own once the
-/// pipe closes). Bounds the wait so a pathological grandchild holding the pipe
-/// open can never freeze the caller.
+/// How long to wait for `gh`'s output-reader threads to drain after a kill
+/// before abandoning them, so a grandchild holding the pipe cannot freeze the caller.
 const GH_READER_DRAIN: Duration = Duration::from_secs(2);
 
-/// Batched PR sync over the shared session snapshot. Every agent's questions
-/// are packed into one or more `gh api graphql` requests per GitHub host (at
-/// most `MAX_ALIASES_PER_QUERY` aliases each), and one [`PrStatusResult`] comes
-/// back per agent, plus a per-host signal for the backoff. Hosts already backed
-/// off in `backoff` are skipped with no `gh` call.
+/// Batched PR sync over the shared session snapshot: every agent's questions go
+/// into `gh api graphql` requests per host, and a backed-off host is skipped.
 pub(crate) fn run_pr_sync(
     sessions: &Arc<Mutex<Vec<PrSyncEntry>>>,
     backoff: &BackoffSnapshot,
@@ -136,12 +102,8 @@ pub(crate) fn run_pr_sync(
     run_pr_sync_scoped(sessions, backoff, policy, trigger, SyncScope::Everything)
 }
 
-/// Which half of the plan a cycle covers.
-///
-/// Only the blind poll narrows: an agent in the list's Inactive tail is polled
-/// on `ui.pr_poll_inactive_interval_seconds` rather than the active clock, so
-/// most of its cycles leave those entries alone. Every deliberate trigger asks
-/// about whatever it was pointed at, whichever tail the agent is in.
+/// Which half of the plan a cycle covers. Only the blind poll narrows, leaving
+/// the list's inactive tail to its own slower clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SyncScope {
     /// Every entry in the plan.
@@ -158,8 +120,7 @@ pub(crate) fn run_pr_sync_scoped(
     trigger: SyncTrigger,
     scope: SyncScope,
 ) -> PrSyncReport {
-    // The plan is replaced whole, so a writer that panicked left a whole one
-    // behind.
+    // The plan is replaced whole, so a panicking writer leaves a whole plan behind.
     let snapshot = sessions
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -168,8 +129,7 @@ pub(crate) fn run_pr_sync_scoped(
     run_entries(&entries, backoff, policy, trigger, chrono::Utc::now())
 }
 
-/// The entries a cycle of the given [`SyncScope`] asks GitHub about. Pure, so
-/// which agents a narrowed cycle leaves alone can be asserted without a `gh`.
+/// The entries a cycle of the given [`SyncScope`] asks GitHub about.
 pub(crate) fn entries_for_scope(entries: Vec<PrSyncEntry>, scope: SyncScope) -> Vec<PrSyncEntry> {
     match scope {
         SyncScope::Everything => entries,
@@ -177,41 +137,27 @@ pub(crate) fn entries_for_scope(entries: Vec<PrSyncEntry>, scope: SyncScope) -> 
     }
 }
 
-/// Whether the blind poll should include the plan's INACTIVE entries this cycle.
-///
-/// `interval_secs == 0` is the user turning the slow clock off, and no elapsed
-/// time ever brings it back. Otherwise an inactive sweep is due once that many
-/// seconds have passed since the last one. Pure so the cadence is testable
-/// without a poller, a clock or a `gh`.
+/// Whether the blind poll should include the plan's inactive entries this cycle.
+/// `interval_secs == 0` is the user turning the slow clock off for good.
 pub(crate) fn inactive_sweep_due(since_last: Duration, interval_secs: u64) -> bool {
     interval_secs != 0 && since_last >= Duration::from_secs(interval_secs)
 }
 
-/// What caused this sync, which decides how much a dormant agent is worth
-/// spending a call on.
-///
-/// It is a CALL-SITE parameter rather than a field on `PrSyncEntry` on purpose:
-/// the blind poll and the initial refresh read the same shared entries vector,
-/// so a per-entry field could not tell them apart.
+/// What caused this sync, which decides whether a dormant agent is worth a call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SyncTrigger {
     /// The periodic poll loop, running on its own with nobody asking.
     BlindPoll,
-    /// An agent was brought to the foreground. Frequent and cheap to provoke:
-    /// tabbing down a sidebar fires one per agent passed through, so it buys
-    /// nothing for a dormant agent whose pull requests are already finished.
+    /// An agent was brought to the foreground. Frequent and cheap to provoke, so
+    /// it buys nothing for a dormant agent whose pull requests are finished.
     Focus,
-    /// A deliberate event: boot, an agent being created, its branch being
-    /// renamed or drifting, an agent exit, or the user asking (a resume or an
-    /// attach). Rare, and each one is a reason to believe something moved, so it
-    /// is the only trigger that spends a call on a dormant agent's closed pull
-    /// requests and finished branch.
+    /// A deliberate event (boot, create, rename, exit, or a user request): the
+    /// only trigger that spends a call on a dormant agent's finished branch.
     OneShot,
 }
 
-/// Single-agent PR check (foreground / create / exit triggers). Shares the
-/// batched machinery with a one-element batch, and returns the per-host signal
-/// so the one-shot caller can arm/clear the shared backoff too.
+/// Single-agent PR check, sharing the batched machinery with a one-element
+/// batch and returning the per-host signals for the shared backoff.
 pub(crate) fn check_pr_for_entry(
     entry: &PrSyncEntry,
     backoff: &BackoffSnapshot,
@@ -262,8 +208,7 @@ enum Ask {
 }
 
 /// What a head-name match is checked against: a name is not an identity, so a
-/// pull request found by one is taken only when its head commit is provably
-/// this branch's.
+/// match is taken only when its head commit is provably this branch's.
 struct HeadEvidence {
     worktree_path: String,
     /// The local branch whose history the head commit may be in.
@@ -323,13 +268,9 @@ fn merged_only(known: &[crate::model::AgentPr], branch: &PrSyncBranch) -> bool {
     rows.peek().is_some() && rows.all(|row| row.state == PrState::Merged)
 }
 
-/// The earlier branches this cycle asks about: the least recently asked first
-/// (one never asked before all of them), at most the configured number, and a
-/// branch whose pull requests are all merged only once the settled recheck has
-/// passed since it was last asked. An exited agent's earlier branches all wait
-/// for that recheck, except on a deliberate trigger: a sidebar of dormant
-/// agents must not cost a cycle's worth of questions each. Every branch that
-/// is eligible is therefore asked within `ceil(eligible / per_cycle)` cycles.
+/// The earlier branches this cycle asks about: least recently asked first, at
+/// most `history_per_cycle`, merged-only ones after the settled recheck, and a
+/// dormant agent's only on a deliberate trigger.
 fn due_history_branches(
     entry: &PrSyncEntry,
     trigger: SyncTrigger,
@@ -353,14 +294,8 @@ fn due_history_branches(
 }
 
 /// Whether a pull request the agent already has is refreshed by number this
-/// cycle, by its state:
-///
-/// | state | agent running | agent exited |
-/// |---|---|---|
-/// | never refreshed | yes | yes |
-/// | open or draft | yes | yes |
-/// | closed | yes | on a deliberate trigger, or once the settled recheck passed |
-/// | merged | no, a merge is final | no |
+/// cycle: merged is final, and an exited agent's closed one waits for the
+/// settled recheck unless a deliberate trigger asks.
 fn refresh_due(
     row: &crate::model::AgentPr,
     entry: &PrSyncEntry,
@@ -401,9 +336,8 @@ fn run_entries(
     )
 }
 
-/// [`run_entries`] with how a worktree's remote is read and how `gh` is
-/// called handed in, so the grouping by host and the merging of every host's
-/// answers can be exercised without git or a `gh`.
+/// [`run_entries`] with the remote resolver and the `gh` call handed in, so host
+/// grouping and answer merging can be exercised without git or a `gh`.
 fn run_entries_with(
     entries: &[PrSyncEntry],
     backoff: &BackoffSnapshot,
@@ -413,8 +347,8 @@ fn run_entries_with(
     resolve_remote: &dyn Fn(&Path) -> git::RemoteResolution,
     call_gh: &dyn Fn(&[&str]) -> GhCallOutcome,
 ) -> PrSyncReport {
-    // The remote each worktree names is the agent's own repository, which
-    // the answers carry back whether or not anything was asked there.
+    // The remote each worktree names is the agent's own repository, carried back
+    // whether or not anything was asked there.
     let remotes: std::cell::RefCell<BTreeMap<std::path::PathBuf, git::GitHubRemote>> =
         std::cell::RefCell::default();
     let questions = plan_entries(
@@ -438,16 +372,13 @@ fn run_entries_with(
     );
     let remotes = remotes.into_inner();
 
-    // Group by host; for each host either skip it (already backed off: nothing
-    // asked, no signal) or chunk its questions by alias budget and emit one
-    // per-host signal driving the backoff.
+    // Group by host; a backed-off host is skipped, and the rest are chunked by
+    // alias budget with one signal per host.
     let instant = Instant::now();
     let mut answers: Vec<(usize, QuestionAnswer)> = Vec::new();
     let mut signals: Vec<HostSignal> = Vec::new();
-    // What GitHub billed for the whole cycle, summed over every chunk actually
-    // run. The per-host signal keeps only the TIGHTEST snapshot (the backoff
-    // cares about what is left, not what was spent), so the total is
-    // accumulated here instead.
+    // GraphQL points billed for the whole cycle, summed over every chunk run:
+    // the per-host signal keeps only the tightest snapshot, not what was spent.
     let mut points = 0i64;
     let mut by_host: BTreeMap<String, Vec<usize>> = BTreeMap::default();
     for (i, question) in questions.iter().enumerate() {
@@ -578,23 +509,15 @@ fn answer_key(info: &PrInfo) -> crate::model::PrKey {
     crate::model::PrKey::new(info.host.clone(), info.owner_repo.clone(), info.number)
 }
 
-/// The remote resolver production uses: the real one, reading the worktree's
-/// `origin` through git, with the user's own configuration applied. That is
-/// correct here, because the rewritten URL is the one git would really contact.
+/// The production remote resolver: reads the worktree's `origin` through git
+/// with the user's configuration applied, so the rewritten URL is the one git contacts.
 fn live_remote_resolver(worktree_path: &Path, policy: &GithubHostPolicy) -> git::RemoteResolution {
     git::resolve_remote_github_repo(worktree_path, policy)
 }
 
-/// The planning half of [`run_entries`], split out so it can be exercised on
-/// its own: it resolves each entry's repository and decides what would be
-/// asked, and it makes no network call and spawns no `gh` process.
-///
-/// The remote resolver is a parameter so the planning can be exercised without
-/// git; in production it is always [`live_remote_resolver`]. That keeps a
-/// planning test from being decided by the developer's own git configuration:
-/// the live resolver shells out with no isolation, deliberately, so that
-/// `url.*.insteadOf` is applied for real, and an inherited rewrite would reach
-/// straight into any test that used it.
+/// The planning half of [`run_entries`]: resolves each entry's repository and
+/// decides what would be asked, with no network call. The resolver is a parameter
+/// so planning can be tested without git or the developer's own git configuration.
 fn plan_entries(
     entries: &[PrSyncEntry],
     resolve_remote: &dyn Fn(&Path) -> git::RemoteResolution,
@@ -615,9 +538,8 @@ fn plan_entries(
     questions
 }
 
-/// One entry's questions: discovery of its branches in the repository its
-/// remote names, and a refresh by number of each pull request it has that is
-/// due, each in its own repository and on its own host.
+/// One entry's questions: discovery for its branches in the repository its
+/// remote names, plus a refresh for each due pull request, wherever it lives.
 fn plan_entry(
     index: usize,
     entry: &PrSyncEntry,
@@ -627,9 +549,9 @@ fn plan_entry(
     now: chrono::DateTime<chrono::Utc>,
     questions: &mut Vec<Question>,
 ) {
-    // Discovery needs the repository the agent pushes to. A remote dux cannot
-    // read, or one on a host dux may not ask about, gets no discovery; the
-    // pull requests it already has are still refreshed where they live.
+    // Discovery needs the repository the agent pushes to: a remote dux cannot
+    // read, or a host it may not ask, gets none, but its existing pull requests
+    // still refresh where they live.
     let target = match remote {
         git::RemoteResolution::Allowed(remote) => {
             // Hostnames are case-insensitive and this value becomes a `gh`
@@ -667,15 +589,13 @@ fn plan_entry(
         let mut on_current = rows_on(&entry.known, current).peekable();
         let has_rows = on_current.peek().is_some();
         let all_terminal = on_current.all(|row| is_terminal(&row.state));
-        // A dormant agent whose branch has nothing open left is asked about on
-        // the deliberate triggers only: tabbing past a sidebar of finished
-        // agents must not spawn a `gh` per agent.
+        // A dormant agent whose branch has nothing open left is asked on the
+        // deliberate triggers only.
         let settled =
             entry.agent_exited && trigger != SyncTrigger::OneShot && has_rows && all_terminal;
         if !settled {
-            // The head-name lookup covers a pull request that was merged and
-            // its branch deleted before dux saw it, which matters only while
-            // nothing open is known on the branch.
+            // The head-name lookup covers a pull request merged and its branch
+            // deleted before dux saw it, which matters while nothing open is known.
             ask(current, current.identity_at, &|| {
                 all_terminal.then(|| HeadEvidence {
                     worktree_path: entry.worktree_path.clone(),
@@ -702,8 +622,8 @@ fn plan_entry(
         if !refresh_due(row, entry, trigger, now) {
             continue;
         }
-        // Discovery of the row's own branch carries every field a refresh
-        // would, so a row that branch's last discovery returned is left to it.
+        // Discovery of the row's own branch carries every field a refresh would,
+        // so a row that branch's last discovery returned is left to it.
         let carried_by_discovery = target.as_ref().is_some_and(|(host, owner, repo)| {
             row.host.eq_ignore_ascii_case(host)
                 && row
@@ -740,13 +660,13 @@ fn plan_entry(
 }
 
 /// What one chunk's query billed, or zero when the call failed or the answer
-/// carried no `rateLimit` (an unbilled call is not a billed one).
+/// carried no `rateLimit`.
 fn chunk_cost(rate: Option<&RateLimitInfo>) -> i64 {
     rate.and_then(|r| r.cost).unwrap_or(0)
 }
 
-/// Keep the snapshot with the fewer remaining points (the more urgent backoff
-/// signal) across chunked calls.
+/// Keep the snapshot with the fewer remaining points, the more urgent backoff
+/// signal, across chunked calls.
 fn tighter_rate_limit(a: Option<RateLimitInfo>, b: Option<RateLimitInfo>) -> Option<RateLimitInfo> {
     match (a, b) {
         (Some(a), Some(b)) => Some(if b.remaining < a.remaining { b } else { a }),
@@ -755,16 +675,14 @@ fn tighter_rate_limit(a: Option<RateLimitInfo>, b: Option<RateLimitInfo>) -> Opt
     }
 }
 
-/// GraphQL-escape a string literal for inlining into the query body. Branch
-/// names can contain `/` and, rarely, `"`; JSON string encoding is a valid
-/// GraphQL string literal.
+/// GraphQL-escape a string for inlining into the query body; JSON string
+/// encoding is a valid GraphQL string literal.
 fn graphql_string(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string())
 }
 
-// The GraphQL alias names. `build_chunk_query` writes them and
-// `parse_chunk_response` reads them back, so both sides MUST derive them from
-// these helpers: a divergence would silently drop every answer.
+// GraphQL alias names, which both the query builder and the response parser
+// derive from these helpers.
 fn repo_alias(k: usize) -> String {
     format!("r{k}")
 }
@@ -778,41 +696,26 @@ fn head_alias(pos: usize) -> String {
     format!("q{pos}_head")
 }
 
-/// Which hosts dux may name when it calls `gh`.
-///
-/// Computed by asking `gh` which hosts it can actually serve, rather than
-/// guessing from the name, which rejects a company server at
-/// `git.company.example`. Stored on the engine and passed explicitly to its
-/// consumers rather than reached for through a process-global.
+/// Which hosts dux may name when it calls `gh`, computed from what `gh` says it
+/// can serve rather than guessed from the name.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum GithubHostPolicy {
-    /// No probe has produced a decisive answer yet, so nothing qualifies. This
-    /// is the initial value, and it is also what a missing `gh` restores: a
-    /// removed `gh` must not leave dux believing in hosts it can no longer reach.
+    /// No decisive probe has produced an answer yet, so nothing qualifies; a
+    /// missing `gh` restores this.
     #[default]
     DenyAll,
-    /// `gh` answered in machine-readable form. Exactly these hosts (lowercased)
-    /// have an ACTIVE account reporting `success`. Nothing is unioned onto this
-    /// set from the name rule: a host `gh` cannot serve must not qualify just
-    /// because it is spelled `github.something`.
+    /// `gh` answered: exactly these lowercased hosts have an active account
+    /// reporting success.
     Hosts(BTreeSet<String>),
     /// The installed `gh` is too old to report its hosts, so eligibility falls
-    /// back to the name rule. Arbitrary enterprise hostnames need a newer `gh`.
+    /// back to the name rule.
     LegacyNameRule,
 }
 
 impl GithubHostPolicy {
-    /// Whether `host` may be handed to `gh`. Compared lowercased, and exactly
-    /// otherwise. An empty host never qualifies: callers that mean github.com say
-    /// so (see `normalize_github_host`), and treating "" as github.com would let
-    /// an unparsed remote through the gate.
-    ///
-    /// Lowercasing is safe here because hostnames are case-insensitive. Trimming
-    /// is not, and is deliberately absent: an address like `git@ github.com:o/r`
-    /// yields the host `" github.com"`, and answering for `github.com` would let
-    /// the caller hand `gh` the spelling it is actually holding. Whitespace or a
-    /// control character in a host is refused outright rather than left to each
-    /// mode, because `LegacyNameRule` would accept `"github.com "` on its own.
+    /// Whether `host` may be handed to `gh`: compared lowercased and otherwise
+    /// exactly, with an empty, whitespace, or control-character host refused.
+    /// Trimming is deliberately absent, so a host must arrive already trimmed.
     pub fn allows(&self, host: &str) -> bool {
         let host = host.to_ascii_lowercase();
         if host.is_empty() || host.chars().any(|c| c.is_whitespace() || c.is_control()) {
@@ -826,12 +729,9 @@ impl GithubHostPolicy {
     }
 }
 
-/// The hosts dux reads an address on as GitHub's, so that a page path pasted
-/// from a browser comes off it: `github.com` always, which needs no sign-in to
-/// be GitHub, plus the hosts the [`GithubHostPolicy`] allows while the GitHub
-/// integration is on. The clone and the destination folder it suggests ask the
-/// same value, and the bootstrap document carries it as `github_hosts` so the
-/// browser's folder suggestion can ask it too.
+/// The hosts dux reads an address on as GitHub's: `github.com` always, plus the
+/// hosts [`GithubHostPolicy`] allows while the integration is on. Serialized for
+/// the browser's folder suggestion as `github_hosts`.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum GithubHosts {
@@ -841,7 +741,7 @@ pub enum GithubHosts {
         hosts: Vec<String>,
     },
     /// `github.com` and any host whose name starts with `github.`: the rule an
-    /// older `gh`, which cannot list its hosts, leaves dux with.
+    /// older `gh` that cannot list its hosts leaves dux with.
     NameRule,
 }
 
@@ -899,9 +799,8 @@ impl GitProtocol {
 pub enum GhProbe {
     /// `gh` is not on PATH.
     NotInstalled,
-    /// The probe timed out or failed to launch. This is NOT the older-`gh`
-    /// case: it decides nothing, must not reach the name-rule fallback, and
-    /// leaves the previously computed policy in place.
+    /// The probe timed out or failed to launch: it decides nothing and leaves
+    /// the previously computed policy in place.
     Transient(String),
     /// `gh` answered. `available` is whether any GitHub feature can work at all.
     Decided {
@@ -915,32 +814,16 @@ pub enum GhProbe {
     },
 }
 
-/// The shape of `gh auth status --active --json hosts`, typed so that anything
-/// that is not that shape fails to deserialize instead of being read loosely.
-///
-/// Only the fields the decision needs are named (`gitProtocol` is read loosely);
-/// `gh` sends more (login, scopes, tokenSource) and serde ignores them, so a
-/// future field cannot break this.
+/// The shape of `gh auth status --active --json hosts`, typed so any other shape
+/// fails to deserialize instead of being read loosely; unnamed fields are ignored.
 #[derive(serde::Deserialize)]
 struct AuthStatusOutput {
     hosts: std::collections::BTreeMap<String, Vec<AuthStatusAccount>>,
 }
 
-/// One account under one host key.
-///
-/// `state`, `active` and `host` are required, so a record missing one, or
-/// carrying null or the wrong type, fails to deserialize and takes the whole
-/// response with it. That is the difference between "gh says no" and "dux could
-/// not read what gh said": optional fields would turn records that decide nothing
-/// into decisive-looking answers, an empty host set that turns every GitHub
-/// feature off, or a map key qualified by a record that never named a host.
-///
-/// A response containing an unreadable record is therefore transient (see
-/// [`decide_gh_probe`]), which preserves the last known good policy. gh 2.95.0
-/// emits all three fields on every account.
-///
-/// `error` is the exception and defaults, because gh tags it `omitempty` and
-/// omits it on a healthy account, so its absence must not fail the parse.
+/// One account under one host key. `state`, `active` and `host` are required, so
+/// an unreadable record fails the whole answer, which the probe then treats as
+/// transient. `error` defaults because `gh` omits it on a healthy account.
 #[derive(serde::Deserialize)]
 struct AuthStatusAccount {
     state: String,
@@ -957,64 +840,41 @@ impl AuthStatusAccount {
     /// Whether this account makes `host_key` (already trimmed and lowercased) a
     /// host dux may name when it calls `gh`.
     fn qualifies(&self, host_key: &str) -> bool {
-        // Every call dux makes names a host and never an account, so `gh` uses
-        // that host's active account: a working sibling cannot vouch for a
-        // broken active one.
+        // Every call names a host and never an account, so only that host's
+        // active account can vouch for it.
         if !self.active {
             return false;
         }
         if self.state != "success" {
             return false;
         }
-        // The map key is what would be handed to `gh`, so a record naming a
-        // different host is describing something else and cannot vouch for
-        // this one.
+        // The map key is what would be handed to `gh`, so the record's host must
+        // match it.
         self.host.trim().eq_ignore_ascii_case(host_key)
     }
 }
 
-/// Parse the stdout of `gh auth status --active --json hosts` into the set of
-/// hosts whose active account works.
-///
-/// Returns `None` when the output is not that shape, which is not on its own the
-/// older-`gh` signal: see [`decide_gh_probe`], where an unparseable answer
-/// selects the fallback only when `gh`'s own diagnostics say it did not
-/// understand the call.
-///
-/// Measured against gh 2.95.0, whose output is one entry per account:
-/// `{"hosts":{"github.com":[{"state":"success","active":true,"host":"github.com",…}]}}`.
-/// Neither the map keys nor the exit code can stand in for `state`: `gh` lists
-/// every host it merely knows, including one whose login has expired, and in
-/// JSON mode it exits zero regardless.
-///
-/// Test-only: the decision itself calls [`parse_auth_status`], which also carries
-/// the failures behind an empty set.
+/// Parse `gh auth status --active --json hosts` into the set of hosts whose
+/// active account works; `None` when the output is not that shape. Test-only.
 #[cfg(test)]
 pub(crate) fn parse_auth_status_hosts(stdout: &str) -> Option<BTreeSet<String>> {
     parse_auth_status(stdout).map(|reading| reading.eligible)
 }
 
-/// Everything the decision needs out of one machine-readable answer: which
-/// hosts work, and what `gh` said about the ones that do not.
-///
-/// The failures are kept because an empty `eligible` is not one answer but
-/// several. `gh` holding no credential at all, `gh` holding one GitHub rejected,
-/// and `gh` being unable to reach GitHub all reduce to "no host qualified", and
-/// only the last of the three is worth retrying. See [`decide_gh_probe`].
+/// Everything the decision needs from one machine-readable answer: which hosts
+/// work, and the failures behind the ones that do not.
 pub(crate) struct AuthStatusReading {
     /// Hosts whose ACTIVE account reports success.
     eligible: BTreeSet<String>,
     /// The git protocol of each eligible host's qualifying account.
     protocols: BTreeMap<String, GitProtocol>,
-    /// `gh`'s own `error` text for every ACTIVE account that did not qualify,
-    /// in host order. Inactive accounts are skipped: dux never names an account
-    /// when it calls `gh`, so a sibling's failure is not this call's problem.
+    /// `gh`'s own `error` text for every active account that did not qualify, in
+    /// host order; inactive accounts are skipped because dux never names one.
     active_errors: Vec<String>,
 }
 
 /// Parse the stdout of `gh auth status --active --json hosts` into the eligible
-/// hosts plus the failures behind the ones that are missing. `None` when the
-/// output is not that shape; see [`parse_auth_status_hosts`].
+/// hosts plus the failures behind the missing ones; `None` when the shape is wrong.
 pub(crate) fn parse_auth_status(stdout: &str) -> Option<AuthStatusReading> {
     let parsed: AuthStatusOutput = serde_json::from_str(stdout.trim()).ok()?;
     let mut reading = AuthStatusReading {
@@ -1044,35 +904,12 @@ pub(crate) fn parse_auth_status(stdout: &str) -> Option<AuthStatusReading> {
     Some(reading)
 }
 
-/// Whether `gh`'s own diagnostics say it did not UNDERSTAND the call, as opposed
-/// to having tried it and failed.
-///
-/// This is the ONLY thing that selects the permissive older-`gh` fallback. The
-/// strings were measured on gh 2.95.0 here:
-///
-/// ```text
-/// $ gh auth status --nope                    stderr: unknown flag: --nope        exit 1
-/// $ gh auth status --active --json bogus     stderr: Unknown JSON field: "bogus" exit 1
-/// $ gh auth bogus                            stderr: unknown command "bogus" …   exit 1
-/// ```
-///
-/// In each case stdout is EMPTY, so "it did not parse" looks like a good enough
-/// signal on its own. It is not: `gh` exits non-zero in JSON
-/// mode for ordinary fatal errors too, so a modern failure was indistinguishable
-/// from an old CLI and either widened the eligible hosts to the name rule or
-/// replaced the last known good policy on what was really a transient fault.
-///
-/// The first two strings are the ones an older `gh` produces for `--active` and
-/// `--json`. They are literals in cobra (`unknown flag: `, `unknown shorthand
-/// flag: `, `unknown command %q for %q`) and in `gh`'s own export layer
-/// (`Unknown JSON field: `), they have been stable across years of releases, and
-/// they are what every script wrapping `gh` already keys off. That is as stable
-/// as a diagnostic gets without `gh` offering a machine-readable capability
-/// query, which it does not.
+/// Whether `gh`'s own diagnostics say it did not understand the call, the only
+/// thing that selects the older-`gh` fallback; a call that ran and failed is
+/// transient. Old `gh` prints an `unknown …` message and leaves stdout empty.
 fn diagnostic_says_gh_cannot_do_this(output: &std::process::Output) -> bool {
-    // Both streams are scanned: `gh` writes these to stderr, but a wrapper or a
-    // future build putting one on stdout should still be understood. stdout has
-    // already failed to parse by the time this runs, so nothing is lost.
+    // Both streams are scanned: `gh` writes these to stderr, but a wrapper may
+    // put one on stdout.
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stderr),
@@ -1085,27 +922,14 @@ fn diagnostic_says_gh_cannot_do_this(output: &std::process::Output) -> bool {
         || text.contains("unknown json field")
 }
 
-/// Text in an account's `error` that means GitHub REJECTED the credential.
-///
-/// The one decisive account failure: a bad token cannot become good on a retry.
-/// Checked BEFORE [`AUTH_STATUS_TRANSIENT_ERROR_MARKERS`] so a body quoting a
-/// retryable-looking word cannot rescue a rejected credential. Both shapes `gh`
-/// produces are measured, as the `MEASURED_JSON_BAD_*_TOKEN` test fixtures.
+/// Text in an account's `error` that means GitHub rejected the credential: a bad
+/// token cannot become good on a retry.
 const AUTH_STATUS_CREDENTIAL_ERROR_MARKERS: &[&str] =
     &["bad credentials", "401 unauthorized", "http 401"];
 
 /// Text in an account's `error` that means the call never got a verdict on the
-/// login: GitHub rate-limited it, answered a server error, or the request did
-/// not arrive at all.
-///
-/// The connection entries read like Go's net stack rather than like `gh` because
-/// `gh` surfaces Go's transport error verbatim (measured on gh 2.95.0 with every
-/// outbound connection refused). The status codes are NOT measured, since a rate
-/// limit cannot be provoked on demand: they are the `HTTP <code>: <message>`
-/// shape carrying what GitHub documents for an exhausted quota (403, 429) and
-/// what a proxy or an outage produces (5xx). A record matching neither table
-/// keeps the decisive reading, so this list can only ever RESCUE an answer from
-/// being latched, never invent a failure.
+/// login: rate-limiting, a server error, or a request that never arrived. A record
+/// matching neither table keeps the decisive reading, so this list can only rescue.
 const AUTH_STATUS_TRANSIENT_ERROR_MARKERS: &[&str] = &[
     "rate limit",
     "http 403",
@@ -1134,8 +958,7 @@ const AUTH_STATUS_TRANSIENT_ERROR_MARKERS: &[&str] = &[
 ];
 
 /// The first account error that says the probe never got an answer, or `None`
-/// when every failure present decides against the user (or there is no failure
-/// text at all, which is what `gh` holding no credential looks like).
+/// when every failure decides or there is no failure text at all.
 fn auth_status_transient_reason(errors: &[String]) -> Option<String> {
     errors.iter().find_map(|error| {
         let lowered = error.to_ascii_lowercase();
@@ -1149,14 +972,9 @@ fn auth_status_transient_reason(errors: &[String]) -> Option<String> {
     })
 }
 
-/// `gh`'s own sentence for "there is no login here at all", which is the one
-/// answer from the plain fallback that genuinely decides against the user.
-///
-/// Measured on gh 2.95.0, where `gh auth status` with an empty config prints
-/// exactly `You are not logged into any GitHub hosts. To log in, run: gh auth
-/// login` and exits 1. Matched as a substring and case-insensitively rather than
-/// exactly, because `gh` wraps it in a banner and has moved the surrounding
-/// punctuation between releases while this clause stayed put.
+/// `gh`'s sentence for "there is no login here at all", the one plain-fallback
+/// answer that decides against the user. Matched case-insensitively as a
+/// substring, because `gh` moves the surrounding punctuation between releases.
 fn plain_status_says_logged_out(output: &std::process::Output) -> bool {
     let text = format!(
         "{}{}",
@@ -1168,19 +986,8 @@ fn plain_status_says_logged_out(output: &std::process::Output) -> bool {
 }
 
 /// Text in a plain `gh auth status` that does not decide whether the user is
-/// logged in.
-///
-/// The single entry is ambiguous by measurement: on gh 2.95.0 a refused token
-/// and a dead network print it BYTE FOR BYTE alike, naming neither the network,
-/// a status code, nor a rate limit (the `MEASURED_PLAIN_*` test fixtures carry
-/// the four runs). dux therefore reads it as transient and retries, and the
-/// sentence the user sees carries `gh`'s own line, so nothing is hidden by the
-/// choice; deciding the other way strands a working login behind a momentary
-/// outage for the rest of the run.
-///
-/// This path RUNS only on a `gh` too old to understand `--json`, whose wording
-/// could not be measured, so an answer this table does not recognise keeps the
-/// decisive reading.
+/// logged in: a refused token and a dead network print it identically, so dux
+/// reads it as transient and retries.
 const PLAIN_STATUS_TRANSIENT_MARKERS: &[&str] = &["failed to log in to"];
 
 /// The transient phrase this output carries, if any, as the diagnostic line it
@@ -1197,9 +1004,8 @@ fn plain_status_transient_reason(output: &std::process::Output) -> Option<String
             .iter()
             .any(|marker| lowered.contains(marker))
     };
-    // The whole diagnostic is several lines of banner; the line carrying the
-    // marker is the one worth putting in the log, minus the cross `gh` bullets
-    // it with, which reads as a stray letter inside dux's own sentence.
+    // The line carrying the marker is what the log needs, minus the cross `gh`
+    // bullets it with, which would read as a stray letter in dux's own sentence.
     let line = text
         .lines()
         .find(|line| carries_marker(line))?
@@ -1215,7 +1021,7 @@ fn plain_status_transient_reason(output: &std::process::Output) -> Option<String
 }
 
 /// Decide the probe's outcome from the machine-readable call, running the plain
-/// `gh auth status` fallback ONLY when `gh` says it did not understand it.
+/// `gh auth status` fallback only when `gh` says it did not understand the call.
 pub(crate) fn decide_gh_probe(
     json: GhCallOutcome,
     plain: impl FnOnce() -> GhCallOutcome,
@@ -1234,14 +1040,11 @@ pub(crate) fn decide_gh_probe(
         GhCallOutcome::Completed(output) => output,
     };
 
-    // Step 1. A parseable answer IS the answer, whatever the exit status, and
-    // nothing is unioned onto it. The status carries no information here: in
-    // JSON mode `gh` exits zero even when a known host is broken.
+    // A parseable answer is the answer whatever the exit status, and nothing is
+    // unioned onto it: in JSON mode `gh` exits zero even for a broken host.
     if let Some(reading) = parse_auth_status(&String::from_utf8_lossy(&output.stdout)) {
-        // A host that works decides on its own merits. Availability is
-        // deliberately not keyed off the exit status: plain `gh auth status`
-        // exits non-zero when ANY known host has a problem, which would let one
-        // stale token disable every GitHub feature on every host.
+        // Availability is not keyed off the exit status: plain `gh auth status`
+        // exits non-zero when any known host has a problem.
         if !reading.eligible.is_empty() {
             return GhProbe::Decided {
                 available: true,
@@ -1249,12 +1052,8 @@ pub(crate) fn decide_gh_probe(
                 protocols: reading.protocols,
             };
         }
-        // Nothing qualified, which is where the three different answers `gh`
-        // collapses into one empty host set have to be told apart. An account
-        // that could not reach GitHub has decided nothing, and recording it as
-        // "not authenticated" would switch every GitHub feature off for the rest
-        // of the run. No accounts at all, and an account GitHub rejected, both
-        // decide.
+        // Nothing qualified: an account that could not reach GitHub decided
+        // nothing, while no accounts at all or a rejected account both decide.
         if let Some(reason) = auth_status_transient_reason(&reading.active_errors) {
             return GhProbe::Transient(format!(
                 "gh auth status could not reach GitHub ({reason}); \
@@ -1268,11 +1067,9 @@ pub(crate) fn decide_gh_probe(
         };
     }
 
-    // The answer did not parse. That alone decides nothing: `gh` also exits
-    // non-zero in JSON mode for an ordinary fatal error, and it can be killed
-    // mid-write. Only `gh` saying it does not UNDERSTAND the call means the
-    // installed one is too old, so everything else is transient and the last
-    // known good policy stands.
+    // An unparseable answer decides nothing by itself: `gh` also exits non-zero
+    // for an ordinary fatal error, and only a capability diagnostic means the
+    // installed one is too old.
     if !diagnostic_says_gh_cannot_do_this(&output) {
         return GhProbe::Transient(format!(
             "gh auth status --json {} and wrote nothing dux could read; \
@@ -1281,9 +1078,8 @@ pub(crate) fn decide_gh_probe(
         ));
     }
 
-    // Step 2, reached ONLY because the machine-readable form does not exist in
-    // older `gh`. Its exit status decides availability and the name rule decides
-    // eligibility.
+    // Reached only because the machine-readable form does not exist in an older
+    // `gh`; its exit status decides availability and the name rule eligibility.
     match plain() {
         GhCallOutcome::TimedOut => GhProbe::Transient(format!(
             "gh auth status timed out after {}s",
@@ -1293,10 +1089,8 @@ pub(crate) fn decide_gh_probe(
         GhCallOutcome::Failed(msg) => GhProbe::Transient(format!("could not run gh: {msg}")),
         GhCallOutcome::Completed(output) => {
             // A non-zero exit decides against the user only when `gh` is talking
-            // about the login. When it is reporting a rate limit, an API error
-            // or a network fault, it has decided nothing: treating that as "not
-            // authenticated" would switch every GitHub feature off until the next
-            // restart.
+            // about the login; a rate limit, API error, or network fault has
+            // decided nothing.
             if !output.status.success()
                 && !plain_status_says_logged_out(&output)
                 && let Some(reason) = plain_status_transient_reason(&output)
@@ -1324,22 +1118,8 @@ pub enum GithubIntegration {
     Disabled,
 }
 
-/// Whether the periodic `gh` re-check is due, as a pure function of the four
-/// things that decide it. The engine owns the clock; this owns the rule.
-///
-/// The rule, in order:
-///
-/// * The integration being off means dux asks nothing at all. Turning it on is
-///   its own immediate probe, so there is nothing to catch up on here.
-/// * [`GhStatus::Available`] stops the timer. Everything works, so polling `gh`
-///   forever would be a process spawn every few minutes for no answer anybody
-///   is waiting for. A later failure moves the status off Available and the
-///   timer starts again on its own, which is why this reads the status live
-///   rather than latching a "we are done" flag.
-/// * A zero interval means the user disabled the periodic re-check. The
-///   on-demand re-check on both surfaces is unaffected.
-/// * A probe that has never run is not due here: the surfaces run the startup
-///   probe themselves, and answering "due" before it lands would double it.
+/// Whether the periodic `gh` re-check is due: off integration, an available
+/// `gh`, a zero interval, or a probe that has never run all mean no.
 pub(crate) fn gh_reprobe_is_due(
     status: crate::model::GhStatus,
     integration: GithubIntegration,
@@ -1360,17 +1140,9 @@ pub(crate) fn gh_reprobe_is_due(
     }
 }
 
-/// Ask `gh` which hosts it can serve. Runs on a background worker; both calls
-/// are bounded so a wedged credential helper cannot park the probe.
-///
-/// `program` is `gh` in production. It is named rather than hardcoded so the
-/// wiring can be tested against a stand-in whose answers are controlled, without
-/// a network call, a real login, or mutating the test process's `PATH`.
-///
-/// A `program` that is not there is [`GhProbe::NotInstalled`], told by the
-/// launch itself: without that, "a failure to launch preserves the last known
-/// good value" would quietly cover `gh` having been uninstalled, and dux would
-/// go on believing in hosts it can no longer reach.
+/// Ask `gh` which hosts it can serve, both calls bounded so a wedged credential
+/// helper cannot park the probe. `program` is a parameter so tests can use a
+/// stand-in; a program that is not there is [`GhProbe::NotInstalled`].
 pub(crate) fn probe_github_hosts(program: &OsStr) -> GhProbe {
     let json = run_program_with_timeout(
         program,
@@ -1382,9 +1154,8 @@ pub(crate) fn probe_github_hosts(program: &OsStr) -> GhProbe {
     })
 }
 
-/// Outcome of a bounded `gh` invocation. `Failed` carries the failure text (a
-/// spawn or wait error) so callers can log the real cause instead of conflating
-/// it with a timeout.
+/// Outcome of a bounded `gh` invocation; `Failed` carries the failure text so
+/// callers can log the cause rather than conflate it with a timeout.
 #[derive(Debug)]
 pub(crate) enum GhCallOutcome {
     Completed(std::process::Output),
@@ -1394,29 +1165,23 @@ pub(crate) enum GhCallOutcome {
     NotFound(String),
 }
 
-/// Run `gh <args>` with piped stdout/stderr drained on threads and a hard
-/// wall-clock cap. On every non-`Completed` exit the child is killed and reaped;
-/// the reader threads are drained with a bounded wait ([`GH_READER_DRAIN`]) and
-/// then abandoned (they self-terminate at EOF) so the caller can never block.
+/// Run `gh <args>` with piped output drained on threads and a hard wall-clock cap;
+/// a non-`Completed` exit kills and reaps the child, then the readers are drained
+/// for [`GH_READER_DRAIN`] and abandoned so the caller can never block.
 pub(crate) fn run_gh_with_timeout(args: &[&str], timeout: Duration) -> GhCallOutcome {
     run_program_with_timeout(OsStr::new("gh"), args, timeout)
 }
 
-/// [`run_gh_with_timeout`] with the program named explicitly, so the host probe
-/// can be exercised end to end against a stand-in `gh` without touching the test
-/// process's `PATH` (which is shared, and unsafe to mutate under a test runner).
+/// [`run_gh_with_timeout`] with the program named, so the probe can be tested
+/// end to end against a stand-in `gh` without mutating the test process's `PATH`.
 fn run_program_with_timeout(program: &OsStr, args: &[&str], timeout: Duration) -> GhCallOutcome {
     let mut cmd = std::process::Command::new(program);
     cmd.args(args);
     run_command_with_timeout(cmd, timeout)
 }
 
-/// Map the shared bounded runner's outcome onto [`GhCallOutcome`], so every `gh`
-/// call site keeps its own vocabulary while the spawn / drain / kill contract
-/// lives in one place, [`crate::bounded_command`], shared with the Tailscale
-/// probe. (That module is deliberately not `git::wait_child_or_kill`, which
-/// pipes only a tiny stderr and never drains stdout, so it cannot be used where
-/// the output is the answer.)
+/// Map the shared bounded runner's outcome onto [`GhCallOutcome`]; the spawn,
+/// drain and kill contract lives in [`crate::bounded_command`].
 fn run_command_with_timeout(cmd: std::process::Command, timeout: Duration) -> GhCallOutcome {
     match crate::bounded_command::run_command_with_timeout(
         cmd,
@@ -1434,9 +1199,8 @@ fn run_command_with_timeout(cmd: std::process::Command, timeout: Duration) -> Gh
     }
 }
 
-/// Build and run one batched GraphQL query for a chunk of same-host questions,
-/// returning the answers it got, the rate-limit snapshot, and whether the
-/// whole call hard-failed (spawn error / timeout / unparseable stdout, as
+/// Build and run one batched query for a chunk of same-host questions, returning
+/// its answers, the rate-limit snapshot, and whether the whole call failed (as
 /// opposed to a per-alias error, which is handled inline).
 fn run_chunk(
     host: &str,
@@ -1447,7 +1211,7 @@ fn run_chunk(
 ) -> ChunkOutcome {
     let (query, pos_repo) = build_chunk_query(questions, chunk);
 
-    // On a spawn failure / timeout the chunk answers nothing, and every pull
+    // On a spawn failure or timeout the chunk answers nothing, and every pull
     // request keeps what it last knew.
     let qarg = format!("query={query}");
     let (data_json, stderr): (Option<serde_json::Value>, String) =
@@ -1455,11 +1219,9 @@ fn run_chunk(
             GhCallOutcome::Completed(output) => {
                 let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
                 let stdout = String::from_utf8_lossy(&output.stdout);
-                // IMPORTANT: `gh api graphql` exits non-zero whenever the response
-                // carries any `errors` (e.g. one deleted-repo alias returns
-                // `repository: null` + NOT_FOUND), but `data` is still present. Parse
-                // stdout regardless of exit status; a single bad alias must not
-                // poison the whole batch.
+                // `gh api graphql` exits non-zero when any alias errors, but `data`
+                // is still present; parse stdout whatever the exit status, so one
+                // bad alias cannot poison the batch.
                 (
                     serde_json::from_str::<serde_json::Value>(stdout.trim()).ok(),
                     stderr,
@@ -1476,9 +1238,8 @@ fn run_chunk(
                 (None, format!("failed to run gh: {msg}"))
             }
         };
-    // Collapse both an absent `data` key and an explicit `data: null` (a real
-    // GraphQL execution-failure shape) to "no data", so both drive the
-    // hard-failure path.
+    // An absent `data` and an explicit `data: null` both mean no data, so both
+    // drive the hard-failure path.
     let data = data_json
         .as_ref()
         .and_then(|j| j.get("data"))
@@ -1486,36 +1247,17 @@ fn run_chunk(
     let hard_failed = data.is_none();
     let mut rate_limited = false;
     if hard_failed {
-        // Always log a total failure (not gated on stderr being non-empty), with
-        // the host and how many sessions it affected, so a stuck PR badge is
-        // traceable. Include GitHub's own error text when present.
+        // Logged even when `gh` wrote no stderr, so a stuck PR badge is traceable.
         let errors = data_json
             .as_ref()
             .and_then(|j| j.get("errors"))
             .map_or_default(std::string::ToString::to_string);
-        // Distinguish rate-limiting (a 403 / secondary limit, or a RATE_LIMITED
-        // GraphQL error) from a generic network/gh failure so the status message
-        // can say which. Scan gh's stderr and the GraphQL errors payload.
+        // Distinguish rate-limiting from a generic network or `gh` failure so the
+        // status message can say which; scan stderr and the GraphQL errors payload.
         rate_limited = looks_rate_limited(&stderr) || looks_rate_limited(&errors);
-        // Both `stderr` and `errors` go to the log VERBATIM, deliberately.
-        //
-        // What can appear in them is GitHub's own error text, which for a
-        // failure on a private repository names that repository and its owner.
-        // That is worth writing down once so the next reader does not have to
-        // work out whether it matters.
-        //
-        // It does not, for three reasons that hold together. The line is
-        // `debug`, and the default level is `info`, so it is not even written
-        // unless somebody turned debugging on to investigate exactly this. The
-        // destination is a local file in the user's own dux directory, not a
-        // network sink. And dux never handles a GitHub token: `gh` authenticates
-        // itself from its own keyring, so a credential is not among the things
-        // that can land here.
-        //
-        // Against that, the text is the whole value of the line. A stuck PR
-        // badge is diagnosed from what GitHub actually said, and a summarised or
-        // truncated version would routinely drop the sentence that explains it.
-        // So: verbatim, and a reason rather than a redaction.
+        // Both `stderr` and `errors` are logged verbatim: the text is GitHub's
+        // own, the line is `debug`-only and local, and dux never holds the token;
+        // a summary would drop the sentence that explains a stuck badge.
         logger::debug(&format!(
             "[gh-integration] gh api graphql failed for host {host} ({}, rate_limited={rate_limited}): {stderr}{}",
             crate::text::count_of(chunk.len(), "question"),
@@ -1537,8 +1279,8 @@ fn run_chunk(
     (out, rate, hard_failed, rate_limited)
 }
 
-/// Heuristic: does this `gh`/GraphQL failure text indicate GitHub rate-limiting
-/// (a primary/secondary API rate limit) rather than a plain network/`gh` error?
+/// Heuristic: does this `gh` or GraphQL failure text indicate GitHub rate-limiting
+/// rather than a plain network or `gh` error?
 fn looks_rate_limited(text: &str) -> bool {
     let t = text.to_ascii_lowercase();
     t.contains("rate limit")
@@ -1547,14 +1289,12 @@ fn looks_rate_limited(text: &str) -> bool {
         || t.contains("abuse detection")
 }
 
-/// Build the batched GraphQL query for a chunk of questions plus the
-/// per-position repo-alias index (`pos_repo[pos] == k` means question `q{pos}`
-/// lives under `r{k}`), so the response can be reparsed. Pure, with no I/O, so
-/// it is unit-testable.
+/// Build the batched query for a chunk plus the per-position repo-alias index
+/// (`pos_repo[pos] == k` means question `q{pos}` lives under `r{k}`), so the
+/// response can be reparsed.
 fn build_chunk_query(questions: &[Question], chunk: &[usize]) -> (String, Vec<usize>) {
-    // Group the chunk's questions by repository → one aliased
-    // `repository(...)` block each. GitHub reads owner and name without regard
-    // to case, so two spellings of one repository share a block.
+    // Group the chunk's questions by repository into one aliased block each;
+    // GitHub compares owner and name without case.
     let mut groups: BTreeMap<(String, String), (String, String, Vec<usize>)> = BTreeMap::default();
     for (pos, &i) in chunk.iter().enumerate() {
         let question = &questions[i];
@@ -1586,23 +1326,9 @@ fn build_chunk_query(questions: &[Question], chunk: &[usize]) -> (String, Vec<us
         for &pos in positions {
             match &questions[chunk[pos]].ask {
                 Ask::Discovery { name, head, .. } => {
-                    // Discovery asks for a WINDOW of the branch's pull
-                    // requests and picks among them in Rust, rather than for
-                    // one node in a chosen order.
-                    //
-                    // Measured against two real repositories: GitHub IGNORES
-                    // `orderBy` on `associatedPullRequests`. The connection
-                    // answers oldest-first by creation date whatever is
-                    // passed, so `first: 1` with any orderBy returned the
-                    // OLDEST pull request on the branch. `last` walks from the
-                    // newest end, which is where the interesting nodes are.
-                    //
-                    // Each node names its own repository, because this
-                    // connection is not confined to the repository the alias
-                    // was asked under: a fork's pull request whose head is
-                    // this ref appears here too (measured on golang/go). Those
-                    // are somebody else's pull requests and
-                    // `parse_chunk_response` drops them.
+                    // Discovery reads a window and picks in Rust: GitHub ignores
+                    // `orderBy` and answers oldest-first, so `last` is the newest end.
+                    // Fork pull requests appear too, so nodes name their repository.
                     let qname = graphql_string(&format!("refs/heads/{name}"));
                     let _ = writeln!(
                         q,
@@ -1610,12 +1336,9 @@ fn build_chunk_query(questions: &[Question], chunk: &[usize]) -> (String, Vec<us
                         ref_alias(pos),
                     );
                     if head.is_some() {
-                        // The same question asked by head NAME, which still
-                        // answers after a merge deleted the branch and the ref
-                        // lookup above came back null. A name is not an
-                        // identity, so each node carries what
-                        // `select_head_name_matches` needs to refuse an older
-                        // pull request that merely used the same name.
+                        // The same question by head name, which still answers
+                        // after a merge deleted the branch; each node carries what
+                        // `select_head_name_matches` needs to refuse a reused name.
                         let _ = writeln!(
                             q,
                             "    {}: pullRequests(headRefName: {}, states: [OPEN, MERGED, CLOSED], last: {HEAD_NAME_WINDOW}) {{ nodes {{ {PR_NODE_FIELDS} headRepository {{ nameWithOwner }} }} }}",
@@ -1639,12 +1362,9 @@ fn build_chunk_query(questions: &[Question], chunk: &[usize]) -> (String, Vec<us
     (q, pos_repo)
 }
 
-/// Map a GraphQL `data` object (or `None` when the call failed) back to the
-/// answer each of the chunk's questions got. A question whose repository or
-/// alias is missing from the answer gets none, so one bad alias never poisons
-/// the batch, and a failed call answers nothing at all. Pure apart from the
-/// head-commit check passed in, so it is unit-testable with a synthetic
-/// response.
+/// Map a GraphQL `data` object, or `None` when the call failed, back to each
+/// question's answer. A missing repository or alias answers nothing, so one bad
+/// alias never poisons the batch.
 fn parse_chunk_response(
     questions: &[Question],
     chunk: &[usize],
@@ -1664,8 +1384,8 @@ fn parse_chunk_response(
             .get(repo_alias(pos_repo[pos]).as_str())
             .filter(|v| !v.is_null())
         else {
-            // A repository GitHub answered null for is gone or out of reach:
-            // a refresh there is asked and answered with nothing.
+            // A repository GitHub answered null for is gone or out of reach: a
+            // refresh there is asked and answered with nothing.
             if matches!(question.ask, Ask::Refresh { .. }) {
                 out.push((i, QuestionAnswer::Refresh(None)));
             }
@@ -1707,9 +1427,8 @@ fn parse_chunk_response(
                         ref_gone: true,
                     }
                 } else {
-                    // A node dux cannot parse (an unrecognised state, a
-                    // missing number) drops on its own and leaves its siblings
-                    // alone.
+                    // A node dux cannot parse (an unrecognised state, a missing
+                    // number) drops on its own and leaves its siblings alone.
                     let nodes: Vec<PrInfo> = ref_value
                         .get("associatedPullRequests")
                         .and_then(|a| a.get("nodes"))
@@ -1746,11 +1465,9 @@ fn parse_chunk_response(
     (out, rate)
 }
 
-/// Which of a branch's discovery window to record for the agent. Every one it
-/// already has is refreshed. A new one is the branch's when it was opened after
-/// the branch was born (give or take [`HEAD_NAME_CLOCK_SLACK`]); when nothing
-/// says when the branch was born, only the one [`select_discovered_pr`] picks
-/// is taken, so a branch name reused many times never floods the list.
+/// Which of a branch's discovery window to record: everything the agent already
+/// has, plus a new one opened after the branch was born. When the birth time is
+/// unknown, only the one `select_discovered_pr` picks is taken.
 fn keep_discovered(
     nodes: Vec<PrInfo>,
     identity_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -1775,9 +1492,8 @@ fn keep_discovered(
         .collect()
 }
 
-/// Whether a fresh answer differs from what the badge already said. Number and
-/// state are the whole badge, so a title or url edit is deliberately not a
-/// change worth a line in the log.
+/// Whether a fresh answer differs from what the badge already said: number and
+/// state are the whole badge, so a title or url edit is not a change worth logging.
 pub(crate) fn pr_badge_changed(previous: Option<&PrInfo>, fresh: Option<&PrInfo>) -> bool {
     let old = previous.map(|p| (p.number, pr_state_word(&p.state)));
     let new = fresh.map(|p| (p.number, pr_state_word(&p.state)));
@@ -1789,9 +1505,7 @@ fn pr_state_word(state: &PrState) -> &'static str {
     state.word()
 }
 
-/// The per-cycle debug summary: how many agents the cycle covered, how many
-/// questions it asked, how many of them GitHub answered, and what GitHub
-/// billed for the whole cycle.
+/// The per-cycle debug summary: agents, questions, answers and GraphQL points.
 fn format_sync_cycle_summary(
     trigger: SyncTrigger,
     agents: usize,
@@ -1810,9 +1524,8 @@ fn format_sync_cycle_summary(
     )
 }
 
-/// The per-session info line, naming the branch and both sides of the move.
-/// Raised where a result is applied to the badge, so the log says what the user
-/// actually sees.
+/// The per-session info line, naming the branch and both sides of the move, raised
+/// where a result is applied to the badge.
 pub(crate) fn format_pr_change(
     branch: &str,
     previous: Option<&PrInfo>,
@@ -1831,18 +1544,8 @@ fn describe_pr_badge(pr: Option<&PrInfo>) -> String {
 }
 
 /// Whether a discovery node is a pull request of the repository the alias was
-/// asked under.
-///
-/// It has to be asked, because `associatedPullRequests` is NOT confined to that
-/// repository: a fork's pull request whose head is this very ref is associated
-/// with it too (measured on golang/go, whose ref carries pull requests from
-/// several forks). Such a node is another repository's pull request, and the
-/// window plus the newest-and-open-first rule would actively prefer it, storing
-/// a foreign number against this session's repo.
-///
-/// A node that does not name a repository at all is kept: the query asks for the
-/// name, so an answer without one is a server that did not say rather than a
-/// foreign pull request, and dropping it would wipe a badge on a guess.
+/// asked under. The connection also carries a fork's pull request for the same
+/// ref; a node that names no repository is kept, because the query asks for the name.
 fn node_belongs_to(node: &serde_json::Value, owner_repo: &str) -> bool {
     node.get("repository")
         .and_then(|r| r.get("nameWithOwner"))
@@ -1850,32 +1553,18 @@ fn node_belongs_to(node: &serde_json::Value, owner_repo: &str) -> bool {
         .is_none_or(|name| name.eq_ignore_ascii_case(owner_repo))
 }
 
-/// Pick the one pull request a branch's discovery window is about.
-///
-/// The window is whatever GitHub returned, and nothing about its order can be
-/// relied on (the `orderBy` argument on this connection is ignored, measured),
-/// so the choice is made here rather than by taking an element:
-///   - an OPEN pull request wins over a merged or closed one, whatever the
-///     numbers: it is the one somebody is working on right now
-///   - among pull requests in the same standing, the highest number wins, which
-///     is the most recent one on a branch name that has been reused
+/// Pick the one pull request a branch's discovery window is about: an open one
+/// wins over a merged or closed one, then the highest number wins. The window's
+/// own order cannot be relied on.
 fn select_discovered_pr(nodes: Vec<PrInfo>) -> Option<PrInfo> {
     nodes
         .into_iter()
         .max_by_key(|pr| (pr.state == PrState::Open, pr.number))
 }
 
-/// The pull requests a head-name lookup found for a branch whose ref is gone.
-///
-/// A head name is not an identity: branch names are reused, so an older pull
-/// request from an earlier branch of the same name answers the lookup just as
-/// well. A node is accepted only when every one of these holds:
-///   - its head repository is the queried repository, not a fork (a node whose
-///     head repository is gone cannot be shown to be this one);
-///   - it was opened after the branch was born, give or take
-///     [`HEAD_NAME_CLOCK_SLACK`], when dux knows when that was;
-///   - its head commit is provably the branch's (`head_commit_is_the_branchs`,
-///     which refuses a commit this clone does not have).
+/// The pull requests a head-name lookup accepted for a branch whose ref is gone:
+/// only nodes whose head repository is the queried one, opened after the branch
+/// was born, and whose head commit is provably the branch's.
 fn select_head_name_matches(
     question: &Question,
     name: &str,
@@ -1917,10 +1606,9 @@ fn select_head_name_matches(
         .collect()
 }
 
-/// The production check for [`select_head_name_matches`]: whether `head_oid`
-/// is the branch's recorded tip, is in the history of its local branch, or is
-/// an ancestor of its recorded tip. Runs git, which is fine here because the
-/// whole sync runs on a background worker.
+/// Whether `head_oid` is the branch's recorded tip, is in the history of its local
+/// branch, or is an ancestor of its recorded tip. Runs git, which is fine on a
+/// background worker.
 fn head_commit_is_the_branchs(evidence: &HeadEvidence, head_oid: &str) -> bool {
     let worktree = Path::new(&evidence.worktree_path);
     evidence.tip.as_deref() == Some(head_oid)
@@ -1947,13 +1635,8 @@ fn parse_rate_limit(data: &serde_json::Value) -> Option<RateLimitInfo> {
     })
 }
 
-/// Reconstruct a `PrInfo` from stored data without a network call.
-/// Used wherever a call is skipped or failed and the stored row is the answer.
-/// Reconstruct a live [`PrInfo`] from a stored PR row's decoded state, or `None`
-/// when the stored state string is unrecognized. Shared by the PR-sync
-/// reconstruction paths and by `Engine::seed_pull_requests_from_store` (startup PR
-/// badge seeding), so the "OPEN"/"MERGED"/"CLOSED" decode lives in exactly one
-/// place instead of being re-implemented per surface.
+/// Reconstruct a live [`PrInfo`] from a stored PR row, or `None` when its state
+/// string is unrecognized. The one place the stored state strings are decoded.
 pub(crate) fn reconstruct_pr_from_stored(stored: &StoredPr) -> Option<PrInfo> {
     reconstruct_from_stored(stored)
 }
@@ -2048,24 +1731,16 @@ pub(crate) fn pull_request_url(host: &str, owner_repo: &str, number: u64) -> Str
     format!("https://{host}/{owner_repo}/pull/{number}")
 }
 
-/// The `--repo` argument for a `gh` call: ALWAYS `host/owner/repo`, including
-/// for github.com.
-///
-/// A bare `owner/repo` makes `gh` resolve the host from its own default, and the
-/// `GH_HOST` environment variable overrides that resolution, so a user who
-/// exports `GH_HOST` pointing at their company server had dux's github.com
-/// lookups quietly sent there instead. Naming the host is also what makes the
-/// per-host authentication check meaningful: the host dux qualified is then the
-/// host `gh` actually contacts. Verified against gh 2.95.0: the host-qualified
-/// form is accepted and ignores a conflicting `GH_HOST`; the bare form does not.
+/// The `--repo` argument for a `gh` call: always `host/owner/repo`, including for
+/// github.com. A bare `owner/repo` lets `GH_HOST` redirect the call to another
+/// host, and naming the host is what makes the per-host sign-in check meaningful.
 pub(crate) fn gh_repo_arg(host: &str, owner_repo: &str) -> String {
     let host = normalize_github_host(host);
     format!("{host}/{owner_repo}")
 }
 
-/// Argument list for the bounded `gh pr view` lookup. Split out of
-/// [`run_pull_request_lookup_job`] so the exact argv dux builds can be asserted
-/// against a stand-in `gh`, without a network call or a real login.
+/// The argv for the bounded `gh pr view` lookup, split out so a stand-in `gh` can
+/// assert exactly what dux asks without a network call or a real login.
 pub(crate) fn pr_view_args(host: &str, owner_repo: &str, number: u64) -> Vec<String> {
     vec![
         "pr".to_string(),
@@ -2078,11 +1753,9 @@ pub(crate) fn pr_view_args(host: &str, owner_repo: &str, number: u64) -> Vec<Str
     ]
 }
 
-/// The exact host spelling the sync planner produces: empty means github.com,
-/// and hostnames compare (and are stored) lowercased. `apply_pr_attach` stores
-/// pins through this so a stored pin is byte-identical to what the planner
-/// derives; an unnormalized host would never match and the pin would never
-/// refresh.
+/// The exact host spelling the planner produces: empty means github.com, and
+/// hostnames are stored lowercase. A stored pin must match this spelling byte for
+/// byte or it would never refresh.
 pub(crate) fn normalized_github_host(host: &str) -> String {
     normalize_github_host(host).to_ascii_lowercase()
 }
@@ -2095,30 +1768,9 @@ fn normalize_github_host(host: &str) -> &str {
     }
 }
 
-/// Parse a user-typed PR reference into a [`PullRequestLookup`] for the selected
-/// project's GitHub remote.
-///
-/// The grammar lives in [`crate::pr_reference`], which is deliberately separate
-/// from the parser for a project's CONFIGURED address (see that module's docs
-/// for why the two rules differ). This function is what turns a parsed
-/// reference into a lookup against a project the caller has already chosen, and
-/// it owns the three things that need the project to answer:
-///
-/// * **The host gate.** A host the user WROTE is the SECOND place a host can
-///   enter dux, qualified separately from a project's configured address so
-///   that fixing only the other gate would leave an enterprise user able to
-///   have their project recognised but not their pasted URL. Both ask the same
-///   policy, and both compare lowercased. A reference naming no host (`#123`,
-///   `owner/repo#123`) has nothing to gate; it inherits the selected project's
-///   host, which was itself qualified when it was read.
-/// * **The mismatch refusal.** A reference naming another repository is
-///   rejected with an actionable error, since fetching another repository's PR
-///   head into this project's worktree would silently do the wrong thing.
-/// * **The missing number.** A repository address on its own names no pull
-///   request, so it is refused rather than guessed at.
-///
-/// A pure function, shared by the TUI's new-agent-from-pr prompt and the web's
-/// `CreateAgentFromPr` wire flow.
+/// Parse a user-typed PR reference into a lookup against the selected project:
+/// the typed host must pass `policy`, a named repository must match the project,
+/// and a number is required. Shared by the TUI and web create-from-PR flows.
 pub(crate) fn parse_pull_request_lookup(
     raw_input: &str,
     selected_host: &str,
@@ -2160,15 +1812,9 @@ pub(crate) fn parse_pull_request_lookup(
     })
 }
 
-/// Resolve a PR reference for a project against the GitHub remote and `gh` CLI,
-/// posting [`WorkerEvent::PullRequestResolved`] with the outcome. Runs on a
-/// background thread (it parses the project remote, then shells out to
-/// `gh pr view`). Shared by the TUI's `dispatch_pull_request_lookup` and the
-/// web's `CreateAgentFromPr` flow so both surfaces resolve PRs identically.
-///
-/// `custom_name` carries a caller-supplied display name through to the resolved
-/// PR (`None` for the TUI, which prompts for a name after resolution; `Some` for
-/// the web, which sends the name upfront).
+/// Resolve a PR reference for a project against the GitHub remote and `gh`,
+/// posting [`WorkerEvent::PullRequestResolved`] on a background thread;
+/// `custom_name` is `None` for the TUI and `Some` for the web.
 #[expect(
     clippy::too_many_arguments,
     reason = "every input of the lookup job, handed over once by the surface that starts it"
@@ -2217,25 +1863,9 @@ pub fn run_pull_request_lookup_job(
     });
 }
 
-/// Parse a user-typed PR reference into a lookup for a MANUAL ATTACH to an
-/// existing session. Deliberately NOT [`parse_pull_request_lookup`], whose
-/// project-match refusal is correct for the create flow (fetching another
-/// repository's head into this project's worktree would be wrong) and exactly
-/// backwards here: the whole point of a manual attach is that the PR may live
-/// under any head ref or another repository (a fork). Shares the same
-/// [`crate::pr_reference::parse_typed_reference`] grammar.
-///
-/// * A reference NAMING a repository is taken at its word: the host it typed
-///   (or the session's project remote host when it typed none, else
-///   github.com) is gated through the policy, and the lookup targets the typed
-///   `(host, owner_repo, number)`. No project-match check.
-/// * A BARE number resolves against the session's project remote, and the
-///   three real failure modes are surfaced by name: no GitHub origin (or an
-///   unreadable remote), and a policy-denied host. Bare numbers work exactly
-///   when that remote resolves.
-///
-/// Pure over the pre-resolved `resolution`, so every input form is testable
-/// without git.
+/// Parse a user-typed PR reference for a manual attach: a reference naming a
+/// repository is taken at its word with its host gated by `policy`, while a bare
+/// number resolves against the session project's remote.
 pub(crate) fn parse_attach_pull_request_lookup(
     raw_input: &str,
     resolution: &git::RemoteResolution,
@@ -2248,7 +1878,7 @@ pub(crate) fn parse_attach_pull_request_lookup(
         let host = match reference.host.as_deref() {
             Some(host) => host.to_string(),
             // `owner/repo#123` names no host; it inherits the project's
-            // (already-qualified) remote host, else github.com.
+            // already-qualified remote host, else github.com.
             None => match resolution {
                 git::RemoteResolution::Allowed(remote) => remote.host.clone(),
                 git::RemoteResolution::Denied | git::RemoteResolution::Unresolved => {
@@ -2275,8 +1905,7 @@ pub(crate) fn parse_attach_pull_request_lookup(
     }
 
     let Some(number) = reference.number else {
-        // Unreachable through the parser (a reference without a repository is
-        // always a bare number), kept as a refusal rather than a panic.
+        // Unreachable through the parser, kept as a refusal rather than a panic.
         return Err(
             "Enter a pull request URL, owner/repo#123, or a PR number. A repository \
                     address works too."
@@ -2316,15 +1945,9 @@ pub fn host_not_signed_in(host: &str) -> StatusText {
     ]
 }
 
-/// Resolve a PR reference for a MANUAL ATTACH and post
-/// [`WorkerEvent::PullRequestResolved`] with `purpose: Attach`. Runs on a
-/// background thread (it reads the project's remote, then shells out to
-/// `gh pr view`). Shared by the TUI's attach modal and the web's
-/// `PUT /sessions/:id/pull-request` handler through
-/// [`crate::engine::Engine::dispatch_attach_pull_request`], so both surfaces
-/// resolve attaches identically. `project` is the SESSION's project: its
-/// remote is what a bare number (or a host-less `owner/repo#123`) resolves
-/// against.
+/// Resolve a PR reference for a manual attach and post
+/// [`WorkerEvent::PullRequestResolved`] with `purpose: Attach` on a background
+/// thread. `project` is the session's project, whose remote a bare number uses.
 pub(crate) fn run_attach_pull_request_lookup_job(
     project: Project,
     session_id: String,
@@ -2387,10 +2010,8 @@ pub(crate) struct PullRequestMetadata {
     pub(crate) head_ref_oid: Option<String>,
 }
 
-/// Run `gh pr view` through `program` for `lookup` and read its answer. Needs no
-/// project: callers that already hold one attach it with
-/// [`resolved_pull_request`]. Bounded by [`GH_CALL_TIMEOUT`] so a hung call
-/// (stalled network, credential prompt) cannot strand a busy status forever.
+/// Run `gh pr view` for `lookup` and read its answer; needs no project. Bounded
+/// by [`GH_CALL_TIMEOUT`], so a hung call cannot strand a busy status forever.
 pub(crate) fn look_up_pull_request(
     program: &OsStr,
     lookup: &PullRequestLookup,
@@ -2515,16 +2136,9 @@ pub(crate) fn look_up_default_branch(
     }
 }
 
-/// Stand-in `gh` builders, shared by the probe's own tests and by the wiring
-/// tests on both surfaces. A stand-in is preferred over mocking dux's internals:
-/// it exercises the real two-call protocol, and it needs neither the network,
-/// nor a real login, nor a mutation of the test process's `PATH`.
-///
-/// This is the ONE copy. It is reachable from another crate's integration tests
-/// (which are external crates, so `pub(crate)` and a plain `#[cfg(test)]` would
-/// hide it) through the `test-support` cargo feature, which `dux-tui` and
-/// `dux-web` turn on as a dev-dependency only. A normal `cargo build` of either
-/// surface leaves the feature off, so none of this reaches a shipped binary.
+/// Stand-in `gh` builders for the probe's tests and the wiring tests on both
+/// surfaces, exercising the real two-call protocol without the network, a login, or
+/// a `PATH` mutation. The `test-support` feature lets another crate reach this one copy.
 #[cfg(any(test, feature = "test-support"))]
 pub mod probe_test_support {
     use std::path::{Path, PathBuf};
@@ -2533,16 +2147,9 @@ pub mod probe_test_support {
     /// [`stand_in_gh`] for why it exists.
     const WARMUP_ARG: &str = "--dux-stand-in-warmup";
 
-    /// Write an executable `/bin/sh` stand-in for `gh` into `dir`.
-    ///
-    /// The script is exec'd once here before it is returned, because a freshly
-    /// written executable can be refused with `ETXTBSY` ("Text file busy") in a
-    /// multi-threaded process: any other test forking while this write's file
-    /// descriptor is open inherits it, and until that child execs, the kernel
-    /// sees an open write handle on this file and refuses to run it. That is a
-    /// real, observed flake, not a theoretical one. The warmup swallows the
-    /// window, and it answers [`WARMUP_ARG`] by exiting before the body so a
-    /// stand-in that records its calls does not record this one.
+    /// Write an executable `/bin/sh` stand-in for `gh` into `dir`, running it once
+    /// here so a freshly written file is never refused with `ETXTBSY`; the warmup
+    /// answers [`WARMUP_ARG`] before the body, so it is not recorded as a call.
     ///
     /// # Panics
     ///
@@ -2573,8 +2180,7 @@ pub mod probe_test_support {
     }
 
     /// A stand-in whose machine-readable answer reports each of `hosts` with a
-    /// successful active account, and which fails the plain call (so a test can
-    /// tell the two modes apart).
+    /// successful active account, and which fails the plain call.
     pub fn stand_in_gh_serving(dir: &Path, hosts: &[&str]) -> PathBuf {
         let entries: Vec<String> = hosts
             .iter()
@@ -2587,11 +2193,9 @@ pub mod probe_test_support {
         )
     }
 
-    /// A stand-in that tells the two calls dux makes apart by their first
-    /// word, which `stand_in_gh_serving` cannot: both carry `--json`.
-    /// `auth status ...` answers each of `hosts` (host, `gitProtocol`) with a
-    /// successful active account; `pr view ...` prints `pull_request` when it
-    /// is `Ok`, and exits 1 with the message on stderr when it is `Err`.
+    /// A stand-in that tells the two calls apart by their first word, which
+    /// `stand_in_gh_serving` cannot: `auth status` answers each host with its
+    /// protocol, and `pr view` prints `pull_request` or fails.
     pub fn stand_in_gh_with_pull_request(
         dir: &Path,
         hosts: &[(&str, &str)],
@@ -2605,9 +2209,8 @@ pub mod probe_test_support {
         )
     }
 
-    /// A stand-in that answers only `repo view ...`: `repository` is printed
-    /// when it is `Ok`, and is a message on stderr with a failing exit when it
-    /// is `Err`.
+    /// A stand-in that answers only `repo view`, printing `repository` when `Ok`
+    /// and a failing stderr message when `Err`.
     pub fn stand_in_gh_with_repository(dir: &Path, repository: Result<&str, &str>) -> PathBuf {
         stand_in_gh_with_pull_request_and_repository(dir, &[], Err("not found"), repository)
     }
@@ -4534,8 +4137,6 @@ mod tests {
         .expect_err("a policy-denied remote host is named, not collapsed");
         assert!(err.contains("not signed in"), "got {err}");
     }
-
-    // ── The pull-request sync: questions, rotation, refresh, answers ────────
 
     fn at(text: &str) -> chrono::DateTime<chrono::Utc> {
         text.parse().expect("an RFC 3339 time")
