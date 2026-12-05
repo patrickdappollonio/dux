@@ -6290,19 +6290,8 @@ impl Engine {
             .ok_or_else(|| anyhow::anyhow!("unknown project: {project_id}"))
     }
 
-    /// The directory a CHANGES-PANEL mutation may run in: a managed worktree, or
-    /// a standalone agent's folder when that folder is itself a repository.
-    ///
-    /// Folder-driven, not agent-driven, which is the whole point: a standalone
-    /// agent pointed at a repository stages and commits exactly like any other.
-    /// When the folder is not a repository the refusal carries the folder's own
-    /// quiet sentence, so the user is told the folder has no git repository. An
-    /// unclassified folder fails CLOSED: a mutation on a guess is how a directory
-    /// dux does not understand gets written to.
-    ///
-    /// The pure FILESYSTEM routes do not go through the wire and stay ungated:
-    /// they resolve the agent's directory in `crate::git_routes::resolve_worktree`,
-    /// which is correct for a plain folder.
+    /// The directory a changes-panel mutation may run in: a managed worktree, or
+    /// a standalone folder that is a repository; an unclassified folder is refused.
     fn changes_worktree(&self, session_id: &str) -> anyhow::Result<PathBuf> {
         let access = self
             .session_git_access(session_id)
@@ -6318,17 +6307,8 @@ impl Engine {
         Ok(access.directory().to_path_buf())
     }
 
-    /// List the project's managed worktrees that are currently adoptable as a
-    /// new agent: managed by dux (under the worktrees root) and selectable (no
-    /// live session, not the project checkout). Shells to git via
-    /// `list_worktrees` + `classify_project_worktrees` (bounded plumbing reads,
-    /// no working-tree writes) and is the single source of truth shared by the
-    /// listing handler and the wire re-validation, so the client's path is always
-    /// checked against a fresh classification rather than a stale snapshot.
-    /// Refuse `validated` when a project already has it. Each project is
-    /// compared by the real location remembered when it was loaded or
-    /// checked (see [`crate::project_browser::known_path_key`]), so a
-    /// symlinked spelling is caught without touching the filesystem here.
+    /// Refuse `validated` when a project already has it, by the real location
+    /// remembered at load, so a symlinked spelling is caught without a filesystem read.
     fn refuse_registered(&self, validated: &std::path::Path) -> anyhow::Result<()> {
         if self
             .projects
@@ -7028,7 +7008,6 @@ mod tests {
         assert_eq!(status.message, "Committed.");
         assert_eq!(status.key, None);
 
-        // A scoped status round-trips through serde to the right connection.
         let scoped = WireStatus::new("busy", "Pushing…")
             .with_scope(StatusScope::Connection("conn-7".to_string()));
         let round: WireStatus =
@@ -8884,7 +8863,6 @@ mod tests {
             "msg: {}",
             status.message
         );
-        // PTY removed from the live map and the session detached (not deleted).
         assert!(
             !engine.providers.contains_key(TabIdRef::new("s1-slot")),
             "provider must be dropped"
@@ -9072,7 +9050,6 @@ mod tests {
                 " to shut down…"
             ])
         );
-        // EVERY tab's provider is gone, not just the session-slot one.
         assert!(
             !engine.providers.contains_key(TabIdRef::new("s1-slot")),
             "session-slot tab stopped"
@@ -9081,7 +9058,6 @@ mod tests {
             !engine.providers.contains_key(TabIdRef::new("tab-2")),
             "extra tab stopped"
         );
-        // The agent is detached (not deleted) and its rows survive.
         assert_eq!(
             engine.sessions[0].status,
             crate::model::SessionStatus::Detached
@@ -9896,8 +9872,6 @@ mod tests {
         assert!(engine.pending_change_base_ops.is_empty());
     }
 
-    // ── Change base branch ───────────────────────────────────────────────
-
     #[test]
     fn wire_change_project_base_branch_deserializes() {
         let json = r#"{"command":"change_project_base_branch","args":{"project_id":"p1","branch":"develop"}}"#;
@@ -10222,9 +10196,8 @@ mod tests {
 
     #[test]
     fn checkout_default_branch_resolves_op_with_keyed_success() {
-        // Drive the full two-worker chain (inspect → switch) and assert the
-        // success final REPLACES the busy on the same opaque op id, with the
-        // byte-identical message, the migration's core invariant.
+        // Drive the full two-worker chain (inspect → switch): the success final
+        // replaces the busy on the same op id, with the byte-identical message.
         let (_origin, _clone, work) = clone_repo_on_feature_branch("main");
         let (mut engine, _tmp) = test_engine();
         let mut project = sample_project("p1", &work.to_string_lossy());
@@ -12259,9 +12232,8 @@ mod tests {
             "unexpected message: {}",
             status.message
         );
-        // The success final shares the busy's opaque op id, so it REPLACES the
-        // spinner on the same key (the migration's core invariant), and the op is
-        // consumed from the registry.
+        // The success final shares the busy's opaque op id, so it replaces the
+        // spinner on the same key, and the op is consumed from the registry.
         assert_eq!(
             status.key.as_deref(),
             Some(busy_key.as_str()),
