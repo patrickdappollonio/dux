@@ -1,14 +1,5 @@
-//! A bounded, thread-safe tail of the web server's console lines plus a live
-//! count of connected browsers. The web `Console` (the producer, on many tokio
-//! worker threads) pushes here; the flip's server status screen (the consumer,
-//! on the engine-loop thread) reads what arrived since it last looked
-//! ([`ActivityRing::lines_since`]) and scrolls back through its own copy.
-//!
-//! The lines are the very [`LogLine`]s `dux server` prints, so the two surfaces
-//! cannot word anything differently. The buffer keeps the most recent
-//! `capacity` lines (`[server] log_viewer_lines`) and drops the oldest, except
-//! the startup lines, which are pinned ([`ActivityRing::pin_startup`]) so a
-//! busy server cannot evict its own banner and reachability note.
+//! Bounded, thread-safe tail of web server [`LogLine`]s and connected-browser
+//! count, with pinned startup lines that eviction does not drop.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -16,9 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::serve_log::LogLine;
 
-/// A point-in-time read of the whole log: the line generation, the live
-/// browser count, and every line in order (the pinned startup lines, then
-/// the retained rest, oldest first).
+/// Point-in-time copy of the activity ring's state and retained log lines.
 #[derive(Clone, Debug)]
 pub struct ActivitySnapshot {
     /// How many lines were ever pushed, dropped ones included.
@@ -31,31 +20,17 @@ pub struct ActivitySnapshot {
 
 #[derive(Default)]
 struct Held {
-    /// The startup lines, never evicted.
     pinned: Vec<LogLine>,
-    /// Everything after them, bounded by the capacity.
     lines: VecDeque<LogLine>,
 }
 
 struct ActivityInner {
     held: Mutex<Held>,
     capacity: usize,
-    /// How many browsers are connected, kept by the serve's connection registry
-    /// through [`ActivityRing::browsers_gauge`].
     browsers: Arc<AtomicUsize>,
-    /// Bumped on every push (including pushes that drop an older line), so a
-    /// reader can detect new activity without copying the buffer.
     generation: AtomicU64,
-    /// Bumped whenever the pinned lines change, which also moves lines out of
-    /// the bounded part: a reader that sees it move reads everything again.
     pin_version: AtomicU64,
-    /// Every URL the serve can be opened at right now: its listeners, then this
-    /// machine's `MagicDNS` URL and `tailscale serve` routes. Empty until the
-    /// serve publishes them, which the status screen reads as "show the
-    /// addresses captured at start".
     serve_urls: Mutex<Vec<String>>,
-    /// Bumped when [`Self::serve_urls`] changes. Its own counter, because the
-    /// line generation is what counts lines for [`ActivityRing::lines_since`].
     urls_version: AtomicU64,
 }
 
@@ -79,9 +54,8 @@ impl Default for ActivityRing {
 }
 
 impl ActivityRing {
-    /// A ring holding at most `capacity` lines past the pinned ones, read
-    /// through [`crate::config::effective_log_viewer_lines`] (at least 1, at most
-    /// [`crate::config::LOG_VIEWER_LINES_MAX`]).
+    /// Creates a ring retaining at most `capacity` unpinned lines, clamped to
+    /// `1..=`[`crate::config::LOG_VIEWER_LINES_MAX`].
     pub fn new(capacity: usize) -> Self {
         let capacity = crate::config::effective_log_viewer_lines(capacity);
         Self(Arc::new(ActivityInner {
@@ -103,8 +77,7 @@ impl ActivityRing {
         self.0.capacity
     }
 
-    /// A poisoned lock is recovered rather than propagated: this is a lossy,
-    /// display-only buffer, so one panic must not kill the activity subsystem.
+    // Recover poisoned locks: this buffer is lossy and display-only.
     fn held(&self) -> MutexGuard<'_, Held> {
         self.0
             .held
@@ -112,9 +85,8 @@ impl ActivityRing {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Append a line, dropping the oldest unpinned one if the buffer is full,
-    /// then bump the generation, all under the lock so a concurrent reader
-    /// cannot see the new line with the old generation and miss a redraw.
+    /// Appends a line, dropping the oldest unpinned line when full, and advances
+    /// the generation under the lock so readers never see a line without its bump.
     pub fn push(&self, line: LogLine) {
         let mut held = self.held();
         held.lines.push_back(line);
@@ -124,8 +96,7 @@ impl ActivityRing {
         self.0.generation.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Pin the startup: every line logged so far (the warnings raised before
-    /// binding) and then `banner`, so a full buffer never evicts them.
+    /// Pins every line pushed so far followed by `banner` so eviction does not drop them.
     pub fn pin_startup(&self, banner: Vec<LogLine>) {
         let mut held = self.held();
         let earlier: Vec<LogLine> = held.lines.drain(..).collect();
@@ -144,10 +115,8 @@ impl ActivityRing {
         self.0.pin_version.load(Ordering::Relaxed)
     }
 
-    /// The unpinned lines pushed after generation `since` that are still held,
-    /// oldest first, plus the generation they bring the reader up to. Copies
-    /// only what is new, which is what keeps a reader's cost per line rather
-    /// than per buffer.
+    /// Returns the current generation and every still-retained unpinned line
+    /// pushed after `since`, oldest first.
     pub fn lines_since(&self, since: u64) -> (u64, Vec<LogLine>) {
         let held = self.held();
         let generation = self.0.generation.load(Ordering::Relaxed);
@@ -201,8 +170,8 @@ impl ActivityRing {
         self.0.browsers.load(Ordering::Relaxed)
     }
 
-    /// The whole log, pinned lines first. Copies everything, so it is for tests
-    /// and one-off reads, never a per-frame path.
+    /// Copies the entire log (pinned lines first); prefer [`Self::lines_since`]
+    /// on hot paths.
     pub fn snapshot(&self) -> ActivitySnapshot {
         let held = self.held();
         ActivitySnapshot {
@@ -313,9 +282,6 @@ mod tests {
         assert_eq!(texts(&ring.snapshot()), vec!["b"]);
     }
 
-    /// The startup lines (its warnings and the banner, with the reachability
-    /// note) are pinned: however much the server logs afterwards, a full buffer
-    /// never evicts them.
     #[test]
     fn pinned_startup_lines_survive_a_full_buffer() {
         let ring = ActivityRing::new(3);
@@ -379,9 +345,6 @@ mod tests {
 
     #[test]
     fn concurrent_pushes_and_snapshots_stay_consistent() {
-        // Producers push while a reader snapshots in a tight loop, the shape of
-        // the real workload. The ring never exceeds its capacity and a snapshot
-        // never shows more lines than its generation accounts for.
         use std::thread;
 
         const CAP: usize = 50;

@@ -1,13 +1,5 @@
-//! The folders dux creates for standalone agents, under the agents folder
-//! (`[defaults] standalone_agents_directory`, `<dux folder>/agents` when unset).
-//!
-//! Creating one refuses a name that is already taken, atomically, and records
-//! the new directory's identity: its device and inode numbers and a random
-//! mark written into a marker file inside it. Removing one deletes it only
-//! while the directory at its path still holds that mark, reached without
-//! following a symbolic link and without entering another filesystem. Every
-//! function here touches the filesystem and belongs on a worker or a blocking
-//! pool.
+//! Creates and mark-gates deletion of standalone agent folders under
+//! `[defaults] standalone_agents_directory`; all functions do blocking I/O.
 
 use std::io::{Read as _, Write as _};
 use std::os::unix::ffi::OsStrExt as _;
@@ -19,28 +11,22 @@ use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use crate::model::{DirectoryIdentity, FolderMark};
 use crate::status_text::StatusText;
 
-/// The hidden file dux writes into a folder it creates, holding the folder's
-/// mark. Deleting the agent deletes the folder only while this file is there
-/// and still holds that mark; without it the folder is kept.
+/// Hidden marker file written into dux-created agent folders; deletion proceeds
+/// only while this file exists and still holds the recorded mark.
 pub const MARKER_FILE_NAME: &str = ".dux-agent-folder";
 
-/// What the marker file says to a person who opens it, ahead of the mark.
 const MARKER_TEXT: &str = "dux created this folder for a standalone agent. Deleting that agent \
 in dux can delete this folder and everything in it, but only while this file is here and \
 unchanged. Delete this file to keep the folder whatever happens to the agent.\n";
 
-/// The line in the marker file that carries the mark.
 const MARK_PREFIX: &str = "mark: ";
 
-/// The most of a marker file dux reads.
 const MARKER_READ_LIMIT: u64 = 4096;
 
-/// The name a fresh marker file is written under before it replaces the old.
 const MARKER_SWAP_NAME: &str = ".dux-agent-folder.new";
 
-/// The name of the folder a new standalone agent called `agent_name` gets:
-/// the name with every `/` turned into `-`, so the folder sits directly in the
-/// agents folder. The web's `agentFolderName` is its twin.
+/// Derives the single-level folder name for `agent_name` (trimming and replacing
+/// `/` with `-`); mirrored by `agentFolderName` in the web UI.
 pub fn folder_name_for(agent_name: &str) -> String {
     agent_name.trim().replace('/', "-")
 }
@@ -111,21 +97,14 @@ pub fn create_agent_folder(
     )
 }
 
-/// Create the folder for a new standalone agent called `agent_name` inside
-/// `root`, creating `root` first when it is missing.
-///
-/// The folder itself is created with one `mkdirat` relative to the opened
-/// agents folder, so a folder that is already there, or one created by anyone
-/// else at the same moment, is refused rather than shared. The one exception
-/// is a folder an earlier create made and left before any agent was recorded
-/// in it (see [`take_over_left_folder`]).
+/// Atomically creates `agent_name`'s folder inside `root` (creating `root` if
+/// missing), or reuses an unused leftover folder holding only a valid marker.
 ///
 /// # Errors
 ///
-/// [`CreateAgentFolderError::AlreadyThere`] when the name is taken,
-/// [`CreateAgentFolderError::Held`] when `checks` cannot hold the path, and
-/// [`CreateAgentFolderError::Failed`] when the agents folder or the new folder
-/// cannot be created or read.
+/// [`CreateAgentFolderError::AlreadyThere`] if the name is taken,
+/// [`CreateAgentFolderError::Held`] if `checks.hold` refuses the path, or
+/// [`CreateAgentFolderError::Failed`] on an invalid name or filesystem error.
 pub fn create_agent_folder_with(
     root: &Path,
     agent_name: &str,
@@ -166,8 +145,7 @@ pub fn create_agent_folder_with(
     match mark_new_folder(&root_fd, name.as_str()) {
         Ok(identity) => Ok(CreatedAgentFolder { path, identity }),
         Err(err) => {
-            // Only what this call made goes: the marker, then the folder,
-            // which `unlinkat` removes only while it is empty.
+            // Roll back only the marker and empty directory; leave anything written concurrently.
             let _ = rustix::fs::openat(
                 &root_fd,
                 name.as_str(),
@@ -184,7 +162,6 @@ pub fn create_agent_folder_with(
     }
 }
 
-/// Read the new folder's numbers and write its marker file with a fresh mark.
 fn mark_new_folder(
     root_fd: &rustix::fd::OwnedFd,
     name: &str,
@@ -203,7 +180,6 @@ fn mark_new_folder(
     })
 }
 
-/// Write a marker file called `file_name` with a fresh mark into `dir`.
 fn write_marker(dir: &OwnedFd, file_name: &str) -> std::io::Result<FolderMark> {
     let mut bytes = [0_u8; 16];
     getrandom::fill(&mut bytes).map_err(|err| std::io::Error::other(err.to_string()))?;
@@ -220,9 +196,8 @@ fn write_marker(dir: &OwnedFd, file_name: &str) -> std::io::Result<FolderMark> {
     Ok(mark)
 }
 
-/// Whether a create of `agent_name` in `root` would go ahead with what is at
-/// its folder's path, asking `unused` as the create does. A folder that
-/// cannot be read is not reported as taken: the create says what is wrong.
+/// Reports whether `agent_name` in `root` is already taken (using `unused` to
+/// allow leftover folders); unreadable roots return `false` so create reports the error.
 pub fn new_folder_is_taken(root: &Path, agent_name: &str, unused: &dyn Fn(&Path) -> bool) -> bool {
     let name = folder_name_for(agent_name);
     if name.is_empty() || name == "." || name == ".." {
@@ -244,9 +219,6 @@ pub fn new_folder_is_taken(root: &Path, agent_name: &str, unused: &dyn Fn(&Path)
     }
 }
 
-/// The folder at `name`, opened, when it is one of this user's holding only a
-/// marked marker file, left by a create that never recorded its agent, and
-/// `unused` says nothing uses it.
 fn left_by_a_create(
     root_fd: &OwnedFd,
     name: &str,
@@ -282,8 +254,7 @@ fn left_by_a_create(
     Some((dir, stat))
 }
 
-/// Take over a folder [`left_by_a_create`]; the fresh mark makes a removal
-/// still holding the old one keep it.
+// Replacing the mark atomically stops any concurrent removal holding the old mark.
 fn take_over_left_folder(
     root_fd: &OwnedFd,
     name: &str,
@@ -306,10 +277,8 @@ fn take_over_left_folder(
     })
 }
 
-/// Remove a folder dux created moments ago for an agent that never came up,
-/// while it still holds nothing but its marker file and is still the folder
-/// dux created. A folder anything was written into is kept and let go of,
-/// as [`let_go`] does.
+/// Removes a dux-created folder if it still matches `identity` and holds only
+/// its marker; if anything was written into it, removes the marker and keeps it.
 pub fn remove_if_unused(path: &Path, identity: DirectoryIdentity) {
     let kept = |why: &str| {
         crate::logger::warn(&format!(
@@ -375,12 +344,9 @@ pub struct FolderKept {
     pub reason: StatusText,
 }
 
-/// Whether a deletion removed anything before it stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DeletionProgress {
-    /// Nothing was deleted.
     Untouched,
-    /// Something was deleted.
     Partial,
 }
 
@@ -393,8 +359,6 @@ impl FolderKept {
         }
     }
 
-    /// The deletion of `folder` stopped at `stop`; `unrestored` names the
-    /// directories whose mode could not be given back.
     fn stopped(
         folder: &Path,
         stop: &Stopped,
@@ -470,10 +434,8 @@ impl From<String> for FolderKept {
     }
 }
 
-/// Delete the folder dux created at `path`, and everything in it, while the
-/// directory there still holds `identity`'s mark. No symbolic link is
-/// followed and no other filesystem is entered, and a read-only directory of
-/// this user's inside it is made writable first. The marker file goes last.
+/// Deletes `path` while it holds `identity`'s mark (marker last), without
+/// following symlinks or crossing filesystems, making owner read-only dirs writable.
 ///
 /// # Errors
 ///
@@ -485,8 +447,7 @@ pub fn remove_created_folder(
     remove_created_folder_with(path, identity, &|_, dir| filesystem_of(dir))
 }
 
-/// [`remove_created_folder`], asking `filesystem_of` where each directory is,
-/// by its path inside the folder (`..` for the folder it is in).
+// Test seam for `remove_created_folder`; `filesystem_of` receives relative paths (`".."` for parent).
 fn remove_created_folder_with(
     path: &Path,
     identity: DirectoryIdentity,
@@ -539,9 +500,8 @@ fn remove_created_folder_with(
     }
 }
 
-/// Let go of the folder dux created at `path`: remove its marker file while
-/// it still holds `mark`, so nothing in the folder says dux may delete it.
-/// From then on the folder is the person's. A failure is logged.
+/// Removes `path`'s marker file while it still holds `mark`, relinquishing
+/// dux's ownership of the folder; errors are logged and ignored.
 pub fn let_go(path: &Path, mark: Option<FolderMark>) {
     let opened = match open_created_folder(path, mark, &|_, dir| filesystem_of(dir)) {
         Ok(Some(opened)) => opened,
@@ -566,34 +526,27 @@ pub fn let_go(path: &Path, mark: Option<FolderMark>) {
     }
 }
 
-/// The filesystem a directory is on: its device and what the system says of
-/// the mount it belongs to, which tells a bind mount of the same device apart.
+// Device plus mount info so bind mounts on the same device are told apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Filesystem {
     device: u64,
     mount: Mount,
 }
 
-/// What the system says of the mount a directory belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mount {
-    /// The mount's id.
     #[cfg(target_os = "linux")]
     Id(u64),
-    /// Only whether a filesystem is mounted on the directory itself.
     #[cfg(target_os = "linux")]
     OnMountPoint(bool),
-    /// Nothing, so whether a filesystem is mounted on it cannot be told.
     #[cfg(target_os = "linux")]
     Unknown,
-    /// Nothing, and the device alone tells filesystems apart (macOS).
     #[cfg(not(target_os = "linux"))]
     DeviceOnly,
 }
 
 impl Filesystem {
-    /// Whether this directory, directly inside one on `outer`, is on `outer`
-    /// too; `None` when that cannot be told.
+    // Assumes `self` is a direct child of `outer`; `None` when indeterminate.
     #[cfg_attr(
         not(target_os = "linux"),
         expect(
@@ -618,7 +571,6 @@ impl Filesystem {
     }
 }
 
-/// Which filesystem the opened directory at a path inside the folder is on.
 type FilesystemOf<'a> = &'a dyn Fn(&Path, &OwnedFd) -> rustix::io::Result<Filesystem>;
 
 fn filesystem_of(dir: &OwnedFd) -> rustix::io::Result<Filesystem> {
@@ -628,8 +580,7 @@ fn filesystem_of(dir: &OwnedFd) -> rustix::io::Result<Filesystem> {
     })
 }
 
-/// The mount id where the kernel gives it (5.8 and later), else whether the
-/// directory is a mount point by `/proc/self/mountinfo`.
+// `STATX_MNT_ID` requires Linux 5.8+; fall back to `/proc/self/mountinfo` on older kernels.
 #[cfg(target_os = "linux")]
 fn mount_of(dir: &OwnedFd) -> Mount {
     if let Ok(found) =
@@ -651,8 +602,6 @@ fn mount_of(_dir: &OwnedFd) -> Mount {
     Mount::DeviceOnly
 }
 
-/// Whether `dir` is a mount point by the `mountinfo` text, found by the path
-/// the kernel gives for the open directory.
 #[cfg(target_os = "linux")]
 fn mount_by_mountinfo(dir: &OwnedFd, mountinfo: Option<&str>) -> Mount {
     use rustix::fd::AsRawFd as _;
@@ -662,8 +611,7 @@ fn mount_by_mountinfo(dir: &OwnedFd, mountinfo: Option<&str>) -> Mount {
     let Ok(path) = std::fs::read_link(format!("/proc/self/fd/{}", dir.as_raw_fd())) else {
         return Mount::Unknown;
     };
-    // A directory removed while open, or one outside this process's root,
-    // has no path a mount point could name.
+    // Unlinked dirs (" (deleted)") or paths outside our root cannot match mountinfo.
     let bytes = path.as_os_str().as_bytes();
     if !bytes.starts_with(b"/") || bytes.ends_with(b" (deleted)") {
         return Mount::Unknown;
@@ -671,8 +619,6 @@ fn mount_by_mountinfo(dir: &OwnedFd, mountinfo: Option<&str>) -> Mount {
     is_mount_point(mountinfo, bytes).map_or(Mount::Unknown, Mount::OnMountPoint)
 }
 
-/// Whether `path` is a mount point in the `mountinfo` text; `None` when a
-/// line of it cannot be read.
 #[cfg(target_os = "linux")]
 fn is_mount_point(mountinfo: &str, path: &[u8]) -> Option<bool> {
     let mut found = false;
@@ -683,8 +629,7 @@ fn is_mount_point(mountinfo: &str, path: &[u8]) -> Option<bool> {
     Some(found)
 }
 
-/// A `mountinfo` field with its `\ooo` octal escapes (space, tab, newline,
-/// backslash) turned back into bytes.
+// Decodes Linux `mountinfo` `\ooo` octal escapes back into raw path bytes.
 #[cfg(target_os = "linux")]
 fn unescape_mountinfo(field: &str) -> Option<Vec<u8>> {
     let bytes = field.as_bytes();
@@ -706,7 +651,6 @@ fn unescape_mountinfo(field: &str) -> Option<Vec<u8>> {
 const CANNOT_TELL_MOUNTED: &str = "dux cannot tell on this system whether another filesystem is mounted in it, and dux never \
      deletes inside one";
 
-/// The folder dux created, opened and checked, and the folder it is in.
 struct OpenedFolder {
     parent: OwnedFd,
     dir: OwnedFd,
@@ -714,9 +658,6 @@ struct OpenedFolder {
     filesystem: Filesystem,
 }
 
-/// Open the folder at `path` without following a link anywhere, and check it
-/// is the directory dux created: a directory holding `mark`, on the same
-/// filesystem as the folder it is in. `None` when nothing is there any more.
 fn open_created_folder(
     path: &Path,
     mark: Option<FolderMark>,
@@ -777,8 +718,6 @@ fn open_created_folder(
     }))
 }
 
-/// Why a folder whose recorded `parent` now resolves to `resolved` is kept:
-/// a link on the way to it, named, or a folder on the way renamed or moved.
 fn path_leads_elsewhere(parent: &Path, resolved: &Path) -> StatusText {
     let mut walked = PathBuf::new();
     for part in parent.components() {
@@ -801,7 +740,6 @@ fn path_leads_elsewhere(parent: &Path, resolved: &Path) -> StatusText {
     ]
 }
 
-/// Refuse anything at the folder's path other than a directory.
 fn check_is_directory(stat: &rustix::fs::Stat) -> Result<(), String> {
     match FileType::from_raw_mode(stat.st_mode) {
         FileType::Directory => {}
@@ -821,7 +759,6 @@ fn not_the_created_folder() -> String {
         .to_string()
 }
 
-/// Refuse a folder whose marker file does not hold `mark`.
 fn check_mark(dir: &OwnedFd, mark: Option<FolderMark>) -> Result<(), String> {
     let Some(mark) = mark else {
         return Err(
@@ -843,18 +780,12 @@ fn check_mark(dir: &OwnedFd, mark: Option<FolderMark>) -> Result<(), String> {
     }
 }
 
-/// What the marker file in a folder says.
 enum MarkerFile {
-    /// No plain file is there by that name.
     Missing,
-    /// It could not be read.
     Unreadable(rustix::io::Errno),
-    /// The mark it holds, `None` when it holds none dux can read.
     Holds(Option<FolderMark>),
 }
 
-/// Read the marker file in `dir` without following a link and only from a
-/// plain file.
 fn read_marker(dir: &OwnedFd) -> MarkerFile {
     let file = match rustix::fs::openat(
         dir,
@@ -886,7 +817,6 @@ fn read_marker(dir: &OwnedFd) -> MarkerFile {
     )
 }
 
-/// The names of the entries in the opened directory, without `.` and `..`.
 fn entry_names(dir: &OwnedFd) -> rustix::io::Result<Vec<std::ffi::CString>> {
     let mut entries = rustix::fs::Dir::read_from(dir)?;
     let mut names = Vec::new();
@@ -901,35 +831,26 @@ fn entry_names(dir: &OwnedFd) -> rustix::io::Result<Vec<std::ffi::CString>> {
     Ok(names)
 }
 
-/// Where a deletion stopped, inside the folder, and why.
 struct Stopped {
     at: PathBuf,
     why: StopWhy,
 }
 
 enum StopWhy {
-    /// Another filesystem is mounted there.
     Mounted,
-    /// Whether another filesystem is mounted there cannot be told.
     CannotTellMounted,
     Failed(rustix::io::Errno),
 }
 
-/// One deletion of the contents of a folder dux created.
 struct Walk<'a> {
-    /// The filesystem the folder is on, which the deletion never leaves.
     filesystem: Filesystem,
     filesystem_of: FilesystemOf<'a>,
-    /// This user, whose read-only directories are made writable.
     uid: u32,
     deleted_some: std::cell::Cell<bool>,
-    /// The directories whose mode could not be given back, and why.
     unrestored: std::cell::RefCell<Vec<(PathBuf, rustix::io::Errno)>>,
 }
 
 impl Walk<'_> {
-    /// Delete everything inside the opened directory at `at` but `keep`,
-    /// stopping at the first entry that cannot be deleted.
     fn remove_contents(&self, dir: &OwnedFd, at: &Path, keep: Option<&str>) -> Result<(), Stopped> {
         let failed = |at: &Path| {
             let at = at.to_path_buf();
@@ -990,9 +911,7 @@ impl Walk<'_> {
         Ok(())
     }
 
-    /// Give this user write and search permission on a directory of theirs,
-    /// answering the mode it had when it was changed; a failure shows as the
-    /// deletion inside it failing.
+    // Returns the prior mode if changed; `fchmod` failures surface when unlinking inside `dir`.
     fn make_writable(&self, dir: &OwnedFd) -> Option<Mode> {
         let stat = rustix::fs::fstat(dir).ok()?;
         let mode = Mode::from_raw_mode(stat.st_mode);
@@ -1003,8 +922,6 @@ impl Walk<'_> {
         None
     }
 
-    /// Give a directory that was not deleted the mode [`Self::make_writable`]
-    /// found on it.
     fn restore(&self, dir: &OwnedFd, mode: Option<Mode>, at: &Path) {
         if let Some(mode) = mode
             && let Err(err) = rustix::fs::fchmod(dir, mode)
@@ -1021,7 +938,6 @@ fn ignore_missing(result: rustix::io::Result<()>) -> rustix::io::Result<()> {
     }
 }
 
-/// The device and inode numbers in `stat`, with no mark.
 fn numbers_of(stat: &rustix::fs::Stat) -> DirectoryIdentity {
     DirectoryIdentity {
         device: stat.st_dev.number(),
@@ -1030,10 +946,8 @@ fn numbers_of(stat: &rustix::fs::Stat) -> DirectoryIdentity {
     }
 }
 
-/// A `stat` field as the `u64` that `std`'s `MetadataExt` gives for it. The
-/// field's type differs by target (`st_dev` is a signed 32-bit integer on
-/// macOS and `u64` on Linux), and a signed value is sign-extended, so its bit
-/// pattern is kept and one device always gives one number.
+// Matches `std`'s `MetadataExt` widening (`st_dev` is `i32` on macOS, `u64` on
+// Linux); signed values sign-extend so `MetadataExt` and `Stat` yield the same `u64`.
 trait StatNumber {
     fn number(self) -> u64;
 }
@@ -1066,9 +980,8 @@ impl StatNumber for i64 {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum FolderFiles {
-    /// The folder is there and holds `count` files (every entry that is not a
-    /// folder, links included, at any depth, except the marker file dux keeps
-    /// at its top).
+    /// Non-directory entries (including symlinks) at any depth, excluding dux's
+    /// top-level marker file.
     Counted {
         /// The number of files.
         count: u64,
@@ -1391,7 +1304,6 @@ mod tests {
         assert!(text.contains(&format!("\"{}\"", left[0])), "{text}");
     }
 
-    /// Whether the opened directory sits directly inside `folder`.
     fn dir_is_a_child(dir: &OwnedFd, folder: &Path) -> bool {
         let inode = rustix::fs::fstat(dir).unwrap().st_ino;
         std::fs::read_dir(folder).unwrap().any(|entry| {
@@ -1439,8 +1351,6 @@ mod tests {
         CreateChecks { hold, unused }
     }
 
-    /// A folder an earlier create left holding only its marker file is taken
-    /// over with a fresh mark.
     #[test]
     fn a_folder_left_holding_only_its_marker_file_is_taken_over() {
         let tmp = root();
@@ -1549,7 +1459,6 @@ mod tests {
         );
     }
 
-    /// Two folders never get the same mark.
     #[test]
     fn every_created_folder_gets_its_own_mark() {
         let tmp = root();
@@ -1579,8 +1488,6 @@ mod tests {
         assert!(created.path.join("work.txt").exists());
     }
 
-    /// A marker file holding another mark, or one turned into a link to a
-    /// file that holds the right one, is not the folder's.
     #[test]
     fn a_marker_file_with_another_mark_or_turned_into_a_link_is_not_trusted() {
         let tmp = root();
@@ -1606,7 +1513,6 @@ mod tests {
         assert!(created.path.is_dir());
     }
 
-    /// A record with no mark keeps its folder, whatever is in it.
     #[test]
     fn a_folder_recorded_without_a_mark_is_kept() {
         let tmp = root();
@@ -1620,9 +1526,6 @@ mod tests {
         assert!(created.path.is_dir());
     }
 
-    /// A launch that failed takes back a folder that holds nothing but its
-    /// marker file, and keeps one anything was written into or that is no
-    /// longer the folder dux created.
     #[test]
     fn an_unused_folder_is_taken_back_and_a_used_or_replaced_one_kept() {
         let tmp = root();

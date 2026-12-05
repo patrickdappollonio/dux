@@ -1,14 +1,5 @@
-//! The sentences the add-project branch warning prints, built once as prose
-//! for both surfaces.
-//!
-//! [`crate::add_project_plan`] decides WHICH warning fires; these builders say
-//! it. The terminal UI renders them in its Non-Default Branch dialog and the
-//! browser's `lib/addProjectWarning.ts` builds the same segments, pinned
-//! against each other by `tests/fixtures/prose_cross_language.json`.
-//!
-//! A single line break inside a sentence is where the terminal UI's dialog
-//! breaks the row; the web renders it as the space HTML makes of any line
-//! break.
+//! Shared add-project branch-warning prose, pinned against `lib/addProjectWarning.ts`
+//! via `tests/fixtures/prose_cross_language.json`; embedded `\n` wraps TUI dialog rows.
 
 use crate::prose::Prose;
 
@@ -35,8 +26,7 @@ pub fn worktree_base_note_prose(branch: &str) -> Prose {
         .text(".")
 }
 
-/// The dim note under a warning dux could not be sure of: it names nothing,
-/// but both surfaces print it word for word.
+/// Secondary note shown when the default branch cannot be identified confidently.
 pub fn heuristic_branch_note_prose() -> Prose {
     Prose::new().text(
         "Dux can't confidently identify this repo's default\nbranch, so it won't change \
