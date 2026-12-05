@@ -1450,7 +1450,15 @@ fn report(record: &OperationRecord) -> Result<String, CliError> {
     if !record.message.is_empty() {
         lines.push(record.message.clone());
     }
-    lines.extend(record.parts.iter().map(wait::part_line));
+    // The recreated part exists to settle a warning final as partial; on a plain
+    // success the message already says it.
+    lines.extend(
+        record
+            .parts
+            .iter()
+            .filter(|part| part.outcome != "recreated")
+            .map(wait::part_line),
+    );
     lines.extend(record.created.iter().cloned());
     Ok(lines
         .iter()
@@ -2891,7 +2899,12 @@ pub fn agents_recreate(
     if_attached: IfAttached,
 ) -> Result<Planned, CliError> {
     let listed = find_agent(client, query)?;
-    if let Workspace::Folder { .. } = &listed.workspace {
+    let Workspace::Managed {
+        branch_name,
+        worktree_path,
+        ..
+    } = &listed.workspace
+    else {
         return Err(CliError::new(
             Exit::Usage,
             crate::engine::standalone_agent_refusal(
@@ -2900,7 +2913,7 @@ pub fn agents_recreate(
                 "dux recreates only a worktree it manages for a project's agent.",
             ),
         ));
-    }
+    };
     // Nothing may have shown the agent since its folder went, so the dux looks
     // now; the agent is read again for the restart offer that look settles.
     let look: WorkingCopyLook = client.get_json(&format!(
@@ -2909,20 +2922,6 @@ pub fn agents_recreate(
     ))?;
     let agent = find_agent(client, &listed.id)?;
     let name = agent.name();
-    let Workspace::Managed {
-        branch_name,
-        worktree_path,
-        recreate,
-        ..
-    } = &agent.workspace
-    else {
-        return Err(CliError::new(
-            Exit::Failed,
-            format!(
-                "Agent {name} changed while dux looked at its working copy. Run the command again."
-            ),
-        ));
-    };
     if !look.missing {
         return Err(CliError::new(
             Exit::Failed,
@@ -2933,9 +2932,15 @@ pub fn agents_recreate(
             ),
         ));
     }
-    let offer = recreate
-        .as_ref()
-        .map_or_else(Vec::new, |offer| offer.restart_offer.clone());
+    let offer = if let Workspace::Managed {
+        recreate: Some(recreate),
+        ..
+    } = &agent.workspace
+    {
+        recreate.restart_offer.clone()
+    } else {
+        Vec::new()
+    };
     let mut question = format!(
         "Recreate agent {name}'s working copy at {worktree_path} by checking its branch \
          {branch_name} out there again"
@@ -6490,6 +6495,29 @@ mod settings_tests {
 #[cfg(test)]
 mod repair_tests {
     use super::*;
+
+    /// A recreate that succeeds outright prints its one sentence and nothing
+    /// naming the folder; a partly done one still prints the part.
+    #[test]
+    fn a_plain_recreate_success_prints_only_its_sentence() {
+        let record = |state: &str| -> OperationRecord {
+            serde_json::from_str(&format!(
+                r#"{{"id":"op-1","kind":"agent.recreate","state":"{state}",
+                "message":"Recreated the working copy for agent web.",
+                "parts":[{{"part":"worktree","subject":"/wt/web","outcome":"recreated"}}]}}"#
+            ))
+            .unwrap()
+        };
+        assert_eq!(
+            report(&record("succeeded")).unwrap(),
+            "Recreated the working copy for agent web.\n"
+        );
+        let partly = report(&record("partial")).unwrap_err();
+        assert!(
+            partly.to_string().contains("worktree: /wt/web recreated"),
+            "{partly}"
+        );
+    }
     use crate::client::connect::{Target, connect};
     use crate::client::test_server::{FakeDux, Reply, Seen, private_dir};
 
