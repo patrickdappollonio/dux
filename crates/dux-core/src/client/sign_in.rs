@@ -58,9 +58,8 @@ pub fn look(name: &str, remote: &Remote) -> Result<RemoteDux, CliError> {
     })
 }
 
-/// The instance id to keep with a sign-in that just succeeded: the remote is
-/// asked again, and a dux other than the one `before` found when the sign-in
-/// began refuses the sign-in rather than pin the remote to either.
+/// The instance id to keep with a sign-in that just succeeded, read by asking
+/// the remote again.
 ///
 /// # Errors
 ///
@@ -133,9 +132,8 @@ pub fn login(name: &str, remote: &Remote, password: &str) -> Result<SignedIn, Cl
                 ),
             )
         })?;
-    // The sign-in this one replaces is ended, as a logout would, so a re-login
-    // never leaves a token alive that nothing here holds any more.
-    // One the remote answers 401 for has ended already (a password change ends them all).
+    // Ends the sign-in this one replaces so no token outlives its holder; a 401
+    // means it already ended (a password change ends them all).
     let old_sign_in_kept = remote.token.as_deref().and_then(|old| {
         let ended = token_may_go(name, remote).and_then(|()| end_sign_in(name, remote, old));
         let why = match ended {
@@ -157,9 +155,8 @@ pub fn login(name: &str, remote: &Remote, password: &str) -> Result<SignedIn, Cl
     })
 }
 
-/// Whether a saved sign-in may be sent to what answers at `remote` now: only
-/// to the dux it was issued by. The remote is asked without it; a remote saved
-/// before dux had an id was never pinned, and is sent it as before.
+/// A saved sign-in may go only to the dux that issued it; the remote is asked
+/// without it. A remote saved before dux had an id was never pinned and passes.
 fn token_may_go(name: &str, remote: &Remote) -> Result<(), CliError> {
     let Some(pinned) = &remote.instance else {
         return Ok(());
@@ -195,7 +192,6 @@ pub fn logout(name: &str, remote: &Remote, token: &str) -> Result<(), CliError> 
     }
 }
 
-/// Send the request that ends the sign-in `token`, and hand back the reply.
 fn end_sign_in(name: &str, remote: &Remote, token: &str) -> Result<Response, CliError> {
     send(
         name,
