@@ -68,35 +68,28 @@ function SidebarProvider({
   const isMobile = useIsMobile()
   const [openMobile, setOpenMobile] = React.useState(false)
 
-  // This is the internal state of the sidebar.
-  // We use openProp and setOpenProp for control from outside the component.
   const [_open, _setOpen] = React.useState(defaultOpen)
   const open = openProp ?? _open
   const setOpen = React.useCallback(
     (value: boolean | ((value: boolean) => boolean)) => {
       const openState = typeof value === "function" ? value(open) : value
       if (setOpenProp) {
-        // CONTROLLED: the parent owns the state, and therefore the persistence
-        // too. dux keeps it in its store, where theater mode can refuse a
-        // toggle outright; writing the cookie from in here would record a
-        // preference the parent just declined to take.
+        // Skip the cookie when controlled: the parent owns persistence and may
+        // decline the toggle (e.g. theater mode).
         setOpenProp(openState)
         return
       }
       _setOpen(openState)
 
-      // This sets the cookie to keep the sidebar state.
       document.cookie = `${SIDEBAR_COOKIE_NAME}=${openState}; path=/; max-age=${SIDEBAR_COOKIE_MAX_AGE}`
     },
     [setOpenProp, open]
   )
 
-  // Helper to toggle the sidebar.
   const toggleSidebar = React.useCallback(() => {
     return isMobile ? setOpenMobile((open) => !open) : setOpen((open) => !open)
   }, [isMobile, setOpen, setOpenMobile])
 
-  // Adds a keyboard shortcut to toggle the sidebar.
   React.useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (isSidebarShortcut(event)) {
@@ -109,8 +102,6 @@ function SidebarProvider({
     return () => window.removeEventListener("keydown", handleKeyDown)
   }, [toggleSidebar])
 
-  // We add a state so that we can do data-state="expanded" or "collapsed".
-  // This makes it easier to style the sidebar with Tailwind classes.
   const state = open ? "expanded" : "collapsed"
 
   const contextValue = React.useMemo<SidebarContextProps>(
@@ -137,10 +128,8 @@ function SidebarProvider({
           } as React.CSSProperties
         }
         className={cn(
-          // The collapsed rail is 3rem wide, and 3.5rem under a finger so its
-          // 40px buttons keep the 8px sidebar padding either side. A class and
-          // not an inline style: an inline custom property would beat the
-          // coarse-pointer one.
+          // Set --sidebar-width-icon via class, not inline style above, or it
+          // would override the pointer-coarse width (3.5rem for 40px buttons).
           "group/sidebar-wrapper flex min-h-[calc(100svh-var(--dux-app-top,0px))] w-full [--sidebar-width-icon:3rem] pointer-coarse:[--sidebar-width-icon:3.5rem] has-data-[variant=inset]:bg-sidebar",
           className
         )}
@@ -157,7 +146,6 @@ function assignRef<T>(ref: React.Ref<T> | undefined, el: T | null) {
   else if (ref) ref.current = el
 }
 
-/** dux: whether a key press is the sidebar's toggle shortcut. */
 function isSidebarShortcut(event: KeyboardEvent): boolean {
   return event.key === SIDEBAR_KEYBOARD_SHORTCUT && (event.metaKey || event.ctrlKey)
 }
@@ -175,9 +163,8 @@ function Sidebar({
   side?: "left" | "right"
   variant?: "sidebar" | "floating" | "inset"
   collapsible?: "offcanvas" | "icon" | "none"
-  /** dux: while collapsed, show the expanded sidebar floating over the page. The
-   * gap keeps its collapsed width, so the layout and the collapsed state stay
-   * exactly as they are; only the fixed container widens, above the page. */
+  /** Floats the expanded sidebar over the page while collapsed without
+   * changing the layout gap or collapsed state. */
   floatOpen?: boolean
 }) {
   const { isMobile, state, openMobile, setOpenMobile } = useSidebar()
@@ -185,8 +172,7 @@ function Sidebar({
     state === "collapsed" && !isMobile,
     floatOpen,
   )
-  // The caller's ref stays in `props`, so every layout below forwards it as
-  // before; the desktop container also needs the element for the unfold.
+  // Left in props so non-desktop branches still receive it via {...props}.
   const forwardedRef = props.ref
   const containerRef = React.useCallback(
     (el: HTMLDivElement | null) => {
@@ -247,13 +233,10 @@ function Sidebar({
       data-side={side}
       data-slot="sidebar"
     >
-      {/* This is what handles the sidebar gap on desktop */}
       <div
         data-slot="sidebar-gap"
         className={cn(
           "relative w-(--sidebar-width) bg-transparent transition-[width] duration-200 ease-linear",
-          // The tween belongs to the collapse toggle; a drag suppresses it so
-          // the edge sits under the finger. See SIDEBAR_RESIZING_ATTR.
           SIDEBAR_RESIZING_NO_TRANSITION,
           "group-data-[collapsible=offcanvas]:w-0",
           // Under the floating sidebar's rail strip while it fades in.
@@ -270,12 +253,9 @@ function Sidebar({
         className={cn(
           "fixed top-[var(--dux-app-top,0px)] bottom-0 z-10 hidden w-(--sidebar-width) transition-[left,right,width] duration-200 ease-linear data-[side=left]:left-[env(safe-area-inset-left,0px)] data-[side=left]:group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width)*-1)] data-[side=right]:right-0 data-[side=right]:group-data-[collapsible=offcanvas]:right-[calc(var(--sidebar-width)*-1)] md:flex",
           SIDEBAR_RESIZING_NO_TRANSITION,
-          // Floating over the page: above its content and its dividers (z-30),
-          // below menus, dialogs and toasts (z-50), and lifted by a shadow. It
-          // unfolds by a clip rather than the collapse toggle's width tween
-          // (`useSidebarUnfold`), so that tween is off while it floats.
+          // z-40 sits between dividers (z-30) and overlays (z-50); transition-none
+          // disables the collapse width tween so the clip animation owns unfold.
           "group-data-floating:z-40 group-data-floating:shadow-xl group-data-floating:transition-none",
-          // Adjust the padding for floating and inset variants.
           variant === "floating" || variant === "inset"
             ? "p-2 group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+(--spacing(4))+2px)]"
             : "group-data-[collapsible=icon]:w-(--sidebar-width-icon) group-data-[side=left]:border-r group-data-[side=right]:border-l",
@@ -310,9 +290,6 @@ function SidebarTrigger({
       data-slot="sidebar-trigger"
       variant="ghost"
       size="icon-sm"
-      // 40px for a finger, at phone width and on a touch tablet. Its
-      // neighbour in the header is the 48px-tall Go to home button, so the
-      // larger box takes space from nothing tappable.
       className={cn("max-md:size-10 pointer-coarse:size-10", className)}
       onClick={(event) => {
         onClick?.(event)
@@ -589,12 +566,8 @@ function SidebarMenuAction({
       {
         className: cn(
           "absolute top-1.5 right-1 flex aspect-square w-5 items-center justify-center rounded-md p-0 text-sidebar-foreground ring-sidebar-ring outline-hidden transition-[opacity,transform] duration-200 ease-out group-data-[collapsible=icon]:hidden peer-hover/menu-button:text-sidebar-accent-foreground peer-data-[size=default]/menu-button:top-1.5 peer-data-[size=lg]/menu-button:top-2.5 peer-data-[size=sm]/menu-button:top-1 after:absolute after:-inset-2 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 motion-reduce:transition-none md:after:hidden [&>svg]:size-4 [&>svg]:shrink-0",
-          // On hover the action fades AND slides in from the right (translate +
-          // opacity transition) instead of popping in instantly. It also stays
-          // revealed while its menu is open: Base UI marks the open trigger with
-          // `data-popup-open` (NOT `aria-expanded=true`), so the pin keys off
-          // that. Otherwise the action un-reveals the moment the cursor leaves
-          // the row, dragging the anchored popover with it.
+          // Base UI marks open triggers with data-popup-open (not aria-expanded);
+          // keeping it revealed prevents the anchor from hiding when the cursor leaves.
           showOnHover &&
             "group-focus-within/menu-item:translate-x-0 group-focus-within/menu-item:opacity-100 group-hover/menu-item:translate-x-0 group-hover/menu-item:opacity-100 peer-data-active/menu-button:text-sidebar-accent-foreground data-[popup-open]:translate-x-0 data-[popup-open]:opacity-100 md:translate-x-1 md:opacity-0",
           className
@@ -634,7 +607,6 @@ function SidebarMenuSkeleton({
 }: React.ComponentProps<"div"> & {
   showIcon?: boolean
 }) {
-  // Random width between 50 to 90%.
   const [width] = React.useState(() => {
     return `${Math.floor(Math.random() * 40) + 50}%`
   })

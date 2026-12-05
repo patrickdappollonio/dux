@@ -56,9 +56,7 @@ interface UseEditorSaveOptions {
   buffersRef: RefObject<Map<string, TabBuffer>>
   // False once the editor component that owns these buffers has unmounted.
   aliveRef: RefObject<boolean>
-  // Read the file again, for a save whose answer no longer describes the
-  // buffer (see `answerApplies`). Through a ref: the reader is built after
-  // this.
+  // Passed via ref because the file-reads hook is initialized after useEditorSave.
   rereadRef: RefObject<((tabId: string, path: string) => void) | null>
   setBuffers: Dispatch<SetStateAction<Map<string, TabBuffer>>>
   raiseDiskBanner: (
@@ -69,8 +67,6 @@ interface UseEditorSaveOptions {
   ) => void
 }
 
-// Owns the complete save transaction: in-flight state, successful rebasing,
-// conflict questions, and cleanup shared by every resolution path.
 export function useEditorSave({
   root,
   tabsRef,
@@ -86,15 +82,6 @@ export function useEditorSave({
   const [saveConflict, setSaveConflict] =
     useState<SaveConflictTarget | null>(null)
 
-  // `encoding` is what the text is written in: the buffer's own for an
-  // ordinary save, or the one the person picked to convert the file to.
-  // `converting` says it was a conversion, which the success toast names.
-  //
-  // A save is an operation on the file's lane (lib/editorLane.ts): it does not
-  // start while another operation on the file is out, and none starts while it
-  // is. Its answer, success or failure, passes the one gate (`answerApplies`)
-  // before it touches anything that is not a plain report of what happened:
-  // the buffer, the tab's unsaved mark, the disk banner, the conflict dialog.
   function writeBuffer(
     tabId: string,
     path: string,
@@ -114,14 +101,11 @@ export function useEditorSave({
     }
     const from = buffersRef.current.get(tabId)
     const ticket = { path, generation: from?.generation ?? 0 }
-    // The encoding the text being saved was read in: the file's, from the
-    // reading this save is about.
     const readAs =
       from && !isBufferStale(from, path) ? bufferReadEncoding(from) : undefined
     const applies = () =>
       answerApplies(ticket, aliveRef.current, buffersRef.current.get(tabId))
-    // Set when the file was written but the tab now holds another reading of
-    // it: read it again once this save has let go of the file.
+    // Defers a post-save reread until finally() releases the file lane.
     let reread = false
     setSavingTabId(tabId)
     setSavingPaths((prev) => {
@@ -129,8 +113,6 @@ export function useEditorSave({
       next.add(path)
       return next
     })
-    // Bounded: a save the server never answers gives the lane back and says
-    // so, and its answer, if it ever comes, is never applied.
     withLaneDeadline(
       fileApi.write(
         root,
@@ -165,9 +147,7 @@ export function useEditorSave({
             )
             return next
           })
-          // Unsaved is whatever the draft holds beyond what this save wrote,
-          // text and mark, never a blanket "saved": typing while the save was
-          // out is still only in the tab, and closing it must still ask.
+          // Recompute dirty against the saved body so edits typed in flight stay marked unsaved.
           editorSetTabDirty(
             root,
             tabId,
@@ -195,9 +175,7 @@ export function useEditorSave({
       })
       .catch((error) => {
         if (error instanceof FileConflictError) {
-          // The banner and the dialog are offers about THIS reading of the
-          // file (overwrite with this body, or take the disk's). Anywhere
-          // else they would write text that is no longer what the tab holds.
+          // Tab moved to another reading: report the error without offering to overwrite it.
           if (!applies()) {
             notifyError(error.message)
             return
@@ -222,15 +200,11 @@ export function useEditorSave({
           return
         }
         if (error instanceof LaneDeadlineError) {
-          // Sticky (weighed): the file may hold this text or the old one, and
-          // the buffer still calls itself unsaved; the person has to look.
+          // Sticky: the write timed out with unknown disk state, so the user must check.
           notifyError(prose`Saving ${chip(path)}: ${error.message}.`, { sticky: true })
           return
         }
         if (error instanceof FileUnmappableError) {
-          // Not sticky (weighed): nothing is lost, the edits stay in the
-          // buffer under its unsaved dot, and the error window is long enough
-          // to read where the character is.
           notifyError(unmappableNotice(path, error))
           return
         }

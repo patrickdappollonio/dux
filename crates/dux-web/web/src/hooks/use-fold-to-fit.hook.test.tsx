@@ -263,7 +263,6 @@ describe("useFoldToFit while something a control opened is open", () => {
     expect(standingItems()).toEqual([])
     act(() => setHeld(false))
     await act(() => new Promise((r) => setTimeout(r, 0)))
-    // Off: nothing is folded.
     expect(standingItems()).toEqual(["a", "b"])
   })
 
