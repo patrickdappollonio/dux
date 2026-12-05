@@ -23,22 +23,15 @@ export interface MoveEntryTarget {
 interface MoveEntryDialogProps {
   root: EditorRoot
   target: MoveEntryTarget | null
-  // True when `target`, or a descendant of it, has unsaved changes. A move is a
-  // rename on disk: the tab would be retargeted and reloaded, dropping the draft.
+  // True when target or any descendant has unsaved edits (moving drops drafts).
   isDirty: boolean
-  /** The entry has left the tree: the dialog closes itself. */
   vanished?: boolean
-  /** Why this page may not write here now (another device drives the row),
-   * or null: the dialog's own action is disabled with it. */
   writeBlocked?: string | null
   onClose: () => void
   onSubmit: (destDir: string) => Promise<void>
 }
 
-// Move a file or folder to another directory, deliberately as a modal rather than
-// cut and paste, which would need somewhere to hold a pending entry. The
-// destination is BROWSED, one directory per request through the explorer's own
-// lazy `tree` endpoint, so an empty directory is still reachable.
+// Modal folder browser for moving a file or directory within an editor root.
 export function MoveEntryDialog(props: MoveEntryDialogProps) {
   const life = useModalLifetime(props.target !== null)
   // Keyed by the open, so each one starts its browse at the entry's own folder
@@ -53,10 +46,7 @@ type BrowseState =
   | { status: "loaded"; entries: DirEntry[] }
   | { status: "error"; message: string }
 
-// One directory listing, refetched whenever the browsed directory or the retry
-// attempt changes. "Loading" is DERIVED from the listing on hand not matching
-// what is being asked for, rather than set from inside the effect, so a listing
-// that arrives for a directory the user has already left cannot be shown.
+// Derives "loading" from a key mismatch so stale directory responses never render.
 function useDirListing(
   root: EditorRoot,
   dir: string,
@@ -114,16 +104,12 @@ function MoveEntryDialogBody({
   if (liveTarget !== null && liveTarget !== last) setLast(liveTarget)
   const target = liveTarget ?? last ?? { path: "", isDir: false }
   const isDirty = useHeldWhileClosed(open, liveDirty)
-  // Start where the entry already is: the common move is a short hop, and
-  // starting at the root would make every move begin by re-walking there.
   const [dir, setDir] = useState(() => parentDir(target.path))
   const [submitting, setSubmitting] = useState(false)
   const [reloadNonce, setReloadNonce] = useState(0)
   const state = useDirListing(root, dir, reloadNonce)
 
-  // Stepping into a folder unmounts the clicked button and focus falls to the
-  // dialog, so it is put back on the new list's first control once that list
-  // has loaded.
+  // Restores focus to the first list button after folder navigation unmounts the clicked one.
   const listRef = useRef<HTMLDivElement | null>(null)
   const navigatedRef = useRef(false)
   function navigateTo(next: string): void {
@@ -166,8 +152,6 @@ function MoveEntryDialogBody({
           Move <InlineCode>{basename(target.path)}</InlineCode>
         </>
       }
-      // The list's first row, as a keyboard walk starts there; with none on
-      // screen yet the form's own choice stands.
       initialFocus={() => listRef.current?.querySelector("button") ?? null}
       submit={{
         label: "Move here",
@@ -178,7 +162,6 @@ function MoveEntryDialogBody({
       }}
       writeBlocked={writeBlocked}
     >
-      {/* Where the browse currently sits, and where the entry would land. */}
       <div className="flex flex-col gap-1">
         <p className="text-sm text-muted-foreground">
           Destination folder:{" "}
@@ -245,9 +228,7 @@ function MoveEntryDialogBody({
         <p className="text-sm text-destructive">{dirtyRefusal}</p>
       ) : (
         !validation.ok && (
-          // "It is already here" is the state every move dialog OPENS in, so it
-          // reads as a hint; everything else really is wrong and reads as such,
-          // and follows the user's choice of folder, so it is announced.
+          // Initial folder is a muted hint on open; other invalid destinations announce via ErrorLine.
           dir === parentDir(target.path) ? (
             <p className="text-sm text-muted-foreground">{validation.error}</p>
           ) : (
