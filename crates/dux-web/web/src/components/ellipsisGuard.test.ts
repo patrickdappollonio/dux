@@ -21,8 +21,6 @@ import { filesUnder, withoutCommentsLineStrings } from "@/test/sourceFiles"
 
 const ALLOWED: Record<string, string> = {
   "components/EllipsisMenuTrigger.tsx": "the shared trigger itself",
-  "components/ui/breadcrumb.tsx":
-    "shadcn's collapsed-items marker: an aria-hidden span nothing renders, never a menu trigger",
 }
 
 const GLYPH_EXPORT = /^(?:Lucide)?(?:Ellipsis|EllipsisVertical|MoreHorizontal|MoreVertical)(?:Icon)?$/

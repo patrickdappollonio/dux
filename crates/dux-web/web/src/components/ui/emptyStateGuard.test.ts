@@ -68,7 +68,6 @@ const ALLOWED: { file: string; look: Look; contains: string; count: number; reas
   { file: "components/EditorBody.tsx", look: "filled-pane", contains: "flex h-full items-center justify-center text-muted-foreground", count: 2, reason: "spinners while a buffer or the diff loads: loading states" },
   { file: "components/EditorBody.tsx", look: "filled-pane", contains: "flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground", count: 1, reason: "CenteredPane: why a file cannot be shown (binary, too large, no diff), a message about a file that exists and not an empty list" },
   { file: "components/StandaloneEditor.tsx", look: "filled-pane", contains: "flex h-full items-center justify-center text-muted-foreground", count: 1, reason: "a spinner while the tab boots: a loading state" },
-  { file: "components/ui/avatar.tsx", look: "filled-pane", contains: "flex size-full items-center justify-center rounded-full bg-muted", count: 1, reason: "the avatar's initials fallback, not an empty state" },
 ]
 
 function unallowed(findings: Finding[]): { rest: Finding[]; unused: string[] } {
