@@ -8079,7 +8079,7 @@ mod tests {
     }
 
     fn init_test_repo() -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = init_test_repo_no_commit();
         let p = dir.path();
         let run = |args: &[&str]| {
             let out = test_support::git_command()
@@ -8094,9 +8094,6 @@ mod tests {
                 String::from_utf8_lossy(&out.stderr)
             );
         };
-        run(&["init", "-b", "main"]);
-        run(&["config", "user.name", "test"]);
-        run(&["config", "user.email", "t@t"]);
         run(&["commit", "--allow-empty", "-m", "init"]);
         dir
     }
@@ -16286,7 +16283,7 @@ mod tests {
         /// A repository with one committed file, so a status lookup has both a
         /// clean and a dirty case to report on.
         fn repo_with_commit() -> tempfile::TempDir {
-            let dir = tempfile::tempdir().unwrap();
+            let dir = init_test_repo_no_commit();
             let p = dir.path().to_path_buf();
             let run = |args: &[&str]| {
                 let out = test_support::git_command()
@@ -16301,9 +16298,6 @@ mod tests {
                     String::from_utf8_lossy(&out.stderr)
                 );
             };
-            run(&["init", "-b", "main"]);
-            run(&["config", "user.name", "test"]);
-            run(&["config", "user.email", "t@t"]);
             std::fs::write(dir.path().join("tracked.txt"), "one\n").unwrap();
             run(&["add", "tracked.txt"]);
             run(&["commit", "-m", "init"]);
