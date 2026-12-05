@@ -1,7 +1,7 @@
 //! Shared test fixtures for engine submodule unit tests. Test-only.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, mpsc};
 
@@ -187,6 +187,20 @@ pub(crate) fn test_engine_at(root: &std::path::Path) -> Engine {
         let _ = prune.join();
     }
     engine
+}
+
+/// Run `git` in `dir`, failing the test when it does not succeed.
+pub(crate) fn git(dir: &Path, args: &[&str]) {
+    let out = crate::test_git::fixture_git()
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 /// A Support-tab record (`agent_tabs` entry) owned by `session_id`.

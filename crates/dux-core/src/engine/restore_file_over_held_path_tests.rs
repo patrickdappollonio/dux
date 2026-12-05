@@ -3,21 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::engine::test_support::{sample_project, sample_session, test_engine};
+use crate::engine::test_support::{git, sample_project, sample_session, test_engine};
 use crate::engine::{Command, Engine};
-
-fn git(dir: &Path, args: &[&str]) {
-    let out = crate::test_git::fixture_git()
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?} failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
 
 /// A repository whose HEAD tracks `f.txt` and a plain FILE called `notes`.
 fn init_repo(repo: &Path) {
