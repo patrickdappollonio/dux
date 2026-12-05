@@ -38,13 +38,11 @@ enum WriteMsg {
     Resume {
         discard_through: u64,
     },
-    /// The config dux just adopted (a reload), carrying the exact text it was
-    /// read from: the base every following save is a three-way patch against.
+    /// The config a reload adopted, with the text it was read from: the base
+    /// every later save is a three-way patch against.
     SetBase(Box<Config>),
-    /// Stop the writer thread unconditionally, obeyed even while paused. Sent by
-    /// `Drop` so shutdown never depends on channel disconnect (a `QuiesceGuard`
-    /// holds a sender clone, so the channel can stay connected) or on guard drop
-    /// order.
+    /// Stop the writer even while paused: a `QuiesceGuard` holds a sender clone,
+    /// so the channel can stay connected.
     Shutdown,
 }
 
@@ -58,13 +56,8 @@ pub struct ConfigWriteQueue {
     last_written: LastWritten,
 }
 
-/// The order of every save, and the newest lazy save the writer has not taken
-/// yet. Lazy saves are coalesced, so only the newest matters: keeping it here
-/// rather than in the channel bounds what a stalled writer holds to one config,
-/// and the newest is never the one let go.
-///
-/// A save takes its place in the order and reaches the channel under the one
-/// lock, so the order of places is the order the writer receives saves in.
+/// The order of every save plus the newest lazy save not yet taken, so a stalled
+/// writer holds one config. A save is numbered and sent under the one lock.
 #[derive(Debug, Default)]
 struct LazySlot {
     state: Mutex<SlotState>,
@@ -82,9 +75,8 @@ impl LazySlot {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Keep `config` as the newest lazy save, telling the writer when the
-    /// slot was empty (a writer that has not taken it yet already has a
-    /// notice waiting, and takes this newer config with it).
+    /// Keep `config` as the newest lazy save, notifying the writer only when the
+    /// slot was empty: an earlier notice is still waiting.
     fn save_lazy(&self, tx: &Sender<WriteMsg>, config: Config) {
         let mut state = self.lock();
         state.seq += 1;
@@ -124,10 +116,8 @@ impl LazySlot {
         self.lock().latest.take()
     }
 
-    /// Drop the slot's save when it is no newer than `seq`: one made during a
-    /// barrier that held is a stale snapshot, and any other waits as usual.
-    /// Judged and taken under one lock, so a save made the moment the barrier
-    /// ends cannot replace the stale one in between and be dropped in its place.
+    /// Drop the slot's save if it is no newer than `seq` (a stale snapshot from a
+    /// held barrier); judged under one lock so a save made as the barrier ends is kept.
     fn discard_through(&self, seq: u64) {
         let mut state = self.lock();
         if state.latest.as_ref().is_some_and(|(made, _)| *made <= seq) {
@@ -136,31 +126,23 @@ impl LazySlot {
     }
 }
 
-/// The writer's base after its most recent SUCCESSFUL write (the config it
-/// wrote and the text it has seen), with a count of writes, so a caller can
-/// tell whether a write happened since it last looked.
+/// The base after the writer's latest successful write, and a count of writes
+/// so a caller can tell whether one happened since it last looked.
 type LastWritten = Arc<std::sync::Mutex<(u64, Option<crate::config::SourceText>)>>;
 
-/// Holds a reload/recover barrier open. The writer is paused (drained) while the
-/// guard lives; dropping it resumes the writer. Owns a `Sender<WriteMsg>` clone
-/// (not a borrow) so it can be stored on `Engine` as `reload_guard`.
+/// Holds a reload/recover barrier open: the writer is paused while the guard
+/// lives and resumed when it drops. Owns a sender clone rather than a borrow.
 #[derive(Debug)]
 pub struct QuiesceGuard {
     tx: Sender<WriteMsg>,
     lazy: Arc<LazySlot>,
-    /// `true` when the writer explicitly acknowledged the `Pause` message (the
-    /// happy path); `false` on timeout or a dead writer. The guard ALWAYS sends
-    /// `Resume` on drop regardless of this flag: callers MUST NOT suppress it
-    /// (a slow-but-alive writer will eventually process the `Pause` and needs
-    /// the matching `Resume` to unblock).
+    /// `true` when the writer acknowledged `Pause`; `false` on timeout or a dead writer.
     acknowledged: bool,
 }
 
 impl QuiesceGuard {
-    /// Returns `true` when the writer acknowledged the pause request within the
-    /// timeout. When `false` (timeout or dead writer) the barrier is NOT safe: a
-    /// direct config write can race a still-running writer. Callers should abort
-    /// the write and surface a retry error instead.
+    /// Whether the writer acknowledged the pause in time. When `false` the barrier
+    /// does not hold and a direct config write can race the writer, so callers abort it.
     pub(crate) fn is_acknowledged(&self) -> bool {
         self.acknowledged
     }
@@ -168,11 +150,8 @@ impl QuiesceGuard {
 
 impl Drop for QuiesceGuard {
     fn drop(&mut self) {
-        // Resume is sent in ALL cases, even when `acknowledged` is false: a
-        // slow-but-alive writer will eventually process the Pause and would
-        // block forever waiting for the Resume if we skipped it here. A
-        // barrier that never held had no reload behind it, so the lazy saves
-        // made while it waited are kept.
+        // Resumes even when not acknowledged: a slow writer still processes the Pause and
+        // would block forever. A barrier that never held had no reload, so it discards nothing.
         let discard_through = if self.acknowledged {
             self.lazy.newest()
         } else {
@@ -183,28 +162,23 @@ impl Drop for QuiesceGuard {
 }
 
 impl ConfigWriteQueue {
-    /// A queue whose failures are only logged. For tests and for callers with
-    /// no engine behind them; every production site uses
-    /// [`Self::with_status_lane`] instead, because a preference that silently
-    /// failed to save is exactly the kind of thing nobody reads a log about.
-    ///
-    /// It has no base until [`Self::set_base`] gives it one, so its saves are
-    /// the full patch.
+    /// A queue whose failures are only logged, for tests and callers with no engine
+    /// behind them. It has no base until [`Self::set_base`] gives it one, so its
+    /// saves are the full patch.
     pub fn new(config_path: PathBuf) -> Self {
         Self::build(config_path, None, None)
     }
 
-    /// A queue whose base is `loaded`, the config dux read: the exact text
-    /// that config was read from ([`Config::source_text`]), never a fresh
-    /// read, so a `dux config set` landing between the load and this call is
-    /// not taken for part of what dux read.
+    /// A queue whose base is `loaded`'s own text ([`Config::source_text`]), never a
+    /// fresh read, so a write landing between the load and this call is not taken
+    /// for what dux read.
     pub fn with_base(config_path: PathBuf, loaded: &Config) -> Self {
         Self::build(config_path, None, base_of_loaded(loaded))
     }
 
-    /// A queue that reports a failed deferred write on the engine's worker
-    /// lane, so whichever surface is draining says the preference was not
-    /// saved. Its base is `loaded`, as for [`Self::with_base`].
+    /// A queue that reports a failed deferred write on the engine's worker lane, so
+    /// either surface can say the preference was not saved. Its base is as for
+    /// [`Self::with_base`].
     pub fn with_status_lane(
         config_path: PathBuf,
         status_lane: Sender<WorkerEvent>,
@@ -246,12 +220,8 @@ impl ConfigWriteQueue {
         }
     }
 
-    /// How many writes this writer has made, and its base after the latest
-    /// one that succeeded, as a [`crate::config::SourceText`]: the text it
-    /// has seen and the config it wrote. The engine reads it around a
-    /// reload's deferred commands: when they wrote, that is what the file
-    /// agrees with, not the reloaded text. A save that failed changes
-    /// neither, so its change still counts as one a later save must write.
+    /// The count of writes made and the base after the latest successful one, as a
+    /// [`crate::config::SourceText`]; a failed save changes neither.
     pub(crate) fn last_written(&self) -> (u64, Option<crate::config::SourceText>) {
         self.last_written
             .lock()
@@ -264,8 +234,8 @@ impl ConfigWriteQueue {
         self.lazy.save_lazy(&self.tx, config);
     }
 
-    /// Awaited write: blocks (a few ms) for the result, ~2 s timeout. On a dead
-    /// writer it returns an error rather than hanging.
+    /// Awaited write: blocks for the result up to the eager timeout. A dead writer
+    /// returns an error rather than hanging.
     ///
     /// # Errors
     ///
@@ -316,11 +286,9 @@ impl ConfigWriteQueue {
         }
     }
 
-    /// Tell the writer about the config dux just adopted (a reload). Its
-    /// base becomes that config's own text ([`Config::source_text`]), so
-    /// every later save writes only what memory changes relative to the
-    /// file as it was read, and a key someone else set or deleted on disk is
-    /// never undone. Ordered with the saves on the same channel.
+    /// Make the config a reload adopted the writer's base (its own
+    /// [`Config::source_text`]), so a key someone else set or deleted on disk is
+    /// not undone. Ordered with the saves on the same channel.
     pub(crate) fn set_base(&self, config: Config) {
         let _ = self.tx.send(WriteMsg::SetBase(Box::new(config)));
     }
@@ -341,13 +309,11 @@ impl ConfigWriteQueue {
         }
     }
 
-    /// Begin a reload/recover barrier: drain pending + pause the writer, returning
-    /// a guard that resumes on drop. The caller does its own write synchronous-direct
-    /// while holding the guard.
+    /// Begin a reload/recover barrier: drain pending saves and pause the writer until
+    /// the returned guard drops. The caller makes its direct write while holding it.
     ///
-    /// Check [`QuiesceGuard::is_acknowledged`] before performing the direct write:
-    /// if `false`, the writer never confirmed the pause (timeout or dead writer) and
-    /// the write must be aborted to avoid racing a still-running writer.
+    /// Callers check [`QuiesceGuard::is_acknowledged`] first and abort the write when
+    /// it is `false`.
     pub fn quiesce(&self) -> QuiesceGuard {
         let (ack, rx) = mpsc::sync_channel(0);
         let acknowledged = if self.tx.send(WriteMsg::Pause(ack)).is_ok() {
@@ -384,7 +350,7 @@ impl ConfigWriteQueue {
     #[cfg(any(test, feature = "test-support"))]
     pub fn with_dead_writer(config_path: &std::path::Path) -> Self {
         let (tx, rx) = mpsc::channel::<WriteMsg>();
-        drop(rx); // receiver gone → the writer is effectively dead
+        drop(rx);
         let _ = config_path;
         ConfigWriteQueue {
             tx,
@@ -397,31 +363,16 @@ impl ConfigWriteQueue {
 
 impl Drop for ConfigWriteQueue {
     fn drop(&mut self) {
-        // Flush pending lazy writes on clean process exit. This fires when the
-        // engine, and so the queue, is finally dropped at real exit. It does NOT
-        // fire at the in-process TUI-to-web flip, which MOVES the engine rather
-        // than dropping it, so the queue keeps running across the flip.
-        //
-        // Step 1: drain any pending lazy write queued before the current state.
-        // flush() is bounded by FLUSH_TIMEOUT so Drop cannot hang. Lazies that
-        // arrived during an open reload barrier were intentionally discarded as
-        // stale snapshots, so only writes from before the barrier land here.
+        // Runs at real exit only: the in-process TUI-to-web flip moves the engine, and
+        // the queue keeps running. Saves made inside an open barrier were discarded as stale.
         self.flush();
 
-        // Step 2: tell the writer to exit.  We cannot rely on channel disconnect:
-        // an outstanding `QuiesceGuard` holds a clone of the sender, so dropping
-        // our own `tx` would not disconnect the channel, and a paused writer would
-        // wait forever for a `Resume` that only arrives when the guard drops
-        // (which, on `Engine`, happens AFTER the queue).  `Shutdown` is obeyed even
-        // while paused, so shutdown is independent of guard lifetime/drop order.
+        // A live `QuiesceGuard` holds a sender clone, so dropping `tx` would not disconnect
+        // the channel; a paused writer obeys `Shutdown` whatever order the drops come in.
         let _ = self.tx.send(WriteMsg::Shutdown);
 
-        // Step 3: join the writer thread with a bounded timeout. An unconditional
-        // join() would hang the process on exit if the writer is stuck in a
-        // stalled disk write, so a helper thread joins and signals on a
-        // rendezvous channel; past FLUSH_TIMEOUT both threads are abandoned,
-        // which is safe because the process is exiting. A pending write may be
-        // lost on a truly stalled disk.
+        // Joined on a helper thread so a writer stuck in a stalled disk write cannot hang
+        // exit; past FLUSH_TIMEOUT both threads are abandoned, safe as the process exits.
         if let Some(handle) = self.writer.take() {
             let (done_tx, done_rx) = mpsc::sync_channel::<()>(0);
             thread::spawn(move || {
@@ -429,13 +380,11 @@ impl Drop for ConfigWriteQueue {
                 let _ = done_tx.send(());
             });
             match done_rx.recv_timeout(FLUSH_TIMEOUT) {
-                Ok(()) => {} // writer exited cleanly
+                Ok(()) => {}
                 Err(_) => {
                     crate::logger::error(
                         "config writer did not exit within timeout on shutdown; abandoning the thread (a pending write may be lost)",
                     );
-                    // The helper thread and writer thread are leaked; safe because
-                    // the process is already exiting.
                 }
             }
         }
@@ -527,9 +476,8 @@ fn receive_writer_input(
     }
 }
 
-/// What every save is a three-way patch against (see [`SaveBase`]): the
-/// config the file last agreed with, and the file text seen since the last
-/// read.
+/// The base every save is a three-way patch against (see [`SaveBase`]): the
+/// config the file last agreed with and the file text seen since the last read.
 struct Base {
     config: Config,
     seen: String,
@@ -552,10 +500,9 @@ impl Base {
     }
 }
 
-/// The base for a file just read: its config as loaded (the load's
-/// corrections included, which is what memory starts as, so a correction is
-/// never a change dux made), and what it expressed, the keys its deprecated
-/// ones carry over to included (see [`crate::config_write::seen_of_read`]).
+/// The base for a file just read: its config as loaded, corrections included so
+/// a correction is never a change dux made, and the keys it expressed
+/// (`seen_of_read`).
 fn base_read_from(text: &str) -> Option<Base> {
     let config = crate::config::config_from_text_as_loaded(text).ok()?;
     Some(Base {
@@ -564,10 +511,8 @@ fn base_read_from(text: &str) -> Option<Base> {
     })
 }
 
-/// The base a config's own text gives: for a config read from it, the
-/// config parsed from that text as written; for a config dux wrote, that
-/// config itself (a re-parse could fold in another writer's change), with
-/// the text as what has been seen.
+/// The base a config's own text gives: the text as parsed for a config read from it,
+/// the config itself for one dux wrote (a re-parse could fold in another writer's change).
 fn base_from_source(config: &Config) -> Option<Base> {
     let text = config.source_text.as_str()?;
     if let Some(written) = config.source_text.written_base() {
@@ -581,14 +526,8 @@ fn base_from_source(config: &Config) -> Option<Base> {
     Some(base)
 }
 
-/// A project written without an `id` gets one minted on every read, so the
-/// base's re-read of the text and `config`, read from the same text, gave
-/// the same entry different ids. The base takes `config`'s, so memory's
-/// projects find their own base entries by id: an id-less entry is then
-/// never told apart from another at the same path by its name alone, which
-/// a rename can make the other one's. Only when both list the same paths in
-/// the same order (they were read from one text), and only for an entry the
-/// text gives no id; an id written in the file is the file's.
+/// Gives the base `config`'s ids for the entries the text writes without one, which
+/// are minted afresh on every read; only when both list the same paths in the same order.
 fn adopt_minted_ids(base: &mut Base, config: &Config) {
     let same_entries = base.config.projects.len() == config.projects.len()
         && base
@@ -628,10 +567,8 @@ fn adopt_minted_ids(base: &mut Base, config: &Config) {
 /// The first base: the loaded config's own text, or no base at all for a
 /// config read from no file (its saves are then the full patch).
 fn base_of_loaded(loaded: &Config) -> Option<Base> {
-    // A config read from no file (dux started without one) is still what
-    // memory started with: only what memory changes since is dux's change,
-    // so a file the user writes afterwards keeps everything they wrote.
-    // Nothing has been seen, so a setting the file lacks is filled in.
+    // Read from no file, the config is still what memory started with: only later changes
+    // are dux's, and with nothing seen a setting the file lacks is filled in.
     base_from_source(loaded).or_else(|| {
         Some(Base {
             config: loaded.clone(),
@@ -754,9 +691,8 @@ fn handle_writer_input(
             }
             let _ = reply.send(result.map(|_| ()));
         }
-        // Each of these writes every lazy save made before it, so it takes
-        // the slot itself: the notice of the save in it may still be on its
-        // way, or may have come for an older save.
+        // These write every lazy save made before them, so each takes the slot itself: its
+        // notice may still be on its way, or may have come for an older save.
         Ok(Some(WriteMsg::Flush(ack))) => {
             state.take_lazy(lazy);
             flush_pending(path, state, status_lane);
@@ -784,10 +720,9 @@ fn handle_writer_input(
     WriterControl::Continue
 }
 
-/// Move the writer's base to `config`, which a reload adopted. What the
-/// reload read is ADDED to what has been seen, never replacing it, so a
-/// setting the user deleted by hand stays seen and stays deleted; projects
-/// gone from both memory and the file are still forgotten.
+/// Move the writer's base to the config a reload adopted. What the reload read is
+/// added to what has been seen, never replacing it, so a setting the user deleted
+/// by hand stays deleted.
 fn adopt_base(path: &std::path::Path, base: &mut Option<Base>, config: Config) {
     let mut adopted = base_adopted(path, config);
     if let Some(old) = base.take() {
@@ -800,10 +735,9 @@ fn adopt_base(path: &std::path::Path, base: &mut Option<Base>, config: Config) {
     *base = Some(adopted);
 }
 
-/// Wait out a barrier, nested ones included. Returns the newest place any
-/// `Resume` asked to discard through, or `None` when the writer must stop.
-/// Lazy saves stay in their slot meanwhile, so the one made right after the
-/// barrier is not taken for one made during it.
+/// Wait out a barrier, nested ones included. Returns the newest place any `Resume`
+/// asked to discard through, or `None` when the writer must stop. Lazy saves stay
+/// in their slot meanwhile.
 fn run_paused_writer(
     rx: &Receiver<WriteMsg>,
     path: &std::path::Path,
@@ -891,9 +825,8 @@ fn flush_pending(
     };
     if let Err(e) = result {
         crate::logger::error(&format!("lazy config write failed: {e:#}"));
-        // Nothing asked for this write and nothing is waiting on its answer, so
-        // the only sign of the failure is the preference reverting the next time
-        // dux starts. Say so while the user is still here to fix it.
+        // Nothing waits on this write, so the failure would show only as the preference
+        // reverting at the next start; say so while the user is still here to fix it.
         if let Some(lane) = status_lane {
             let _ = lane.send(WorkerEvent::PollerStatus(
                 crate::config_reload_status::lazy_write_failed(&format!("{e:#}")),
@@ -1319,10 +1252,8 @@ mod tests {
         drop(guard);
     }
 
-    /// Proves that a pending lazy write is flushed when the queue is dropped
-    /// (i.e. on clean process exit), not lost.  Without the `Drop` impl this
-    /// test is RED: the pending lazy sits in the channel and the writer loop
-    /// exits without writing it.  With the `Drop` impl it is GREEN.
+    /// A pending lazy write is flushed when the queue is dropped (on clean process
+    /// exit), not lost: the `Drop` impl is what writes it.
     #[test]
     fn lazy_pending_is_flushed_on_drop() {
         let dir = tempfile::TempDir::new().unwrap();
@@ -1334,7 +1265,6 @@ mod tests {
             let mut cfg = Config::default();
             cfg.env.insert("DROP_MARKER".into(), "flushed".into());
             q.save_lazy(cfg);
-            // Drop q here: the Drop impl must flush the pending lazy write.
         }
 
         let saved = std::fs::read_to_string(&path).unwrap_or_default();
@@ -1367,8 +1297,6 @@ mod tests {
         );
     }
 
-    // ── Fix 1: QuiesceGuard::is_acknowledged ───────────────────────────────
-
     /// A normal `quiesce()` call returns a guard with `is_acknowledged() == true`.
     #[test]
     fn quiesce_acknowledged_on_live_writer() {
@@ -1397,8 +1325,6 @@ mod tests {
         );
     }
 
-    // ── Fix 2: bounded join in Drop ────────────────────────────────────────
-
     /// Dropping a live queue completes in well under `FLUSH_TIMEOUT`, proving the
     /// bounded join does not break the happy path.
     #[test]
@@ -1409,7 +1335,6 @@ mod tests {
         let q = ConfigWriteQueue::new(path);
         let start = std::time::Instant::now();
         drop(q);
-        // The bounded join should complete well within the FLUSH_TIMEOUT (2 s).
         assert!(
             start.elapsed() < std::time::Duration::from_secs(2),
             "drop took too long: {:?}",

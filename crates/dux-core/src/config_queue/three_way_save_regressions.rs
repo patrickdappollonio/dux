@@ -1,7 +1,6 @@
 //! Three-way save regressions: each test edits `config.toml` the way a person
 //! would (by hand, between saves) while dux saves from memory, and pins what
-//! the file must hold afterwards. Every case comes from a review that found a
-//! save undoing a hand edit, losing one, or breaking the file.
+//! the file must hold afterwards.
 
 use super::*;
 
@@ -381,7 +380,6 @@ fn id_less_projects_settle_on_one_id_each_and_a_hand_added_one_stays() {
         2,
         "each project settles on an id:\n{first}"
     );
-    // reload
     let mut m2 = load(&path);
     q.set_base(m2.clone());
     m2.ui.right_width_pct = 32;
@@ -520,7 +518,7 @@ fn projects_with_environment_variables_in_their_paths_are_not_duplicated() {
     assert_eq!(a.matches("[[projects]]").count(), 2, "{a}");
 }
 
-/// The same with an id-less hand-added project, and after a reload.
+/// An id-less project added by hand survives saves and a reload.
 #[test]
 fn a_hand_added_id_less_project_survives_saves_and_a_reload() {
     let dir = tempfile::TempDir::new().unwrap();
@@ -807,7 +805,7 @@ fn hand_edits_and_dux_project_changes_mixed_over_several_saves() {
     assert!(!t.contains("name = \"api\""), "{t}");
 }
 
-/// Hand-added provider and macro, dux edits macros.
+/// A macro and a provider added by hand survive saves.
 #[test]
 fn a_hand_added_macro_and_provider_survive_saves() {
     let (_d, path, loaded, q) = setup("[macros]\none = \"1\"\ntwo = \"2\"\n");
@@ -841,7 +839,7 @@ fn a_key_deleted_by_hand_after_the_startup_sync_wrote_stays_deleted() {
     .unwrap();
     cfg.source_text = crate::config::SourceText::written(&w, cfg.clone());
     let q = ConfigWriteQueue::with_base(path.clone(), &cfg);
-    // hand delete left_width_pct and copy_on_select
+    // hand delete left_width_pct
     let t = read(&path).replace("left_width_pct = 20\n", "");
     std::fs::write(&path, &t).unwrap();
     let mut m = cfg.clone();
@@ -1020,8 +1018,8 @@ fn a_project_env_rewritten_as_a_subtable_by_hand_keeps_its_edits() {
     assert!(t.contains("D = \"4\"") && t.contains("C = \"33\""), "{t}");
 }
 
-/// Two id-less hand projects at /x then dux removes the one it knew (base by
-/// path).
+/// An id-less project added by hand at the path of one dux knows survives an
+/// unrelated save.
 #[test]
 fn two_id_less_projects_at_one_path_both_survive_an_unrelated_save() {
     let (_d, path, loaded, q) = setup("[[projects]]\npath = \"/x\"\nname = \"one\"\n");
@@ -2185,14 +2183,13 @@ fn a_hand_deletion_survives_a_reload() {
 }
 
 /// A randomized model of hand edits, memory changes, saves and reloads,
-/// checked against the three-way rules after every step, plus the dotted-key
-/// shapes it found worth pinning.
+/// checked against the three-way rules after every step, plus tests of
+/// dotted-key shapes.
 mod randomized_model {
     use super::*;
 
     /// Seeds per randomized model. Each run is a few disk saves per step, so
-    /// this is kept small enough to add only seconds to every test run (the
-    /// review that wrote the model ran 300 of each, about 45 s); the seeds are
+    /// this stays small enough to add only seconds to a test run; the seeds are
     /// fixed, so every run checks the same sequences.
     const SEEDS: u64 = 40;
 
@@ -2439,7 +2436,6 @@ mod randomized_model {
                         log.push("save".into());
                     }
                     _ => {
-                        // reload
                         memory = crate::config::load_config_file(&path).unwrap();
                         q.set_base(memory.clone());
                         base = memory.clone();

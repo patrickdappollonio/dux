@@ -6,10 +6,8 @@
 //! with the same entries built here from the server's own file, so a listing
 //! reads the same through a remote as it does on this machine.
 //!
-//! A name the file chose is printed only where the config formatter prints
-//! it ([`crate::config::shown_path`]): a name that breaks its table's rule may
-//! be a token pasted where a name goes, so it is shown as the line it sits on,
-//! and nothing under it is printed.
+//! A name that breaks its table's rule may be a token pasted where a name goes, so it is
+//! shown as the line it sits on ([`crate::config::shown_path`]) and nothing under it is printed.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -312,14 +310,8 @@ pub fn themes(paths: &DuxPaths, current: &str) -> Vec<ThemeItem> {
         .collect()
 }
 
-// ---------------------------------------------------------------------------
-// Edits with no dux running
-// ---------------------------------------------------------------------------
-
-/// This machine's dux kept from starting while `config.toml` is edited as a
-/// file: its single-instance lock, held for as long as this value lives, so a
-/// dux started meanwhile cannot have its file rewritten under it. With no dux
-/// able to run, a missing file is started from the documented default.
+/// Holds the single-instance lock while `config.toml` is edited as a file, so a dux started
+/// meanwhile cannot have its file rewritten under it; a missing file starts from the default.
 #[derive(Debug)]
 pub struct StoppedDux<'a> {
     paths: &'a DuxPaths,
