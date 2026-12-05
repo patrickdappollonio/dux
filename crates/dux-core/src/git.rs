@@ -6096,14 +6096,7 @@ fn refuse_root_or_git(
     let entry = entry_location(&target);
     let lands_on_root = matches!((&root, &entry), (Some(root), Some(entry)) if root == entry);
     let lands_in_git = match (&root, &entry) {
-        (Some(root), Some(entry)) => entry.strip_prefix(root).is_ok_and(|rel| {
-            rel.components().any(|component| {
-                component
-                    .as_os_str()
-                    .to_str()
-                    .is_some_and(|name| name.eq_ignore_ascii_case(".git"))
-            })
-        }),
+        (Some(root), Some(entry)) => entry.strip_prefix(root).is_ok_and(has_git_component),
         _ => false,
     };
     if lands_on_root || lands_in_git {
@@ -6812,10 +6805,7 @@ pub fn resolve_worktree_path(worktree: &Path, rel_path: &str) -> anyhow::Result<
     }
     // Never touch a git metadata directory: `.git` is rejected as ANY component,
     // because a nested repo's `.git` must be unreachable too; case-insensitively.
-    if rp
-        .iter()
-        .any(|c| c.to_str().is_some_and(|c| c.eq_ignore_ascii_case(".git")))
-    {
+    if has_git_component(rp) {
         anyhow::bail!("refusing to access the git directory: {rel_path}");
     }
     let joined = worktree.join(rel_path);
@@ -6839,11 +6829,7 @@ pub fn resolve_worktree_path(worktree: &Path, rel_path: &str) -> anyhow::Result<
                     .unwrap_or_else(|_| worktree.to_path_buf());
                 match target.strip_prefix(&root) {
                     Ok(rel) => {
-                        if rel.components().any(|comp| {
-                            comp.as_os_str()
-                                .to_str()
-                                .is_some_and(|s| s.eq_ignore_ascii_case(".git"))
-                        }) {
+                        if has_git_component(rel) {
                             anyhow::bail!("refusing to access the git directory: {rel_path}");
                         }
                     }
@@ -6890,17 +6876,21 @@ fn lexically_normalize(path: &Path) -> PathBuf {
     out
 }
 
+/// Whether `path` has a `.git` component, ignoring case.
+pub(crate) fn has_git_component(path: &Path) -> bool {
+    path.components().any(|component| {
+        component
+            .as_os_str()
+            .to_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case(".git"))
+    })
+}
+
 /// True when `candidate`'s realpath lies inside a `.git` directory under the
 /// worktree, a nested one or one reached through a symlinked directory.
 pub(crate) fn resolves_into_git_dir(worktree: &Path, candidate: &Path) -> bool {
     match (worktree.canonicalize(), candidate.canonicalize()) {
-        (Ok(wt), Ok(c)) => c.strip_prefix(&wt).is_ok_and(|rel| {
-            rel.components().any(|comp| {
-                comp.as_os_str()
-                    .to_str()
-                    .is_some_and(|s| s.eq_ignore_ascii_case(".git"))
-            })
-        }),
+        (Ok(wt), Ok(c)) => c.strip_prefix(&wt).is_ok_and(has_git_component),
         _ => false,
     }
 }

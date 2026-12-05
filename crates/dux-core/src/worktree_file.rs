@@ -198,19 +198,12 @@ pub fn resolve_worktree_path_for_read(
 
     // Check the literal `.git` component first: a not-yet-existing leaf resolves to
     // its parent, so the canonical check would miss `.git/new-file`.
-    let is_git_literal = rp
-        .iter()
-        .any(|c| c.to_str().is_some_and(|s| s.eq_ignore_ascii_case(".git")));
+    let is_git_literal = crate::git::has_git_component(rp);
 
     // Then the canonical path, covering symlinks that redirect into `.git/` even when
     // the literal path has no `.git` component.
-    let is_git_canonical = real.strip_prefix(&real_worktree).is_ok_and(|rel| {
-        rel.components().any(|comp| {
-            comp.as_os_str()
-                .to_str()
-                .is_some_and(|s| s.eq_ignore_ascii_case(".git"))
-        })
-    });
+    let is_git_canonical =
+        real.strip_prefix(&real_worktree).is_ok_and(crate::git::has_git_component);
 
     let is_git = is_git_literal || is_git_canonical;
     Ok((joined, is_git, is_outside))
