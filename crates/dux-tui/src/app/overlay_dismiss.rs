@@ -1,22 +1,7 @@
-//! Click-outside modal dismissal.
-//!
-//! Esc and a click outside a modal are the same intent arriving through two
-//! different input devices. They therefore run the same code: the mouse path
-//! decides *whether* to dismiss (the pure policy in this module) and then hands
-//! off to [`App::cancel_prompt`], which routes every variant to the cancel path
-//! its Esc key already uses. A bare `self.prompt = PromptState::None` from the
-//! mouse path is not acceptable: several modals revert a live theme preview,
-//! restore a parent prompt, or stamp a version as seen on dismissal, and a
-//! second, parallel "close" would silently skip that and then drift.
-//!
-//! The geometry comes from [`OverlayMouseLayoutState::frame`], recorded during
-//! render because a modal's rect does not survive the frame it was painted in.
-//!
-//! Not every modal may be dismissed this way. The ones holding unsaved free text
-//! or a built-up selection have their outside click answered with a refusal
-//! instead: a short, self-terminating blink of the modal's border ring, armed
-//! here and painted by `themed_overlay_block`. The click is still answered, just
-//! not with a close, since a swallowed click teaches the user nothing.
+//! Click-outside modal dismissal: an outside click takes the same cancel path as
+//! Esc, through [`App::cancel_prompt`], so a modal that reverts a preview,
+//! restores a parent, or stamps a version does so here too. The rect is recorded
+//! during render; a modal holding unsaved work refuses with a blink instead.
 
 use super::input::contains_point;
 use super::{App, ConfirmAnswer, PromptState, RefusalBlink};
@@ -38,21 +23,11 @@ pub(super) enum OutsideClickPolicy {
 }
 
 /// How long the refusal cue lasts, in milliseconds, measured from the click.
-///
-/// The cue MUST end, and end at rest: past this point
-/// [`refusal_blink_highlight_phase`] is `false` forever, so the modal renders
-/// byte-identically to one that never blinked, and
-/// [`refusal_blink_is_running`] is `false`, so the run loop drops back to its
-/// lazy poll instead of spinning at 30fps over a finished animation.
+/// Past it the cue is off and not running, so the modal renders at rest.
 pub(super) const REFUSAL_BLINK_MS: u128 = 800;
 
-/// The on/off pattern of the refusal cue: highlight, off, highlight, off, done.
-///
-/// Deliberately the same 200ms phase length as [`attention_blink_phase`], so the
-/// app has ONE blink cadence rather than two that almost match. The difference
-/// is that this one is a one-shot: the attention blink loops forever on a 2s
-/// cycle because the condition it reports persists, while a refused click is an
-/// event that is over once it has been acknowledged.
+/// The cue's on/off pattern, highlight-off-highlight-off, in 200ms phases like
+/// [`attention_blink_phase`]; unlike that one it is done after two flashes.
 pub(super) fn refusal_blink_highlight_phase(elapsed_ms: u128) -> bool {
     refusal_blink_is_running(elapsed_ms) && !matches!(elapsed_ms % 400, 200..=399)
 }
@@ -63,16 +38,8 @@ pub(super) fn refusal_blink_is_running(elapsed_ms: u128) -> bool {
     elapsed_ms < REFUSAL_BLINK_MS
 }
 
-/// True only for a left-button PRESS that landed outside a recorded modal rect.
-///
-/// Down-only and left-only on purpose:
-/// * a press that starts inside the modal and releases outside it is a drag off
-///   a control, not a dismissal (that gesture already means "cancel this
-///   button"), so `Up`/`Drag` must not dismiss;
-/// * a stray right-click is not a dismissal either.
-///
-/// `None` (no modal painted this frame) is not outside anything; see the
-/// fail-closed contract on [`OverlayMouseLayoutState::frame`].
+/// True only for a left-button press outside a recorded modal rect; a press that
+/// starts inside and releases outside is not a dismissal, nor is a right-click.
 pub(super) fn click_outside_frame(frame: Option<Rect>, mouse: MouseEvent) -> bool {
     let Some(rect) = frame else {
         return false;
@@ -81,16 +48,11 @@ pub(super) fn click_outside_frame(frame: Option<Rect>, mouse: MouseEvent) -> boo
         && !contains_point(rect, mouse.column, mouse.row)
 }
 
-/// The per-variant outside-click policy.
-///
-/// The match is EXHAUSTIVE with no `_` arm, and that is the whole anti-drift
-/// device: a new modal cannot be added to [`PromptState`] without a compile
-/// error here forcing a deliberate decision about its outside-click behaviour.
-/// Do not add a catch-all arm.
+/// The per-variant outside-click policy. The match is exhaustive with no `_`
+/// arm, so a new prompt does not compile until its policy is chosen.
 pub(super) fn outside_click_policy(prompt: &PromptState) -> OutsideClickPolicy {
     use OutsideClickPolicy::{Blink, Cancel, Ignore};
     match prompt {
-        // Nothing open: nothing to dismiss.
         PromptState::None => Ignore,
 
         // Informational and pick-one surfaces: an outside click is unambiguous.
@@ -116,9 +78,8 @@ pub(super) fn outside_click_policy(prompt: &PromptState) -> OutsideClickPolicy {
         | PromptState::AddProjectFailed { .. }
         | PromptState::ConfigReloadFailed { .. }
         | PromptState::Command { .. }
-        // Confirmations. Dismissal IS cancel here, and every one of these
-        // already defaults its focus to Cancel, so an outside click resolves
-        // them the same way the safe default button does.
+        // Confirmations: dismissal is cancel, and each already defaults its focus
+        // to Cancel.
         | PromptState::ConfirmDeleteAgent { .. }
         | PromptState::ConfirmDeleteTerminal { .. }
         | PromptState::ConfirmCloseTab { .. }
@@ -136,18 +97,13 @@ pub(super) fn outside_click_policy(prompt: &PromptState) -> OutsideClickPolicy {
         | PromptState::ConfirmCreateInitialCommit { .. }
         | PromptState::ConfirmNonDefaultBranch { .. }
         | PromptState::ConfirmUseExistingBranch { .. }
-        // The worktree-removal confirm cancels back to the manager it was
-        // raised from, exactly as its Esc arm does.
+        // The worktree-removal confirm cancels back to its manager, as its Esc arm
+        // does.
         | PromptState::ConfirmDeleteWorktree(_)
         // The left-over folder delete cancels back to the folder's actions.
         | PromptState::ConfirmDeleteLeftoverFolder(_)
-        // `EditMacros` is three modals in one variant, so it answers three
-        // ways. Its nested delete-confirm is a confirmation like any other and
-        // dismisses. Its LIST is a Picker over saved rows, holding no unsaved
-        // text and no built-up selection, so it dismisses too, like every
-        // other picker above; the blink justification ("unsaved free text, or a
-        // multi-step selection") is true of the EDITOR and not of the list. The
-        // editor itself, below, is the half that really does hold unsaved text.
+        // `EditMacros` is three modals in one variant: its delete-confirm and its
+        // list, over saved rows, dismiss; only the editor holds unsaved text.
         | PromptState::EditMacros {
             pending_delete: Some(_),
             ..
@@ -158,13 +114,8 @@ pub(super) fn outside_click_policy(prompt: &PromptState) -> OutsideClickPolicy {
             ..
         } => Cancel,
 
-        // Everything below holds unsaved free text the user typed, or a
-        // multi-step selection they built up, so a stray click must not throw
-        // it away. It does not swallow the click either: the modal blinks its
-        // frame so the user can see the click landed and was refused, rather
-        // than learning nothing and clicking again harder. Do not "simplify"
-        // these to `Cancel`: the answer to an outside click here is a cue, not
-        // a close.
+        // Everything below holds unsaved free text or a selection the user built
+        // up, so a stray click blinks the frame instead of throwing it away.
         PromptState::EditMacros { .. }
         | PromptState::BrowseProjects { .. }
         | PromptState::ConfigureStartupCommand { .. }
@@ -181,12 +132,8 @@ pub(super) fn outside_click_policy(prompt: &PromptState) -> OutsideClickPolicy {
 }
 
 impl App {
-    /// Arm, or RE-arm, the refusal cue on the modal that is open right now.
-    ///
-    /// Unconditionally overwrites any cue already running, so a user who clicks
-    /// outside twice sees the cue twice instead of the second click being
-    /// swallowed by the first cue's tail. That is the whole reason this is a
-    /// plain assignment and not a `get_or_insert_with`.
+    /// Arm or re-arm the refusal cue on the open modal, overwriting any cue still
+    /// running so a second outside click flashes again instead of being swallowed.
     pub(crate) fn start_refusal_blink(&mut self) {
         self.refusal_blink = Some(RefusalBlink {
             started: Instant::now(),
@@ -202,35 +149,23 @@ impl App {
             .then(|| blink.started.elapsed().as_millis())
     }
 
-    /// Whether the refusal cue is still running. Read by
-    /// [`App::any_row_animating`], which is what keeps the run loop redrawing
-    /// at animation cadence for exactly as long as the cue lasts.
+    /// Whether the refusal cue is still running, which keeps
+    /// [`App::any_row_animating`] redrawing at animation cadence.
     pub(crate) fn refusal_blink_running(&self) -> bool {
         self.refusal_blink_elapsed_ms()
             .is_some_and(refusal_blink_is_running)
     }
 
-    /// Whether the cue is in a highlight phase right now, which is the one thing
-    /// the renderer asks. False both between the two flashes and forever after the
-    /// cue ends, which is what makes the settled modal byte-identical to one
-    /// that never blinked.
+    /// Whether the cue is in a highlight phase now. False between flashes and
+    /// after it ends, so a settled modal is byte-identical to one that never blinked.
     pub(crate) fn refusal_blink_highlight(&self) -> bool {
         self.refusal_blink_elapsed_ms()
             .is_some_and(refusal_blink_highlight_phase)
     }
 
-    /// Cancel the open prompt through the same path its Esc key uses, and
-    /// report whether anything was cancelled.
-    ///
-    /// Every arm either calls the variant's existing `resolve_*`/`cancel_*`
-    /// helper or reproduces the exact statements its Esc arm runs. Blanking one
-    /// to `prompt = None` would leave a previewed theme applied, destroy a
-    /// parent prompt, or skip the first-load version stamp.
-    ///
-    /// Deliberately sets no status message of its own: the keyboard ladder
-    /// announces some dismissals, and firing that on every stray click would be
-    /// noise for something the user just watched happen. Helpers that own a
-    /// message keep theirs, since parity with Esc is the point.
+    /// Cancel the open prompt through its Esc key's path, reporting whether
+    /// anything was cancelled: a plain close, or the variant's own cancel helper.
+    /// It adds no status message of its own.
     #[expect(
         clippy::too_many_lines,
         reason = "one exhaustive arm per prompt kind, so a new modal must decide how it cancels"
@@ -239,13 +174,11 @@ impl App {
         // A press cannot outlive the modal it was made in.
         self.pressed_button = None;
 
-        // Nor can the modal's own instruction, which describes a thing that is
-        // about to stop being on screen. This sets no status of its own (see
-        // above); it retires one the modal itself put up.
+        // The modal's instruction describes what is about to leave the screen.
         self.clear_prompt_hint();
 
         match &self.prompt {
-            // Plain closes: these match their Esc arms exactly.
+            // Plain closes, matching their Esc arms.
             PromptState::AgentInfo(_)
             | PromptState::ResourceMonitor { .. }
             | PromptState::DebugInput { .. }
@@ -258,9 +191,8 @@ impl App {
             | PromptState::PullRequests(_)
             | PromptState::Command { .. }
             | PromptState::ConfirmNonDefaultBranch { .. }
-            // The macro LIST closes the overlay, exactly as its close binding
-            // does. Nothing is saved and nothing is lost: the rows on screen
-            // are the ones already in config.
+            // The macro list closes the overlay as its close binding does; its
+            // rows are already in config.
             | PromptState::EditMacros {
                 editing: None,
                 pending_delete: None,
@@ -307,15 +239,13 @@ impl App {
                 self.resolve_add_project_failed();
             }
 
-            // Same resolve path as its Close button (see `handle_prompt_key`,
-            // which now also routes Esc here).
+            // Same resolve path as its Close button.
             PromptState::ConfigReloadFailed { .. } => {
                 self.resolve_config_reload_failed(ConfirmAnswer::Cancel);
             }
 
-            // Restores the KillRunning list this confirm was raised from, so
-            // cancelling the nested confirm steps back rather than closing the
-            // whole stack.
+            // Steps back to the KillRunning list this confirm was raised from, not
+            // the whole stack.
             PromptState::ConfirmKillRunning(_) => {
                 self.resolve_confirm_kill_running(ConfirmAnswer::Cancel);
             }
@@ -330,10 +260,8 @@ impl App {
                 self.resolve_confirm_create_initial_commit(ConfirmAnswer::Cancel);
             }
 
-            // Confirmations: route through the resolve helpers so the
-            // not-confirmed branch stays in one place. Their `bool` is "should
-            // the app exit", and cancelling never exits, which the caller's
-            // `false` return preserves.
+            // Confirmations route through their resolve helpers; their `bool` means
+            // "should the app exit", and cancelling never does.
             PromptState::ConfirmDeleteAgent { .. } => {
                 self.resolve_confirm_delete_agent(ConfirmAnswer::Cancel);
             }
@@ -389,14 +317,9 @@ impl App {
                 self.resolve_confirm_delete_macro(ConfirmAnswer::Cancel);
             }
 
-            // Not dismissible by an outside click (see `outside_click_policy`);
-            // reached only if a caller ignores the policy, so it is a no-op
-            // rather than a surprise close. The macro editor cannot join the
-            // "matches its Esc arm" contract above: its Esc is state-dependent
-            // (in the engaged body it leaves edit mode, in the editor it cancels
-            // back to the list), so there is no single statement to mirror. A
-            // stray click gets the blink instead. With nothing open there is
-            // nothing to close either.
+            // Not dismissible by an outside click, so this is a no-op if a caller
+            // ignores the policy; the macro editor's state-dependent Esc has no
+            // single arm to mirror and gets the blink instead.
             PromptState::None
             | PromptState::EditMacros { .. }
             | PromptState::BrowseProjects { .. }
@@ -414,15 +337,8 @@ impl App {
         true
     }
 
-    /// The mouse-side entry point: answer an outside click the way the open
-    /// prompt's policy says to (dismiss it, or refuse it visibly) and report
-    /// whether anything was dismissed.
-    ///
-    /// Called from the ONE place in `handle_prompt_mouse` where the hit-test
-    /// has already returned `None`, so it can never preempt a button, a list
-    /// row, a checkbox, a text input, or a modal's deliberate blank
-    /// misclick-safe spacer row. That also means a click INSIDE a refusing
-    /// modal never arms the cue: it was handled by the control it hit.
+    /// Answer an outside click per the open prompt's policy and report whether
+    /// anything was dismissed; it runs only where the hit-test returned `None`.
     pub(super) fn dismiss_prompt_on_outside_click(&mut self, mouse: MouseEvent) -> bool {
         if !click_outside_frame(self.overlay_layout.frame.get(), mouse) {
             return false;
@@ -1626,10 +1542,9 @@ mod tests {
             "the toggle key stopped opening help"
         );
 
-        // Pre-existing, and unchanged here: while help is open the help branch
-        // in `handle_key` consumes every key, so the toggle key does not close
-        // it. The close-overlay key does, via `close_top_overlay`, which
-        // `handle_key` reaches before that branch.
+        // While help is open the help branch in `handle_key` consumes every key,
+        // so the toggle key does not close it. The close-overlay key does, via
+        // `close_top_overlay`, which `handle_key` reaches before that branch.
         toggle_help_key(&mut app);
         assert_eq!(app.help_scroll, Some(0));
         esc(&mut app);

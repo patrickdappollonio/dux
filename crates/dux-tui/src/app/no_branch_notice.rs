@@ -1,10 +1,6 @@
 //! The changes pane's notice for an agent whose worktree has no branch checked
-//! out (a detached checkout, a rebase or a bisect in progress).
-//!
-//! The agent keeps showing the branch it was last on, which is no longer what
-//! the worktree is on, so the pane says so for as long as it lasts. The fact is
-//! branch sync's, kept on the engine; the notice goes the pass after a branch is
-//! checked out again.
+//! out (a detached checkout, a rebase or a bisect in progress). It lasts while
+//! the engine's branch sync says so, and the agent keeps showing its last branch.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -27,18 +23,8 @@ const FRAME_COLUMNS: u16 = 4;
 const FRAME_ROWS: usize = 2;
 
 impl App {
-    /// Draw the notice at the top of `area` while the selected agent's worktree
-    /// has no branch checked out, and hand back what is left of `area` for the
-    /// list under it.
-    ///
-    /// Only the pane's top list, `section` [`RightSection::Unstaged`], carries
-    /// it: there it heads the list over its search row, the way the browser's
-    /// strip heads its filter.
-    ///
-    /// The box is as tall as its wrapped text, which is never cut: a branch name
-    /// longer than a row carries on into the next. When the area cannot hold the
-    /// box and at least one list row as well, the notice is left out and the
-    /// list keeps the whole area.
+    /// Draw the notice above the top list only, returning the area left for the
+    /// list; the text is never cut, and the notice yields when no row fits.
     pub(super) fn render_no_branch_notice(
         &self,
         frame: &mut Frame<'_>,
@@ -77,8 +63,6 @@ impl App {
         }
     }
 
-    /// The branch the selected agent still shows, while its worktree has no
-    /// branch checked out; `None` otherwise.
     fn no_branch_notice_branch(&self) -> Option<&str> {
         let session = self.selected_session()?;
         if !self.engine.no_branch_checked_out(&session.id) {
@@ -88,8 +72,6 @@ impl App {
     }
 }
 
-/// The heading on a line of its own, and the sentence naming the branch dux
-/// keeps showing.
 fn notice_lines<'a>(branch: &str, theme: &Theme) -> [Line<'a>; 2] {
     [
         Line::from(Span::styled(
@@ -117,8 +99,6 @@ mod tests {
     use crate::app::{App, RightSection};
     use dux_core::worker::BranchCheckout;
 
-    /// The app with its one agent selected, last seen on `branch`, with its
-    /// worktree in `checkout`.
     fn app_on(branch: &str, checkout: BranchCheckout) -> App {
         let mut app = test_app(default_bindings());
         app.selected_left = 1;
@@ -133,8 +113,6 @@ mod tests {
         app
     }
 
-    /// The notice drawn into a `width` x `height` area: the buffer, and the
-    /// area it left for the list.
     fn draw(app: &App, width: u16, height: u16) -> (Buffer, Rect) {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
         let mut left = Rect::default();
@@ -146,7 +124,6 @@ mod tests {
         (terminal.backend().buffer().clone(), left)
     }
 
-    /// The same, as rows of text.
     fn render(app: &App, width: u16, height: u16) -> (Vec<String>, Rect) {
         let (buffer, left) = draw(app, width, height);
         let rows = (0..height)

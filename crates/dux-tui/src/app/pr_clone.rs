@@ -1,13 +1,6 @@
-//! The clone form in pull-request mode: what to do when a pull request names a
-//! repository no project is a checkout of.
-//!
-//! The form is the "Clone a repository" form with the address read-only, the
-//! name pre-filled, and a body that says which pull request the user is
-//! agreeing to. The folder is judged on a worker when the form opens and again
-//! on the press, and an answer that differs from the one on screen switches
-//! the form and waits for another press, so the user always agrees to what
-//! will actually happen. When the agent would need a review copy of the pull
-//! request, the form says so up front and holds the button until it is ticked.
+//! The clone form in pull-request mode, for a pull request whose repository no
+//! project is a checkout of. The folder is checked when the form opens and again
+//! on the press, and an answer that changes the form waits for another press.
 
 use super::components::{FocusStep, next_focus};
 use super::text_input::TextInput;
@@ -53,8 +46,7 @@ pub(crate) struct PullRequestClone {
     /// The reference as the user typed it, parked again when they choose an
     /// existing project instead.
     pub(crate) reference: String,
-    /// What could not be checked when no project was found, when something
-    /// could not.
+    /// What could not be checked when no project was found.
     pub(crate) incomplete_summary: Option<String>,
     /// Whether any project exists to choose instead.
     pub(crate) has_projects: bool,
@@ -63,9 +55,7 @@ pub(crate) struct PullRequestClone {
     pub(crate) review_copy: ReviewCopyOutlook,
     pub(crate) review_copy_agreed: bool,
     /// For a checkout, what the last folder check said about the name it was
-    /// asked about when that name is not the pull request's branch: a name
-    /// spelled like a review copy asks for one only while no local branch of
-    /// that name exists, which only the folder can tell.
+    /// asked about, when that name is not the pull request's head branch.
     pub(crate) checked_review: Option<(String, ReviewCopyOutlook)>,
     /// Counts every change to the name, the box and the folder, so a press
     /// whose folder check is still out can tell it was overtaken.
@@ -94,13 +84,11 @@ impl PullRequestClone {
         format!("{}/{}", self.offer.host, self.offer.owner_repo)
     }
 
-    /// The head branch as the name field is compared with it.
+    /// The head branch with bidi controls stripped, as the name field is compared.
     pub(crate) fn head_branch(&self) -> String {
         dux_core::bidi::strip_bidi_controls(&self.offer.head_branch)
     }
 
-    /// The opening sentence, one of the three forms the folder and the check
-    /// of the projects call for.
     pub(crate) fn body(&self) -> Prose {
         let repository = self.repository();
         match (&self.folder, &self.incomplete_summary) {
@@ -114,11 +102,8 @@ impl PullRequestClone {
         }
     }
 
-    /// Whether the agent named `name` will need a review copy, for the folder
-    /// on screen. The pull request's own branch is told by the offer or the
-    /// folder; a name spelled like a review copy of it is one whatever the
-    /// branch's state, except in a checkout that already has a branch of that
-    /// name, which the last folder check says; any other name needs none.
+    /// Whether the agent named `name` will need a review copy in the folder on
+    /// screen; a name that is not the pull request's branch uses the last check.
     pub(crate) fn outlook_for(&self, name: &str) -> ReviewCopyOutlook {
         let name = name.trim();
         let head = self.head_branch();
@@ -134,7 +119,6 @@ impl PullRequestClone {
             .unwrap_or(ReviewCopyOutlook::NotNeeded)
     }
 
-    /// What the form asks about a review copy for the name now in its field.
     pub(crate) fn question_for(&self, name: &str) -> PrReviewQuestion {
         match self.outlook_for(name) {
             ReviewCopyOutlook::Needed { warning, .. } => PrReviewQuestion::Needed(warning),
@@ -143,8 +127,8 @@ impl PullRequestClone {
         }
     }
 
-    /// The agreement the request carries: exactly the reason and the copy
-    /// branch the warning showed, and only while the box is shown and ticked.
+    /// The agreement the request carries: the warning's reason and copy branch,
+    /// and only while the box is ticked.
     pub(crate) fn agreement_for(&self, name: &str) -> UpfrontReviewCopy {
         match self.outlook_for(name) {
             ReviewCopyOutlook::Needed {
@@ -168,9 +152,8 @@ impl PullRequestClone {
         self.edits += 1;
     }
 
-    /// The folder changed, so everything told about the old one is stale: the
-    /// form goes back to what the offer said, unticked, and the next press
-    /// checks the new folder instead of repeating the old answer.
+    /// The folder changed, so everything told about the old one is stale: the form
+    /// goes back to what the offer said, unticked, and the next press checks the new one.
     pub(crate) fn destination_edited(&mut self) {
         self.folder = PrFolder::Free;
         self.review_copy = self.offer.review_copy.clone();
@@ -213,8 +196,7 @@ pub(crate) enum PrEdit {
 }
 
 /// A clone or add this surface started for a pull request, kept so a question
-/// only the server can ask about it (it comes back under the key of whatever
-/// operation ends it) can put the user back where they were.
+/// only the server can ask can put the user back where they were.
 #[derive(Clone, Debug)]
 pub(crate) struct PrCloneAwaiting {
     form: PullRequestClone,
@@ -248,10 +230,8 @@ pub(crate) fn same_pull_request(a: &PullRequestCloneTarget, b: &PullRequestClone
 }
 
 impl App {
-    /// Open the clone form for a pull request no project has the repository
-    /// of. Restores what an earlier, refused attempt for the same pull request
-    /// was given; a draft for another pull request, or a plain clone's, stays
-    /// where it is for the opener it belongs to.
+    /// Open the clone form for a pull request no project has the repository of,
+    /// restoring what an earlier, refused attempt for the same one was given.
     pub(crate) fn open_pull_request_clone_form(
         &mut self,
         reference: String,
@@ -281,9 +261,8 @@ impl App {
                 draft.start_folder,
             )
         } else {
-            // Never a made-up name: the pull request's own branch, when it
-            // is a name an agent can have, else nothing until the user
-            // types one.
+            // Never a made-up name: the pull request's head branch when it can be
+            // an agent name, else nothing until the user types one.
             let head = dux_core::bidi::strip_bidi_controls(&offer.head_branch);
             if is_valid_agent_name(&head) {
                 agent_name.set_text(head);
@@ -355,7 +334,8 @@ impl App {
             .collect();
         let worktrees_root = self.engine.paths.worktrees_root.clone();
         let (tx, rx) = mpsc::channel();
-        // A check still out is for a folder the user has since left behind.
+        // Replacing the receiver drops a check still out for a folder the user
+        // has left behind.
         self.pr_clone_check_rx = Some(rx);
         thread::spawn(move || {
             let project_refs: Vec<&str> = projects.iter().map(String::as_str).collect();
@@ -424,11 +404,8 @@ impl App {
         self.mark_frame_dirty();
     }
 
-    /// What a folder check's answer does to the form. An answer for a folder
-    /// since edited is dropped. One that differs from what the form shows (the
-    /// folder's state, or whether it needs a review copy) switches it, drops
-    /// the agreement to a copy that no longer applies, says what changed, and
-    /// waits for another press: the user agrees to what will actually happen.
+    /// Fold a check's answer into the form: an answer for a folder since edited
+    /// is dropped, and one that changes the form waits for another press.
     pub(crate) fn apply_pr_clone_folder_answer(&mut self, answer: PrCloneFolderAnswer) {
         let confirm_key = self.bindings.label_for(Action::Confirm);
         let PromptState::CloneProject {
@@ -456,8 +433,8 @@ impl App {
         let name = answer.agent_name;
         let folder_before = form.folder.clone();
         let outlook_before = form.outlook_for(&name);
-        // A free folder is cloned fresh, which the offer already told. A
-        // checkout is told from the folder itself.
+        // A free folder is cloned fresh, so the offer's answer stands; a checkout
+        // is told from the folder itself.
         match &folder {
             PrFolder::Free => {
                 form.review_copy = form.offer.review_copy.clone();
@@ -541,10 +518,8 @@ impl App {
         }
     }
 
-    /// The name, the folder or the box changed. The form forgets what the old
-    /// value was told, and a press whose folder check is still out is
-    /// overtaken: it says so in the form, so the user is never left wondering
-    /// why nothing happened.
+    /// The name, the folder or the box changed: the form forgets what the old
+    /// value was told, and a press whose check is still out is overtaken.
     pub(crate) fn note_pr_clone_edit(&mut self, edit: PrEdit) {
         let confirm_key = self.bindings.label_for(Action::Confirm);
         if let PromptState::CloneProject {
@@ -596,10 +571,8 @@ impl App {
         self.spawn_pr_clone_folder_check(PrFolderCheck::Submit);
     }
 
-    /// Whether what is in the form now may not be sent, saying why when so: an
-    /// empty or unusable name, a review copy nobody agreed to, a copy with no
-    /// free name. Asked when the press arrives and again right before the
-    /// request leaves, on the form as it is then.
+    /// Whether the form now may not be sent, saying why: an empty or unusable
+    /// name, an unagreed review copy, or a copy with no free name.
     fn pr_clone_blocked(&mut self) -> bool {
         let PromptState::CloneProject {
             agent_name,
@@ -650,7 +623,6 @@ impl App {
         };
         let name = agent_name.text.trim();
         Some(Command::CloneProject {
-            // The server builds the address again from current state.
             url: String::new(),
             path: destination.text.trim().to_string(),
             agent_name: Some(name.to_string()),
@@ -661,11 +633,8 @@ impl App {
         })
     }
 
-    /// Dispatch the clone or the add, from the form as it is now. A refusal the
-    /// engine can give at once keeps the form open, so it can be acted on
-    /// without retyping; a start keeps what was typed as the draft a worker
-    /// refusal hands back, and remembers the form for a question only the
-    /// server can ask.
+    /// Dispatch the clone or add from the form as it is now. An immediate
+    /// refusal keeps it open; a start keeps what was typed as its draft.
     fn send_pull_request_clone(&mut self) {
         if self.pr_clone_blocked() {
             return;
@@ -760,11 +729,8 @@ impl App {
         self.open_project_chooser_over(ProjectChooserIntent::FromPrReference, None);
     }
 
-    /// The remembered clone this surface started, when `asked` is its pull
-    /// request. The server's final for it comes under the key of whatever
-    /// operation ends it, not the clone's, so the pull request is what ties
-    /// the two together. Kept until a question for it arrives or the bound
-    /// passes.
+    /// The remembered clone this surface started, when `asked` is its pull request.
+    /// The pull request ties it to a server final that comes under another key.
     fn awaiting_for(&mut self, asked: &PullRequestCloneTarget) -> Option<PrCloneAwaiting> {
         let fresh = self
             .pr_clone_awaiting
@@ -784,15 +750,8 @@ impl App {
         None
     }
 
-    /// A question the server asked about a clone or add this surface started.
-    ///
-    /// With a project in it, the project exists and has no agent for want of
-    /// the user's answer: the name prompt opens for that project and pull
-    /// request with the question on it, the way a refused create in an
-    /// existing project does. Without one, the server refused before cloning
-    /// or adding anything: the pull request form comes back with the same
-    /// values and the new question, unticked. Answers whether it did either;
-    /// a question that is not this surface's clone is left to the status line.
+    /// Reopen the prompt or form for the server's question about this surface's
+    /// clone, and return whether it did; another clone is left to the status line.
     pub(crate) fn reopen_pull_request_after_clone(&mut self, question: &ReviewCopyAsk) -> bool {
         let Some(asked) = &question.pull_request else {
             return false;
