@@ -444,3 +444,33 @@ pub(crate) fn delete_through_pipeline(
         }
     }
 }
+
+/// Drive a removal's reaper and worker events until it reports; answers the
+/// worker's result and fails the test when the removal never reports.
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "test helper: the Result is the worker's answer under test, and a worker that never answers fails the test by panicking"
+)]
+pub(crate) fn pump_until_removed(engine: &mut Engine) -> Result<(), String> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while std::time::Instant::now() < deadline {
+        for removal in engine.reap_terminating_ptys().removals {
+            let _ = engine.dispatch_deferred_worktree_removal(removal);
+        }
+        let Ok(event) = engine.worker_rx.recv_timeout(std::time::Duration::from_millis(100))
+        else {
+            continue;
+        };
+        let outcome = match &event {
+            crate::worker::WorkerEvent::WorktreeRemoveCompleted { result, .. } => {
+                Some(result.clone().map(|_| ()))
+            }
+            _ => None,
+        };
+        engine.process_worker_event(event);
+        if let Some(outcome) = outcome {
+            return outcome;
+        }
+    }
+    panic!("the removal never reported");
+}

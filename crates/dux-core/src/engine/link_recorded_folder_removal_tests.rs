@@ -4,8 +4,10 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use crate::engine::test_support::{agent_worktree, git, sample_project, test_engine};
-use crate::engine::{BeginDeleteSessionOutcome, Engine};
+use crate::engine::test_support::{
+    agent_worktree, git, pump_until_removed, sample_project, test_engine,
+};
+use crate::engine::BeginDeleteSessionOutcome;
 
 fn init_repo(repo: &Path) {
     std::fs::create_dir_all(repo).unwrap();
@@ -15,33 +17,6 @@ fn init_repo(repo: &Path) {
     std::fs::write(repo.join("f.txt"), "hi").unwrap();
     git(repo, &["add", "."]);
     git(repo, &["commit", "-m", "init"]);
-}
-
-#[expect(
-    clippy::panic_in_result_fn,
-    reason = "test helper: the Result is the worker's answer under test, and a worker that never answers fails the test by panicking"
-)]
-fn pump_until_removed(engine: &mut Engine) -> Result<(), String> {
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while Instant::now() < deadline {
-        for removal in engine.reap_terminating_ptys().removals {
-            let _ = engine.dispatch_deferred_worktree_removal(removal);
-        }
-        let Ok(event) = engine.worker_rx.recv_timeout(Duration::from_millis(100)) else {
-            continue;
-        };
-        let outcome = match &event {
-            crate::worker::WorkerEvent::WorktreeRemoveCompleted { result, .. } => {
-                Some(result.clone().map(|_| ()))
-            }
-            _ => None,
-        };
-        engine.process_worker_event(event);
-        if let Some(outcome) = outcome {
-            return outcome;
-        }
-    }
-    panic!("the removal never reported");
 }
 
 /// A standalone agent recorded at a symbolic link INSIDE a worktree (the
