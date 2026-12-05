@@ -82,72 +82,41 @@ pub struct StatusUpdate {
 }
 
 impl StatusUpdate {
-    /// An info-toned status saying `message`.
-    pub fn info(message: impl Into<StatusText>) -> Self {
+    /// Build a status from its tone, optional key and message, the shape every
+    /// named constructor below shares.
+    fn with_tone(tone: StatusTone, key: Option<String>, message: impl Into<StatusText>) -> Self {
         let message = message.into();
         let ask = message.ask().cloned();
         let (message, segments) = message.into_parts();
         Self {
-            tone: StatusTone::Info,
+            tone,
             message,
             segments,
             ask,
-            key: None,
+            key,
             scope: StatusScope::All,
             sticky: false,
             quiet_on: QuietSurfaces::LOUD,
         }
+    }
+    /// An info-toned status saying `message`.
+    pub fn info(message: impl Into<StatusText>) -> Self {
+        Self::with_tone(StatusTone::Info, None, message)
     }
     /// SEALED: a `Busy` status is born only from a [`StatusOp`], whose outcomes
     /// make it a `pub(crate)` constructor no surface crate can hand-roll.
     ///
     /// [`StatusOp`]: crate::engine::StatusOp
     pub(crate) fn busy(message: impl Into<StatusText>) -> Self {
-        let message = message.into();
-        let ask = message.ask().cloned();
-        let (message, segments) = message.into_parts();
-        Self {
-            tone: StatusTone::Busy,
-            message,
-            segments,
-            ask,
-            key: None,
-            scope: StatusScope::All,
-            sticky: false,
-            quiet_on: QuietSurfaces::LOUD,
-        }
+        Self::with_tone(StatusTone::Busy, None, message)
     }
     /// A warning-toned status saying `message`.
     pub fn warning(message: impl Into<StatusText>) -> Self {
-        let message = message.into();
-        let ask = message.ask().cloned();
-        let (message, segments) = message.into_parts();
-        Self {
-            tone: StatusTone::Warning,
-            message,
-            segments,
-            ask,
-            key: None,
-            scope: StatusScope::All,
-            sticky: false,
-            quiet_on: QuietSurfaces::LOUD,
-        }
+        Self::with_tone(StatusTone::Warning, None, message)
     }
     /// An error-toned status saying `message`.
     pub fn error(message: impl Into<StatusText>) -> Self {
-        let message = message.into();
-        let ask = message.ask().cloned();
-        let (message, segments) = message.into_parts();
-        Self {
-            tone: StatusTone::Error,
-            message,
-            segments,
-            ask,
-            key: None,
-            scope: StatusScope::All,
-            sticky: false,
-            quiet_on: QuietSurfaces::LOUD,
-        }
+        Self::with_tone(StatusTone::Error, None, message)
     }
 
     /// Construct a keyed status update in a FINAL tone; a busy comes only from a
@@ -160,19 +129,7 @@ impl StatusUpdate {
             StatusTone::Busy,
             "a busy status comes from a StatusOp, never from StatusUpdate::keyed"
         );
-        let message = message.into();
-        let ask = message.ask().cloned();
-        let (message, segments) = message.into_parts();
-        Self {
-            tone,
-            message,
-            segments,
-            ask,
-            key: Some(key.into()),
-            scope: StatusScope::All,
-            sticky: false,
-            quiet_on: QuietSurfaces::LOUD,
-        }
+        Self::with_tone(tone, Some(key.into()), message)
     }
 
     /// Mark this status as one that waits for the user (builder form): the user
