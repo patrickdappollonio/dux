@@ -95,7 +95,7 @@ fn serve(tmp: &Path) -> (axum::Router, PathBuf) {
     (app, tmp.join("dux.lock"))
 }
 
-async fn post(app: &axum::Router, uri: &str, body: serde_json::Value) -> serde_json::Value {
+async fn post_json(app: &axum::Router, uri: &str, body: serde_json::Value) -> serde_json::Value {
     let resp = app
         .clone()
         .oneshot(
@@ -172,11 +172,11 @@ async fn each_ordering_command_moves_its_row_through_the_real_routes() {
     );
 
     // Two terminal rows, put in an order that is not the order they opened in.
-    let first = post(&app, "/api/v1/projects/p1/terminals", serde_json::json!({})).await;
-    let second = post(&app, "/api/v1/projects/p1/terminals", serde_json::json!({})).await;
+    let first = post_json(&app, "/api/v1/projects/p1/terminals", serde_json::json!({})).await;
+    let second = post_json(&app, "/api/v1/projects/p1/terminals", serde_json::json!({})).await;
     let first = first["terminal_id"].as_str().unwrap().to_string();
     let second = second["terminal_id"].as_str().unwrap().to_string();
-    post(
+    post_json(
         &app,
         "/api/v1/terminals/reorder",
         serde_json::json!({ "terminal_ids": [second, first] }),
