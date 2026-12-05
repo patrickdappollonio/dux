@@ -48,6 +48,28 @@ fn collect_warning_statuses(reaction: &EventReaction, out: &mut Vec<String>) {
     }
 }
 
+/// Process worker events until a launch reports ready, collecting the warning
+/// statuses on the way; answers whether it became ready within the bounded wait.
+fn run_until_launch_ready(engine: &mut crate::engine::Engine) -> (bool, Vec<String>) {
+    let mut warnings = Vec::new();
+    let mut ready = false;
+    for _ in 0..200 {
+        if let Ok(event) = engine.worker_rx.try_recv() {
+            if matches!(event, WorkerEvent::AgentLaunchReady(_)) {
+                ready = true;
+            }
+            let reaction = engine.process_worker_event(event);
+            collect_warning_statuses(&reaction, &mut warnings);
+            if ready {
+                break;
+            }
+            continue;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    (ready, warnings)
+}
+
 /// A config directory at `root` with its worktrees folder and session store
 /// created, the shape a create job reads.
 fn paths_in(root: &std::path::Path) -> crate::config::DuxPaths {
@@ -326,22 +348,7 @@ fn starting_an_agent_with_a_missing_provider_launches_fallback_and_warns() {
         .apply(Command::DispatchAgentLaunch { request })
         .expect("dispatch launch");
 
-    let mut warnings = Vec::new();
-    let mut ready = false;
-    for _ in 0..200 {
-        if let Ok(event) = engine.worker_rx.try_recv() {
-            if matches!(event, WorkerEvent::AgentLaunchReady(_)) {
-                ready = true;
-            }
-            let reaction = engine.process_worker_event(event);
-            collect_warning_statuses(&reaction, &mut warnings);
-            if ready {
-                break;
-            }
-            continue;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    let (ready, warnings) = run_until_launch_ready(&mut engine);
     assert!(ready, "launch did not become ready");
     assert_eq!(
         engine.running_provider_for(&engine.sessions[0]).as_str(),
@@ -384,22 +391,7 @@ fn starting_a_dormant_tab_with_a_missing_provider_launches_fallback_and_warns() 
         })
         .expect("dispatch tab launch");
 
-    let mut warnings = Vec::new();
-    let mut ready = false;
-    for _ in 0..200 {
-        if let Ok(event) = engine.worker_rx.try_recv() {
-            if matches!(event, WorkerEvent::AgentLaunchReady(_)) {
-                ready = true;
-            }
-            let reaction = engine.process_worker_event(event);
-            collect_warning_statuses(&reaction, &mut warnings);
-            if ready {
-                break;
-            }
-            continue;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    let (ready, warnings) = run_until_launch_ready(&mut engine);
     assert!(ready, "tab launch did not become ready");
     assert_eq!(
         engine
@@ -1054,22 +1046,7 @@ fn slot_tab_resume_fallback_with_missing_provider_does_not_emit_second_warning()
         "expected Retried outcome"
     );
 
-    let mut warnings = Vec::new();
-    let mut ready = false;
-    for _ in 0..200 {
-        if let Ok(event) = engine.worker_rx.try_recv() {
-            if matches!(event, WorkerEvent::AgentLaunchReady(_)) {
-                ready = true;
-            }
-            let reaction = engine.process_worker_event(event);
-            collect_warning_statuses(&reaction, &mut warnings);
-            if ready {
-                break;
-            }
-            continue;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    let (ready, warnings) = run_until_launch_ready(&mut engine);
     assert!(ready, "resume fallback launch did not become ready");
     assert!(
         warnings.is_empty(),
@@ -1284,20 +1261,7 @@ fn a_startup_reopen_with_a_missing_provider_adds_no_warning_of_its_own() {
             request: Box::new(request),
         })
         .expect("dispatch launch");
-    let mut warnings = Vec::new();
-    let mut ready = false;
-    for _ in 0..200 {
-        if let Ok(event) = engine.worker_rx.try_recv() {
-            ready |= matches!(event, WorkerEvent::AgentLaunchReady(_));
-            let reaction = engine.process_worker_event(event);
-            collect_warning_statuses(&reaction, &mut warnings);
-            if ready {
-                break;
-            }
-            continue;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    let (ready, warnings) = run_until_launch_ready(&mut engine);
     assert!(ready, "launch did not become ready");
     let slot = engine.sessions[0].slot_tab_id().to_owned();
     engine.providers.remove(&slot);
