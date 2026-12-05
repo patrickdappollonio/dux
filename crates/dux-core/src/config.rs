@@ -9315,7 +9315,10 @@ mod agent_tabs_cap_tests {
 
     #[test]
     fn the_inactive_pr_poll_default_is_twelve_hours() {
-        assert_eq!(UiConfig::default().pr_poll_inactive_interval_seconds, 43_200);
+        assert_eq!(
+            UiConfig::default().pr_poll_inactive_interval_seconds,
+            43_200
+        );
     }
 
     #[test]

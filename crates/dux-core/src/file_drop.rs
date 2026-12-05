@@ -1478,10 +1478,7 @@ mod tests {
             &root,
             &dir.path().join("agent-extra").join("shot.png")
         ));
-        assert!(saved_file_is_within(
-            &root,
-            &root.join("shot.png")
-        ));
+        assert!(saved_file_is_within(&root, &root.join("shot.png")));
         assert!(saved_file_is_within(
             &root,
             &root.join("deep/nested/shot.png")
