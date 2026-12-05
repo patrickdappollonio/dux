@@ -1,33 +1,10 @@
-//! Pure resolution of the terminal identity dux presents to an embedded agent.
-//!
-//! Agents detect which terminal they run in from environment variables
-//! (`TERM_PROGRAM`, `KITTY_WINDOW_ID`, and so on), and several enable their
-//! richer notification channels only for a terminal they recognize; under
-//! kitty+tmux an agent inheriting dux's own environment sees `TERM_PROGRAM=tmux`
-//! and emits nothing.
-//!
-//! This module computes, as a pure function of a small [`HostEnvProbe`] snapshot,
-//! the environment variables dux adds or removes before spawning an agent so the
-//! agent sees a useful, honest terminal identity. It is deliberately free of any
-//! PTY, engine or `std::env` dependency (the probe is built once at engine
-//! construction) so it can be exhaustively unit-tested.
-//!
-//! Two surfaces exist:
-//!
-//! - TUI (`SurfaceKind::Tui`): mirror the real host terminal, seeing through
-//!   tmux. Not under tmux, change nothing. Under tmux, probe the inherited env
-//!   for the outer terminal's marker and present that instead, and strip
-//!   `TMUX`/`TMUX_PANE` so the agent emits unwrapped escape sequences (dux
-//!   re-wraps them when forwarding, see `attention::tmux_wrap`).
-//! - Web / headless server (`SurfaceKind::WebHeadless`): there is no host
-//!   terminal to mirror, so force a concrete identity (ghostty by default) that
-//!   the browser terminal can honor.
+//! The environment dux sets and removes so an embedded agent sees a useful, honest
+//! terminal identity: the host terminal on the TUI, a forced ghostty on the server.
 
 use serde::{Deserialize, Serialize};
 
-/// How dux resolves the terminal identity presented to an agent. Stored in config
-/// as a lowercase string, read through
-/// [`crate::config_effective::effective_terminal_identity`].
+/// How dux resolves the terminal identity presented to an agent; stored in config
+/// as a lowercase string and read through [`crate::config_effective::effective_terminal_identity`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum TerminalIdentityMode {
@@ -42,8 +19,7 @@ pub(crate) enum TerminalIdentityMode {
     Kitty,
     /// Force an iTerm2 identity.
     Iterm2,
-    /// Change nothing: the agent inherits dux's own environment verbatim (the
-    /// pre-capabilities behavior, byte for byte).
+    /// Change nothing: the agent inherits dux's own environment verbatim.
     None,
 }
 
@@ -85,10 +61,8 @@ pub enum SurfaceKind {
     WebHeadless,
 }
 
-/// The environment mutation dux applies to an agent's spawn. `remove` entries are
-/// applied first (a trailing `*` marks a prefix family, e.g. `KITTY_*`), then
-/// `set` entries, then the user's own `[env]` overrides last (so an explicit user
-/// value always wins).
+/// The environment mutation applied to an agent's spawn: `remove` entries (a
+/// trailing `*` marks a prefix family) first, then `set`, then the user's `[env]`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TerminalIdentity {
     /// Variables set, as name and value, after the removals.
@@ -103,10 +77,8 @@ impl TerminalIdentity {
     }
 }
 
-/// A snapshot of the identity-relevant environment variables dux inherited, built
-/// once from `std::env` at engine construction. Keeping the resolver a pure
-/// function of this struct (rather than reading `std::env` directly) is what makes
-/// the see-through matrix unit-testable.
+/// A snapshot of the identity-relevant environment dux inherited, built once from
+/// `std::env` at engine construction; the resolver is a pure function of it.
 #[derive(Clone, Debug, Default)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -146,10 +118,8 @@ impl HostEnvProbe {
         }
     }
 
-    /// Whether dux is running under tmux: either `TMUX` is set (non-empty) or the
-    /// inherited `TERM_PROGRAM` reports tmux. `pub(crate)` so the engine can expose
-    /// it as the single tmux predicate (`Engine::host_under_tmux`) for both the
-    /// identity resolver and the TUI's passthrough wrap decision.
+    /// Whether dux is running under tmux: `TMUX` is set, or `TERM_PROGRAM` reports
+    /// it. The engine exposes this as the one tmux predicate, `Engine::host_under_tmux`.
     pub(crate) fn under_tmux(&self) -> bool {
         self.tmux
             || self
@@ -159,19 +129,15 @@ impl HostEnvProbe {
     }
 }
 
-/// A pinned ghostty version string presented in forced ghostty mode. Agents key on
-/// `TERM_PROGRAM` rather than the version, so the exact value is cosmetic; it is
-/// pinned so the identity is stable and reviewable.
+/// The ghostty version presented in forced ghostty mode; cosmetic, since agents
+/// key on `TERM_PROGRAM`, but pinned so the identity is stable.
 pub(crate) const GHOSTTY_VERSION: &str = "1.1.3";
 /// A pinned iTerm2 version presented in forced iterm2 mode. Cosmetic, see
 /// [`GHOSTTY_VERSION`].
 pub(crate) const ITERM2_VERSION: &str = "3.5.0";
 
-/// Environment variables scrubbed before a FORCED identity is applied so the agent
-/// sees only the forced terminal and no leftover markers from dux's real host. A
-/// trailing `*` marks a prefix family (every variable whose name starts with the
-/// prefix). The scrub is applied by the spawn path, which expands the prefixes
-/// against the real environment.
+/// Environment variables scrubbed before a forced identity is applied; a trailing
+/// `*` is a prefix family, expanded against the real environment by the spawn path.
 pub(crate) const IDENTITY_SCRUB_VARS: &[&str] = &[
     "TERM_PROGRAM",
     "TERM_PROGRAM_VERSION",
@@ -227,14 +193,11 @@ fn resolve_mirror(host_env: &HostEnvProbe) -> TerminalIdentity {
     let mut set: Vec<(String, String)> = Vec::new();
     if host_env.ghostty_resources_dir {
         set.push(("TERM_PROGRAM".to_string(), "ghostty".to_string()));
-        // The only version var visible under tmux is tmux's own, which would be
-        // wrong to present as ghostty's, so it is deliberately omitted. Agents key
-        // on TERM_PROGRAM, not the version, so this loses nothing.
+        // Under tmux the only version var is tmux's own, wrong to present as
+        // ghostty's, so it is omitted; agents key on TERM_PROGRAM, not the version.
     } else if host_env.kitty_window_id {
-        // Claude's notification switch matches TERM_PROGRAM verbatim; kitty's own
-        // KITTY_* vars already leak through untouched, and we deliberately do NOT
-        // set TERM=xterm-kitty (no terminfo risk, and dux's emulator answers the
-        // agent's queries, not kitty).
+        // Claude's notification switch matches TERM_PROGRAM verbatim; TERM stays unset
+        // because dux answers the agent's terminal queries, so kitty's terminfo is not needed.
         set.push(("TERM_PROGRAM".to_string(), "kitty".to_string()));
     } else if host_env
         .lc_terminal
@@ -245,14 +208,13 @@ fn resolve_mirror(host_env: &HostEnvProbe) -> TerminalIdentity {
         set.push(("TERM_PROGRAM".to_string(), "iTerm.app".to_string()));
         set.push(("LC_TERMINAL".to_string(), "iTerm2".to_string()));
     } else {
-        // No recognizable outer marker: honest tmux. Leave the env as-is (agents
-        // keep emitting tmux-wrapped sequences, which dux forwards to its own tmux
-        // host as-is via re-wrapping).
+        // No recognizable outer marker: honest tmux, env left as-is so agents keep
+        // emitting tmux-wrapped sequences, which dux forwards on unchanged.
         return TerminalIdentity::empty();
     }
 
-    // In every see-through case, strip the tmux markers so the agent emits
-    // UNWRAPPED sequences; dux re-wraps on forward.
+    // In every see-through case, strip the tmux markers so the agent emits unwrapped
+    // sequences; dux re-wraps them on forward.
     TerminalIdentity {
         set,
         remove: vec!["TMUX".to_string(), "TMUX_PANE".to_string()],

@@ -1,20 +1,8 @@
 //! Terminal display-title derivation, core-owned and shared by rule with the
-//! web's `crates/dux-web/web/src/lib/terminals.ts`. Cross-language twin: the
-//! DECISION (foreground normalization + the collision "(#N)" ordinal rule) lives
-//! here in Rust, the TS keeps a hand-written mirror, and the two are pinned by
-//! SHARED TEST VECTORS (the cases below are duplicated in `terminals.test.ts`, in
-//! the `agent_search.rs` / `agentSearch.ts` style).
-//!
-//! Chosen over a viewmodel `display_title` field because the two TUI read sites
-//! (the sidebar row and the Kill-Running overlay) compute this from engine-local
-//! terminal state, not from the viewmodel, so they need the function regardless;
-//! and the web still needs the nullable normalized foreground on its own (idle
-//! vs running decision, the delete dialog), so `terminals.ts` cannot be reduced
-//! to a pure field read anyway. One core rule, called by every site.
+//! web's `lib/terminals.ts`, whose `terminals.test.ts` holds the same vectors.
 
-/// The terminal's NORMALIZED foreground command, or `None` when the shell itself
-/// is in the foreground (idle). Trims, strips a leading `"TERM "`/`"term "`
-/// prefix off the trimmed string, then discards the result if it is empty/blank.
+/// The terminal's normalized foreground command, or `None` when the shell is in
+/// the foreground: trimmed, a leading `"TERM "`/`"term "` stripped, blank discarded.
 pub fn terminal_foreground_display(foreground_cmd: Option<&str>) -> Option<String> {
     let trimmed = foreground_cmd?.trim();
     let cmd = trimmed
@@ -28,9 +16,8 @@ pub fn terminal_foreground_display(foreground_cmd: Option<&str>) -> Option<Strin
     }
 }
 
-/// The terminal's number, parsed from the trailing digits of its "Terminal N"
-/// label. `None` for a label with no trailing number (never happens for
-/// engine-assigned labels, but keeps the helper total).
+/// The terminal's number, from the trailing digits of its "Terminal N" label;
+/// `None` when the label has none.
 fn terminal_number(label: &str) -> Option<u64> {
     let digits: String = label
         .chars()
@@ -43,14 +30,8 @@ fn terminal_number(label: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
-/// The terminal's display title. When an app is running its command name is the
-/// most useful label ("vim", "htop"), surfaced alone rather than the redundant
-/// "Terminal N" suffix; the stable label returns the moment the app exits. The
-/// one exception is COLLISION: when another terminal in `sibling_foreground_cmds`
-/// (the RAW foregrounds of the other terminals shown together, owner-scoped)
-/// normalizes to the same app, both would read identically, so disambiguate with
-/// the terminal's own number, unique within its owner ("vim (#1)", "vim (#2)"). Deterministic and
-/// identical on every surface.
+/// The terminal's display title: the running app's normalized name, else `label`,
+/// with `vim (#2)` when another sibling (raw foregrounds, self excluded) runs it.
 pub fn terminal_title(
     label: &str,
     own_foreground_cmd: Option<&str>,
@@ -75,7 +56,7 @@ pub fn terminal_title(
 mod tests {
     use super::*;
 
-    // ── SHARED VECTORS with terminals.test.ts `terminalForeground` ─────────────
+    // Shared vectors with terminals.test.ts `terminalForeground`.
     #[test]
     fn foreground_normalization() {
         assert_eq!(terminal_foreground_display(None), None);
@@ -109,11 +90,9 @@ mod tests {
         );
     }
 
-    // ── SHARED VECTORS with terminals.test.ts `terminalTitle` ──────────────────
-    // Note: the web passes siblings INCLUDING self and skips self by id; this core
-    // fn takes the OTHER siblings' foregrounds (self already excluded by the
-    // caller). The RULE is identical: idle -> label, unique -> normalized cmd,
-    // collision with another same-app terminal -> "cmd (#N)".
+    // Shared vectors with terminals.test.ts `terminalTitle`. The web passes
+    // siblings including self and skips self by id; this function takes the other
+    // siblings' foregrounds only.
     #[test]
     fn title_idle_running_and_collision() {
         // Idle: just the label.
