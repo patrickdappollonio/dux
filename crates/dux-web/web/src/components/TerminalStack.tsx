@@ -74,37 +74,28 @@ export type TerminalPartProps = (
   | { kind: "agent"; id: string; sessionId: string }
   | { kind: "terminal"; id: string; owner: TerminalOwnerRef }
 ) & {
-  /// Whether this part is on screen. A part off screen stays mounted in a real
-  /// box the size of the stack, so its child keeps a usable grid and showing
-  /// it again costs no reattach; it is not looked at, and it never makes the
-  /// first claim of a row. Absent means on screen.
+  /// Absent means on screen. An off-screen part stays mounted for its grid and
+  /// does not make the first claim of a row.
   onScreen?: boolean
 }
 
-/// What the stack tells its parts: which part typing goes to, how a part
-/// becomes that part, and where the one input area is.
 type StackContextValue = {
   typingTarget: string | null
   chooseTypingTarget: (ptyId: string) => void
   inputArea: HTMLElement | null
-  /// Where a take-over card covering the whole stack goes, when the stack has
-  /// more than one part.
   coverArea: HTMLElement | null
-  /// The take-over card is up for the row: some part of it shows the card on
-  /// the server's word, so no part offers input, whatever it believes about
-  /// itself.
+  /// True while any part of the row has a server-reported take-over card,
+  /// suppressing input in all parts.
   rowWatched: boolean
   /// The part that paints the row's card into the cover area, or null.
   cardPainter: string | null
-  /// Note that the card painted by `ptyId` was pressed.
   noteClaim: (ptyId: string) => void
 }
 
 const StackContext = createContext<StackContextValue | null>(null)
 
-/// A part as the stack is handed it: its props, and the slot it is laid out
-/// in. The slot keys the part's component, so a part whose sibling comes or
-/// goes (an agent's tab turning into its card and back) keeps its connection.
+/// A stack part with its layout slot. `slot` keys the component so a part keeps
+/// its connection when a sibling mounts or unmounts.
 export type StackPartSpec = TerminalPartProps & {
   slot?: string
   /** Changing it replaces the part's component, as a reconnect asks for. */
@@ -118,17 +109,8 @@ export type StackArrange = (
   typingTarget: string | null,
 ) => ReactNode
 
-/// An agent and its docked terminal (or any one terminal) rendered as one unit.
-/// Each part keeps everything about its own connection; the stack owns what is
-/// shared: which part typing goes to, the one input area under the parts, and
-/// the one overlay layer over them.
-///
-/// The typing target is the caller's when it passes one (the agent's stack
-/// keeps it in the store, where the header and the top menu read it), and the
-/// stack's own otherwise. A press into a part makes it the target, and a part
-/// off screen never is one, so on a phone the target is the part on screen.
-/// The stack sends through the target's own connection, and a paste, upload or
-/// file pick runs in the pipeline of the part that was the target when it began.
+/// Renders one or more terminal parts as a unit sharing a typing target, one
+/// input area, and one overlay layer, while each part owns its own connection.
 export function TerminalStack({
   parts,
   overlay,
@@ -162,19 +144,15 @@ export function TerminalStack({
   // Every part of a stack is a part of one row.
   const row = parts.length === 0 ? null : rowKeyOfPart(parts[0])
   const { watched: rowWatched } = useRowWatch(row)
-  // The typing target paints the card when the server put one over it;
-  // otherwise the first part the server did, so a target with no card of its
-  // own (its socket just failed, or it remounted and has not heard the server)
-  // never uncovers the row.
+  // Fall back to any part that heard the card so a target whose socket failed
+  // or has not heard the server yet cannot uncover the row.
   const cardPainter = !rowWatched
     ? null
     : typingTarget !== null && paneCoverFor(typingTarget)?.cardHeard === true
       ? typingTarget
       : (parts.find((part) => paneCoverFor(part.id)?.cardHeard === true)?.id ?? null)
-  // A press on the card hands the row to this device. The other parts keep
-  // their cards until the server's answer reaches them, and the claim stands
-  // in for that answer meanwhile; it is let go once it is answered, refused or
-  // lost.
+  // Bridges the gap after pressing Take over until sibling parts hear the
+  // server's answer; retired once answered, refused, or lost.
   const claimRef = useRef<{ row: string; retire: () => void } | null>(null)
   const noteClaim = useCallback(
     (ptyId: string) => {
@@ -205,12 +183,9 @@ export function TerminalStack({
     }),
     [typingTarget, chooseTypingTarget, inputArea, coverArea, rowWatched, cardPainter, noteClaim],
   )
-  // A cover that owns the typing target's part withholds the layer whole, and
-  // so does the row's card, wherever it is painted from.
   const layerWithheld = usePaneCoverOwned(typingTarget) || rowWatched
-  // A cover over the OTHER part (its own socket reconnecting) leaves the
-  // target's part usable, so the layer stays and shrinks to that part: a pill
-  // resting over a covered terminal could neither be read nor reach it.
+  // When another part is covered, shrink the overlay layer to the typing target
+  // so a floating pill does not sit over a covered terminal.
   const otherCovered = useAnyPaneCoverOwned(
     parts.map((part) => part.id).filter((id) => id !== typingTarget),
   )
@@ -220,9 +195,7 @@ export function TerminalStack({
   parts.forEach((part, index) => {
     const { slot, instance, ...props } = part
     const key = slot ?? String(index)
-    // Keyed by slot, never by pty id: a part switching tab or terminal keeps
-    // its component, as a lone pane always has, unless its caller names a new
-    // instance.
+    // Keyed by slot, not pty id, so switching tabs keeps the mounted component.
     rendered[key] = <TerminalPart key={`${key}:${instance ?? ""}`} {...props} />
   })
   return (
@@ -234,9 +207,7 @@ export function TerminalStack({
           className="relative flex min-h-0 w-full flex-1 flex-col"
         >
           {arrange ? arrange(rendered, typingTarget) : Object.values(rendered)}
-          {/* A row is driven or watched whole, so a take-over card is one card
-            * over every part with one button, painted here by one part. Above
-            * the parts, below the overlay layer, which a card withholds anyway. */}
+          {/* Portal host for the single row-wide take-over card over all parts. */}
           {parts.length > 1 || cardOverStack ? (
             <div
               ref={setCoverArea}
@@ -245,14 +216,8 @@ export function TerminalStack({
               style={cardTopPx > 0 ? { top: cardTopPx } : undefined}
             />
           ) : null}
-          {/* Withheld whole under a full-pane cover, layer included, so nothing of
-            * the pill can paint over a cover or over the band it brings back.
-            * The layer admits exactly the one pixel row above the stack, which is
-            * the band's hairline the docked flap hangs over, so the phone's pill
-            * covers it at the handoff the way the flap does; every other edge
-            * stays clipped, so the pill's shadow never spills onto the input
-            * rows or a neighbouring panel. Pointer events pass through the layer
-            * to the terminals and land only on what it carries. */}
+          {/* Clip-path admits 1px above the stack for the band hairline at the
+            * pill handoff while clipping shadows along the other three edges. */}
           {layerWithheld || overlay == null ? null : (
             <div
               data-testid="pane-overlay-layer"
@@ -268,7 +233,6 @@ export function TerminalStack({
             </div>
           )}
         </div>
-        {/* The one input area: the typing target's part renders its rows here. */}
         <div ref={setInputArea} data-testid="stack-input-area" className="contents" />
       </div>
     </StackContext.Provider>
@@ -277,8 +241,6 @@ export function TerminalStack({
 
 type PartBounds = { top: number; left: number; width: number; height: number }
 
-/// Where one part's box sits inside the stack's, tracked through resizes, or
-/// null when no part is asked for.
 function usePartBounds(
   boxRef: RefObject<HTMLDivElement | null>,
   partId: string | null,
@@ -328,11 +290,8 @@ function usePartBounds(
 function TerminalPart(props: TerminalPartProps) {
   const { kind, id } = props
   const stack = useContext(StackContext)
-  // Outside a stack (never in the app) a part is its own typing target.
   const isTypingTarget = stack === null || stack.typingTarget === id
   const onScreen = props.onScreen !== false
-  // The row's card is up, painted by this part or another: nothing in this part
-  // may offer input meanwhile, even while it believes it owns the pty.
   const rowWatched = stack?.rowWatched ?? false
   const row = rowKeyOfPart(props)
   // The card speaks of what the device would drive: an agent's own terminal is
@@ -418,8 +377,6 @@ function TerminalPart(props: TerminalPartProps) {
     return () => clearInterval(timer)
   }, [replayApplied, attachEpoch])
 
-  // The ownership states, the verdict channel, the connection identity and the
-  // take-over intent all live in one module, `terminal/ownership.ts`.
   const {
     isOwner,
     ownership,
@@ -448,12 +405,6 @@ function TerminalPart(props: TerminalPartProps) {
     setReconnecting,
   })
 
-  // Is the message box the typing surface in this pane right now? The bar renders
-  // for the input owner alone, so a watcher with a stored choice has no box.
-  //
-  // Only the typing target's: the box is rendered for one part of a stack, and
-  // the compose redirect, the paste listener and the suspended tab stop follow
-  // it.
   const composeSurfaceLive = composeBarEnabled && isOwner && isTypingTarget
   // This page drove the row when its socket lost the server: the input rows and
   // draft stay for the outage, and every write still reads the pending verdict.
@@ -464,14 +415,10 @@ function TerminalPart(props: TerminalPartProps) {
     liveSettingsFor(composeSurfaceLive, onScreen),
   )
 
-  // Every refocus in the pane goes through this one binding. It is standalone
-  // because the take-over and the lifecycle need it before the input hook runs.
   const focusTypingSurface = () =>
     focusTypingSurfaceIn({ live, composeInputRef, termRef })
 
-  // Losing ownership leaves theater and forgets the mode, on the TRANSITION only
-  // and never before the handshake's first honest verdict (`theaterOwnershipStep`).
-  // A verdict pending again is not a loss, so it is no verdict to the step.
+  // Leave theater only on a confirmed ownership loss; a pending verdict is not a loss.
   const ownerWatchRef = useRef(theaterOwnershipWatchStart)
   useEffect(() => {
     const step = theaterOwnershipStep(ownerWatchRef.current, {
@@ -482,23 +429,16 @@ function TerminalPart(props: TerminalPartProps) {
     if (step.lost) noteTheaterOwnershipLost(kind, id)
   }, [handshakeSeen, ownershipKnown, isOwner, kind, id])
 
-  // One PTY has one authoritative grid, the owner's. A diverged viewer heals by
-  // re-attaching, never by resizing the PTY, which would be a silent steal.
   const viewerGrid = useViewerGrid({
     ptyRef,
     ownership,
     takeoverIntent,
     setReconnecting,
   })
-  // A watcher renders at the PTY's grid, with no preference behind it. The
-  // coordinator derives the same answer off the verdict channel, synchronously.
-  //
-  // So does a part off screen whose row the server has not named this page's
-  // driver for yet: it renders at the pty's own grid and sends nothing until
-  // the part on screen has claimed the row.
+  // Watchers and unconfirmed off-screen parts render at the PTY's grid without
+  // resizing until this page is confirmed as the row's driver.
   const faithfulWatcher = !isOwner || (!onScreen && !rowConfirmed)
-  // The grid to render, broken out so the relayout effect depends on the
-  // NUMBERS rather than on the object identity the machine hands back.
+  // Primitives so the relayout effect depends on dimensions, not object identity.
   const remoteRows = viewerGrid.remoteGrid?.rows ?? 0
   const remoteCols = viewerGrid.remoteGrid?.cols ?? 0
   // The mount-scoped port onto the coordinator's grid adoption: a viewer re-grid
@@ -508,8 +448,6 @@ function TerminalPart(props: TerminalPartProps) {
   // coordinator act too, so it goes through this rather than the fit addon.
   const ownerRefitRef = useRef<(() => void) | null>(null)
 
-  // THE INPUT SURFACE: the compose Send, the accessory sends, the sticky
-  // modifier latches and the draft splice.
   const input = useInputSurface({
     live,
     composeInputRef,
@@ -522,8 +460,6 @@ function TerminalPart(props: TerminalPartProps) {
     targetId: props.id,
   })
 
-  // The upload pipeline: the file journey every gesture (drop, paste, picker)
-  // shares, its sinks, its batch loop and its one toast.
   const upload = useUploadPipeline({
     id,
     row,
@@ -558,8 +494,7 @@ function TerminalPart(props: TerminalPartProps) {
     remoteCols,
   })
 
-  // Retire an in-flight drag on either flip of file-drop availability: the gate
-  // refuses the `dragleave` or `drop` that would otherwise clear the overlay.
+  // Clear any active drop overlay immediately when file-drop availability toggles.
   const [dropEnabledSeen, setDropEnabledSeen] = useState(fileDropEnabled)
   if (dropEnabledSeen !== fileDropEnabled) {
     setDropEnabledSeen(fileDropEnabled)
@@ -630,8 +565,6 @@ function TerminalPart(props: TerminalPartProps) {
 
   const everReady = useLatched(hasOutput)
   const onScreenChangeRef = useRef<((onScreen: boolean) => void) | null>(null)
-  // The one lifecycle owner: it creates and tears down the terminal and socket,
-  // re-running only when the streamed target changes.
   useTerminalLifecycle(props, {
     hostRef,
     containerRef,
@@ -679,8 +612,6 @@ function TerminalPart(props: TerminalPartProps) {
     onScreenChangeRef.current?.(onScreen)
   }, [onScreen])
 
-  // The pane's one automatic typing focus: once per attach, and never before the
-  // ownership verdict and the replay are in, or while an IME composition runs.
   useEffect(() => {
     const decision = nextTypingFocus({
       // Only the typing target's part moves focus by itself, so a second part
@@ -723,11 +654,8 @@ function TerminalPart(props: TerminalPartProps) {
     termRef,
     containerRef,
   ])
-  // The compose bar renders outside the terminal container, so the container's
-  // capture listener cannot see a paste that lands in the box.
-  //
-  // The box mounts in the stack's input area one commit after the area exists,
-  // so the area is a dependency too.
+  // The compose box sits outside the terminal container's paste listener and
+  // mounts one commit after `inputArea` exists, so `inputArea` is a dep too.
   const inputArea = stack?.inputArea ?? null
   const coverArea = stack?.coverArea ?? null
   useEffect(() => {
@@ -742,9 +670,7 @@ function TerminalPart(props: TerminalPartProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [composeSurfaceLive, inputArea])
 
-  // The pane's INPUT group for whichever top menu is over it, published only
-  // while this pane owns the input and the row's card is down. Deps stay
-  // primitive: gates is rebuilt each render.
+  // Destructured into primitives for effect deps: `topInputGates` is rebuilt each render.
   const {
     surfaceSwitch: topSurfaceSwitch,
     keysToggle: topKeysToggle,
@@ -760,9 +686,6 @@ function TerminalPart(props: TerminalPartProps) {
     })
   }, [id, inputGroupOffered, topSurfaceSwitch, topKeysToggle, topComposeSurface])
 
-  // Report the slot tab stopping cleanly with the whole agent leaving `active`:
-  // the user stays on the agent and the tab rests on its idle screen. A badly
-  // ended run is not reported, since its card is the diagnosis surface.
   const sessionStatus = session?.status
   const agentSessionId = props.kind === "agent" ? props.sessionId : null
   useEffect(() => {
@@ -774,14 +697,6 @@ function TerminalPart(props: TerminalPartProps) {
     }
   }, [agentSessionId, id, isSessionSlotTab, everReady, sessionStatus, lastRunFailed])
 
-  // There is one periodic client frame and one timer behind it (`lib/heartbeat.ts`);
-  // gaining ownership retimes that timer rather than adding a second sender.
-
-  // A failed socket may mean the pane is about to leave rather than that the
-  // connection is at fault: an agent tab's provider exiting hands its slot to a
-  // sibling, and a terminal's shell exiting or its being closed elsewhere takes
-  // the terminal and this pane with it. Either way the spine's update follows
-  // the socket's failure by a moment, so the box waits for it.
   const handoffGrace = useHandoffGrace(connectionLost)
   const cover = attachCover({
     socket: connectionLost ? "failed" : reconnecting ? "connecting" : "open",
@@ -795,20 +710,9 @@ function TerminalPart(props: TerminalPartProps) {
     handoffGrace,
   })
 
-  // Publish which cover is over the pane, under this pane's pty id and with its
-  // row and who drives it as far as the server has said, for the chrome
-  // outside it and the row's other parts. The phone's
-  // header comes back under a cover that owns the pane while theater stays on,
-  // since the pill it would otherwise offer is withheld here, and the chrome
-  // that would say the agent has terminals goes under the row's card.
-  // A layout effect, so a mounted pane's true verdict is in the registry before
-  // the first paint and the shell never paints one frame of the wrong chrome.
-  // The window while the lazy chunk resolves remains, and costs nothing: no
-  // pane is painted then either.
   const coverOwnsPane = coverOwnsThePane(cover)
-  // A verdict that this page drives stands only while the socket can hear the
-  // server: cut off, another device may have taken the row unheard. A verdict
-  // the server unsettled while the socket was down is still a reconnect.
+  // A cut-off socket maps to `"reconnecting"` whether ownership was confirmed
+  // or unsettled mid-outage, since another device may have taken the row.
   const driver: PaneDriver = connectionLost
     ? null
     : !ownershipKnown
@@ -822,40 +726,29 @@ function TerminalPart(props: TerminalPartProps) {
         : ownerPresent
           ? "other"
           : "nobody"
+  // Layout effect so the pane cover verdict is published before first paint.
   useLayoutEffect(
     () => registerPaneCover(id, cover.kind, { row, driver, device: takeoverLabel }),
     [id, cover.kind, row, driver, takeoverLabel],
   )
 
-  // Where a picked macro goes, published under this pane's pty id for the Macros
-  // controls outside it. Only the owner gets a way to write: under the take-over
-  // card the control is disabled, and nothing else may type for it either. While
-  // the bar renders, a macro is spliced into the compose DRAFT at the caret
-  // instead of being written to the PTY. A layout effect, like the cover above,
-  // so the control is never painted enabled over a card for a frame. The row's
-  // card counts as this pane's.
   const takeoverCard = cover.kind === "card" || rowWatched
 
-  // xterm's tab stop is suspended in two cases. With the message box up, the
-  // focus guard would bounce a Shift-Tab out of the box straight back: the tab
-  // order is what a pointer does not consult. Under a cover over the whole pane,
-  // the textarea is hidden and xterm keeps every Tab pressed in it, so Tab could
-  // never reach the cover's button or leave the pane.
+  // Suspend xterm's tab stop while the compose box or a full-pane cover is up,
+  // or Shift-Tab bounces back and Tab is trapped in the hidden textarea.
   const tabStopSuspended = composeSurfaceLive || coverOwnsPane || rowWatched
   useEffect(() => {
     if (!tabStopSuspended) return
     return suspendTerminalTabStop(termRef.current?.textarea)
-    // `termRef` is filled by the lifecycle effect above; it is listed for the
-    // linter rather than because its identity changes.
   }, [tabStopSuspended, termRef])
-  // The take-over card also takes the focus off a textarea that held it when
-  // another device took the pty, for the same trap.
+  // Blur xterm if it already held focus when the card appeared so it stops trapping Tab.
   useEffect(() => {
     if (!takeoverCard) return
     const textarea = termRef.current?.textarea
     if (textarea && document.activeElement === textarea) textarea.blur()
   }, [takeoverCard, termRef])
   const composeSinkLive = composeBarEnabled && isOwner
+  // Layout effect so macro controls do not paint enabled over a card for a frame.
   useLayoutEffect(
     () =>
       registerPaneMacroTarget(id, {
@@ -911,9 +804,6 @@ function TerminalPart(props: TerminalPartProps) {
     />
   )
 
-  // The typing target's rows go in the stack's one input area, for the input
-  // owner alone (also while it waits to hear the server again) and never under
-  // the row's card; every other part publishes nothing there.
   const rows =
     isTypingTarget && holdsInput && !rowWatched ? (
       <TerminalInputRows

@@ -9,31 +9,14 @@ import { MENU_GROUP_LABELS } from "@/lib/menuGroupLabels"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { usePaneInputGroup } from "@/lib/paneInputGroup"
 
-// The input group, at the top of whatever menu the surface already has: the
-// flap's `⋯` on a phone, the pane header's on a computer, the floating pill's in
-// theater, the sidebar row's as a fourth anchor on the same body.
-//
-// It is the one permanent home of the virtual input's controls: the typing
-// surface switch in both directions, and on a computer the terminal-keys
-// toggle (a phone has that as a button in the action cluster). "Attach a file…"
-// joins it because an upload is an input act with no other permanent home. A
-// computer puts this on the pane header rather than the cog beside it, because
-// the cog's menu is the app's and none of these rows is about the app.
-//
-// What is in it is the pane's answer, published through `paneInputGroup`: only
-// the pane knows whether it owns the input and which surfaces are on offer. The
-// attach act is borrowed from that same pane's capability, so the file travels
-// through its already-gated socket; both halves have to be there.
+// Menu group for a pane's virtual-input controls and file attachment, driven
+// by what the mounted input-owning pane publishes for `ptyIds`.
 export function PaneInputGroup({
   ptyIds,
-  /// A separator AFTER the group, for a menu that continues below it. Every
-  /// current caller wants one; it is a prop so a menu that ends here does not
-  /// have to grow a trailing rule.
   trailingSeparator = true,
 }: {
-  /// The ptys to read the group under. A surface painted over a pane passes
-  /// that pane's single id; a sidebar row, which is over no pane, passes every
-  /// pty its subject could be mounted as.
+  // Single mounted PTY id for a pane surface, or all candidate PTY ids for a
+  // sidebar row.
   ptyIds: string[]
   trailingSeparator?: boolean
 }) {
@@ -41,16 +24,13 @@ export function PaneInputGroup({
   const isMobile = useIsMobile()
   const attachToPane = useAttachCapability(ptyIds)
   const attach = attachToPane !== null
-  // A phone's keys toggle is a button in the action cluster, so the row would be
-  // the same control in two places.
+  // Phone surfaces render the keys toggle in PaneActionCluster instead.
   const keysToggle = (gates?.keysToggle ?? false) && !isMobile
   const surfaceSwitch = gates?.surfaceSwitch ?? false
   if (!attach && !surfaceSwitch && !keysToggle) return null
   return (
     <>
-      {/* A REAL GROUP, not a label with rows under it: the primitive's label
-          part reads its group from context and throws outside one, and the
-          grouping is also what a screen reader announces the label as. */}
+      {/* DropdownMenuLabel reads group context and throws outside DropdownMenuGroup. */}
       <DropdownMenuGroup>
         <DropdownMenuLabel>{MENU_GROUP_LABELS.input}</DropdownMenuLabel>
         <InputMenuItems

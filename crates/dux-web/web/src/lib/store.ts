@@ -275,38 +275,20 @@ import {
   renamePayload,
 } from "@/lib/renameAgent"
 
-// Who a companion terminal belongs to, defined in `lib/terminalOwner.ts`
-// alongside the exhaustive switches that consume it and re-exported here for
-// the `from "@/lib/store"` imports. Every consumer switches on `kind` and ends
-// that switch in `assertNever`; there is deliberately no bare-id accessor, so
-// no owner kind can be silently ignored by session-shaped code.
 export type { TerminalOwnerRef } from "./terminalOwner"
 
-// What the editor is rooted at: an agent's worktree, or the directory a
-// terminal was spawned in. Re-exported so the many `from "@/lib/store"` editor
-// imports keep working.
 export type { EditorRoot } from "./editorRoot"
 
-// The currently-streamed target: either an agent session or a companion
-// terminal. An agent target carries a `sessionId` for session-scoped UI (the
-// breadcrumb, changed files); a terminal target carries its OWNER, which is a
-// session or a project, and a project terminal has no session context at all.
+/** Currently streamed target: an agent tab or a companion terminal. */
 export type SelectedTarget =
-  // An agent tab. `tabId` is the session's `slot_tab_id` for the session-slot
-  // tab; an extra tab carries
-  // its own id. The streamed PTY and all per-tab UI resolve from `tabId`, while
-  // session-scoped UI keeps using `sessionId`.
+  // `tabId` drives the PTY and per-tab UI; `sessionId` drives session-scoped UI.
   | { kind: "agent"; sessionId: string; tabId: string }
   | TerminalTarget
 
-// The mobile hub-&-spoke shell shows one screen at a time: the project/session
-// hub ("home"), the focused terminal, or the changed-files view. Desktop never
-// reads this; it renders all three panes at once.
+/** Active screen in the mobile shell; ignored on desktop. */
 export type MobileScreen = "home" | "terminal" | "changes"
 
-// A route the URL names but the workspace cannot resolve: an agent that is gone,
-// or a terminal that has closed, with the owner the address names it under so
-// the screen can offer a new terminal there.
+/** URL target that could not be resolved in the current workspace. */
 export type RouteNotFound =
   | { kind: "agent"; sessionId: string }
   | { kind: "terminal"; terminalId: string; owner: TerminalOwnerRef }
@@ -314,93 +296,51 @@ export type RouteNotFound =
 /** Which of the two first-load screens the dialog is showing. */
 export type FirstLoadScreen = "welcome" | "whats_new"
 
-/**
- * Which set of startup-command runs the log viewer is showing: one agent's own
- * runs, or every run across every agent of a project. The TS mirror of
- * `dux_core::startup::StartupCommandLogScope`, which is the one place the two
- * meanings are defined; the server serves each scope from its own route.
- */
+/** Mirrors `dux_core::startup::StartupCommandLogScope`. */
 export type StartupLogsScope = "agent" | "project"
 
-/**
- * The open first-load dialog. ONE dialog serves both screens; only the text and
- * the two buttons differ, so this carries the union of what either needs.
- */
+/** State for the welcome / what's-new dialog. */
 export interface FirstLoadDialogState {
   screen: FirstLoadScreen
-  /**
-   * True when this is THIS LAUNCH's automatic screen (the server offered it in
-   * the bootstrap document). Closing an automatic screen DISMISSES it; the
-   * server records the version as seen in SQLite, settling it for the TUI too.
-   * An on-demand open from the app menu is `false` and dismisses nothing:
-   * looking something up is not the same as acknowledging this launch's screen.
-   */
+  /** True for the server-offered launch screen (closing dismisses it in SQLite);
+   *  false for on-demand opens. */
   automatic: boolean
-  /** The release notes, for the what's-new screen. Null while loading, or when
-   *  the screen is the welcome one. */
+  /** Release notes for the what's-new screen; null while loading or on welcome. */
   notes: ReleaseNotesView | null
-  /** An in-flight on-demand notes fetch. The automatic screen never loads: the
-   *  server already had the notes in hand before offering the screen. */
+  /** True during an on-demand notes fetch (automatic screens arrive preloaded). */
   loading: boolean
-  /** A failed on-demand fetch, shown in place of the body. Also toasted, so a
-   *  failure is never silent. */
+  /** Error from a failed on-demand fetch, shown in place of the body. */
   error: string | null
 }
 
-// The name-input dialog (one component, two modes) targets either a fresh agent
-// in a project or a fork of an existing session. The shared draft/randomize/
-// generated/pending state below drives both; only the dispatch target differs.
+/** Dispatch target for the agent-creation dialog. */
 export type CreateAgentTarget =
   | { kind: "new"; projectId: string }
   | { kind: "fork"; sessionId: string }
-  // `projectId: null` is the REFERENCE-FIRST shape: opened from the global
-  // command, no project is chosen and none is asked for. dux works out which
-  // project the reference belongs to on submit. `Some` is the project-first
-  // shape, opened from a project's own menu, which behaves exactly as before.
+  // `projectId: null` opens the reference-first flow where the server resolves the project.
   | { kind: "pr"; projectId: string | null }
 
-// A from-PR create the server will only make on a review copy, with the
-// warning it showed (in parts, so names are chips) and whether the user has
-// agreed to exactly that.
+/** Server review-copy warning and user confirmation state for a PR create. */
 export interface ReviewCopyAsk {
   warned: string
   warning: Prose
   agreed: boolean
 }
 
-// The file pending discard-confirmation, or null. `untracked` drives the
-// dialog's warning copy (a tracked file is restored from HEAD; an untracked
-// file is permanently deleted). Derived from the file's git status at the moment
-// the affordance is clicked; the server independently re-derives and re-validates
-// it, so this is only a UI hint.
+/** File pending discard confirmation; `untracked` is a UI hint re-validated by the server. */
 export interface DiscardTarget {
   sessionId: string
   path: string
   untracked: boolean
-  // The row as it was when the dialog opened. The dialog is worded from it
-  // and sends its kind, because that is what the user is confirming; a live
-  // row that has since changed kind closes the dialog instead.
+  // Snapshot at dialog open; the dialog closes if the live row's kind changes.
   row: ChangedFileView
 }
 
-// Where the agent this client is creating will land, which is what makes a new
-// session in the next spine recognizable as ours (see `armCreateFocus`).
-//
-// A tagged pair rather than a nullable project id: a nullable field spells
-// "standalone" and "the project could not be resolved" the same way, and a
-// caller that cannot resolve a project must skip arming rather than arm a token
-// that grabs the next standalone agent to appear.
+/** Where an in-flight create will land, used to focus the new session when it appears. */
 export type CreateFocusScope =
   | { kind: "project"; projectId: string }
   | { kind: "standalone" }
-  // A clone makes its project and then its agent, so nothing about the request
-  // can recognize the agent: another client may clone the same address, and a
-  // blank name is resolved on the server. The clone's operation record names
-  // it instead, and follows the agent's create to its own outcome, so the
-  // token lives exactly as long as the operation. `request` tells this
-  // submit's replies from a later submit's; `opId` is the record, null until
-  // the 202 names it; `created` is every id the record has named so far;
-  // `finished` is set once the record has an outcome.
+  // Matched via the clone operation record rather than request fields; lives until the op finishes.
   | {
       kind: "clone"
       request: number
@@ -411,13 +351,11 @@ export type CreateFocusScope =
 
 /** The clone dialog's form. Null while the dialog is closed. */
 export interface CloneProjectForm {
-  /** Which opening of the dialog this is, so a reply to an earlier opening
-   * cannot write into this one. */
+  /** Opening generation used to ignore replies from earlier opens. */
   openId: number
   url: string
   path: string
-  /** Whether the user has typed in the destination, after which the address
-   * stops choosing it. */
+  /** Once true, editing the URL no longer updates the destination path. */
   pathEdited: boolean
   /** The folder the destination defaults into, once the server has answered. */
   startFolder: string | null
@@ -428,23 +366,11 @@ export interface CloneProjectForm {
   submitting: boolean
   /** The sentence a refused submit came back with. */
   error: string | null
-  /** Set when the dialog is offering a pull request's repository; the address
-   * is then the server's to build and is shown, not edited. */
+  /** Present when cloning a PR's repository; the server supplies the URL. */
   pr: CloneProjectPr | null
 }
 
-// The changed-files request state machine for the selected session, and the one
-// source of changed-files data in the app.
-//
-//   - `idle`    nothing selected (or the slice was cleared, e.g. a 404).
-//   - `loading` a fetch is in flight for `sessionId`.
-//   - `loaded`  `staged`/`unstaged` are current for `sessionId` at `rev`.
-//   - `error`   the last fetch failed; `error` carries why. Self-heals on the
-//               next `session.changes` event (which always refetches in this
-//               state, side-stepping the `rev > undefined` trap).
-//
-// Consumers trust the slice only while `sessionId` equals their own. `rev` is
-// monotonic per session; an older `rev` is dropped as an out-of-order reply.
+/** Per-session changed-files state; `rev` is monotonic per session and `error` refetches on any event. */
 export type ChangesPhase = "idle" | "loading" | "loaded" | "error"
 
 export interface ChangesSlice {
@@ -456,9 +382,6 @@ export interface ChangesSlice {
   error: string | null
 }
 
-// The branch listing behind the "Change base branch" picker: loading while the
-// server fetches origin, the branches once it answers (with whether origin was
-// fetched just now, and why not), or the reason it could not list them.
 export type ChangeBaseBranchListing =
   | { kind: "loading" }
   | {
@@ -469,174 +392,79 @@ export type ChangeBaseBranchListing =
     }
   | { kind: "failed"; message: string }
 
-// A tiny external store backed by `useSyncExternalStore`. A single module-level
-// `EventsSocket` (`/ws/events`) feeds it: resource-change events plus the
-// connection id and status frames (surfaced as sonner toasts). Every action is a
-// REST `/api/v1/*` call. The PTY byte stream is NOT kept in React state nor on
-// this socket; each focused terminal attaches to its own dedicated `PtySocket`
-// (`lib/ptySocket.ts`).
-
+/** External store backed by `/ws/events` and REST `/api/v1/*`; PTY streams live on per-pane `PtySocket`s. */
 export interface DuxState {
-  // The workspace "spine": projects, sessions, and the core-computed sidebar
-  // grouping, fetched once and pushed thereafter. A server that does not push,
-  // or a frame this client cannot read, falls back to re-fetching on the coarse
-  // change events. `null` until the first document lands, with every consumer
-  // falling back to empty lists in that window.
+  // Workspace snapshot (projects, sessions, sidebar order); null until first load.
   spine: Spine | null
-  // The build-static and config-derived document: providers, macros, palette
-  // commands, welcome tips, version, UI flags, global env. Re-fetched on a
-  // `config.changed` event, and `null` until the first fetch lands, with every
-  // consumer falling back to a sensible default in that window.
+  // Config-derived bootstrap document; refetched on `config.changed`, null until first load.
   bootstrap: Bootstrap | null
-  // Set to true synchronously when boot runs (at module load). Tests wait on
-  // this as a settled signal.
+  // Set synchronously when boot runs.
   booted: boolean
   conn: ConnState
-  // Sticky "the events socket is not connected" flag behind `OfflineOverlay`.
-  // Distinct from `conn`, which re-enters "connecting" between drops and would
-  // flicker the modal off on every retry: this latches on a drop and clears
-  // only on `open`. False during the first boot connect, with nothing lost yet.
+  // Sticky disconnect flag for OfflineOverlay: latches on drop and clears on open
+  // (false during initial connect).
   offline: boolean
-  /// What the events socket is doing about the connection: which attempt failed
-  /// or is in flight, when the next one is due, and whether it has stopped
-  /// trying. Published by the socket, never derived here; null until it has
-  /// something to say. The offline overlay is the only reader.
+  // Current events-socket reconnect status published by EventsSocket.
   reconnectPlan: ReconnectPlanEvent | null
   selectedTarget: SelectedTarget | null
-  // THEATER MODE: the focused pane fills the surface and every piece of dux's
-  // own chrome around it leaves. A property of the POSITION, not of the app: it
-  // rides the address as a modifier, it is restored per pane from the browser's
-  // local storage on selection, and losing input ownership of the pane takes it
-  // away (see `noteTheaterOwnershipLost`). Never true with nothing focused.
+  // Focused pane fills the viewport with dux chrome hidden; persisted per pane and
+  // cleared on ownership loss.
   theater: boolean
-  // The desktop layout theater is temporarily overriding, captured on the way
-  // in and put back on the way out. `null` whenever theater is off, and also
-  // while theater is on if the page BOOTED into it: nothing was ever on screen
-  // to capture, so leaving lands on the stored preferences as they stand.
+  // Pre-theater desktop layout to restore on exit; null when off or booted straight into theater.
   theaterLayout: TheaterLayoutSnapshot | null
-  // Derived from `selectedTarget`: the owning session id. Session-scoped UI
-  // (breadcrumb, changed files, statusbar) reads this so it keeps working
-  // whether an agent or one of its terminals is focused. Kept in `state` (not
-  // recomputed per snapshot) so `getSnapshot` stays referentially stable.
+  // Owning session of `selectedTarget`, stored to keep snapshots referentially stable.
   selectedSessionId: string | null
-  // Bumped on every reconnect/force-reconnect so the focused TerminalPane
-  // remounts and re-subscribes. The reconnect replaces the server-side provider
-  // with a new PtyClient; the old PtyClient's byte forwarder is dead, so an
-  // already-focused pane (same target id) must re-issue `subscribe` to attach to
-  // the new provider. Folded into the pane's React key alongside the target id.
+  // Bumped on reconnect so the focused TerminalPane remounts and resubscribes.
   terminalEpoch: number
-  /// The compose drafts, keyed by target id (an agent tab id or a terminal id).
-  ///
-  /// They live here rather than in the pane because a Retry bumps
-  /// `terminalEpoch` and remounts it, and Retry is what a user reaches for after
-  /// a bad network, with an unsent message typed. Keyed rather than single, so
-  /// switching agents keeps each pane's draft; an entry is dropped only when its
-  /// target leaves the spine.
+  // Per-target compose drafts (agent tab or terminal id), kept here across TerminalPane remounts.
   composeDrafts: Record<string, string>
   commitTarget: string | null
   commitDraft: string
-  // The message each agent's Commit was closed on without committing, given
-  // back when it opens again for that agent. In this page's memory only, and
-  // dropped once committed or once the agent leaves the spine.
+  // Uncommitted commit-dialog drafts per agent id, cleared on commit or removal.
   commitDrafts: Record<string, string>
   deleteTarget: string | null
-  // The companion terminal id pending close confirmation, or null. Mirrors the
-  // TUI, which ALWAYS confirms terminal deletion (the running process is killed).
   deleteTerminalTarget: string | null
-  // The project or standalone terminal row pending close confirmation, every
-  // tab of it, or null.
   deleteTerminalRowTarget: string | null
-  // The tab pending close confirmation, or null. Closing always confirms.
-  // Closing a tab ends it, closing the tab in the session slot hands the slot
-  // to the leftmost other tab, and closing the agent's last live tab
-  // detaches the agent (which stays in Projects, reopenable).
   closeTabTarget: { sessionId: string; tabId: string } | null
-  // The tab pending stop confirmation, or null. Stopping keeps the tab, dormant;
-  // stopping the agent's last running tab detaches the agent.
   stopTabTarget: { sessionId: string; tabId: string } | null
-  // The agent pending the POLITE detach confirmation, or null. Distinct from
-  // `closeTabTarget`: detaching ends the agent's processes and leaves the tab
-  // and the agent in the list, where closing destroys the tab for good. Raised
-  // by the agent row menu's Detach agent.
+  // Polite detach confirmation target (keeps the tab and agent, unlike closeTabTarget).
   stopAgentTarget: string | null
-  // The agent pending the FORCED stop confirmation, or null. Its own target
-  // rather than a mode on `stopAgentTarget`, because the two dialogs promise
-  // different things and both can be reached from the same session. Raised by
-  // the Task Manager's row for an agent's first tab.
+  // Forced stop confirmation target (raised from Task Manager).
   forceStopAgentTarget: string | null
-  // The agent pending the recreate-working-copy confirmation, or null. Raised
-  // by the agent row menu, and only for a managed agent whose directory is
-  // gone: the act is destructive about what was in that directory, so it asks
-  // first like every other destructive act.
   recreateWorkingCopyTarget: string | null
-  // Session ids with a tab-create request in flight, so the strip's "+" disables
-  // until it resolves (a double-click can't spawn two tabs). The per-agent tab
-  // cap still guards the server; this is the common-case UX guard.
+  // Session ids with a tab-create request in flight, preventing duplicate spawns.
   createTabInFlight: string[]
-  // The terminal rows whose new tab is being created, so the + cannot make two.
+  // Terminal rows with a new-tab request in flight, preventing duplicate spawns.
   addRowTabInFlight: string[]
-  // Tab ids the user explicitly started from their dormant card, kept only for
-  // the gap between the server accepting that start and the spine reporting
-  // what came of it. It lets the pane mount over a tab still reporting no live
-  // process, so the card does not sit in front of a launch already on its way.
-  // See `markTabStarted`; every other launch needs no entry here.
+  // Dormant tab ids whose start was accepted by the server, bridging the gap until the next spine.
   startedDormantTabs: string[]
-  // The first tab whose run ended cleanly while this client was looking at it.
-  // It rests on the idle screen instead of relaunching under the user who just
-  // quit it, until a press starts it or the selection moves to another tab
-  // (`setState` drops it then), after which selecting the agent starts it as
-  // usual. See `settleSlotTabExit`.
+  // First tab that exited cleanly while in view, held idle until started or navigated away.
   endedInViewTab: string | null
-  // The unstaged file pending discard confirmation, or null. The TUI confirms
-  // every discard (it's destructive); the web mirrors that.
   discardTarget: DiscardTarget | null
   globalEnvOpen: boolean
-  // Stale-save state, shaped like the macro editor's: the version the dialog read, a
-  // refused edit to reseed from (null: the bootstrap), the refusal, a remount counter.
+  // Stale-save tracking for global env (version, draft, conflict notice, remount epoch).
   globalEnvVersion: string | null
   globalEnvDraft: Record<string, string> | null
   globalEnvConflict: string | null
   globalEnvEpoch: number
-  // Which opening of the dialog is on screen: a refusal answering an earlier
-  // opening is kept aside rather than put back over the newer edit.
+  // Opening generation, ignoring refusals from earlier opens.
   globalEnvSession: number
   globalEnvRejected: Record<string, string> | null
   projectSettingsTarget: string | null
-  // The agent (session) whose startup-command / project-env editor is open, or
-  // null. Both edit the agent's PROJECT (env and startup command are
-  // project-scoped in dux; there is no per-agent env), surfaced from the agent
-  // menu for quick access (mirroring the TUI's per-agent palette commands). The
-  // dialog resolves the owning project from the session id.
+  // Session id whose project startup-command or env editor is open (resolved to its project).
   agentStartupCommandTarget: string | null
   agentEnvTarget: string | null
-  // The entity whose startup-command log viewer is open, or null. The log list
-  // and the displayed file are fetched over REST into the fields below.
-  //
-  // `startupLogsTarget` is a session id in "agent" scope and a project id in
-  // "project" scope, matching `dux_core::startup::StartupCommandLogScope`. It
-  // is a separate field rather than a tagged target so agent-scope callers keep
-  // reading a plain id.
+  // Startup-log viewer target: session id in "agent" scope or project id in "project" scope.
   startupLogsScope: StartupLogsScope
   startupLogsTarget: string | null
   startupLogsEntries: StartupLogEntry[]
   startupLogsSelected: StartupLogContent | null
   startupLogsLoading: boolean
   startupLogsError: string | null
-  // The project whose read-only info modal is open, or null (closed). Pure
-  // presentation of existing ViewModel data, no wire command, no git read.
   projectInfoTarget: string | null
-  // The agent (session id) whose read-only info modal is open, or null (closed).
-  // Like `projectInfoTarget`, pure presentation of existing ViewModel data.
   agentInfoTarget: string | null
-  // The agent (session id) whose force-recreate confirmation is open, or null
-  // (closed). Confirmed via ConfirmForceReconnectDialog because a forced
-  // reconnect abandons the provider's current conversation for a fresh one.
   forceReconnectTarget: string | null
-  // The pending existing-branch attach confirmation, or null (closed). The
-  // server refused an unconfirmed create whose name matches an existing branch;
-  // this carries the retry params so the confirm re-POSTs with
-  // `use_existing_branch: true`. Confirmed via ConfirmUseExistingBranchDialog so
-  // an agent never silently adopts an existing branch's history.
+  // Retry payload after the server refused an unconfirmed create on an existing branch.
   existingBranchTarget: {
     projectId: string
     name: string
@@ -645,206 +473,99 @@ export interface DuxState {
   } | null
   addProjectOpen: boolean
   cloneProject: CloneProjectForm | null
-  /** The standalone-agent folder picker. It shares the `browse*` slice with the
-   * add-project picker, which is right: only one folder picker is open at a
-   * time, and the browsing itself is the same act. What differs is what
-   * happens to the folder you choose. */
+  // Shares the `browse*` fields with the add-project picker.
   standaloneAgentPickerOpen: boolean
-  /** The projects offered as folder shortcuts in the standalone-agent picker,
-   * as the server built them; null until they arrive, which holds the list's
-   * room, and an empty list when they could not be listed, which draws none. */
+  // Project folder shortcuts for the standalone picker; null while loading, empty on error.
   standaloneProjectShortcuts: ProjectShortcutListView | null
-  // Why the picker was opened: "add" (the default) or "init" (the split
-  // button's "Initialize a repository…" entry). The intent's ONLY effect is a
-  // header hint in the dialog; the primary-action ladder does the real work
-  // either way. Cleared on close.
+  // Header-hint intent for the add-project picker; cleared on close.
   addProjectIntent: "add" | "init"
   browsePath: string
   browseEntries: DirEntryView[]
   browseLoading: boolean
-  // Branch pre-flight for the add-project flow. The reply lands here keyed by
-  // `path`, so a stale reply for a previously-selected repo is ignored. A null
-  // `warning` beside a resolved `path` means the repo is on its default branch
-  // and there is no warning step; null overall means nothing is selected.
+  // Add-project path preflight keyed by path so stale replies are ignored; null when none selected.
   projectPathInspection: {
     path: string
-    // Path classification from the server ("repo" | "bare" | "repo_subdir" |
-    // "plain"). Defaults to "repo" while loading / on error / under version
-    // skew, so no init or blocked panel appears before inspection confirms it.
+    // Defaults to "repo" while loading or on error so no init/blocked UI flashes early.
     kind: InspectKind
-    // The enclosing repository root when `kind` is "repo_subdir" and the
-    // server could name one; null inside git's internal directory.
+    // Enclosing repo root for "repo_subdir"; null inside git's internal directory.
     repoRoot: string | null
     // Starter-.gitignore candidates found in a "plain" folder.
     gitignoreCandidates: string[]
     currentBranch: string | null
     warning: BranchWarningView | null
-    // `false` when the repo is a fresh `git init` with no commits (unborn HEAD).
-    // Defaults to `true` while loading / on error so the "no commits" offer only
-    // appears once inspection confirms it.
+    // False for an unborn HEAD; defaults to true while loading or on error.
     hasCommits: boolean
     error: string | null
     loading: boolean
   } | null
   removeProjectTarget: string | null
-  // The project pending a destructive cascade-delete confirmation, or null. The
-  // cascade removes the project, its agents, AND their worktrees from disk
-  // (delete_worktrees=true); the plain keep-worktrees variant uses
-  // `removeProjectTarget` above. Only offered for real projects, so unlike
-  // `removeProjectTarget` this routes through the vanish guard.
+  // Cascade-delete target (`delete_worktrees=true`), distinct from `removeProjectTarget`.
   deleteProjectTarget: string | null
-  // The project pending a default-branch checkout confirmation, or null. The
-  // checkout moves the source checkout's HEAD, so the web confirms first (the
-  // TUI runs it straight from a deliberate palette/keybinding action).
   checkoutDefaultBranchTarget: string | null
-  // The project whose base branch is being changed, or null (closed). Opening
-  // it requests the branch listing, which fetches origin first, so
-  // `changeBaseBranchListing` starts loading and fills when the reply lands.
   changeBaseBranchTarget: string | null
   changeBaseBranchListing: ChangeBaseBranchListing
-  // Whether the Projects list (app menu → "Projects…") is open. Every project
-  // dialog opens over it, and closing one lands back on it.
   projectsDialogOpen: boolean
-  // The project whose managed worktrees are being browsed for adoption, or null
-  // (closed). The dialog requests the listing on open; `attachWorktreeEntries`
-  // holds the server's classification and `attachWorktreeLoading` drives the
-  // spinner until the `project_worktrees` reply lands. Mirrors the TUI's
-  // `new-agent-from-worktree` picker.
   attachWorktreeTarget: string | null
   attachWorktreeEntries: ProjectWorktreeEntryView[]
-  // The left-over folders the same listing reports: folders git let go of
-  // whose delete could not finish. Filled and cleared with the entries.
+  // Leftover folders from incomplete worktree deletes, filled alongside entries.
   attachWorktreeLeftovers: LeftoverFolderView[]
   attachWorktreeLoading: boolean
-  // True when the Worktrees dialog was reached by drilling through the project
-  // picker, which is when a Back control makes sense: it returns to the project
-  // list. Opened straight from a project's own menu there is nothing above it,
-  // so no Back is offered and Cancel is the only way out.
+  // True when opened from the project picker, enabling the Back control.
   attachWorktreeFromPicker: boolean
-  // The worktree pending a delete confirmation, or null. Carries the whole entry
-  // (not just its path) so the confirmation can name the branch and say whether
-  // there is uncommitted work to lose without re-deriving either.
   deleteWorktreeTarget: { projectId: string; entry: ProjectWorktreeEntryView } | null
-  // The left-over folder pending a delete confirmation, or null. Carries the
-  // whole row so the confirmation can name its kept branches and their
-  // provenance.
   deleteLeftoverTarget: { projectId: string; folder: LeftoverFolderView } | null
-  // Managed-worktree counts per project id for the project picker's row labels,
-  // or null before the first answer lands. Fetched when the picker opens in the
-  // worktree intent, not kept live: it is a label, not a live view.
+  // Worktree counts per project id for picker labels; null until loaded.
   projectWorktreeCounts: Record<string, number> | null
-  // The name-input dialog target: a fresh agent in a project, a fork of an
-  // existing session, or null (closed). One dialog component switches on `kind`.
   createAgentTarget: CreateAgentTarget | null
-  // The session pending a rename, or null. The dialog pre-fills the current
-  // title (or empty, so the placeholder shows the branch name).
   renameTarget: string | null
   renameDraft: string
-  // The dialog's "Also rename the git branch" box, unticked on every open.
   renameBranch: boolean
-  // A rename request is on its way. Save waits for it, because a second request
-  // races the first to the server and the loser is refused as already running.
+  // Guards against concurrent rename requests to the server.
   renamePending: boolean
-  // The session pending a provider swap, or null. The dialog pre-selects the
-  // session's current provider; the swap takes effect on the next launch
-  // (mirroring the TUI's `change-agent-provider`, which never kills a running
-  // agent; it changes the provider for the next reconnect).
+  // Session pending a provider swap, applied on next launch.
   changeProviderTarget: string | null
-  // The session pending a manual pull-request attach (pin), or null. The
-  // dialog holds one text field for the raw reference; the draft lives here
-  // (like renameDraft) so the input stays fully store-controlled.
   attachPullRequestTarget: string | null
   attachPullRequestDraft: string
-  // The agent whose Pull requests dialog is open, or null. Keyed to the
-  // agent, so the dialog closes itself when the agent leaves the spine.
   pullRequestsTarget: string | null
-  // New-agent dialog state lives in the store so the input is fully
-  // store-controlled: the server's generated-name reply fills it through a
-  // callback, never a set-state-in-effect. `createAgentGeneratedName` is the
-  // last name the server generated, so an uncheck clears the input only while
-  // it still equals that name, and is null once the user edits away from it.
+  // `createAgentGeneratedName` tracks the last server-generated name until the user edits away.
   createAgentDraft: string
   createAgentRandomize: boolean
-  //   - `createAgentCopyChanges`: the "Copy uncommitted changes from the
-  //     project checkout" checkbox. Seeded from the bootstrap's config default
-  //     when the dialog opens; only "new" mode surfaces it (forks always copy,
-  //     the other flows never do).
+  // Seeded from config default on open; surfaced in "new" mode only.
   createAgentCopyChanges: boolean
   createAgentGeneratedName: string | null
-  //   - `createAgentPrInput`: the raw PR reference (URL, `#123`, or `123`) for
-  //     the "From PR" mode. Free text (NOT agent-name-sanitized); the server
-  //     parses it against the project's GitHub remote. Empty in the other modes.
+  // Unsanitized PR reference (URL, `#123`, or `123`) for "pr" mode.
   createAgentPrInput: string
-  //   - `createAgentNamePending`: a generate-name request is in flight. Drives
-  //     the dialog's spinner and disables the input so a late reply can never
-  //     clobber text the user typed in the meantime. Explicit rather than
-  //     inferred from an empty draft, so manually clearing the input doesn't
-  //     fake a phantom "generating" state.
+  // Explicit in-flight flag for name generation so an empty draft is not mistaken for pending.
   createAgentNamePending: boolean
-  //   - `createAgentReviewCopy`: set when the server refused a from-PR create
-  //     because it would need a review copy nobody agreed to. The reopened
-  //     dialog shows `warning` beside an unticked box; `warned` goes back with
-  //     the agreement so the server can tell this copy from a different one.
   createAgentReviewCopy: ReviewCopyAsk | null
-  // The Task Manager (the app menu's "Task Manager…"). Lists every running agent
-  // tab and companion terminal with its CPU/memory/process count, and stops each
-  // on demand (agents detach and can be reconnected; terminals are destroyed).
-  // The rows are derived live from the spine joined to the polled stats, so the
-  // dialog needs no state beyond this open flag.
   taskManagerOpen: boolean
-  // Whether the "Force stop everything…" confirmation (nested inside the Task
-  // Manager) is up.
-  // Every stop confirms, the bulk one most of all: it ends every agent and
-  // terminal at once.
   stopAllOpen: boolean
-  // The Monaco config.toml editor (the app menu's "Edit config file…"). `configEditorOpen`
-  // gates the modal; the raw text is fetched into `configEditorContent` on open
-  // so the editor seeds from a settled value (no set-state-in-effect).
-  // `configEditorLoading` drives the load spinner; `configEditorError` shows the
-  // server's inline validation/parse message when a save is rejected, WITHOUT
-  // closing the modal so the user can fix the TOML.
   configEditorOpen: boolean
   configEditorContent: string
   configEditorLoading: boolean
   configEditorError: string | null
-  /// The token the open editor's read was given; its save carries it back.
+  // Read version token sent back on save for conflict detection.
   configEditorToken: string | null
-  /// Set when a save met a file that changed on disk since it was read: the
-  /// server's sentence, shown with the choice to reload or keep editing.
+  // Server conflict notice when the file changed on disk since read.
   configEditorConflict: string | null
-  // The Preferences dialog (the app menu's "Preferences…"). Its rows seed from
-  // the bootstrap document; the store holds only what an opening hands it.
   customizeWebappOpen: boolean
-  /// The topic the dialog opens on, or null for its own first topic.
+  // Initial topic on open, or null for the first topic.
   customizeWebappTopic: SettingTopic | null
-  /// Unsaved edits a Back set aside, which the dialog opens with, by config key.
+  // Unsaved edits preserved across Back navigation, keyed by config key.
   customizeWebappDraft: PreferencesDraft | null
-  /// Bumped on every opening, so the dialog's form mounts afresh for each.
+  // Bumped on each open to remount the form fresh.
   customizeWebappEpoch: number
-  // The one first-load dialog (first-run welcome / post-upgrade what's-new).
-  // Null when closed. ONE dialog serves both screens; they differ only in text
-  // and buttons, so the shape is shared. See `FirstLoadDialogState`.
   firstLoad: FirstLoadDialogState | null
-  // Set the moment THIS session dismisses an automatic first-load screen, so a
-  // later `config.changed` refetch that still carries the (not yet cleared)
-  // pending screen cannot pop it straight back up. Purely a re-open guard: the
-  // durable record is the server's SQLite row.
+  // Session-local guard so a stale `config.changed` refetch does not reopen a dismissed launch screen.
   firstLoadDismissed: boolean
-  // The editing session the macro dialog opens on: the saved list, or edits
-  // it comes back with. Null while closed or before the bootstrap loads, when
-  // the editor waits for it. Its version is sent with the save, so a list that
-  // changed since is refused.
+  // Null `macrosDraft` while closed or awaiting bootstrap.
   macrosDialogOpen: boolean
   macrosDraft: MacrosEdit | null
-  // The server's sentence while a refused save's notice is on screen.
   macrosConflict: string | null
-  // Bumped whenever the draft is reseeded under an open dialog, so the editor
-  // remounts with it.
+  // Bumped when reseeded under an open dialog to remount the editor.
   macrosDraftEpoch: number
-  // Which opening of the editor is on screen, as `globalEnvSession` is.
+  // Opening generation, matching `globalEnvSession`.
   macrosEditSession: number
-  // The Providers dialog: loaded from GET /api/v1/providers so it sees both
-  // shipped defaults and live usage, and saved in one PUT /api/v1/providers.
   providersDialogOpen: boolean
   providersLoading: boolean
   providersReloading: boolean
@@ -854,264 +575,111 @@ export interface DuxState {
   providersConflict: string | null
   providersDrivenRefusal: string | null
   providersDraftEpoch: number
-  // Which screen the mobile shell is showing. DERIVED from the route, never kept
-  // independently of it: no focused target is home, a focused target is the
-  // terminal screen, and the changes screen is a `/changes` suffix on the
-  // target's hash. Desktop maintains it the same way and simply ignores it.
+  // Derived from the route; ignored on desktop.
   mobileScreen: MobileScreen
-  // Set when the URL names an agent this workspace does not have, or a terminal
-  // that has closed, which happens on a stale bookmark and on pressing Back onto
-  // something that has since gone. The surfaces render `RouteNotFoundScreen`
-  // for it rather than quietly pretending the link said nothing. Null whenever
-  // the route resolves.
   routeNotFound: RouteNotFound | null
-  // Optimistic overlay for the flat model's GLOBAL agent order: the complete list
-  // of session ids in the just-dragged order, cleared once the spine confirms it.
+  // Optimistic global session order until confirmed by the spine.
   pendingAgentOrder: string[] | null
-  // Optimistic overlay for the terminals' GLOBAL order: the complete
-  // list of terminal ids (any owner) in the just-dragged order, cleared once the
-  // spine confirms it. Mirrors `pendingAgentOrder` exactly (see `reorderTerminals`).
+  // Optimistic global terminal order until confirmed by the spine.
   pendingTerminalOrder: string[] | null
-  // The layout each agent's stack is in on this page, keyed by session id. No
-  // entry means the agent is being opened, and its opening rule decides (see
-  // `resolveStackOpening`); the entry is dropped whenever the agent is arrived
-  // at again, so every opening is judged afresh.
+  // Per-session computer layout; cleared on arrival so each open resolves afresh.
   stackLayouts: Record<string, ComputerLayout>
-  // The dock terminal last in front, per agent. Mirrored into this device's
-  // stack memory, so a reload keeps it while the terminal lives.
+  // Front dock terminal per session, mirrored to stack memory.
   stackTerminals: Record<string, string>
   // The provider tab this page last showed on top of each agent's stack.
   stackTabs: Record<string, string>
-  // Optimistic overlay for project and standalone terminals' places in the
-  // agents list, keyed by terminal id: the agent each row now sits after (null
-  // for the top), each dropped once the spine shows it (see
-  // `placeTerminalsInList`).
+  // Optimistic list placement per terminal id (preceding agent id, or null for top).
   pendingTerminalPlacement: Record<string, string | null>
-  // Each terminal row's tabs in the order just dragged, by row id, until the
-  // workspace has caught up with it (see `reorderTerminalRow`).
+  // Optimistic tab order per terminal row id until confirmed by the spine.
   pendingRowTabOrder: Record<string, PendingRowTabOrder>
-  // Optimistic overlay for an agent's tab strip, keyed by session id: the complete
-  // list of its tab ids in the just-dragged order, cleared once the spine confirms
-  // it (see `reorderTabs`).
+  // Optimistic tab order per session id until confirmed by the spine.
   pendingTabOrder: Record<string, PendingTabOrder>
-  // Optimistic overlay for a session's slot pointer, keyed by session id: the
-  // tab a slot-tab close just promoted, and the tab that close destroyed. The
-  // DELETE's answer is the only thing that knows this until the next spine, and
-  // the difference is user-visible, so it is held rather than waited on.
-  //
-  // Retired by the closed tab, not the promoted one: see
-  // `reconcilePendingSlotTab`.
+  // Optimistic slot-tab promotion after a close, retired once the closed tab leaves the spine.
   pendingSlotTab: Record<string, PendingSlotTab>
-  // While an agent-create this client started is in flight: the session ids
-  // that existed at submit, plus where the new agent will land. Creation has no
-  // per-client reply, so the new agent is recognized as the id matching `scope`
-  // that was not in `knownIds`. Only the arming client reacts, so nobody else
-  // is yanked off what they are viewing. Null when nothing awaits focus.
-  // `armedAt` (epoch ms) bounds the token by `CREATE_FOCUS_TTL_MS`: a create
-  // that never lands would otherwise mis-focus the next matching session.
+  // Tracks an in-flight create by pre-submit session ids so only this client focuses the new agent;
+  // expires after `CREATE_FOCUS_TTL_MS`.
   pendingCreateFocus: {
     knownIds: string[]
     scope: CreateFocusScope
     armedAt: number
   } | null
-  // Explicit project expand/collapse choices, keyed by project id. A project not
-  // present here falls back to its default (open when it has agents). The sidebar
-  // reads this so a collapse survives re-renders, and creating an agent under a
-  // collapsed project can force it open (see `focusNewlyCreatedSession`).
+  // Explicit project expand/collapse overrides; absent entries default to open when non-empty.
   projectOpen: Record<string, boolean>
-  // The flat agent list's display sort, persisted server-side in
-  // `config.ui.agent_sort` so it survives restarts and every client agrees.
-  // This field is the optimistic override (null follows config), reconciled by
-  // `applyBootstrap`; the effective mode is
-  // `agentSort ?? bootstrap.agent_sort ?? "active"`. A drag flips it to
-  // "manual" so the dropped order sticks.
+  // Optimistic override for `bootstrap.agent_sort`; null follows config.
   agentSort: FlatSortKey | null
-  // The shared search query filtering the flat agent/terminal list on both
-  // surfaces. Empty string shows everything.
   agentSearch: string
-  // Whether the launcher's New dialog (every way to create something) is open,
-  // and which step it opened on: its list, or the agent-picking step behind
-  // "New terminal for an agent" on its own, as the launcher corner's menu opens it.
   newLauncherOpen: boolean
   newLauncherStep: "list" | "pick-agent"
-  // Whether the New-agent picker dialog is open. The picker is the home for agent
-  // creation and every project action now that there are no project headers.
   newAgentPickerOpen: boolean
-  // How the New-agent picker was opened, so it can guide the right creation flow:
-  // "new" (pick project + provider + Create), "from_pr" (pick a project to create
-  // an agent from a PR), or "from_worktree" (pick a project to adopt an existing
-  // worktree). The New dialog and the cog menu set this; a bare open defaults to
-  // "new".
   newAgentPickerIntent: "new" | "from_pr" | "from_worktree"
-  // When set, the picker lists ONLY these project ids. Used when a pull-request
-  // reference matched several projects (one repository checked out twice):
-  // showing every project there would bury the two that actually have it.
+  // Restricts the picker to specific project ids when a PR reference matches multiple checkouts.
   newAgentPickerOnlyIds: string[] | null
-  // A pull-request reference the user has already typed, held across a trip
-  // through the picker so the project they choose completes it rather than
-  // reopening an empty field.
+  // PR reference carried across the project picker when disambiguating.
   pendingPrReference: string | null
-  // A resolve is in flight, so the dialog's Create button shows it is working
-  // and cannot be pressed twice.
   createAgentPrResolving: boolean
-  // A new agent's create is out and the server has not said yet whether it
-  // started or why not, so the form stays up, busy, until it does: a name that
-  // is an existing branch's is asked about over the form, which keeps what was
-  // typed and its own history entry.
   createAgentSubmitting: boolean
-  // A field-level refusal shown under the reference input, or null. Used for
-  // the refusals dux can make WITHOUT asking the server: today that is a bare
-  // number with no project chosen, which names no repository, so there is
-  // nothing for a resolve to look for.
+  // Client-side validation error for the PR reference input.
   createAgentPrError: string | null
-  // The generation of the ONE resolve this dialog is waiting for, or null when
-  // it is waiting for none.
-  //
-  // A resolve is a git call per project, so it can still be out after the user
-  // cancels, retargets or submits a different reference. A reply acts only when
-  // its generation is still current: checking merely that some pull-request
-  // dialog is open would create an agent from a reference already replaced.
+  // Generation of the active PR resolve request, used to drop stale replies.
   createAgentPrRequestId: number | null
-  // Whether the desktop sidebar is expanded; false is the icon rail. It lives
-  // here rather than in `SidebarProvider` because theater has to hold it still:
-  // with the panel unmounted, the primitive's keyboard toggle would flip the
-  // state behind the mode's back. The provider is controlled from here, so the
-  // store owns the persistence too (`persistSidebarOpen`).
+  // Expanded desktop sidebar state; controlled here so theater mode can freeze it.
   sidebarOpen: boolean
   sidebarWidth: string
-  // Optimistic override for the Changes pane's visibility (desktop). `null`
-  // follows the persisted config (`bootstrap.show_changes_pane`); the palette and
-  // the Changes actions menu set an explicit bool for instant feedback. The
-  // toggle persists to config via the server; this clears once the broadcast
-  // confirms (or on command error / disconnect, which roll it back).
+  // Optimistic override for `bootstrap.show_changes_pane`; null follows config.
   changesPaneOverride: boolean | null
-  // Whether the person opened the Changes pane while the computer layout is
-  // shown on a window narrower than the breakpoint, where it starts closed.
-  // Page memory only: it never touches the stored preference.
+  // Page-local Changes pane toggle for narrow desktop windows; never persisted.
   changesPaneNarrowShown: boolean
-  // The Changes panel's current width as a percentage of the desktop panel
-  // group (0..100), lifted out by its onLayoutChange so the header above can
-  // mirror it as a right-hand spacer. Mirroring the percentage rather than
-  // pixels is what keeps that alignment right at any zoom or window size.
-  //
-  // Runtime-only and not persisted: this reports the split, never decides it.
+  // Current Changes panel width (0..100) reported by layout changes to align the header spacer.
   changesPanePercent: number
-  // Optimistic override for the touch terminal-keys bar. `null` follows the
-  // persisted config (`bootstrap.mobile_accessory_bar`); the top menu's and the
-  // action cluster's keys toggle set an explicit bool for instant feedback. Reconciled
-  // against the next bootstrap exactly like `changesPaneOverride` above, and
-  // rolled back (with a toast) when the settings PATCH fails.
+  // Optimistic override for `bootstrap.mobile_accessory_bar`; null follows config.
   mobileAccessoryBarOverride: boolean | null
-  // Per-PTY ownership verdicts from mounted TerminalPanes, keyed by pty id.
-  // The pane is the freshest source, learning handovers from `pty.owner` ahead
-  // of the next spine refetch, so it overrides the spine in both directions.
-  // "mine" is the pane's live belief, not a server receipt: it starts as the
-  // pane's optimistic foreground guess. An entry lives only as long as the
-  // pane's socket; without one, `AgentTabView.input_owner` takes over.
+  // Live ownership verdicts from mounted TerminalPanes, overriding the spine while the socket lives.
   ptyOwnership: Record<string, "mine" | "elsewhere">
-  // This client's own live PTY-socket connection ids, one per mounted pane with
-  // an open socket. A spine tab whose `input_owner` is not in this set is owned
-  // by some other connection. Deliberately the PTY-socket id space, not the
-  // events-socket `X-Connection-Id`: ownership is recorded per PTY socket
-  // server-side and the `pty.owner` frames already speak this id space.
+  // Open PTY-socket connection ids belonging to this client (distinct from the events-socket id).
   ownPtyConnIds: Record<string, true>
-  // The session whose code-editor overlay is open, the file to auto-open on
-  // launch (null = none preselected), and the view it opens in: "file" (editable
-  // Monaco buffer) or "diff" (read-only Monaco DiffEditor, HEAD vs working copy).
-  // The editor always operates on the SELECTED session, so opening it selects
-  // that session first and reuses the existing changed-files broadcast for its
-  // file list. Null = overlay closed.
+  // One-shot mount seed for the open editor overlay; null when closed.
   editorTarget: {
     root: EditorRoot
     initialPath: string | null
     initialMode: EditorViewMode
   } | null
-  // The editor's live position and the source of the URL's editor suffix: whose
-  // editor is open, and the active tab's mode and path (a null path is an
-  // editor open with no file). Distinct from `editorTarget`, a one-shot mount
-  // seed: this tracks every active-tab change so `currentRoute()` can serialize
-  // where the editor actually is. Null while the editor is closed.
+  // Live editor position (root, active tab mode/path) serialized into the URL; null when closed.
   editorRoute: {
     root: EditorRoot
     mode: EditorViewMode
     path: string | null
-    // How the active file is being looked at, in canonical form (see
-    // `canonicalEditorView`); absent when there is nothing beyond mode and
-    // path to say. Its `line` and `top` are a one-shot arrival from an
-    // address, cleared by `editorConsumeArrival` once the editor has gone
-    // there.
+    // Canonical view state; `line` and `top` are one-shot arrival coordinates cleared on jump.
     view?: EditorViewState
   } | null
-  // True while this tab is the standalone editor surface: `App()` renders
-  // `StandaloneEditorShell` and `EditorOverlay` stands down, so the two can
-  // never both mount an `EditorBody` over the same files. Seeded from the boot
-  // address and kept in line with the URL by `applyUrlRoute`, which is what
-  // makes the standalone header's plain anchor back into the app work.
+  // True in standalone-editor tabs so `EditorOverlay` stays unmounted.
   standaloneEditor: boolean
-  // Per-ROOT editor tab metadata (pure client state; the heavy Monaco buffers
-  // live in the `EditorBody` component, keyed by tab id). Keyed by `rootKey`,
-  // not by a bare id: agent ids and terminal ids come from different counters,
-  // so only the namespaced key keeps two editors apart. A root absent here has
-  // no tabs (not yet opened, or cleared when its target vanished).
+  // Per-root editor tab metadata keyed by `rootKey` (agent and terminal ids share no namespace).
   editorTabs: Record<string, EditorTabsState>
-  // Counts the files opened or brought to the front in an editor, so the
-  // phone's editor can hide its explorer on a preview tab replaced in place,
-  // which keeps its tab id. A landing on the file already in front (a dialog
-  // closing lands the route again) and a rename count nothing.
+  // Incremented on file opens/focuses so mobile hides its explorer even on preview-tab reuse.
   editorFileOpens: number
-  // The tab pending the dirty-close confirmation (destructive-confirm
-  // pattern), or null. Closing a NON-dirty tab skips this and closes directly.
+  // Dirty editor tab pending close confirmation; clean tabs close immediately.
   editorCloseTabTarget: { root: EditorRoot; tabId: string } | null
-  // The root of a STANDALONE editor tab whose target vanished while a buffer
-  // was dirty, or null. Set instead of tearing the editor down, because the
-  // root that could have saved that text is exactly what is gone: the tab
-  // stays up so the text can be read and copied out, and the confirm behind
-  // this is what discards it. Every other vanish leaves silently but says so
-  // (see `endVanishedStandaloneEditor`).
+  // Standalone editor root that vanished while dirty, kept open so the user can copy text out.
   editorTargetGone: EditorRoot | null
-  // Changed-files state for the selected session (see `ChangesSlice`). The single
-  // source for changed-files data: replaces the global `viewModel.changed_files`
-  // broadcast, which a second client could clobber.
   changes: ChangesSlice
 }
 
-// Which view the code editor opens in (and toggles between): the editable Monaco
-// buffer, or the read-only Monaco diff (HEAD vs working copy). Opening a changed
-// file defaults to "diff"; the file tree / edit actions default to "file".
+/** Editor view mode: editable buffer or read-only HEAD diff. */
 export type EditorViewMode = "file" | "diff"
 
-// Is there a browser around this module at all? False only for a build-time
-// render outside one: `website/src/figure/` imports this module under plain
-// Node, where `localStorage`, `location` and `window` do not exist. Under jsdom
-// and in a browser it is true and nothing below changes.
+// False only during Node-side static figure rendering where browser globals do not exist.
 const hasBrowser = typeof window !== "undefined"
 
-// The expanded sidebar width is drag-resizable and persisted across reloads.
-// 18rem gives agent names room beside the PR and status badges; a persisted
-// width wins over it.
 const SIDEBAR_WIDTH_KEY = DIVIDER_STORAGE_KEYS.sidebarWidth
 
-// The Changes panel's mount-time size, in percent. Shared by the panel's own
-// `defaultSize` and the store's initial `changesPanePercent`, so the header's
-// spacer is already the right width on the very first frame, before any layout
-// callback has fired.
+/** Initial Changes pane width percentage shared by the panel and header spacer. */
 export const CHANGES_PANE_DEFAULT_PERCENT = 26
-// The panel's own `minSize`, and the floor below which a released split is not
-// worth remembering: a pane restored under this would come back unusable.
 export const CHANGES_PANE_MIN_PERCENT = 14
 
-// The terminal panel's own floor, and therefore the widest the Changes pane may
-// ever be remembered as: a stored split that squeezed its neighbour under this
-// could not be applied and would be silently clamped on every load.
 export const TERMINAL_PANE_MIN_PERCENT = 30
 export const CHANGES_PANE_MAX_PERCENT = 100 - TERMINAL_PANE_MIN_PERCENT
 
-// What the Changes split mounts at: the width the user last released the
-// divider on, or the default.
-//
-// Read live, never captured at module load. The panel unmounts when the pane is
-// hidden and comes back at its `defaultSize`, so a constant frozen at page load
-// would overwrite whatever the user has dragged to since.
+/** Reads the persisted Changes pane width live so unmounting and remounting preserves drags. */
 export function changesPaneMountPercent(): number {
   if (!hasBrowser) return CHANGES_PANE_DEFAULT_PERCENT
   return readStoredPanePercent(
@@ -1122,17 +690,12 @@ export function changesPaneMountPercent(): number {
   )
 }
 
-// The sidebar's expanded/collapsed preference, at the cookie name and lifetime
-// the shadcn primitive uses. Written on every toggle and read at boot, so a
-// sidebar left collapsed comes back collapsed, and so a page that booted
-// straight into theater has something to land on when it leaves.
+// Cookie name and max-age matching shadcn's sidebar primitive.
 const SIDEBAR_OPEN_COOKIE = "sidebar_state"
 const SIDEBAR_OPEN_COOKIE_MAX_AGE = 60 * 60 * 24 * 7
 export const SIDEBAR_DEFAULT_OPEN = true
 
 function loadSidebarOpen(): boolean {
-  // Same two hazards as the write below, plus a third: anything at all can be
-  // in a cookie jar, so only the two values this ever writes are believed.
   try {
     if (typeof document === "undefined") return SIDEBAR_DEFAULT_OPEN
     const jar = document.cookie ?? ""
@@ -1151,9 +714,6 @@ function loadSidebarOpen(): boolean {
 }
 
 function persistSidebarOpen(open: boolean): void {
-  // No `document` under the website's Node-side figure renderer, and a browser
-  // with cookies blocked throws on the write. Losing the memory is the whole
-  // cost either way.
   try {
     if (typeof document === "undefined") return
     document.cookie = `${SIDEBAR_OPEN_COOKIE}=${open}; path=/; max-age=${SIDEBAR_OPEN_COOKIE_MAX_AGE}`
@@ -1167,22 +727,16 @@ function loadSidebarWidth(): string {
   return readStoredText(SIDEBAR_WIDTH_KEY) || DEFAULT_SIDEBAR_WIDTH
 }
 
-// The width the page loaded with, which is what a double-click on the sidebar's
-// edge restores. The Changes divider's double-click restores its own mount
-// size, so this is the same promise on the other side.
+/** Sidebar width captured at page load, restored on divider double-click. */
 export const SIDEBAR_INITIAL_WIDTH = loadSidebarWidth()
 
-// One-time cleanup: the diff line-number toggle (and its persisted preference)
-// went away when the web diff moved to Monaco, which manages its own gutters.
-// Drop the orphaned key so it can't linger or be misread by a future feature.
+// Clear retired preference key so future features cannot misread it.
 if (hasBrowser) localStorage.removeItem("dux:show-diff-line-numbers")
 
-// The `/ws/events` topic for one session's changed files.
 function changesTopic(sessionId: string): string {
   return `session:${sessionId}:changes`
 }
 
-// A cleared changed-files slice (nothing selected, no data).
 function emptyChanges(): ChangesSlice {
   return {
     sessionId: null,
@@ -1194,8 +748,7 @@ function emptyChanges(): ChangesSlice {
   }
 }
 
-// A fresh slice for `sessionId` entering its loading window. `rev: 0` so the
-// first successful response (rev >= 1 from the server) always applies.
+// Starts at rev 0 so the first server response (rev >= 1) applies.
 function loadingChanges(sessionId: string): ChangesSlice {
   return {
     sessionId,
@@ -1399,21 +952,13 @@ function emit(): void {
   for (const listener of listeners) listener()
 }
 
-// The screen and the not-found flag are DERIVED from the focused target, never
-// tracked beside it, so a patch that changes the target settles both in the same
-// commit: clearing the target lands on home, focusing one lands on the terminal
-// screen, and either way the route now resolves so nothing is missing. A patch
-// that states `mobileScreen` or `routeNotFound` outright wins, which is how the
-// changes screen opens and how a URL naming a deleted agent is recorded.
+// Derives `mobileScreen` and clears `routeNotFound` on target changes unless explicitly set.
 function setState(patch: Partial<DuxState>): void {
   const next = { ...state, ...patch }
-  // An editor tab acts as the page that opened it only while it is one.
   if (next.standaloneEditor !== state.standaloneEditor) {
     setEditorSurface(next.standaloneEditor)
   }
-  // Arriving at an agent opens it afresh: whatever layout it was left in on
-  // this page is forgotten, and the opening rule (memory, the address, a
-  // stopped agent's terminal) decides again.
+  // Forget cached stack layout on arrival so the opening rule decides afresh.
   const arriving = patch.selectedSessionId
   if (
     arriving != null &&
@@ -1430,10 +975,7 @@ function setState(patch: Partial<DuxState>): void {
     }
     if (!("routeNotFound" in patch)) next.routeNotFound = null
     const target = patch.selectedTarget
-    // A tab resting on its idle screen stays resting while the view moves
-    // within its own agent, to another of its tabs or into its dock: none of
-    // that is asking for the tab again. An explicit request says so in the
-    // patch.
+    // Keep `endedInViewTab` while moving within the same agent unless explicitly cleared.
     const sameAgent =
       target != null &&
       state.selectedSessionId !== null &&
@@ -1443,22 +985,17 @@ function setState(patch: Partial<DuxState>): void {
     if (!("endedInViewTab" in patch) && !sameAgent) {
       next.endedInViewTab = null
     }
-    // The tab this page last showed for an agent, which stays on top of its
-    // stack while typing goes to the dock, and comes back after a reload.
+    // Remember the front provider tab across dock focus and reloads.
     if (target?.kind === "agent" && state.stackTabs[target.sessionId] !== target.tabId) {
       next.stackTabs = { ...next.stackTabs, [target.sessionId]: target.tabId }
       writeStackMemory(target.sessionId, { tab: target.tabId })
     }
-    // A phone shows the part the selection names, so whatever it lands on is the
-    // view this device left the agent in, however it got there.
     if (target != null && isMobileViewport()) rememberPhoneView(target)
   }
   const held = heldFirstTab(next)
   if (held !== null && next.endedInViewTab !== held) next.endedInViewTab = held
   state = next
   emit()
-  // Every position change (a selection, the typing target, an editor buffer or
-  // its dirty flag, a rename in the spine) passes through here.
   refreshTabTitle()
 }
 
@@ -1469,13 +1006,8 @@ function rememberPhoneView(target: SelectedTarget): void {
   if (readStackMemory(sessionId).view !== view) writeStackMemory(sessionId, { view })
 }
 
-// The one rule that keeps a dormant first tab from starting on sight once the
-// view or the workspace changes under the user: while the selected agent's first
-// tab is dormant beside a running terminal of its own, it is held resting, so
-// neither that terminal ending nor a layout bringing the agent on screen starts
-// it. Only an explicit act does: its Start (which latches it started) or
-// selecting the agent from the list once nothing of its own is running. Both
-// shells read the hold through `dormantTabNeedsCard`.
+// Holds a dormant first tab idle while one of its agent's terminals is running
+// so view or workspace changes do not auto-start it.
 function heldFirstTab(s: DuxState): string | null {
   const sessionId = s.selectedSessionId
   if (sessionId === null || s.spine === null) return null
@@ -1498,49 +1030,27 @@ function subscribe(listener: () => void): () => void {
   }
 }
 
-// The external-store snapshot accessor `useSyncExternalStore` consumes. Exported
-// so unit tests can read the live state after dispatching an action (there is no
-// React harness in this test setup); production code reads it only via `useDux`.
+/** External-store snapshot accessor for `useSyncExternalStore` and unit tests. */
 export function getSnapshot(): DuxState {
   return state
 }
 
-// Seed the store directly, for a render that has no server to fetch from: the
-// marketing site's static figure runs at build time under plain Node, where
-// `boot()` is skipped. Deliberately a thin pass-through to `setState`, so the
-// seeded state settles through the same derivation a live patch does. It opens
-// no socket and fires no fetch.
+/** Seeds store state directly for static renders without sockets or fetches. */
 export function seedStaticSnapshot(patch: Partial<DuxState>): void {
   setState(patch)
 }
 
-// The app socket's URL, from the one helper every socket URL comes from.
-// Off-browser there is no page to derive it from and no socket will ever be
-// opened (`boot()` is skipped), so the placeholder only has to keep the
-// `EventsSocket` constructor happy.
+// Placeholder URL off-browser where `boot()` is skipped.
 const eventsSocketUrl = hasBrowser ? wsUrl("/ws/events") : "ws://localhost/ws/events"
 
-// The single JSON socket for the whole app (`/ws/events`), separate from the
-// per-PTY byte sockets (`lib/ptySocket.ts`). It carries resource-change events
-// (changed files, spine, config) and the control frames (`connected` id,
-// `status`/`status_cleared` toasts), and owns the connection-state UX (the
-// status-bar indicator). Exported so tests can drive
-// its callbacks / inspect its interest set; connected on boot.
+/** Shared `/ws/events` socket for resource events and control frames; connected on boot. */
 export const eventsSocket = new EventsSocket(eventsSocketUrl, {
   preflight: sameDuxBeforeReconnect,
 })
 
-// App-wide coarse topics, subscribed once at module load: added to the interest
-// set immediately (sent on the first open, re-sent on every reconnect), so the
-// bootstrap and spine refetches ride one channel with no per-feature subscribe
-// site.
 eventsSocket.subscribe(["sessions", "projects", "config"])
 
-// PAGE LIFECYCLE for the app-wide socket. `pagehide` closes it (a page held in
-// the bfcache with an open socket is evicted anyway, and the server keeps a
-// phantom connection until its next send fails), `pageshow` and Chromium's
-// `resume` reopen it plain, and `freeze` parks it. It lives as long as the page
-// does, so the registration is never retired.
+// Park/reopen the app socket across pagehide, freeze, and bfcache resume.
 registerPageLifecycle(eventsSocket)
 registerPageRevisit(refreshChangesOnRevisit)
 
@@ -1548,9 +1058,7 @@ function handleStatusEvent(event: EventsServerMessage): void {
   if (event.tone === "error") setState({ ...clearPendingClientIntent() })
   if (!statusToastAllowed(event.scope, state.standaloneEditor)) return
   if (event.tone === "error") {
-    // The same refusal again, replayed after the question was already put to
-    // the user, would stack a long toast over the dialog that asks it, and
-    // must not take a newer submission's place either.
+    // Skip replayed refusals already prompted to the user.
     if (event.key && askedKeys.has(event.key)) return
     if (askReviewCopy(event)) return
     // The final still reaches the toast; the dialog opens beside it.
@@ -1582,10 +1090,8 @@ function handleSessionChanges(event: EventsServerMessage): void {
   const id = event.id
   if (id === undefined || id !== state.selectedSessionId) return
   const rev = event.rev
-  // Strictly newer only: an event at the rev already applied reports nothing
-  // this pane does not have, and at tens of thousands of files a refetch is
-  // megabytes of JSON. A revless event (a cold-cache catch-up) and the error
-  // state still always refetch.
+  // Refetch only on strictly newer revs to avoid megabyte JSON transfers;
+  // revless events and error state always refetch.
   if (
     state.changes.phase === "error" ||
     rev === undefined ||
@@ -1608,8 +1114,7 @@ function routeEvent(event: EventsServerMessage): void {
       return
     case "config.changed":
       loadBootstrap()
-      // A password or a `[server.auth]` change (from the CLI, a hand edit plus
-      // reload, or another browser) moves what the banners and Preferences show.
+      // Auth settings may have changed out-of-band (CLI, config edit, or another tab).
       void refreshAuthStatus()
       return
     case "workspace":
@@ -1630,16 +1135,8 @@ function routeEvent(event: EventsServerMessage): void {
   }
 }
 
-// While a reopened app socket's dux is not yet known to be this page's, what it
-// pushes is held here rather than applied, with the refetch the open owes; the
-// identity answer then applies both, or drops both for a different dux.
-//
-// The hold belongs to the newest open: only that open's check settles it. A
-// reopen before it settles keeps what the replaced open held, in order, ahead of
-// what the new one brings, so a one-shot frame is never lost on the same run.
-// Each open's frames remember the run its own check named: a replaced open's
-// frames are applied only when that is the very run the newest open confirms,
-// because a document from an older run would outrank the new run's revisions.
+// Holds pushed frames and the recovery callback while a reopened socket's server identity is
+// checked, keeping replaced opens' frames in order and applying only those from the confirmed run.
 type HeldOpen = {
   owner: number
   frames: EventsServerMessage[]
@@ -1667,12 +1164,8 @@ function sameRun(a: ServerIdentity | null, b: ServerIdentity | null): boolean {
   )
 }
 
-// Settle what the open `owner` held, on its own check's answer `current`. The
-// newest open's settles the hold: `apply` applies the frames of every replaced
-// open on the same run, then its own, in the order they arrived, then the held
-// refetch; otherwise everything is dropped. A replaced open's check only names
-// the run of its own frames, or drops them. A check that belongs to no open
-// settles nothing.
+// Settles a held open on its identity answer: the newest open flushes same-run frames and
+// recovery (or drops all); a replaced open records its run or removes itself.
 function settleHeldOpen(
   owner: number | null,
   apply: boolean,
@@ -1700,8 +1193,7 @@ function settleHeldOpen(
   recovery?.()
 }
 
-// Whether what an open held may be applied, on its own check's answer: an
-// unknown answer is today's behaviour; a different dux or a new run is not.
+// Unknown identity keeps current behavior; a different instance or restarted run blocks apply.
 function heldMayApply(current: ServerIdentity | null): boolean {
   if (current === null) return true
   if (noteReportedInstance(current.instance) === "different") return false
@@ -1713,35 +1205,18 @@ function gateCovered(): boolean {
   return kind === "other_dux" || kind === "not_dux"
 }
 
-// `boot()` starts the first bootstrap and spine load alongside
-// `eventsSocket.connect()`, so the first `onOpen` consumes this flag rather
-// than duplicating that load. Every reconnect open leaves it false and always
-// refetches, deliberately not keyed off `state.bootstrap !== null`: a failed
-// first fetch leaves that null forever, and the app would never recover.
+// Consumed by the first socket open so boot does not duplicate the initial load; reconnects always refetch.
 let skipNextEventsOnOpenLoad = false
 
-// Which run of which build of dux this tab loaded against, read once at boot
-// (see `buildApi.ts`). `null` until a read of it lands, and a null baseline
-// never forces a reload: unknown is not "changed".
+// Server run identity read at boot; null until known (unknown never forces a reload).
 let serverIdentityBaseline: ServerIdentity | null = null
 
-// The gaps before each re-ask of an identity read that answered UNKNOWN. A blip
-// on the one endpoint that decides whether this tab is running against the
-// server that served it is not a reason to stop asking at once, but a server
-// that never answers it is not worth a request every few seconds either.
-//
-// Without a baseline the asking never stops: it carries on at the last gap,
-// because a reconnect compares against the baseline, and a tab that has none
-// cannot notice a restart however many times it reconnects. A run check that
-// follows a known baseline stops after the last gap (about three minutes in
-// all) until the events socket reconnects, which is the moment dux can have
-// been restarted underneath the page and so the moment the question matters.
+// Reprobe delays after an unknown identity read; repeats at the floor until a baseline is known,
+// otherwise stops after the list until the next reconnect.
 const IDENTITY_REPROBE_BACKOFF_MS = [5000, 10000, 20000, 40000, 60000, 60000]
 const IDENTITY_REPROBE_FLOOR_MS = IDENTITY_REPROBE_BACKOFF_MS[IDENTITY_REPROBE_BACKOFF_MS.length - 1]
 let identityReprobeTimer: ReturnType<typeof setTimeout> | null = null
 let identityReprobesUsed = 0
-// Set when the app socket is disposed: the page is torn down and nothing may
-// be left scheduled behind it.
 let identityReprobesStopped = false
 
 function cancelIdentityReprobe(): void {
@@ -1750,16 +1225,12 @@ function cancelIdentityReprobe(): void {
   identityReprobeTimer = null
 }
 
-// A known answer ends the sequence, and a reconnect starts it over.
 function resetIdentityReprobes(): void {
   cancelIdentityReprobe()
   identityReprobesUsed = 0
 }
 
-// Ask again, once, after the next gap. Idempotent: several unknown answers in
-// flight at once still schedule a single re-ask. The re-ask asks whichever
-// question is still open: without a baseline, a run check could never see a
-// change, so it is the baseline that is asked for.
+// Schedules one backoff reprobe (idempotent while a timer is already armed).
 function scheduleIdentityReprobe(): void {
   if (!hasBrowser || identityReprobesStopped) return
   if (identityReprobeTimer !== null) return
@@ -1775,28 +1246,19 @@ function scheduleIdentityReprobe(): void {
   }, gap)
 }
 
-// The identity re-asks are scheduled for the app socket's sake, so they end
-// with it.
 eventsSocket.onDispose = () => {
   identityReprobesStopped = true
   cancelIdentityReprobe()
 }
 
-// Learn the run-identity baseline the hard reload compares against. A tab that
-// never learns one has that protection off for its whole life, so an unknown
-// answer is retried rather than accepted.
-//
-// Completing this read, with an answer or without one, is also what opens the
-// PTY retry gate: it is a round trip to the server this tab loaded from, so the
-// run cannot have moved unnoticed. A failed read validates too, since holding
-// every terminal shut over one unreachable endpoint is the wrong failure.
+// Captures the boot run identity for restart detection and opens the PTY retry gate on completion
+// (even on failure, so an unreachable probe endpoint does not lock terminals).
 async function loadServerIdentityBaseline(): Promise<void> {
   let answer: ServerIdentity | null
   try {
     answer = await fetchServerIdentity()
   } catch (e) {
-    // Never sent, or refused for the session: nothing was checked. The
-    // sign-in that ends this runs the check again (`resumeAfterSignIn`).
+    // Sign-in retries the check via `resumeAfterSignIn`.
     if (isAuthInterruption(e)) return
     throw e
   }
@@ -1810,13 +1272,7 @@ async function loadServerIdentityBaseline(): Promise<void> {
   else resetIdentityReprobes()
 }
 
-// Is this the server that served this tab? A reconnect is the only moment dux
-// can have been restarted underneath it, so the answer picks between an
-// in-place refetch and a hard reload with no prompt.
-//
-// It runs alongside that refetch rather than gating it: blocking recovery on a
-// network round-trip would strand the app whenever the probe hung, and a reload
-// discards whatever the early refetch produced.
+// Runs alongside reconnect recovery and triggers a hard reload if the server restarted.
 let identityProbeSeq = 0
 
 async function reloadIfServerChanged(owner: number | null = null): Promise<void> {
@@ -1826,36 +1282,26 @@ async function reloadIfServerChanged(owner: number | null = null): Promise<void>
   try {
     current = await fetchServerIdentity()
   } catch (e) {
-    // As above: no answer is no check, and the gate stays shut. What a held
-    // open was waiting for is today's unchecked recovery.
     settleHeldOpen(owner, !gateCovered())
     if (isAuthInterruption(e)) return
     throw e
   }
-  // A newer check was asked since: it decides the page; this one only settles
-  // what its own open held.
+  // A newer probe decides the page; this one only settles its own held open.
   if (seq !== identityProbeSeq) {
     settleHeldOpen(owner, !gateCovered() && heldMayApply(current), current)
     return
   }
-  // A late answer decides nothing: the page left its session, or it is
-  // already covered by the gate.
   if (authEpoch() !== epoch || authPaused()) {
     settleHeldOpen(owner, !gateCovered())
     return
   }
-  // A different dux is not a restart of this one: the page is covered and asks,
-  // rather than reloading itself into somebody else's dux.
   if (current !== null && noteReportedInstance(current.instance) === "different") {
     settleHeldOpen(owner, false)
     reportOtherDux()
     return
   }
   if (serverChanged(serverIdentityBaseline, current)) {
-    // Published BEFORE the reload, because the reload is not instantaneous and
-    // the memories keyed to the old run's counters (a pane's ghost connection
-    // ids, the applied replay generation) can be read in the meantime. See
-    // `serverRun.ts`.
+    // Publish before reloading so memories keyed to the old run stop being read while reload starts.
     noteServerRunProbe("changed")
     settleHeldOpen(owner, false)
     reloadLeavingNoModalEntry()
@@ -1863,44 +1309,20 @@ async function reloadIfServerChanged(owner: number | null = null): Promise<void>
   }
   settleHeldOpen(owner, true, current)
   noteServerRunProbe(current === null ? "unknown" : "same")
-  // The check has RESOLVED and the run has not moved, which is the moment a PTY
-  // socket may attach again. `conn === "open"` is true a whole round trip before
-  // this, and attaching an agent's pty launches its provider, so the gate reads
-  // this signal and never that one. See `serverValidated.ts`.
+  // Reopen the PTY retry gate only once the run check resolves unchanged (not on earlier socket open).
   noteServerValidated()
-  // An UNKNOWN answer opens the gate (unknown is not evidence of a change) but it
-  // is not evidence of SAMENESS either, so it is never latched. Without the
-  // re-ask, one transient failure on a reconnect after a restart left the tab
-  // running old code against a new run indefinitely, which is the exact thing
-  // this check exists to prevent.
+  // Unknown opens the gate without latching sameness; reprobe so a transient failure cannot hide a restart.
   if (current === null) scheduleIdentityReprobe()
   else if (serverIdentityBaseline !== null) resetIdentityReprobes()
 }
 
-// After a (re)connect the socket has re-sent the whole interest set; re-fetch so
-// anything missed while disconnected is recovered (an event that arrived during
-// the outage is gone otherwise). The `config` coarse topic is always subscribed,
-// so refetch the bootstrap document too; a `config.changed` missed during the
-// outage would otherwise leave stale providers/macros/UI flags until the next
-// config edit. The selected session's changes are also recovered when one is set.
 eventsSocket.onOpen = () => {
   const skippedBootLoad = skipNextEventsOnOpenLoad
   if (skipNextEventsOnOpenLoad) {
-    // First open after a boot/login load: skip the duplicate fetch this once.
     skipNextEventsOnOpenLoad = false
   } else {
-    // Re-fetch both so anything missed during the outage recovers. Concurrent
-    // loads are safe: spine and bootstrap loads are both seq-guarded.
-    //
-    // The deep-linked route is captured before `loadWorkspace` so a transient
-    // exit-eject during the reconnect cannot wipe the hash first.
-    //
-    // The identity probe comes first: dux may have been restarted during the
-    // outage, and refetching state into old code is the wrong recovery.
+    // Capture the deep-linked route before `loadWorkspace` can eject it on a transient exit.
     armReconnectDeepLink()
-    // The probe below is this reconnect's own ask, so the backoff of any earlier
-    // unknown answer starts over behind it. Its answer cannot fill a missing
-    // baseline, so that ask is queued at the first step whatever it says.
     resetIdentityReprobes()
     if (serverIdentityBaseline === null) scheduleIdentityReprobe()
     const recover = () => {
@@ -1912,8 +1334,7 @@ eventsSocket.onOpen = () => {
       void restartChanges(id)
     }
     if (openedInstance() !== null) {
-      // A page that knows its dux applies nothing from this socket until the
-      // answer to this open's check says it is that dux.
+      // Hold frames and recovery until the identity probe confirms this is the same dux instance.
       const owner = ++openSeq
       if (held === null) held = []
       held.push({ owner, frames: [], run: null })
@@ -1923,20 +1344,11 @@ eventsSocket.onOpen = () => {
       void reloadIfServerChanged()
       recover()
     }
-    // The server's ownership epoch counter restarts at zero if the server itself
-    // restarted during the outage; clear our per-pty high-water marks so a fresh
-    // post-restart `pty.owner` is not wrongly ignored as stale. A reconnect is the
-    // only path a restarted server's epochs reach us, and there is no `pty.owner`
-    // replay, so this can never drop a still-relevant in-flight handover.
+    // Clear per-PTY epoch watermarks in case the server restarted at epoch 0.
     resetPtyOwnerEpochs()
   }
-  // Both branches: the socket that is about to deliver pushed documents may
-  // belong to a different run of the server than the last one did, and its
-  // revisions start again from 1. Forget what was applied so the first push of
-  // this generation lands. (On the boot open this only risks re-applying the
-  // document the boot fetch just applied, which is idempotent.)
+  // Revisions restart from 1 on a new server run, so drop the watermark on every socket open.
   resetAppliedWorkspaceRev()
-  // The reconnect's own recovery restarts the changes above.
   if (!skippedBootLoad) return
   const id = state.selectedSessionId
   if (id === null) return
@@ -1944,18 +1356,9 @@ eventsSocket.onOpen = () => {
   void restartChanges(id)
 }
 
-// Signed back in after the session ended underneath the page. Everything that
-// failed while signed out was dropped, so the app refetches as it does after an
-// outage. An app socket that stayed open has no `onOpen` coming, so this does
-// the refetch itself; one that was closed is reopened by its own sign-in
-// subscription, and its `onOpen` refetches. The boot latch is cleared either
-// way: a boot whose first loads were refused must not skip the recovery.
+// Recovers state after sign-in; refetches directly if the socket stayed open without an `onOpen`.
 function resumeAfterSignIn(): void {
   skipNextEventsOnOpenLoad = false
-  // The run check owed since the sign-out (see the `subscribeAuth` below). Run
-  // here as well as by a reopening socket's `onOpen`, because a socket that
-  // stayed open has no `onOpen` coming. Like a reconnect, it is a fresh ask,
-  // so any earlier backoff starts over behind it.
   resetIdentityReprobes()
   if (serverIdentityBaseline === null) void loadServerIdentityBaseline()
   else void reloadIfServerChanged()
@@ -1969,8 +1372,6 @@ function resumeAfterSignIn(): void {
   void restartChanges(id)
 }
 
-// Move the changed-files subscription from one session to another. A null side
-// means "no session" (clear/select-nothing). A no-op when unchanged.
 function switchChangesSubscription(
   prev: string | null,
   next: string | null,
@@ -1980,23 +1381,8 @@ function switchChangesSubscription(
   if (next !== null) eventsSocket.subscribe([changesTopic(next)])
 }
 
-// Fire a changed-files fetch for `sessionId` and route the outcome through the
-// guarded apply and error handlers, so a failed fetch never surfaces as an
-// unhandled rejection. The returned promise never rejects; it exists for a
-// caller that must report on the result, such as the forced refresh.
-//
-// One fetch per session at a time. A request made while one is in flight for
-// the same session does not race it: it books ONE follow-up that starts when
-// the current fetch settles, because the fetch in flight may predate whatever
-// prompted the request, and any further requests share that follow-up. The
-// promise a caller gets settles once the fetch that answers its request has.
-//
-// Coalescing is for ordinary events only. Anything that puts the slice back
-// into loading (a reconnect, Refresh, a forced refresh, a session switch)
-// starts a new generation instead: it aborts the fetch in flight and starts its
-// own, so a request stuck on a half-open connection can never hold the pane in
-// loading behind it. A superseded fetch's late answer, success or failure, is
-// dropped by its generation.
+// Single in-flight changed-files fetch per session: ordinary requests coalesce into one follow-up,
+// while window-opening requests (`opensWindow`) abort and supersede the active generation.
 interface ChangesFetchEntry {
   sessionId: string
   generation: number
@@ -2006,11 +1392,9 @@ interface ChangesFetchEntry {
 }
 let changesFetch: ChangesFetchEntry | null = null
 let changesGeneration = 0
-// The fetch that opened the current loading window, and so the only one whose
-// failure may turn that window into the error state.
+// Only the fetch that opened the current loading window may transition it to `error`.
 let changesWindowOpener: ChangesFetchEntry | null = null
 
-// Abandon whatever is in flight: the next fetch starts a new generation.
 function supersedeChangesFetch(): void {
   changesGeneration += 1
   changesFetch?.controller.abort()
@@ -2018,8 +1402,6 @@ function supersedeChangesFetch(): void {
   changesWindowOpener = null
 }
 
-// Put the slice into loading for `sessionId` and start the fetch that answers
-// for that loading window, superseding any fetch in flight.
 function restartChanges(sessionId: string): Promise<void> {
   return loadChanges(sessionId, { opensWindow: true })
 }
@@ -2031,8 +1413,6 @@ function loadChanges(
   const current = changesFetch
   if (!opensWindow && current !== null && current.sessionId === sessionId) {
     current.followUp ??= current.settled.then(() =>
-      // Nobody needs it any more: the session was switched away from, or a
-      // reset started a newer fetch that answers for this request too.
       state.selectedSessionId === sessionId &&
       current.generation === changesGeneration
         ? loadChanges(sessionId)
@@ -2067,11 +1447,6 @@ function loadChanges(
   return entry.settled
 }
 
-// Apply a fetch response, dropping it when it lost a race. Two guards:
-//   1. the requested session must still be selected AND own the slice (a fast
-//      session switch already moved on); and
-//   2. the response `rev` must be >= the applied `rev` (an older, out-of-order
-//      response must not overwrite newer data).
 function applyChangesResponse(
   sessionId: string,
   resp: SessionChangesResponse,
@@ -2080,10 +1455,7 @@ function applyChangesResponse(
   if (state.changes.sessionId !== sessionId) return
   if (resp.rev < state.changes.rev) return
   const previous = state.changes
-  // Everything downstream memoizes by reference, so an answer that repeats
-  // what is on screen keeps the arrays and file objects already there, and one
-  // that changes nothing at all is not applied: every `setState` re-renders
-  // every unselective subscriber in the app.
+  // Reuse unchanged file objects and skip setState when nothing changed to avoid global re-renders.
   const staged = reuseUnchangedFiles(previous.staged, resp.staged)
   const unstaged = reuseUnchangedFiles(previous.unstaged, resp.unstaged)
   if (
@@ -2107,11 +1479,7 @@ function applyChangesResponse(
   })
 }
 
-// Apply a failed fetch. A 404 means the session is gone; clear the slice (the
-// next spine's `pruneSelectionIfGone` clears the selection). Anything else
-// (409 git lock, 5xx, network) lands in `error` so the pane shows a Refresh
-// affordance; the poller's eventual recovery event self-heals it. Same staleness
-// guards as the success path so a late failure can't clobber a newer state.
+// Clears on 404 (session gone); other failures surface only for the window-opening fetch.
 function applyChangesError(
   sessionId: string,
   err: unknown,
@@ -2123,11 +1491,6 @@ function applyChangesError(
     setState({ changes: emptyChanges() })
     return
   }
-  // Only the fetch that opened the current loading window may flip the slice to
-  // error. A failure from any other fetch (a follow-up, or one that lost the
-  // race to a successful one) must not turn a loading or loaded pane into an
-  // error pane. The next `session.changes` event still self-heals an error
-  // state regardless.
   if (!opensWindow || state.changes.phase !== "loading") return
   const message =
     err instanceof Error ? err.message : "Could not load changed files."
@@ -2136,11 +1499,7 @@ function applyChangesError(
   })
 }
 
-// Re-fetch the selected session's changes; a no-op when nothing is selected.
-//
-// This only re-reads, and the server answers from its per-session cache, so it
-// is right after an error or an event and wrong for a user-driven "refresh
-// now", which would hand back the same answer. Use `forceRefreshChanges`.
+/** Re-reads cached changes from the server; use `forceRefreshChanges` to re-query git. */
 export function refreshChanges(): void {
   const id = state.selectedSessionId
   if (id === null) return
@@ -2148,18 +1507,11 @@ export function refreshChanges(): void {
   void restartChanges(id)
 }
 
-// Force the server to ask git again, then re-read. Rejects when the forcing
-// POST fails so the caller can report it, but the re-read runs either way: a
-// pane stuck in `loading` after a failed force is worse than a stale one.
-//
-// No success toast: the whole list re-renders with its own counts, which is the
-// big and unmistakable change a confirmation is not owed for.
+/** Forces a server-side git refresh, then reloads changes even if the force POST fails. */
 export async function forceRefreshChanges(): Promise<void> {
   const id = state.selectedSessionId
   if (id === null) return
   setState({ changes: loadingChanges(id) })
-  // A fetch already in flight predates the forced refresh and answers nothing
-  // the pane is now waiting for.
   supersedeChangesFetch()
   try {
     await git.refreshChanges(id)
@@ -2193,43 +1545,26 @@ function refreshChangesOnRevisit(): void {
     })
 }
 
-// Monotonic sequence for bootstrap loads, mirroring `loadWorkspaceSeq`. Rapid
-// `config.changed` events fire concurrent `fetchBootstrap()`s and nothing else
-// orders the replies, so without this a client goes on applying config the
-// server has already replaced until an edit happens to come back in order.
+// Monotonic sequence so out-of-order bootstrap fetches cannot overwrite a newer one.
 let loadBootstrapSeq = 0
 
-// Fetch the bootstrap document and fold it into state. Errors are swallowed: on
-// first boot the slice stays `null` (consumers fall back to defaults) and a
-// later `config.changed` event or a reconnect retries; on a refetch the last
-// good bootstrap is kept rather than blanking the UI. Never surfaces as an
-// unhandled rejection.
 function loadBootstrap(): void {
   const seq = ++loadBootstrapSeq
   fetchBootstrap()
     .then((b) => {
-      // Discard this (now-stale) result once a newer load has started. Same rule
-      // as `applyWorkspace`: the newest request wins, whatever order the replies
-      // arrive in.
       if (seq < loadBootstrapSeq) return
       applyBootstrap(b)
     })
     .catch((err) => {
-      // Keep the previous bootstrap (null on first boot); a config.changed event
-      // or reconnect will retry. Warn so a persistently-failing fetch (e.g. a
-      // first boot that stays empty) is visible in the console rather than silent.
       console.warn("[dux] bootstrap fetch failed; will retry on reconnect", err)
     })
 }
 
-/// The bootstrap as the server holds it now, for a save that compares against
-/// it, or null when the server could not be asked.
+/** Fetches the server's current bootstrap for conflict comparison, or null on failure. */
 export function currentBootstrap(): Promise<Bootstrap | null> {
   return refetchBootstrap().catch(() => null)
 }
 
-// `loadBootstrap` under the same newest-wins rule, but resolving the document for
-// a caller that reseeds from it and letting a failure reach that caller.
 function refetchBootstrap(): Promise<Bootstrap> {
   const seq = ++loadBootstrapSeq
   return fetchBootstrap().then((b) => {
@@ -2245,19 +1580,8 @@ function reconcileConfirmedOverride<T>(
   return override !== null && override === configured ? null : override
 }
 
-// Applies fresh config and retires optimistic overrides once the server confirms
-// them, leaving config as the shared source of truth.
 function applyBootstrap(b: Bootstrap): void {
-  // Publish the user's auto-clear window to the one raiser, which reads it on
-  // the way past on every notification. Nothing downstream captures it, so
-  // nothing downstream can hold a stale copy: a config edit reaches the next
-  // notification raised anywhere in the app, including one raised from a mount
-  // effect that ran long before the bootstrap document landed.
   setStatusClearSeconds(b.status_clear_seconds)
-  // The connection timings and the retry budget, on the same idiom and for the
-  // same reason: the socket, cover and heartbeat callbacks that read them are
-  // long-lived, so they read through the module rather than closing over a
-  // render's copy.
   publishConnectionTiming(b)
   setState({
     bootstrap: b,
@@ -2265,58 +1589,32 @@ function applyBootstrap(b: Bootstrap): void {
       state.changesPaneOverride,
       b.show_changes_pane,
     ),
-    // Same reconcile for the accessory-bar override: drop the optimistic
-    // override once the refetched config confirms it, so config becomes the
-    // single source of truth across every connected client.
     mobileAccessoryBarOverride: reconcileConfirmedOverride(
       state.mobileAccessoryBarOverride,
       b.mobile_accessory_bar ?? true,
     ),
     agentSort: reconcileConfirmedOverride(state.agentSort, b.agent_sort),
   })
-  // Reflect the configured instance name and favicon in the browser tab, plus the
-  // live attention count/dot. Guarded inside `refreshAttentionChrome` because the
-  // store also runs under the Node test environment, where `document` is absent
-  // unless a test stubs it. Runs on first load and on every config.changed
-  // refetch, so a live rename updates the tab (and re-applies the current dot)
-  // without a reload.
   refreshAttentionChrome()
-  // The server decided this launch's first-load screen once, at startup, and
-  // holds it in memory, so it arrives on the FIRST bootstrap of a client that
-  // connects at any point, and on the `config.changed`-driven refetch the server
-  // emits the moment the decision resolves (which is how a browser already open
-  // during a slow release-notes fetch still gets the screen). Guarded inside.
   offerAutomaticFirstLoad(b.pending_first_load ?? null)
-  // The GitHub hosts may have moved under an open clone dialog; a destination
-  // the user has not edited follows them, as it follows the address.
+  // Re-derive the clone destination if GitHub hosts changed in config.
   if (state.cloneProject) patchCloneProject({}, false)
 }
 
-// Repaint the tab title's `(N) ` prefix and the favicon's attention dot from
-// the agents flagged in the current spine. Call it whenever the count, the base
-// title or favicon, or the surface bit could have changed;
-// `applyAttentionFavicon` composes at most once per state, so it is cheap on
-// every spine apply. Self-guards on the DOM.
 function refreshAttentionChrome(): void {
   if (typeof document === "undefined") return
   refreshTabTitle()
   applyAttentionFavicon(state.bootstrap?.favicon, attentionCount() > 0)
 }
 
-// The flagged agents this surface counts. The server stops flagging agents
-// once `ui.attention_indicator` is off, but a live toggle can arrive before the
-// spine that drops the flags; the setting wins, so neither the count nor the
-// favicon dot outlives it.
+// The setting wins immediately over a spine that has not yet dropped its flags.
 function attentionCount(): number {
   return state.bootstrap?.attention_indicator === false
     ? 0
     : attentionCountForSurface(state.spine?.sessions ?? [], state.standaloneEditor)
 }
 
-// Write the browser-tab title for where this tab is (see `lib/tabTitle.ts`).
-// Runs on every state change, so it writes only when the string moved. The
-// last string written is kept rather than read back from `document.title`,
-// which the browser hands back with its whitespace collapsed.
+// Cached separately because `document.title` reads back with collapsed whitespace.
 let writtenTabTitle: string | null = null
 
 function refreshTabTitle(): void {
@@ -2343,58 +1641,26 @@ function refreshTabTitle(): void {
 // The take-over card coming or going changes the title with no state change.
 subscribePaneCovers(refreshTabTitle)
 
-// Monotonic sequence for spine loads: rapid change events fire concurrent
-// `fetchWorkspace()`s, and without this an older reply resolving last would
-// overwrite a newer spine. Each `loadWorkspace` captures the seq it bumped to
-// and `applyWorkspace` discards a result once a newer load has started.
-//
-// It orders fetch against fetch and nothing else. Fetch against push is ordered
-// by the server's `rev` below, since only the server knows which is later.
+// Orders concurrent workspace fetches; fetch-vs-push ordering uses server `rev`.
 let loadWorkspaceSeq = 0
 
-// How many workspace documents have been applied, so an operation can tell
-// whether one landed while it was in flight.
 let workspaceApplies = 0
 
-// Whether this server pushes the workspace document. Set by the first pushed
-// frame this client could actually process, never unset: until then (an older
-// server, or a server whose frames dux cannot read) the coarse pings keep
-// driving a refetch, which is the whole fallback.
+// Latched on the first applied workspace push; until then coarse change events trigger refetches.
 let serverPushesWorkspace = false
 
-// The highest workspace revision applied, or `null` for "none yet". A document
-// carrying a revision at or below this one describes a state already applied and
-// is discarded, whichever way it arrived.
-//
-// Revisions are scoped to one run of the server and one socket generation: a
-// restart mints them from 1 again, so a client holding the previous run's
-// high-water mark would discard every push and freeze the sidebar.
-// `eventsSocket.onOpen` therefore clears this. The run-id reload is not the
-// guard here: it answers whether the code changed, and it never reloads on an
-// unanswered probe.
+// Highest workspace revision applied in the current server run; reset on every socket open.
 let appliedWorkspaceRev: number | null = null
 
-// Forget the applied revision. Called on every events-socket open, including
-// the first: the boot fetch may already have applied a revision, and re-applying
-// the same document is merely redundant, while discarding a fresh one would be
-// wrong.
 function resetAppliedWorkspaceRev(): void {
   appliedWorkspaceRev = null
 }
 
-// Fetch the workspace spine and fold it into state. Errors are swallowed: on
-// first boot the slice stays `null` (consumers fall back to empty lists) and a
-// later `projects.changed`/`sessions.changed` event or a reconnect retries; on a
-// refetch the last good spine is kept rather than blanking the sidebar. Never
-// surfaces as an unhandled rejection.
 function loadWorkspace(): void {
   const seq = ++loadWorkspaceSeq
   fetchWorkspace().then(
     (s) => {
-      // Applying is not fetching: folding a throw from the apply into the
-      // rejection handler below would report a good fetch as a failed one. A
-      // backstop for the apply as a whole, not the history-write guard, which
-      // lives in `syncUrl` because most URL writes are user clicks.
+      // Kept separate from fetch rejection so an apply error is not reported as a fetch failure.
       try {
         applyWorkspace(s, seq)
       } catch (err) {
@@ -2402,55 +1668,27 @@ function loadWorkspace(): void {
       }
     },
     (err) => {
-      // Keep the previous spine (null on first boot); an event or reconnect will
-      // retry. Warn so a persistently-failing fetch (e.g. a first boot that stays
-      // empty) is visible in the console rather than silent.
       console.warn("[dux] spine fetch failed; will retry on reconnect", err)
     },
   )
 }
 
-// Apply a freshly fetched spine, the single place sidebar data lands. Order
-// matters: set the slice with reconciled overlays first, then focus (which only
-// selects a session present in the spine, so the prune leaves it alone), then
-// prune.
-//
-// `seq` is the `loadWorkspaceSeq` the originating `loadWorkspace` captured; a
-// stale result is discarded so a slow reply cannot overwrite a fresher spine or
-// re-run focus and prune against outdated data.
+// Applies a workspace spine: sets state with reconciled overlays, restores/focuses, then prunes.
 function applyWorkspace(rawSpine: Spine, seq: number, pushed = false): void {
   if (seq < loadWorkspaceSeq) return
-  // The server's ordering, applied to both delivery paths from one place. A
-  // document with no revision at all comes from a server that predates the
-  // push; it cannot be ordered, so it is applied and leaves the high-water mark
-  // alone rather than pinning it to a guess.
+  // Unrevisioned documents (older servers) always apply without advancing the watermark.
   const rev = rawSpine.rev
   if (rev !== undefined) {
     if (appliedWorkspaceRev !== null && rev <= appliedWorkspaceRev) return
-    // The high-water mark is recorded at the END of this function, not here:
-    // the reconciliation steps below can throw (the callers' try/catch says
-    // so), and a rev recorded before a failed apply would make the fallback
-    // refetch of this same document read as stale and be discarded.
   }
-  // Only the document being applied moves the clock reading: a stale one was
-  // sent earlier and would put an older reading back.
   noteServerClock(rawSpine.clock)
-  // `tabs` is normalized to an array at the fetch boundary (`fetchWorkspace`), so an
-  // older server that omits the field degrades to an empty strip rather than
-  // throwing on the `session.tabs` derefs downstream.
   const spine = rawSpine
   workspaceApplies += 1
-  // The outgoing session list, captured before `setState` swaps the spine. A
-  // vanished agent picks its replacement from this ordering (see
-  // `navigateAfterVanish`), since the new list no longer holds its position.
+  // Captured before swapping the spine so vanish navigation knows the prior row order.
   const previousSessions = state.spine?.sessions ?? []
   const previousTerminals = state.spine?.terminals ?? []
   const previousTerminalOrder = state.pendingTerminalOrder
-  // Retire the "explicitly started" latch for any tab whose launch has been
-  // answered, either way: the process is up, or the run is recorded as failed.
-  // Dropping it on liveness lets a later exit re-show the card, and dropping it
-  // on a recorded failure stops a press from hiding the diagnosis surface
-  // forever when the retry fails too. Tabs still waiting keep their latch.
+  // Retire dormant-start latches once the spine reports either a live process or a failed run.
   const answeredTabIds = new Set(
     spine.sessions.flatMap((s) =>
       s.tabs.filter((t) => t.has_live_process || t.last_run_failed).map((t) => t.id),
@@ -2469,10 +1707,6 @@ function applyWorkspace(rawSpine: Spine, seq: number, pushed = false): void {
     spine,
     startedDormantTabs:
       prunedDormant.length === state.startedDormantTabs.length ? state.startedDormantTabs : prunedDormant,
-    // A draft outlives a remount on purpose; it must not outlive its TARGET. An
-    // agent tab or terminal that has left the spine has no surface to type into
-    // and no way back to one, so its unsent text is unreachable rather than
-    // preserved.
     composeDrafts: pruneComposeDrafts(state.composeDrafts, spine),
     commitDrafts: pruneCommitDrafts(state.commitDrafts, spine),
     pendingAgentOrder: reconcilePendingAgentOrder(spine, state.pendingAgentOrder),
@@ -2493,48 +1727,23 @@ function applyWorkspace(rawSpine: Spine, seq: number, pushed = false): void {
     }),
     pendingSlotTab: reconcilePendingSlotTab(spine, state.pendingSlotTab),
   })
-  // Restore a boot-time deep-link before focus/prune: it selects only a session
-  // present in this spine (so prune leaves it alone), and it is a one-shot that
-  // self-clears, so it never fights a create-focus or a later refetch.
   restoreDeepLink(spine)
-  // Retire a not-found screen the moment this spine proves its URL right again.
-  // Its position relative to the focus step below is not load-bearing: a
-  // freshly created agent wins the focus either way, because `focusNewlyCreatedSession`
-  // running second simply overwrites the retry's selection, and running first
-  // clears `routeNotFound` (any patch carrying a target does, see `setState`),
-  // which makes the retry return immediately. Reading in URL-then-create order.
   retryRouteNotFound(spine)
   focusNewlyCreatedSession(spine)
-  // The open editor's own ending runs FIRST, before the prunes: on the
-  // standalone tab the selection prune would clear the surface flag along
-  // with the selection and the tab would go blank before anything had said
-  // why, and on either surface the editor prune would silently delete the
-  // tabs a dirty hold exists to protect.
+  // Run editor vanish handling before prunes so dirty standalone tabs can hold open and explain why.
   if (!endOpenEditorIfRootGone(spine)) {
     pruneSelectionIfGone(spine, previousSessions, previousTerminals, previousTerminalOrder)
     pruneEditorStateIfGone(spine)
   }
-  // Re-restore a reconnect deep-link once its agent is present and back to
-  // `active`, undoing a transient exit-eject that fired during the reconnect.
   restoreReconnectDeepLink(spine)
-  // The address names the first tab by the agent alone only while the bare
-  // address opens it, so a pin move or a new remembered tab respells it.
+  // Respells the URL if a pin move or remembered tab changed whether the bare address opens the slot.
   if (pinMove !== null || selectedBareAddressOpensSlot() !== bareOpenedSlot) syncUrl("replace")
-  // The flagged-agent count may have changed with this spine: refresh the
-  // browser-tab count prefix and the favicon dot. Backgrounded tabs update too,
-  // since spines arrive from server pushes without a visit.
   refreshAttentionChrome()
-  // Only now that every step above survived does this revision count as
-  // applied; see the comment at the staleness check.
+  // Recorded at the end so a throw during reconciliation does not mark this revision applied.
   if (rev !== undefined) appliedWorkspaceRev = rev
 }
 
-// What keeps the screen as it was when the selected agent's pin moves to
-// another of its tabs and the tab that held it stays (a close hands the pin on
-// with the closed tab gone, and its own landing decides what shows). A stopped
-// tab on screen taking the pin keeps its Start session card, since a mounted
-// pane would start it, and the tab above the dock stays the one shown. `null` when the pin
-// did not move that way.
+// Preserves the visible tab/card when the selected agent's slot pin moves to another surviving tab.
 function keepScreenThroughPinMove(spine: Spine): Partial<DuxState> | null {
   const sessionId = state.selectedSessionId
   if (sessionId === null) return null
@@ -2572,24 +1781,12 @@ function keepScreenThroughPinMove(spine: Spine): Partial<DuxState> | null {
   return patch
 }
 
-// Drop editor-tab state for any root whose target has left the spine, and close
-// the editor if it pointed at that target. The editor's own out-of-band clear,
-// mirroring `pruneSelectionIfGone` for the main selection.
-//
-// A terminal root is checked against the live terminals: an editor must not
-// outlive its target, and a terminal id is never reused, so there is nothing to
-// come back for.
 function pruneEditorStateIfGone(spine: Spine): void {
   const live = liveEditorRootKeys(spine)
   pruneDeadEditorTabs(live, null)
   const openRoot = state.editorTarget?.root ?? state.editorRoute?.root ?? null
   if (openRoot !== null && !live.has(rootKey(openRoot))) {
-    // State only, NO URL write: `pruneSelectionIfGone` (which runs before
-    // this in the same `applyWorkspace` pass) is the single URL writer for a
-    // vanished session. Its navigation already serializes without the
-    // editor suffix, because `currentRoute` drops an editor arm whose
-    // session no longer matches the focused target. A second writer here
-    // (calling `closeEditor()` here) would push or double-write.
+    // State-only clear: `pruneSelectionIfGone` already rewrote the URL without the editor suffix.
     clearEditorStateSilently()
   }
 }
@@ -2611,12 +1808,7 @@ function liveEditorRootKeys(spine: Spine): Set<string> {
   ])
 }
 
-// Drop the tabs (and their drafts) of every root the spine no longer has,
-// except the one a dirty vanish-hold is protecting, when there is one. The
-// hold shields exactly the root whose unsaved text is still on screen; a
-// different dead root has nothing on screen and no question pending, so its
-// tabs are pruned in the same pass rather than surviving behind the hold and
-// keeping the beforeunload guard armed for text nobody can see.
+// Drops tabs and drafts for gone roots except `heldKey`, which protects a dirty vanish-hold.
 function pruneDeadEditorTabs(live: Set<string>, heldKey: string | null): void {
   for (const key of Object.keys(state.editorTabs)) {
     if (key === heldKey) continue
@@ -2624,10 +1816,6 @@ function pruneDeadEditorTabs(live: Set<string>, heldKey: string | null): void {
   }
 }
 
-// Drop the global agent-order overlay once the server's session order (spine is
-// already in global sort_order) shows what we optimistically applied, judged
-// over the sessions both still name, so an agent created or deleted before the
-// confirming spine cannot pin the overlay.
 function reconcilePendingAgentOrder(
   spine: Spine,
   pending: string[] | null,
@@ -2637,13 +1825,7 @@ function reconcilePendingAgentOrder(
   return overlayShown(serverIds, pending) ? null : pending
 }
 
-// Mirror of `reconcilePendingAgentOrder` for the terminals' global order. The
-// spine carries EVERY terminal (any owner) in one flat collection, and the
-// authoritative flat order is that collection sorted by the global `sort_order`
-// (which a reorder restamps to the dragged order). The overlay clears once that
-// server order shows what we optimistically applied, over the terminals both
-// still name. The server puts a terminal row's tabs together wherever any of
-// them comes first, so the overlay is compared with each row gathered that way.
+// Clears once the spine's sorted terminal ids show the dragged order (with row tabs grouped).
 function reconcilePendingTerminalOrder(
   spine: Spine,
   pending: string[] | null,
@@ -2656,8 +1838,7 @@ function reconcilePendingTerminalOrder(
   return overlayShown(serverIds, rowTabsTogether(pending, spine.terminals)) ? null : pending
 }
 
-// `order` with each terminal row's tabs gathered at the place of the first of
-// them, in the row's order as `terminals` gives it.
+// Gathers each terminal row's tabs at the position of its first appearance in `order`.
 function rowTabsTogether(order: readonly string[], terminals: readonly TerminalView[]): string[] {
   const rowOf = new Map(terminals.map((t) => [t.id, t.row?.id]))
   const placed = new Set<string>()
@@ -2674,9 +1855,6 @@ function rowTabsTogether(order: readonly string[], terminals: readonly TerminalV
   return out
 }
 
-// Drop each list-place overlay once the spine shows the terminal there, or the
-// terminal is gone. Kept as the same object when nothing changed, so an
-// unrelated spine does not re-render the list.
 function reconcilePendingTerminalPlacement(
   spine: Spine,
   pending: Record<string, string | null>,
@@ -2690,9 +1868,6 @@ function reconcilePendingTerminalPlacement(
   return kept.length === entries.length ? pending : Object.fromEntries(kept)
 }
 
-// Drop each terminal row's drag overlay once the spine shows it, the row is
-// gone, or the request was answered and this document was made after that
-// answer, by the rule an agent's tab strip follows (`madeAfterAnswer`).
 function reconcilePendingRowTabOrder(
   spine: Spine,
   pending: Record<string, PendingRowTabOrder>,
@@ -2708,11 +1883,7 @@ function reconcilePendingRowTabOrder(
   return kept.length === entries.length ? pending : Object.fromEntries(kept)
 }
 
-// Whether a document was made after a reorder's answer, so whatever order it
-// shows is newer than the one dragged. A fetch is newer when it started after
-// the answer; a pushed document when its revision reaches the one the answer
-// named, since a push made before the reorder can still arrive after the
-// answer.
+// Checks whether a workspace document post-dates a reorder reply (by `rev` for pushes, `seq` for fetches).
 function madeAfterAnswer(
   answered: { seq: number; minRev: number | null },
   doc: { seq: number; pushed: boolean; rev: number | undefined },
@@ -2722,13 +1893,6 @@ function madeAfterAnswer(
     : doc.seq > answered.seq
 }
 
-// Drop each tab-strip overlay once it has done its job: the spine's strip shows
-// it, the agent is gone, or the request was answered and this document was made
-// after that answer (whatever order it shows: another screen's reorder in
-// between must not stay hidden behind ours until a reload). A fetch is newer
-// when it started after the answer; a pushed document when its revision reaches
-// the one the answer named, since a push made before the reorder can still
-// arrive after the answer.
 function reconcilePendingTabOrder(
   spine: Spine,
   pending: Record<string, PendingTabOrder>,
@@ -2751,14 +1915,8 @@ function reconcilePendingTabOrder(
   return Object.fromEntries(entries)
 }
 
-// Drop a promoted-slot overlay once the spine has caught up with the close it
-// covers, or the session is gone. The overlay only covers the window between
-// the close's answer and the spine confirming it.
-//
-// "Caught up" is the closed tab having left the tab list, not the spine naming
-// the promoted tab as the slot: another surface promoting again first would
-// make that wait forever, while the close's own disappearance is a fact any
-// later spine carries.
+// Retires a slot promotion once the closed tab disappears (not by checking `slot_tab_id`,
+// which another client may promote again first).
 function reconcilePendingSlotTab(
   spine: Spine,
   pending: Record<string, PendingSlotTab>,
@@ -2774,11 +1932,6 @@ function reconcilePendingSlotTab(
   return Object.fromEntries(entries)
 }
 
-// The slot tab id for an agent this client is acting on. A promotion this
-// client just performed wins over the spine, which has not caught up with it
-// yet; otherwise resolved from the live spine when the agent is in it, and from
-// the id-only rule when it is not (an action fired against a session the spine
-// has not caught up with yet).
 function slotTabIdFor(sessionId: string): string {
   const session = state.spine?.sessions.find((s) => s.id === sessionId)
   return (
@@ -2787,23 +1940,12 @@ function slotTabIdFor(sessionId: string): string {
   )
 }
 
-// Slot-ness when this module holds two ids rather than a session record.
-//
-// The placeholder spelling counts too: a target built before any spine arrived
-// names the slot tab by the session id, which is the URL grammar's way of
-// saying "the first tab, whichever it is". Both spellings must answer alike, or
-// one position serializes to two hashes. A real tab cannot collide, since a
-// session's own id is never handed out as a tab id.
+// Matches either the resolved slot tab id or the pre-spine session-id placeholder.
 function isSlotTabOf(sessionId: string, tabId: string): boolean {
   return tabId === slotTabIdFor(sessionId) || isSlotTabTarget(sessionId, tabId)
 }
 
-// Move the user to a real destination when what they were looking at no longer
-// exists in the latest spine. Agents persist after exiting (their session stays,
-// marked detached), so they only vanish on deletion; terminals are removed
-// outright when their PTY exits. `previous` is the session list from the spine
-// before this one, which is what gives the gone agent a position to pick a
-// neighbour from.
+// Redirects the selection when the focused agent, tab, or terminal disappears from the spine.
 function pruneSelectionIfGone(
   spine: Spine,
   previous: SessionView[],
@@ -2814,11 +1956,6 @@ function pruneSelectionIfGone(
   if (!target) return
   if (target.kind === "agent") {
     const session = spine.sessions.find((s) => s.id === target.sessionId)
-    // The session must still exist; if an extra tab is focused, it must still be
-    // in that session's tab list (an extra tab can be closed by ANOTHER client,
-    // whose local retarget-to-session-slot never ran here; this is the shared-workspace
-    // heal path). A gone extra tab falls back to the session-slot tab rather than
-    // ejecting the user to the welcome screen.
     const tabMissing =
       session !== undefined &&
       !isFirstTab(session, target.tabId) &&
@@ -2830,14 +1967,7 @@ function pruneSelectionIfGone(
     if (!session) {
       navigateAfterVanish(spine, previous, target.sessionId)
     } else if (tabMissing) {
-      // A rewrite, like every other vanish path: the user did not ask to leave
-      // the tab, so pushing would leave the dead tab's entry underneath. The
-      // `changes` flag is carried across because changed files are
-      // session-scoped, so the screen being read survives the tab going away.
-      //
-      // The landing is the neighbour the strip showed before the tab went, like
-      // a browser tab, whoever closed it. A neighbour that is gone too, or a
-      // tab this client never saw, falls back to the slot tab.
+      // Replace so Back never lands on the closed tab; preserve mobile Changes screen.
       const neighbour = tabAfterClose(
         previous.find((s) => s.id === target.sessionId)?.tabs ?? [],
         target.tabId,
@@ -2859,9 +1989,6 @@ function pruneSelectionIfGone(
     }
     return
   }
-  // A terminal must still exist under its owner. `ownerHasTerminal` checks both
-  // halves at once, the id being present and its owner tag matching the address
-  // in hand, so nothing here knows how each owner kind nests.
   const owner = target.owner
   const stillExists = ownerHasTerminal(spine.terminals, owner, target.terminalId)
   if (!stillExists && createdTerminalsNotYetListed.has(target.terminalId)) {
@@ -2874,9 +2001,6 @@ function pruneSelectionIfGone(
     return
   }
   if (!stillExists && dockSession !== null && spine.sessions.some((s) => s.id === dockSession)) {
-    // Like a browser tab: the terminal on screen ending shows its neighbour in
-    // the dock, the one to its right or else the one to its left, and with
-    // none left the agent alone.
     const neighbour = dockNeighbour(
       previousTerminals,
       previousTerminalOrder,
@@ -2895,19 +2019,10 @@ function pruneSelectionIfGone(
     ? null
     : terminalRowNeighbour(previousTerminals, spine.terminals, target.terminalId)
   if (rowNeighbour !== null) {
-    // Like a browser tab: a tab of a terminal row ending shows the tab beside
-    // it in the row, the one to its right or else the one to its left.
     fallBackTo(() => selectTerminal(rowNeighbour, owner, { urlMode: "replace" }))
     return
   }
   if (!stillExists) {
-    // A terminal that exited has no "next terminal" worth guessing at, so the
-    // destination is one level up: the owning agent, or home when there is
-    // none. A fallback: it rewrites the current entry, or goes back to the
-    // entry behind when that entry is the destination.
-    //
-    // The lossy `ownerSessionId` suffices because "is there an agent above this
-    // terminal" is the whole decision.
     const ownerSession = ownerSessionId(owner)
     const fallback =
       ownerSession !== null && spine.sessions.some((s) => s.id === ownerSession)
@@ -2917,9 +2032,6 @@ function pruneSelectionIfGone(
   }
 }
 
-// The tab on top of the dock closed, here or on another device, while typing
-// goes to the dock. Like a browser tab, the tab beside it takes its place, and
-// the address, which names the tab on top, is rewritten to say so.
 function followStackTabAfterClose(spine: Spine, previous: SessionView[], sessionId: string): void {
   const onTop = state.stackTabs[sessionId] ?? readStackMemory(sessionId).tab
   const session = spine.sessions.find((s) => s.id === sessionId)
@@ -2935,9 +2047,6 @@ function followStackTabAfterClose(spine: Spine, previous: SessionView[], session
   syncUrl("replace")
 }
 
-// The terminal in front of the dock ended while typing goes to the agent. The
-// dock shows its neighbour, like a browser tab. The address names the agent,
-// not the dock, so nothing is written.
 function followDockAfterClose(
   spine: Spine,
   previousTerminals: readonly TerminalView[],
@@ -2959,32 +2068,17 @@ function followDockAfterClose(
   setState({ stackTerminals: { ...state.stackTerminals, [sessionId]: neighbour } })
 }
 
-// The destination when the focused agent vanishes under the user: the hub on a
-// phone, and on a computer the next active agent in the order already on screen
-// (`nextActiveSessionId`), or home when every remaining agent is dormant. A
-// fallback (`fallBackTo`): the entry is rewritten rather than pushed, or, when
-// the entry behind is already the destination, the app goes back to it so the
-// next Back still moves.
 function navigateAfterVanish(
   spine: Spine,
   previous: SessionView[],
   goneSessionId: string,
 ): void {
-  // On a phone the destination is the hub, not the next row: the agents list is
-  // a screen of its own there, so a neighbouring agent would fill the display
-  // identically and read as a delete that hit the wrong one. On a computer the
-  // list stays visible beside the pane, so the next row is truthful.
-  //
-  // A rewrite either way: the entry pushed on the way in names an agent that no
-  // longer exists, so pushing over it leaves Back on a not-found screen.
+  // Mobile returns to the hub (a neighbouring row would fill the screen identically).
   if (isMobileViewport()) {
     fallBackTo(() => selectSessionRoute(null, "replace"))
     return
   }
-  // The overlay first, exactly as `FlatAgentList` does before it partitions and
-  // sorts: while a drag is applied but not yet confirmed by the server, the
-  // order on screen is the overlay's, so a destination computed from the raw
-  // spine would name a row that is not the one below the agent that vanished.
+  // Apply pending drag order first so the neighbour matches what was on screen.
   const pending = state.pendingAgentOrder
   const next = nextActiveSessionId(
     pending ? reorderById(previous, pending) : previous,
@@ -2996,16 +2090,10 @@ function navigateAfterVanish(
   fallBackTo(() => selectSessionRoute(next, "replace"))
 }
 
-// How long an armed create-focus token stays live. Above the longest
-// server-side create window (`FROM_PR_CREATE_AWAIT_TIMEOUT`, 60s) so a slow
-// create still auto-focuses, but bounded so a create that never lands cannot
-// keep a stale token armed to grab a later, unrelated session.
+// Exceeds the server's 60s `FROM_PR_CREATE_AWAIT_TIMEOUT` while expiring abandoned creates.
 const CREATE_FOCUS_TTL_MS = 90_000
 
-// Whether an armed token has outlived its window. A clone's token has none
-// while its operation runs: the record ends it, and it can only ever select the
-// agent the record names, so a long wait cannot mis-focus anything. Once the
-// record has an outcome, the agent it named gets the usual window to show up.
+// Clone tokens do not expire until the operation record finishes.
 function createFocusExpired(
   pending: NonNullable<DuxState["pendingCreateFocus"]>,
   now: number,
@@ -3023,26 +2111,15 @@ function createFocusExpired(
   }
 }
 
-// Snapshot the session ids that exist now and arm auto-focus for an agent this
-// client is creating. Call it immediately before dispatching the create.
-// Re-arming supersedes any earlier create whose agent never arrived. The scope
-// must be the one the new agent lands in: a caller that cannot resolve its
-// project skips arming rather than passing a placeholder.
+// Snapshots existing session ids right before create so only this client focuses the new agent.
 function armCreateFocus(scope: CreateFocusScope): void {
   const knownIds = (state.spine?.sessions ?? []).map((s) => s.id)
   setState({
     pendingCreateFocus: { knownIds, scope, armedAt: Date.now() },
-    // Every way to create an agent arms this token, and the new agent is where
-    // the user is going, so the Projects list must not be left covering it
-    // (it may have been opened from there several dialogs deep, through
-    // Worktrees… for instance).
     projectsDialogOpen: false,
   })
 }
 
-// Whether a session is the one an armed token is waiting for, by where it
-// lives. Exhaustive on the scope so a third way to create an agent has to say
-// how it is recognized rather than falling into someone else's arm.
 function sessionInCreateScope(
   session: SessionView,
   scope: CreateFocusScope,
@@ -3051,13 +2128,9 @@ function sessionInCreateScope(
   switch (scope.kind) {
     case "project":
       return projectId === scope.projectId
-    // A standalone agent belongs to no project, and that is the whole test: the
-    // folder cannot be compared, because the server canonicalizes the path it
-    // was handed and may answer with a different string than the one typed.
+    // Server canonicalizes standalone paths, so project absence is the only stable match.
     case "standalone":
       return projectId === null
-    // Whatever the clone's record named. It names the new project too, which
-    // is harmless here: only sessions are looked for.
     case "clone":
       return scope.created.includes(session.id)
     default:
@@ -3065,25 +2138,15 @@ function sessionInCreateScope(
   }
 }
 
-// Focus the agent this client just created, the instant it shows up: with a
-// token armed by `armCreateFocus`, the incoming spine is scanned for a session
-// unknown at submit time that matches the armed scope. A cheap no-op when
-// nothing is pending, and other clients armed nothing, so focus moves only on
-// the client that initiated the create.
 function focusNewlyCreatedSession(spine: Spine): void {
   const pending = state.pendingCreateFocus
   if (!pending) return
-  // Expire a stale token rather than letting it focus an unrelated session that
-  // appears long after the create it was armed for (a silently-failed create, or
-  // one that never completed). Disarm and bail.
   if (createFocusExpired(pending, Date.now())) {
     setState({ pendingCreateFocus: null })
     return
   }
   const known = new Set(pending.knownIds)
   const scope = pending.scope
-  // The record names the clone's agent exactly, so it may already have been on
-  // screen when the token learned its id.
   const created = spine.sessions.find(
     (s) => (scope.kind === "clone" || !known.has(s.id)) && sessionInCreateScope(s, scope),
   )
@@ -3091,37 +2154,24 @@ function focusNewlyCreatedSession(spine: Spine): void {
     if (scope.kind === "clone") askCloneRecordAboutNewAgents(spine, pending.knownIds, scope)
     return
   }
-  // Consume the token before selecting so a later spine can't re-fire.
   setState({ pendingCreateFocus: null })
-  // Force the owning project open so the new agent is actually visible: a
-  // project the user had collapsed would otherwise hide the row we just
-  // selected.
-  // A standalone agent has no project group to open; it is a top-level row.
+  // Expand the owning project so the focused row is visible if it was collapsed.
   const createdProjectId = workspaceProjectId(created.workspace)
   if (createdProjectId) setProjectOpen(createdProjectId, true)
-  // No latch is needed for the tab the create just started: a brand-new agent's
-  // first tab has no recorded failure behind it, so selecting it shows the pane
-  // and not the card, whether or not the PTY is up yet.
   selectSession(created.id)
 }
 
-// How long one read of a clone's record may wait for its outcome (the server's
-// own cap), and the pause before the next read, so a server answering at once
-// (handing its engine over, or failing) is not asked again in a tight loop.
+// Long-poll wait matching the server cap, plus a retry pause when it returns early.
 const CLONE_RECORD_WAIT_SECONDS = 25
 const CLONE_RECORD_PAUSE_MS = 2_000
 
 type CloneScope = Extract<CreateFocusScope, { kind: "clone" }>
 
-// The clone token armed by submit `request`, while it is still the armed one.
 function cloneFocusFor(request: number): CloneScope | null {
   const scope = state.pendingCreateFocus?.scope
   return scope?.kind === "clone" && scope.request === request ? scope : null
 }
 
-// Fold what the clone's record says into its token, then look for the agent it
-// names. An outcome that named no agent the workspace shows ends the token
-// unless it succeeded, when the agent gets the usual window to arrive.
 function applyCloneRecord(request: number, view: OperationView): void {
   const pending = state.pendingCreateFocus
   const scope = cloneFocusFor(request)
@@ -3143,10 +2193,7 @@ function applyCloneRecord(request: number, view: OperationView): void {
 
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
-// Follow a clone's record until it has an outcome or the token is no longer
-// this submit's. A record the server does not know (past its retention, or a
-// server that restarted) can name nothing, so the token goes; any other failure
-// is tried again, since the record outlives a dropped connection.
+// Polls the clone operation until it finishes or returns 404 (expired/restarted); retries transient errors.
 async function followCloneRecord(request: number, opId: string): Promise<void> {
   while (cloneFocusFor(request) && !cloneFocusFor(request)?.finished) {
     try {
@@ -3163,10 +2210,7 @@ async function followCloneRecord(request: number, opId: string): Promise<void> {
   }
 }
 
-// A long read of the record answers only at the outcome, which for a clone is
-// the agent's provider coming up. So when the workspace shows an agent the
-// token has not seen, ask the record at once whether it is the one, and only
-// once per such agent.
+// Probes immediately when an unknown session appears, since the long poll waits for the final outcome.
 function askCloneRecordAboutNewAgents(
   spine: Spine,
   knownIds: string[],
@@ -3187,9 +2231,7 @@ function askCloneRecordAboutNewAgents(
     .catch(() => {})
 }
 
-// Record an explicit expand/collapse choice for a project. The sidebar reads
-// `projectOpen[id]`, falling back to the default (open when it has agents) when
-// absent.
+/** Records an explicit expand/collapse choice for a project; absent entries default to open when non-empty. */
 export function setProjectOpen(projectId: string, open: boolean): void {
   if (state.projectOpen[projectId] === open) return
   setState({ projectOpen: { ...state.projectOpen, [projectId]: open } })
@@ -3197,27 +2239,15 @@ export function setProjectOpen(projectId: string, open: boolean): void {
 
 eventsSocket.onPlan = (plan) => {
   setState({ reconnectPlan: plan })
-  // The terminals follow the app socket: while it has stopped trying, their own
-  // retry gate holds them shut. Written from the plan rather than from the
-  // connection state, because "closed" and "stopped trying" are different
-  // things and only one of them means nothing is coming.
+  // Hold terminal retries shut only while the app socket has stopped trying.
   setAppSocketGivenUp(plan.phase === "given_up")
 }
 
 eventsSocket.onConn = (conn) => {
-  // A connection break invalidates any in-flight optimistic reorder: the
-  // command or its rejection may have been lost, and nothing would reconcile
-  // the overlay afterwards. It also voids a pending create-focus, whose
-  // `knownIds` snapshot predates the disconnect and could mis-identify an
-  // unrelated session as ours (a clone's excepted, see
-  // `clearPendingClientIntent`).
+  // Connection drops invalidate optimistic reorders and pre-drop create-focus snapshots.
   const patch =
     conn === "closed" || conn === "failed" ? clearPendingClientIntent() : {}
-  // Latch the sticky offline flag that drives the full-screen `OfflineOverlay`.
-  // `open` is the only state that clears it; `closed`/`failed` set it; an
-  // intermediate `connecting` (a reconnect attempt between drops, OR the very
-  // first boot connect) leaves the prior value so the modal neither flickers off
-  // mid-retry nor flashes on at boot before we have ever connected.
+  // Keep `offline` latched through intermediate `connecting` retries so OfflineOverlay does not flicker.
   const offline =
     conn === "open"
       ? false
@@ -3225,34 +2255,14 @@ eventsSocket.onConn = (conn) => {
         ? true
         : state.offline
   setState({ conn, offline, ...patch })
-  // Clear the per-connection id on a drop. It belongs to the now-dead socket; a
-  // REST action fired during the reconnect window must NOT stamp it as
-  // `X-Connection-Id`, or the server would scope that action's status toasts to a
-  // connection that no longer exists and the user would never see them. A null id
-  // falls back to scope `All` (broadcast), visible to this client once it
-  // reconnects, the safe default. The next `connected` frame re-issues a fresh id.
+  // Drop the dead socket's id so REST actions during reconnect fall back to broadcast scope.
   if (conn === "closed" || conn === "failed") setConnectionId(null)
-  // Every drop owes a fresh run-identity check before any PTY socket attaches
-  // again: what was confirmed was confirmed about a connection that is gone, and
-  // the server may have been replaced in the gap. The next `onOpen`'s probe
-  // re-publishes it.
+  // Re-gate PTY attaches until the next open's identity check confirms the server run.
   if (conn === "closed" || conn === "failed") clearServerValidated()
-  // A server refuses the upgrade of a signed-out socket before it can send a
-  // close code, and the browser reports that as an ordinary failure. So a drop
-  // asks the status route whether the session is still there.
+  // Ask the status route whether the session ended, since a refused upgrade looks like a normal drop.
   if (conn === "closed" || conn === "failed") void probeAfterDrop()
-  // The per-session changed-files subscription re-establishes on reconnect in
-  // `eventsSocket.onOpen` (which also refetches); nothing to re-arm here.
 }
 
-// Every action is a REST verb whose failure rejects its promise (the caller
-// toasts it and rolls back optimistic state); keyed busy/success/clear arrives
-// as `status`/`status_cleared` events over `/ws/events` (see
-// `eventsSocket.onEvent`).
-
-// Reset the optimistic agent- and terminal-order overlays. Returned as a patch
-// so callers can fold it into a single `setState`. Used on every error path so
-// a rejected reorder snaps the UI back to the server's authoritative order.
 function clearPendingOrders(): Partial<DuxState> {
   return {
     pendingAgentOrder: null,
@@ -3263,17 +2273,12 @@ function clearPendingOrders(): Partial<DuxState> {
   }
 }
 
-// Clear every transient client intent at once, for the failure and teardown
-// paths where an in-flight create can no longer be trusted to resolve: a
-// surviving create-focus token would mis-identify a later session as ours, and
-// a surviving pane override would strand the pane until reload. Deliberately
-// not folded into `clearPendingOrders`, which must not cancel an in-flight
-// create-focus.
+// Clears transient client intent on disconnect/error; kept apart from `clearPendingOrders`
+// so failed reorders do not cancel an in-flight create-focus.
 function clearPendingClientIntent(): Partial<DuxState> {
   return {
     ...clearPendingOrders(),
-    // Except a clone's, which mis-identifies nothing: it selects only what its
-    // operation's record names, and ends on that record's outcome.
+    // Clone tokens match by operation record id, so they remain valid across disconnects.
     pendingCreateFocus:
       state.pendingCreateFocus?.scope.kind === "clone" ? state.pendingCreateFocus : null,
     changesPaneOverride: null,
@@ -3281,60 +2286,31 @@ function clearPendingClientIntent(): Partial<DuxState> {
   }
 }
 
-// Stable sonner id for the anonymous (no-key) status slot. Sonner otherwise
-// assigns a random id on each call, making anonymous clears a no-op and every
-// anonymous update a new transient toast instead of an in-place update.
+// Stable sonner id for unkeyed status updates so updates replace in place and clears dismiss it.
 const ANON_TOAST_ID = "dux-anon-status"
 
-// Route a keyed (or anonymous) engine status to a notification. The key acts as
-// the notification id so updates re-render in place (busy → success swaps the
-// spinner without a new toast) and clears can dismiss by id.
-//
-// `lib/notify.ts` owns everything else: the severity-graded window, the busy
-// leak guard, the `0` opt-out, and `sticky`. A status arrives sticky when the
-// engine says so, and an absent flag means not sticky.
 function showStatusToast(
   key: string | null | undefined,
   tone: string,
   message: Notice,
   sticky: boolean,
 ): void {
-  const id = key ?? ANON_TOAST_ID // no key → stable anonymous-slot id
+  const id = key ?? ANON_TOAST_ID
   notifyStatus(tone, message, { id, sticky })
 }
 
-// Boot: connect the events socket and fetch the initial workspace data. Runs
-// once the sign-in gate opens (`authGate.ts`): straight away for a signed-in
-// browser or a server with no password in the way, after the login otherwise.
-// Setting booted synchronously lets tests use it as a settled signal.
 function boot(): void {
   setState({ booted: true })
-  // This driver owns the initial load, so the first onOpen must not duplicate it
-  // (every later reconnect still retries -- see the flag's docs).
+  // Skip the initial socket open's refetch since boot starts those loads here.
   skipNextEventsOnOpenLoad = true
   eventsSocket.connect()
   loadBootstrap()
   loadWorkspace()
-  // Remember which server served this tab, so a later reconnect can tell whether
-  // it is still talking to it. Completing this read is also what opens the PTY
-  // retry gate for this page; see the function's own doc for why boot has to be
-  // the one to do it.
   void loadServerIdentityBaseline()
 }
-// Off-browser (a build-time static render) there is no server to talk to and no
-// socket to open, so the store simply stays at its initial state until whoever
-// is rendering seeds it. In a browser and under jsdom the sign-in gate decides
-// when: every move into signed-in boots the app the first time and refetches
-// after that. The URL is never touched on the way, so the position the page was
-// loaded at (or was on when the session ended) is the one it lands on.
-// A page that is signed out has checked nothing about the server since, so
-// the terminals' attach gate shuts until a real check answers after the next
-// sign-in: a server that restarted meanwhile must be noticed before any PTY
-// socket attaches (attaching launches a provider).
+// Gate PTY attaches while signed out until a post-sign-in identity check runs.
 subscribeAuth(() => {
   if (authPaused()) clearServerValidated()
-  // A different dux at this address: the app socket stops talking to it, so
-  // the tab neither listens to it nor counts among its browsers.
   if (getAuthPhase().kind === "other_dux") eventsSocket.close()
 })
 
@@ -3346,28 +2322,14 @@ if (hasBrowser) {
   void initAuthGate()
 }
 
-// Browser/hardware Back and Forward. Registered ONCE at module scope (never in a
-// React effect) so it survives re-renders and shell switches. The browser has
-// already moved its own cursor by the time this fires, so the only job here is
-// to read the URL it landed on and make the app match it. Nothing is derived
-// from `event.state`, and nothing is counted: the hash alone says where we are.
-// A traversal while a fallback's own is pending lands that one instead
-// (`landTraversal`).
 if (hasBrowser) {
   window.addEventListener("popstate", () => {
     onTraversal()
   })
-  // Fragment navigation the page itself initiates (`openStandaloneEditorInThisTab`
-  // assigning the hash, or a plain in-page hash anchor) is delivered
-  // as `hashchange`, and whether a `popstate` accompanies it varies by
-  // environment (jsdom fires only `hashchange`; browsers fire both). Listen
-  // to both: `applyUrlRoute` is idempotent and by contract never writes the
-  // URL back, so a double delivery settles on the same state.
+  // Listen to both events: jsdom fires only `hashchange` on fragment writes while browsers fire both.
   window.addEventListener("hashchange", () => {
     onTraversal()
   })
-  // An open dialog, sheet or menu gets a history entry of its own (see "Modal
-  // entries").
   onModalsChange(scheduleModalReconcile)
   // A load onto a modal entry (a reload while one was open) steps off it. After
   // this module has finished loading, since the history state it uses is
@@ -3379,40 +2341,18 @@ if (hasBrowser) {
 }
 
 export function useDux(): DuxState {
-  // The third argument is the SERVER snapshot, which React demands whenever a
-  // component is rendered outside a browser (`renderToString`). The state lives
-  // in a module-level variable rather than in the DOM, so the server reads the
-  // same one the client does and `getSnapshot` serves both. In a browser React
-  // never calls it.
+  // Server snapshot matches client because state lives at module scope, not in the DOM.
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }
 
-// The selective form of `useDux`: the component re-renders only when what
-// `select` returns changes by reference, not on every `setState` anywhere in
-// the app. `select` must return something the store already holds (a slice, a
-// field, an element of an array), never a freshly built object or array, or
-// every read looks like a change and React loops. For a pane whose render cost
-// grows with its data (the Changes pane at tens of thousands of files) this is
-// the difference between rendering when its data moves and rendering on every
-// keystroke, tick and toast.
+/** Subscribes to a slice of state; `select` must return a stable reference already held in state
+ *  (never a freshly allocated object or array) or `useSyncExternalStore` will loop. */
 export function useDuxSelector<T>(select: (state: DuxState) => T): T {
   const read = () => select(state)
   return useSyncExternalStore(subscribe, read, read)
 }
 
-// --- Routing (a tiny hash router) -----------------------------------------
-//
-// `location.hash` is the source of truth for the whole position, the mobile
-// screen included. A hash naming an absent session or a closed terminal
-// resolves to `routeNotFound`, never home and never another part of the agent.
-//
-// A screen change pushes, in both directions; a move within one screen
-// replaces. The only screen changes that replace are a restore, a correction
-// and a fallback. The app never steps history relatively (it never calls
-// `history.go` or `history.back`). Its one traversal is a fallback whose
-// destination is the entry right behind, when this page wrote that entry: it
-// goes to that exact entry by its Navigation API key rather than writing a
-// duplicate over the current one (`traverseOnto`).
+// --- Routing ---
 
 // Parse a deep-link hash into a target, or null when it is absent/malformed.
 // The three shapes are mutually exclusive, so the first one that MATCHES
@@ -3425,31 +2365,19 @@ function parseSelectionHash(hash: string): SelectedTarget | null {
   return parseAddress(hash)?.target ?? null
 }
 
-// What an agent's address names: the provider tab on top of its stack and the
-// terminal in front of its dock, when it has one. The part typing goes to rides
-// no address.
+/** Provider tab on top of an agent's stack and optional front dock terminal. */
 export interface AgentAddress {
   tabId: string
   terminalId: string | null
 }
 
-// A parsed position: the part the address puts first (the named terminal when
-// there is one, else the tab), plus, for an agent, everything its address names.
 function parseAddress(
   hash: string,
 ): { target: SelectedTarget; stack?: AgentAddress } | null {
-  // A project terminal has its own grammar, because the agent shapes embed a
-  // session id and it has none.
   const project = hash.match(/^#\/project\/([^/]+)\/terminal\/([^/]+)$/)
   if (project) return withoutStack(projectTerminalTarget(project))
-  // A standalone terminal deep-links with no owner segment, because it has no
-  // owner. It cannot be confused with the two nested shapes, which both begin
-  // `#/agent/` or `#/project/`.
   const standalone = hash.match(/^#\/terminal\/([^/]+)$/)
   if (standalone) return withoutStack(standaloneTerminalTarget(standalone))
-  // The bare agent (its session-slot tab), with an extra tab, a terminal of its
-  // dock, or both, each after its literal keyword so a tab named "tab" or
-  // "terminal" cannot be confused. The tab comes first when both are named.
   const agent = hash.match(/^#\/agent\/([^/]+)(?:\/tab\/([^/]+))?(?:\/terminal\/([^/]+))?$/)
   return agent ? agentAddress(agent) : null
 }
@@ -3458,9 +2386,6 @@ function withoutStack(target: SelectedTarget | null): { target: SelectedTarget }
   return target === null ? null : { target }
 }
 
-// One decoded path segment, or null when it is empty or its encoding is
-// malformed. `decodeURIComponent` throws a URIError on `%ZZ`, and parsing runs
-// at module init, where an unguarded throw would blank the whole app.
 function decodeSegment(raw: string): string | null {
   try {
     return decodeURIComponent(raw) || null
@@ -3482,16 +2407,11 @@ function standaloneTerminalTarget(m: RegExpMatchArray): SelectedTarget | null {
   return { kind: "terminal", terminalId, owner: { kind: "standalone" } }
 }
 
-// The stack is carried only when it says more than the target does: a terminal
-// named under an extra tab. Every other address is its target alone.
 function agentAddress(
   m: RegExpMatchArray,
 ): { target: SelectedTarget; stack?: AgentAddress } | null {
   const sessionId = decodeSegment(m[1])
   if (!sessionId) return null
-  // A self-aliased `#/agent/<sid>/tab/<sid>` is the session-slot tab written
-  // the long way; the writer normalizes it back to the canonical bare form on
-  // the way out, so there is only ever one representation of it.
   const tabId = m[2] === undefined ? slotTabTargetId(sessionId) : decodeSegment(m[2])
   if (!tabId) return null
   const terminalId = m[3] === undefined ? null : decodeSegment(m[3])
@@ -3506,14 +2426,9 @@ function agentAddress(
   return { target: { kind: "agent", sessionId, tabId } }
 }
 
-// The hash for a target (or the bare path when nothing is selected); an agent's
-// tab is spelled by `agentAddressHash`.
 function selectionHash(target: SelectedTarget | null): string {
   if (!target) return ""
   if (target.kind === "terminal") {
-    // The URL SHAPE is an owner decision, so it is a switch, not a conditional:
-    // each owner kind has its own grammar and a new one needs its own, which is
-    // a thing to write rather than a thing to fall through into.
     const owner = target.owner
     const tid = encodeURIComponent(target.terminalId)
     switch (owner.kind) {
@@ -3521,8 +2436,6 @@ function selectionHash(target: SelectedTarget | null): string {
         return `#/project/${encodeURIComponent(owner.projectId)}/terminal/${tid}`
       case "session":
         return `#/agent/${encodeURIComponent(owner.sessionId)}/terminal/${tid}`
-      // No owner segment, because there is no owner. The terminal id alone
-      // names it, which is the whole grammar.
       case "standalone":
         return `#/terminal/${tid}`
       default:
@@ -3532,19 +2445,14 @@ function selectionHash(target: SelectedTarget | null): string {
   return agentAddressHash(target.sessionId, { tabId: target.tabId, terminalId: null })
 }
 
-// Whether the selected agent's bare address opens its first tab, which
-// decides how `agentAddressHash` spells that tab; `null` with no such agent.
 function selectedBareAddressOpensSlot(): boolean | null {
   const session = state.spine?.sessions.find((s) => s.id === state.selectedSessionId)
   return session ? isFirstTab(session, resolveFocusedTab(session)) : null
 }
 
-// The hash an agent's address is written as: any other tab adds its `/tab/`
-// segment and a terminal in the dock its `/terminal/` one, tab first.
 function agentAddressHash(sessionId: string, stack: AgentAddress): string {
   const base = `#/agent/${encodeURIComponent(sessionId)}`
-  // The bare address opens the remembered tab, so the slot tab is named by
-  // its id while another tab is remembered.
+  // Bare `#/agent/<id>` opens the remembered tab, so spell out the slot tab when another is remembered.
   const session = state.spine?.sessions.find((s) => s.id === sessionId)
   const bareOpensSlot = !session || isFirstTab(session, resolveFocusedTab(session))
   const tabId = session && isSlotTabOf(sessionId, stack.tabId) ? session.slot_tab_id : stack.tabId
@@ -3557,8 +2465,6 @@ function agentAddressHash(sessionId: string, stack: AgentAddress): string {
   return base + tab + terminal
 }
 
-// The hash of a route's position without its suffixes: an agent's whole
-// address when the route carries one, else the target's own.
 function targetHash(route: Route): string {
   const target = route.target
   if (route.stack && target !== null) {
@@ -3568,51 +2474,24 @@ function targetHash(route: Route): string {
   return selectionHash(target)
 }
 
-// A position in the app: what is focused, whether the changes screen is open
-// on top of it, and whether (and where) the editor is open on top of it. This
-// is everything the URL encodes and everything the screen is derived from.
-// Exported for the route-grammar round-trip tests only.
+/** Parsed URL route (exported for grammar round-trip tests). */
 export interface Route {
   target: SelectedTarget | null
   changes: boolean
-  // The editor suffix: the active tab's mode and path, path null when the
-  // editor is open with no file. Mutually exclusive with `changes` in the
-  // SERIALIZED form: `routeHash` emits at most one suffix (editor wins), and
-  // `parseRoute` tries the editor suffix first. `view` rides the query tail
-  // and is canonical (see `canonicalEditorView`): absent when it says nothing.
+  // Mutually exclusive with `changes` when serialized (editor wins).
   editor: { mode: EditorViewMode; path: string | null; view?: EditorViewState } | null
-  // Theater mode: the focused pane with dux's chrome taken away. A MODIFIER on
-  // the position rather than a shape of its own, so it is spelled as a trailing
-  // `?view=theater` on whatever grammar the position already has (see
-  // `lib/theater.ts`), and it is dropped for every address with no pane to
-  // fill: home, the changes screen, and both editor surfaces.
+  // Serialized as `?view=theater`; dropped when no pane fills the screen.
   theater: boolean
-  // True when the address is the STANDALONE editor's whole-tab form
-  // (`#/editor/agent/<sid>[/<mode>/<encoded-path>]`) rather than the in-app
-  // suffix. Only meaningful with a non-null `editor`; it decides which shell
-  // `App()` renders and which grammar `routeHash` writes back.
+  // True for whole-tab `#/editor/...` routes rather than in-app `/editor` suffixes.
   standalone: boolean
-  // For an agent, or a terminal of its dock: the tab and the terminal its
-  // address names. Absent, the target alone is written, as it always was.
   stack?: AgentAddress | null
 }
 
-// The changes screen rides as a suffix on the focused target's hash, so it
-// bookmarks and shares like any other position.
 const CHANGES_SUFFIX = "/changes"
 
-// The editor rides as a suffix too: `#/agent/<sid>/editor` (open, no file) or
-// `#/agent/<sid>/editor/<mode>/<encoded-path>` (mode = file | diff, path
-// encodeURIComponent-encoded, so it is one slashless segment).
 const EDITOR_SUFFIX = "/editor"
 
-// Parse the editor suffix off a hash, or null when it carries none. The prefix
-// must itself parse as a target of any kind, a terminal included.
-//
-// Not one greedy regex, deliberately: a file named "editor" puts "/editor" in
-// the hash twice, and splitting at the last one leaves a prefix that is not a
-// target. Every occurrence is tried, rightmost first, and the first candidate
-// whose prefix parses wins.
+// Try every `/editor` split rightmost-first so a file literally named "editor" still parses.
 function parseEditorRoute(hash: string): Route | null {
   let at = hash.length
   while ((at = hash.lastIndexOf(EDITOR_SUFFIX, at - 1)) > 0) {
@@ -3633,33 +2512,17 @@ function parseEditorRoute(hash: string): Route | null {
   return null
 }
 
-// The standalone editor's whole-tab address: the root's own spelling plus the
-// same optional mode/path pair as the in-app suffix. Three shapes, one per
-// root the surface can carry:
-//
-//   #/editor/agent/<sid>
-//   #/editor/terminal/<tid>
-//   #/editor/project/<pid>/terminal/<tid>
-//
-// None can collide with the target grammars, which never begin `#/editor/`. An
-// agent address always names the session-slot target: the standalone surface is
-// the editor, not a tab strip.
+// Parses `#/editor/(agent|terminal|project/.../terminal)/...`; rejects malformed tails outright
+// so the normal shell boots and runs route correction instead of mounting an empty editor.
 function parseStandaloneEditorRoute(hash: string): Route | null {
   const m = hash.match(
     /^#\/editor\/(agent\/[^/]+|terminal\/[^/]+|project\/[^/]+\/terminal\/[^/]+)(?:\/(file|diff)\/([^/]+))?$/,
   )
   if (!m) return null
   try {
-    // The root half is the ordinary selection grammar with the `#/editor`
-    // prefix peeled off, so the two can never drift: one parser, one spelling.
     const target = parseSelectionHash(`#/${m[1]}`)
     if (!target) return null
     const editor = parseEditorSegment(m[2], m[3])
-    // STRICT, unlike the in-app suffix (which degrades a malformed path to
-    // the bare agent): a standalone route with no editor half is a shell
-    // with nothing to show, so a mangled tail is not a standalone route at
-    // all; it boots the NORMAL shell and takes the ordinary
-    // route-correction path there.
     if (editor === null) return null
     return { target, changes: false, editor, standalone: true, theater: false }
   } catch {
@@ -3667,11 +2530,6 @@ function parseStandaloneEditorRoute(hash: string): Route | null {
   }
 }
 
-// The shared mode/path tail of both editor grammars. No mode segment means
-// "open with no file" (mode normalized to "file"); malformed
-// percent-encoding in the path degrades to no editor half (the same "treat
-// as no/invalid deep link" rule parseSelectionHash applies) rather than
-// throwing at module init.
 function parseEditorSegment(
   mode: string | undefined,
   encodedPath: string | undefined,
@@ -3686,16 +2544,9 @@ function parseEditorSegment(
   }
 }
 
-// Parse a hash into a route. A hash that names no valid target is home.
-// Exported for the round-trip tests only (`routeHash` likewise): the grammar
-// must stay an exact inverse pair, and that is only checkable from outside.
+/** Parses a URL hash into a `Route`; invalid hashes resolve to home. */
 export function parseRoute(rawHash: string): Route {
-  // THE QUERY TAIL COMES OFF FIRST. Every grammar below is end-anchored, so a
-  // trailing `?view=theater` or editor view would make each of them fail to
-  // match; peeling it here is what lets one tail ride every position shape
-  // without a second parser per shape. Each part goes back on only where the
-  // position can carry it: theater where a pane fills the screen, the view
-  // where an editor has a file, which is the same rule `routeHash` writes by.
+  // Strip query params first because every position grammar is end-anchored.
   const { hash, params } = splitRouteQuery(rawHash)
   const route = parsePosition(hash)
   if (route.editor !== null) {
@@ -3709,20 +2560,13 @@ export function parseRoute(rawHash: string): Route {
 }
 
 function parsePosition(hash: string): Route {
-  // The standalone editor's grammar is prefix-disjoint from everything else
-  // (`#/editor/…` vs `#/agent/…`, `#/project/…`, `#/terminal/…`), so its
-  // position in this ladder decides nothing; it goes first as the most
-  // specific shape.
   const standalone = parseStandaloneEditorRoute(hash)
   if (standalone) return standalone
   const direct = parseAddress(hash)
   if (direct) {
     return { ...direct, changes: false, editor: null, standalone: false, theater: false }
   }
-  // The editor suffix is tried before the changes suffix, which is what keeps
-  // the two mutually exclusive: a file literally named "changes" must resolve
-  // as an editor route, never as a changes route with a mangled tail. Every
-  // regex here is end-anchored, so no hash parses two ways.
+  // Try editor before changes so a file literally named "changes" parses as an editor route.
   const editor = parseEditorRoute(hash)
   if (editor) return editor
   if (hash.endsWith(CHANGES_SUFFIX)) {
@@ -3732,11 +2576,7 @@ function parsePosition(hash: string): Route {
   return { target: null, changes: false, editor: null, standalone: false, theater: false }
 }
 
-// The hash for a route. Home is the empty hash; a suffix only applies on top of
-// a focused target and at most one is emitted, the editor winning over changes,
-// which `parseRoute` mirrors by trying the editor suffix first. A pathless
-// editor suffix carries no mode segment, so a pathless route's mode normalizes
-// to "file" on the way back in.
+/** Serializes a `Route` to its canonical URL hash (inverse of `parseRoute`). */
 export function routeHash(route: Route): string {
   const editor = route.editor
   return withRouteQuery(positionHash(route), {
@@ -3749,14 +2589,7 @@ export function routeHash(route: Route): string {
 }
 
 function positionHash(route: Route): string {
-  // The standalone form replaces the whole address rather than riding as a
-  // suffix, and is session-slot only with no changes screen: an extra-tab
-  // target serializes by its session id alone and a changes flag is dropped,
-  // which the parser mirrors. A standalone route that lost its session, or its
-  // editor half, falls through to the ordinary grammar.
   if (route.standalone && route.editor && route.target !== null) {
-    // The root half is the selection grammar with `#/editor` in front of it,
-    // the exact inverse of the parser's peel.
     const base = `#/editor${selectionHash(slotTargetFor(route.target)).slice(1)}`
     if (route.editor.path === null) return base
     return `${base}/${route.editor.mode}/${encodeURIComponent(route.editor.path)}`
@@ -3771,13 +2604,7 @@ function positionHash(route: Route): string {
   return base + CHANGES_SUFFIX
 }
 
-// The one rule a standalone editor address is spelled by: an agent is named by
-// its session-slot tab, which is the only form the parser can produce, and a
-// terminal is already its own whole spelling.
-//
-// Lossy on purpose from a selection: an extra tab's id is dropped in favour of
-// the slot's, mirroring that normalization. From an editor root there is no tab
-// id to drop, so the step is the plain inverse of `editorRootForTarget`.
+// Normalizes agent targets to their slot tab for standalone-editor URLs.
 function slotTargetFor(target: SelectedTarget | EditorRoot): SelectedTarget {
   if (target.kind === "terminal") return target
   return {
@@ -3787,28 +2614,17 @@ function slotTargetFor(target: SelectedTarget | EditorRoot): SelectedTarget {
   }
 }
 
-// The screen a route puts the mobile shell on. This is the whole derivation:
-// screen state is never tracked independently of the route.
 function routeScreen(route: Route): MobileScreen {
   if (!route.target) return "home"
   return route.changes ? "changes" : "terminal"
 }
 
-// What `syncUrl` compares to decide push versus replace. Deliberately not
-// `routeScreen`, whose output IS `mobileScreen`: folding the editor bit in
-// would leak an "editor" screen into the mobile shell. Opening the editor
-// changes the key, so it pushes; switching files inside it does not.
-//
-// The subject leads it, so moving to another agent or terminal pushes and Back
-// walks the ones the user visited in reverse.
+/** Key compared by `syncUrl` to decide history push vs replace (distinct from `mobileScreen`). */
 export function routePushKey(route: Route): string {
   return `${routeSubject(route)}|${routeScreen(route)}${route.editor ? "+editor" : ""}${route.standalone ? "+standalone" : ""}`
 }
 
-// What a route is about, at the granularity Back moves by: every tab and every
-// terminal is a position of its own, an agent's dock terminals included. The
-// part typing goes to is not, so moving focus between the parts on screen, or
-// changing the layout, never makes a step.
+// Back-navigation subject: per tab and per terminal, ignoring typing-focus and layout changes.
 function routeSubject(route: Route): string {
   const target = route.target
   if (!target) return ""
@@ -3820,17 +2636,13 @@ function routeSubject(route: Route): string {
   return `agent:${sessionId}|tab:${tab}|terminal:${stack.terminalId ?? ""}`
 }
 
-// What an agent's address names when it names its target alone: an agent tab
-// with no terminal, or a terminal of the dock under the first tab.
 function impliedAgentAddress(target: SelectedTarget): AgentAddress {
   if (target.kind === "agent") return { tabId: target.tabId, terminalId: null }
   const sessionId = ownerSessionId(target.owner) ?? ""
   return { tabId: slotTabTargetId(sessionId), terminalId: target.terminalId }
 }
 
-// The standalone editor's address for a root, optionally carrying the file
-// position the affordance should hand over. Pure, and built on `routeHash` so
-// the open-in-new-tab anchors can never drift from the parser's grammar.
+/** Builds the standalone-editor hash for a root and optional file position. */
 export function standaloneEditorHash(
   root: EditorRoot,
   editor: Route["editor"] = null,
@@ -3840,17 +2652,11 @@ export function standaloneEditorHash(
     changes: false,
     editor: editor ?? { mode: "file", path: null },
     standalone: true,
-    // The editor surface has no PTY to give the height to, so it never carries
-    // the modifier. Stated rather than left to `theaterSerializable` to drop.
     theater: false,
   })
 }
 
-// Move THIS tab to the standalone editor at a file, for the phone, where the
-// in-page overlay does not render. It is a plain fragment navigation, the same
-// one an anchor to that address makes: the browser pushes an entry from the
-// address the user is on, and the router follows the URL into the standalone
-// surface, so Back lands exactly where the user came from.
+/** Navigates the current tab into the standalone editor via fragment navigation (used on phones). */
 export function openStandaloneEditorInThisTab(
   root: EditorRoot,
   editor: NonNullable<Route["editor"]>,
@@ -3858,13 +2664,7 @@ export function openStandaloneEditorInThisTab(
   pushHashAfterModals(standaloneEditorHash(root, editor))
 }
 
-// Where the standalone editor's Up control goes on a phone, by name: the
-// editor's parent, the screen it is about, whichever surface opened it (the
-// Changes list, an agent's or a terminal's menu, or a link). An agent's is its
-// Changes screen, the screen about its files, and a standalone agent has one
-// too (it asks the folder). A terminal root has no Changes screen, so it is the terminal's
-// own screen; a session-owned terminal never gets here, because its editor is
-// its agent's (`editorRootForTarget`).
+/** Parent destination hash for the standalone editor's Up control (Changes for agents, terminal otherwise). */
 export function standaloneEditorUpHash(root: EditorRoot): string {
   switch (root.kind) {
     case "agent":
@@ -3888,17 +2688,12 @@ export function standaloneEditorUpHash(root: EditorRoot): string {
   }
 }
 
-// The standalone editor's Up: a PUSH to the named destination above, never a
-// step back through history, which has no floor when the editor was opened in
-// a fresh tab. The router follows the address out of the standalone surface;
-// the open buffers' drafts are kept in the draft cache as for any other exit.
+/** Leaves the standalone editor by pushing its parent destination rather than calling `history.back()`. */
 export function leaveStandaloneEditor(root: EditorRoot): void {
   pushHashAfterModals(standaloneEditorUpHash(root))
 }
 
-// A plain fragment navigation, which pushes an entry the router then follows.
-// Started from a menu, it waits for the menu's own entry to go first, or Back
-// from the destination would land on that entry and not move.
+// Wait for open modal entries to clear first so Back from the new hash does not land on a menu.
 function pushHashAfterModals(hash: string): void {
   if (typeof location === "undefined") return
   const go = () => {
@@ -3907,27 +2702,20 @@ function pushHashAfterModals(hash: string): void {
   if (!dropModalEntriesBeforeMove(go)) go()
 }
 
-// The address the screen currently stands for. Exported for the routing tests
-// only, which hold it against the address bar after every move.
+/** Canonical hash for the current store position (exported for routing tests). */
 export function screenAddress(): string {
   return routeHash(currentRoute())
 }
 
-// The route the app currently holds in state.
 function currentRoute(): Route {
   const target = state.selectedTarget
   const er = state.editorRoute
-  // The editor arm is serialized only while it names the SAME root the focused
-  // target resolves to: in the one window where they can disagree (the
-  // editor's target vanished and the selection prune is navigating away before
-  // the editor prune clears the state), the URL must not carry a dead editor
-  // suffix on the new address.
+  // Omit the editor suffix if its root no longer matches the focused target (e.g. during vanish navigation).
   const editor =
     er !== null && target !== null && sameRoot(editorRootForTarget(target), er.root)
       ? { mode: er.mode, path: er.path, view: er.view }
       : null
   if (target === null && state.routeNotFound?.kind === "terminal") {
-    // The address of a terminal that is not found is that terminal's.
     const missing = state.routeNotFound
     return {
       target: { kind: "terminal", terminalId: missing.terminalId, owner: missing.owner },
@@ -3943,17 +2731,11 @@ function currentRoute(): Route {
     changes: state.mobileScreen === "changes",
     editor,
     theater: state.theater,
-    // The surface bit, so a file switch inside the standalone tab writes the
-    // standalone grammar back rather than silently converting the address to
-    // the in-app form.
     standalone: state.standaloneEditor && editor !== null,
   }
 }
 
-// What the address of the agent behind a target names: the part typing goes
-// to. An agent's tab is named alone; a terminal of its dock is named with the
-// tab on top of the agent on a computer, so a reload or Back puts that tab back
-// above it. A phone shows one part, and its address names that part alone.
+// Desktop dock addresses include the top provider tab so reload/Back restores it; phones name one part.
 function currentAgentAddress(target: SelectedTarget): AgentAddress | null {
   if (target.kind === "agent") return { tabId: target.tabId, terminalId: null }
   if (target.owner.kind !== "session") return null
@@ -3964,8 +2746,6 @@ function currentAgentAddress(target: SelectedTarget): AgentAddress | null {
   }
 }
 
-// The provider tab on top of an agent's stack while typing goes to its dock:
-// the one this page last showed, a reload included, while it still exists.
 function shownStackTab(sessionId: string): string {
   const session = state.spine?.sessions.find((s) => s.id === sessionId)
   const shown = state.stackTabs[sessionId] ?? readStackMemory(sessionId).tab
@@ -3973,40 +2753,20 @@ function shownStackTab(sessionId: string): string {
   return slotTabIdFor(sessionId)
 }
 
-
-// Bring the URL in line with the app's current position: pushes on a screen
-// change, replaces within one screen. `mode: "replace"` forces a replace for a
-// move the user did not ask for (a restore, or leaving the not-found screen).
-// A replace made inside `fallBackTo` may instead go back to the exact entry
-// behind (see `traverseOnto`).
-//
-// Best-effort and never throws at its caller: browsers rate-limit history calls
-// and every call site runs after the screen has already moved, so a refusal
-// propagating would leave the screen and the URL disagreeing. This is the one
-// place a position is written, which is what makes the one guard enough. The
-// only other history writes are an open modal's own entry, which names no
-// position (`reconcileModalEntries`, guarded the same way); a write while one
-// is up takes those entries away first (`dropModalEntriesBeforeMove`).
+// Syncs the URL with current state (push on screen change, replace within one screen);
+// best-effort because browsers rate-limit History API calls.
 function syncUrl(mode?: "replace" | "push"): void {
   if (typeof history === "undefined" || typeof history.replaceState !== "function") {
     return
   }
-  // A fallback's traversal is pending: anything written now would land on the
-  // entry being left. The newer position is kept in state instead, and the
-  // landing writes it (`landTraversal`).
+  // Defer writes while a traversal is in flight so `landTraversal` writes the latest state on arrival.
   if (pendingTraversal !== null) {
     pendingTraversal.newerIntent = true
-    // A newer write is what the landing writes now, not the fallback that was
-    // waiting for it.
     pendingTraversal.fallback = undefined
     return
   }
   const next = routeHash(currentRoute())
   const current = currentHash()
-  // Belt and braces: when the address is already what we would write, the
-  // branch below would take the replace arm anyway (an unchanged hash is an
-  // unchanged screen) and rewrite the identical URL. Skipping the write is
-  // cheaper and keeps `history.state` untouched, but nothing depends on it.
   if (current === next) return
   if (dropModalEntriesBeforeWrite(mode)) return
   const url = historyUrlFor(next)
@@ -4029,12 +2789,8 @@ function syncUrl(mode?: "replace" | "push"): void {
   }
 }
 
-// THE ONE PATH EVERY IN-PLACE REWRITE TAKES. When the entry right behind or
-// right ahead, written by this page, already holds the address, the page goes
-// onto that entry by its exact key instead of writing a copy beside it, so no
-// two neighbouring entries are ever the same place. Otherwise the entry the
-// page is on is rewritten. Without the Navigation API there is no exact key to
-// go to, and it rewrites.
+// Traverses to an adjacent identical entry written by this page (via Navigation API) instead of
+// duplicating it, falling back to `replaceState`.
 function rewriteEntry(next: string): void {
   const nav = navigationApi()
   const here = nav?.currentEntry
@@ -4053,8 +2809,6 @@ function rewriteEntry(next: string): void {
 
 function replaceEntry(next: string): void {
   try {
-    // A rewrite keeps the entry's identity and what is behind it, and records
-    // its new position.
     const key = positionKey(parseRoute(next))
     const own = ownLabel(history.state)
     const label = {
@@ -4072,9 +2826,7 @@ function replaceEntry(next: string): void {
   }
 }
 
-// The address this page wrote into each entry, by Navigation API key: what a
-// rewrite compares its neighbours against. Only entries this page load wrote
-// or labelled are here, so nothing outside dux is ever gone onto.
+// Addresses written by this page load, keyed by Navigation API entry key.
 const writtenAddresses = new Map<string, string>()
 
 function noteWrittenEntry(address: string): void {
@@ -4082,40 +2834,23 @@ function noteWrittenEntry(address: string): void {
   if (here) writtenAddresses.set(here.key, address)
 }
 
-// --- History entry labels ---------------------------------------------------
-//
-// Every entry dux writes carries a label in `history.state`: this page load's
-// token, an id, the position the entry holds, and the entry immediately behind
-// it. It exists for ONE decision, `traverseOnto`.
+// --- History entry labels ---
 
-// This page load's token. A label written by an earlier load of the page, or
-// by another browser tab, carries a different one and is never trusted. Not a
-// secret, only a disambiguator, so no secure-context API is needed (dux is
-// routinely served over plain HTTP).
+// Per-load token (non-secret, works over plain HTTP) to ignore labels from earlier page loads or other tabs.
 const PAGE_SESSION = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
 
 interface EntryLabel {
   session: string
   id: number
-  // `positionKey` of the address the entry was written with.
   key: string
-  // The entry immediately behind, as it was when this one was pushed: its
-  // label, its position then, and the Navigation API key of its slot (absent
-  // where the browser has no Navigation API). Null when nothing behind is
-  // known (the entry was not pushed by this page).
   prev: { id: number; key: string; navKey?: string } | null
 }
 
 let nextEntryId = 1
 
-// The position every entry this page labelled holds NOW, by id. A label's
-// `prev.key` is what that entry held at push time, but the entry can be
-// rewritten afterwards (a correction, a fallback), and only this record sees
-// that.
+// Tracks each labelled entry's latest `positionKey` across in-place rewrites.
 const labelledEntryKeys = new Map<number, string>()
 
-// What counts as "the same place" for the fallback: the position Back moves by
-// (`routePushKey`), plus theater, which pushes an entry of its own.
 function positionKey(route: Route): string {
   return `${routePushKey(route)}${route.theater ? "+theater" : ""}`
 }
@@ -4131,10 +2866,6 @@ function entryState(previous: unknown, route: string, label: EntryLabel): object
   return { ...base, duxRoute: route, duxEntry: label }
 }
 
-// The browser's Navigation API, or null where it has none. It is what lets the
-// fallback name an exact entry: `history.back()` is relative, and a relative
-// step queued behind a Back the user already pressed lands one entry further,
-// possibly outside dux.
 function navigationApi(): Navigation | null {
   if (typeof window === "undefined") return null
   const nav = (window as { navigation?: Navigation }).navigation
@@ -4144,10 +2875,6 @@ function navigationApi(): Navigation | null {
   return nav
 }
 
-// The entry the page is on, for the entry about to be pushed over it. An entry
-// this page did not write (the one the page loaded on, or a fragment
-// navigation) is labelled first, with nothing known behind it: it is this
-// page's own entry from now on.
 function labelCurrentEntry(current: string): EntryLabel["prev"] {
   const navKey = navigationApi()?.currentEntry?.key || undefined
   const own = ownLabel(history.state)
@@ -4164,22 +2891,10 @@ function labelCurrentEntry(current: string): EntryLabel["prev"] {
   return { id: label.id, key: label.key, navKey }
 }
 
-// Set while a fallback runs (`fallBackTo`): its replace may become a traversal.
 let fallbackWrite = false
 
-// dux's own traversal while it is pending (a fallback's, or one taking modal
-// entries away). `newerIntent` records that something asked for a URL write
-// meanwhile: a click, or another fallback. That position is held in state, and
-// the landing writes it rather than letting the landed entry's older address
-// overwrite it. `fallback` says that write is a fallback's (`fallBackTo`) and
-// keeps its mode, so the landing runs it as one, with its step back onto an
-// entry that already names the destination. `then` is a move waiting for the
-// landing that state does not hold (a fragment navigation, a reload). `stay`
-// is the return onto a modal's own entry, `navKey`: landing there is back onto
-// the page on screen, which never moved, so there is no route to apply, and
-// applying it could write the address and take that entry away again. A
-// landing anywhere else is another navigation, and `lost` says the return
-// will not arrive.
+// Pending Navigation API traversal: holds deferred state writes (`newerIntent`/`fallback`),
+// post-landing callbacks (`then`), or modal-return confirmation (`stay`).
 interface PendingTraversal {
   newerIntent: boolean
   stay?: { navKey: string; lost: () => void }
@@ -4188,9 +2903,6 @@ interface PendingTraversal {
 }
 let pendingTraversal: PendingTraversal | null = null
 
-// Run a navigation that falls back from something that disappeared. Its write
-// is a rewrite like any other (`rewriteEntry`); the mark carries it across a
-// modal entry being taken away first, so it still runs as a fallback there.
 function fallBackTo(navigate: () => void): void {
   const outer = fallbackWrite
   fallbackWrite = true
@@ -4201,17 +2913,7 @@ function fallBackTo(navigate: () => void): void {
   }
 }
 
-// Leave an entry whose tab went away, moving the way the user was going so
-// every Back and Forward visibly moves, and say where they are now:
-//
-// - Forward goes on to the entry ahead by its exact key; with nothing ahead it
-//   lands on the agent, or, when that is the place Forward just left, goes back
-//   onto the entry it came from.
-// - Back lands on the agent, onto the entry behind when that already names it;
-//   when the agent is the place Back just left, it goes on past it to the next
-//   place behind.
-//
-// `destination` is the address the fallback shows; `fallback` shows it.
+// Moves past a gone tab's history entry in the user's traversal direction so Back/Forward stays moving.
 function leaveTakenAwayEntry(
   closed: Prose | null,
   agentName: string,
@@ -4259,8 +2961,6 @@ function leaveTakenAwayEntry(
   fallBackTo(fallback)
 }
 
-// The address a fallback onto `target` will show from the route being resolved:
-// its editor, changes screen and theater ride along.
 function addressShowing(target: SelectedTarget, changes?: boolean): string {
   return routeHash({
     ...currentRoute(),
@@ -4271,20 +2971,16 @@ function addressShowing(target: SelectedTarget, changes?: boolean): string {
   })
 }
 
-// The entry the page is walking onto by itself past a taken-away one, and
-// whether the landing being handled is that walk's: it was already announced,
-// so it does not announce itself a second time.
+// Suppresses duplicate toast announcements when landing on an entry walked onto by `leaveTakenAwayEntry`.
 let walkingPastTo: string | null = null
 let quietLanding = false
 
-// The fragment of a history entry's URL: the address dux reads.
 function addressOf(url: string | null | undefined): string {
   if (!url) return ""
   const at = url.indexOf("#")
   return at === -1 ? "" : url.slice(at)
 }
 
-// What an address is, in the words a toast uses.
 function placeName(address: string): Prose {
   const target = parseRoute(address).target
   if (target === null) return prose`the workspace`
@@ -4294,17 +2990,13 @@ function placeName(address: string): Prose {
   return prose`a terminal`
 }
 
-// Whether the entry holding `navKey` sits exactly `steps` entries behind the
-// one the browser is on.
 function exactlyBehind(nav: Navigation, navKey: string, steps: number): boolean {
   const here = nav.currentEntry
   const target = nav.entries().find((entry) => entry.key === navKey)
   return !!here && !!target && target.index === here.index - steps
 }
 
-// Traverse to the entry holding `navKey`, by its key and never relatively, as
-// the pending traversal (`PendingTraversal` says what waits for the landing).
-// Returns false when the browser refused to start it.
+// Traverses by exact Navigation API key (never relative `history.back()`); returns false if refused.
 function traverseExactly(
   nav: Navigation,
   navKey: string,
@@ -4322,10 +3014,7 @@ function traverseExactly(
     pendingTraversal = null
     return false
   }
-  // A traversal onto the entry the page is already on (the user's own Back got
-  // there first) fires no popstate, so the promise lands it too. Chrome can
-  // settle the promise before it fires the traversal's popstate, which is then
-  // the same landing arriving on whatever the landing wrote, and is ignored.
+  // Same-entry traversals fire no popstate, so settle from `committed` as well.
   committed.then(
     () => {
       if (pendingTraversal !== pending) return
@@ -4346,16 +3035,9 @@ function traverseExactly(
   return true
 }
 
-// The browser has traversed while dux's own traversal was pending. With
-// nothing newer asked for, the app renders the entry it landed on. Otherwise
-// the newer position, which state still holds, is written: over the landed
-// entry when that names the same position or something that has since
-// vanished, as a new entry when it is a different position. A fragment
-// navigation waiting for the landing runs last.
 function landTraversal(): void {
   const pending = pendingTraversal
   pendingTraversal = null
-  // Modal entries wait for a pending traversal; this is where they stop.
   scheduleModalReconcile()
   const fallback = pending?.fallback
   if (!pending?.newerIntent) {
@@ -4384,12 +3066,8 @@ function routeTargetLive(spine: Spine, route: Route): boolean {
   return ownerHasTerminal(spine.terminals, target.owner, target.terminalId)
 }
 
-// What a popstate or hashchange does: land a pending traversal of dux's own,
-// close the modals whose entries the browser left, or otherwise follow the URL.
-// A landing on a modal entry that is no longer a place moves on instead.
 function onTraversal(): void {
-  // A browser fires popstate and then hashchange for one navigation: the second
-  // event is the same landing, not a new one.
+  // Ignore the duplicate `hashchange` that browsers emit right after `popstate`.
   if (sameLandingAgain()) return
   addressLeft = routeHash(currentRoute())
   const arrivedAt = navigationApi()?.currentEntry?.key ?? null
@@ -4412,44 +3090,22 @@ function onTraversal(): void {
   rememberEntryIndex()
 }
 
-// --- Modal entries ------------------------------------------------------------
-//
-// An open dialog, sheet or menu (`modalHistory`) holds ONE history entry of its
-// own, pushed at the address the page is already on, so the browser's Back and
-// a phone's back gesture close it and leave the page where it is. The entry
-// names no position: its address is the page's, and only `history.state`
-// (`duxModal`) tells it apart. Closing the modal any other way (Cancel, a
-// confirm, Escape, an outside press, its target vanishing) takes the entry
-// away again, so a later Back never stops on something already closed. Taking
-// it away is a traversal to the exact entry behind it, by key, made only while
-// the browser is parked on that modal's own labelled entry and nothing else is
-// traversing. Where the browser has no Navigation API none of this happens and
-// no entry is pushed, so Back behaves as it always did there.
+// --- Modal entries ---
+// Each open modal pushes a same-URL history entry (Navigation API only) so Back closes it.
 
 interface ModalEntry {
-  // The `OpenModal` the entry belongs to.
   modalId: number
-  // The modal id written into the entry's state, which is the one it was
-  // pushed or last rewritten for: an entry can pass to another modal without
-  // the browser being on it to rewrite it.
+  // Modal id written into `history.state` (may lag `modalId` if reassigned off-entry).
   labelId: number
-  // The Navigation API keys of the entry and of the entry pushed over.
   navKey: string
   behindNavKey: string
 }
 
-// The modal entries above the page's own entry, oldest first. Unless the user
-// has just traversed, the browser is parked on the last one.
 let modalEntries: ModalEntry[] = []
 let modalReconcileQueued = false
-// A return onto modal entries (`returnToModalEntries`) is waiting for the
-// browser's own traversal to finish; until it has started its own, the entries
-// say where the browser is going rather than where it is.
 let modalReturnWaiting = false
 
-// Bring the modal entries in line with the open modals once the commit that
-// opened or closed them has finished, so a menu that closes in the same commit
-// as the dialog it opened is seen as one change.
+// Coalesce modal open/close changes within one commit (e.g. menu closing as its dialog opens).
 function scheduleModalReconcile(): void {
   if (modalReconcileQueued) return
   modalReconcileQueued = true
@@ -4463,7 +3119,6 @@ function modalEntryState(modalId: number): object {
   return { duxRoute: currentHash(), duxModal: { session: PAGE_SESSION, id: modalId } }
 }
 
-// Whether the browser is parked on this modal entry: its key, and its label.
 function parkedOn(entry: ModalEntry, nav: Navigation): boolean {
   if (nav.currentEntry?.key !== entry.navKey) return false
   const state: unknown = history.state
@@ -4476,9 +3131,6 @@ function reconcileModalEntries(): void {
   const nav = navigationApi()
   if (nav === null || typeof history === "undefined") return
   if (typeof history.pushState !== "function") return
-  // Nothing is written while a traversal is pending: dux's own lands through
-  // `landTraversal`, and the browser's through popstate, both of which come
-  // back here.
   if (pendingTraversal !== null || modalReturnWaiting) return
   if (nav.transition) {
     nav.transition.finished.then(scheduleModalReconcile, scheduleModalReconcile)
@@ -4499,13 +3151,9 @@ function reconcileModalEntries(): void {
   if (stale.length > 0) {
     const top = stale[stale.length - 1]
     if (!parkedOn(top, nav)) {
-      // The browser is somewhere else: those entries are not dux's to remove,
-      // and no longer places either.
       retireModalEntries(stale)
     } else if (stale.length === 1 && fresh.length > 0) {
-      // A modal closed and another opened in the same commit (a menu item
-      // opening its dialog): the entry passes to the new one rather than being
-      // taken away and pushed again.
+      // Reuse the slot when one modal closes and another opens in the same commit.
       try {
         history.replaceState(modalEntryState(fresh[0].id), "", historyUrlFor(currentHash()))
         modalEntries.push({ ...top, modalId: fresh[0].id, labelId: fresh[0].id })
@@ -4516,17 +3164,13 @@ function reconcileModalEntries(): void {
       }
     } else if (exactlyBehind(nav, stale[0].behindNavKey, stale.length)) {
       retireModalEntries(stale)
-      // Pushing waits for the landing, which reconciles again.
       if (traverseExactly(nav, stale[0].behindNavKey, { newerIntent: false }, () => {})) {
         return
       }
     }
   }
   if (fresh.length > 0 && !userActivated()) {
-    // Chrome marks the entry a page pushes over without a user activation as
-    // one its Back skips, which would carry the Back meant for this modal past
-    // the page, possibly out of dux. A modal nobody opened by hand (one the
-    // app raised by itself) therefore keeps today's Back.
+    // Chrome skips history entries pushed without user activation on Back, which would leave dux.
     spendModals(fresh.map((modal) => modal.id))
     return
   }
@@ -4547,11 +3191,7 @@ function reconcileModalEntries(): void {
   }
 }
 
-// A popstate while modal entries are up. The modals whose entries the browser
-// left are closed, top first, exactly as their own Cancel would close them.
-// Returns true when the browser is still on the page those modals were opened
-// over (one of their entries, or the page's own) or is on its way back to one
-// that stayed open, so the page must not move.
+// Closes modals left behind by Back; returns true when the page stays in place.
 function leaveModalEntries(): boolean {
   if (modalEntries.length === 0) return false
   const here = navigationApi()?.currentEntry?.key
@@ -4561,9 +3201,7 @@ function leaveModalEntries(): boolean {
   const stayed = at >= 0 || here === modalEntries[0].behindNavKey
   modalEntries = modalEntries.slice(0, at + 1)
   const held = new Set(closeModals(left.map((entry) => entry.modalId)))
-  // The modals that stayed open take the oldest of the entries left, in the
-  // order they opened, so they stay one unbroken run above the entries kept;
-  // the entries above them, whose modals closed, are retired.
+  // Reassign staying modals to the oldest left entries so modal entries stay contiguous.
   const staying = left.filter((entry) => held.has(entry.modalId))
   const kept = staying.map((entry, i) => ({ ...left[i], modalId: entry.modalId }))
   retireModalEntries(left.slice(kept.length))
@@ -4571,12 +3209,7 @@ function leaveModalEntries(): boolean {
   return returnToModalEntries(kept) || stayed
 }
 
-// A Back while the modal on top has no entry of its own (it opened with no
-// user activation, so none could be pushed) moves the browser off the page's
-// own entry. A modal that takes it as a step back inside (a cover's editor
-// returning to its list) stays open, and the browser goes forward again onto
-// the entry Back left, by its key, so the page under it never moves. Returns
-// true when it did.
+// Handles Back for a spent modal that supports internal stepping, returning to the left entry.
 function stepBackInModalWithoutEntry(): boolean {
   const nav = navigationApi()
   const here = nav?.currentEntry
@@ -4585,8 +3218,7 @@ function stepBackInModalWithoutEntry(): boolean {
   if (here.index >= lastEntryIndex) return false
   const top = openModals().at(-1)
   if (top === undefined || !top.spent || !top.step()) return false
-  // The Back is still finishing in a browser that runs traversals as tasks,
-  // and a traversal started meanwhile would be refused.
+  // Wait for any active Navigation API transition or `traverseTo` will be refused.
   const attempt = () => {
     if (nav.transition) {
       nav.transition.finished.then(attempt, attempt)
@@ -4598,8 +3230,6 @@ function stepBackInModalWithoutEntry(): boolean {
   return true
 }
 
-// Back left the entries of modals that stayed open on purpose. The browser goes
-// forward onto the top one again, by its key, so the next Back is theirs too.
 function returnToModalEntries(kept: readonly ModalEntry[]): boolean {
   const nav = navigationApi()
   const top = kept[kept.length - 1]
@@ -4615,9 +3245,7 @@ function returnToModalEntries(kept: readonly ModalEntry[]): boolean {
     giveUp()
     return false
   }
-  // The Back that brought the browser here is still finishing in a browser
-  // that runs traversals as tasks (popstate fires while it is up), and a
-  // traversal started now would be refused; the return waits for it.
+  // Wait for any active Navigation API transition or `traverseTo` will be refused.
   const attempt = () => {
     modalReturnWaiting = false
     if (modalEntries[modalEntries.length - 1] !== top) {
@@ -4639,24 +3267,13 @@ function returnToModalEntries(kept: readonly ModalEntry[]): boolean {
   return true
 }
 
-// Whether the page holds a user activation now. A browser that cannot say is
-// taken at its word that the push is the user's.
 function userActivated(): boolean {
   if (typeof navigator === "undefined") return true
   const activation = (navigator as { userActivation?: { isActive?: boolean } }).userActivation
   return activation?.isActive ?? true
 }
 
-// A move while the browser is parked on a modal entry would land on top of
-// that entry and strand the page's own entry behind it. So the modal entries
-// are taken away first and the move is made on landing. Every modal still open
-// loses its entry for good: the page moved under it. Returns true when the move
-// was deferred.
-//
-// A URL write (`syncUrl`) is made on landing from the position state holds, as
-// a fallback's newer position is (`landTraversal`), and a fallback's write runs
-// as a fallback again, so it can still step onto an entry that already names
-// its destination.
+// Steps off open modal entries before writing a new URL so the modal entry is not stranded in history.
 function dropModalEntriesBeforeWrite(mode: "replace" | "push" | undefined): boolean {
   const fallback = fallbackWrite ? { mode } : undefined
   return dropModalEntries({ newerIntent: true, fallback }, () => {
@@ -4665,7 +3282,6 @@ function dropModalEntriesBeforeWrite(mode: "replace" | "push" | undefined): bool
   })
 }
 
-// Any other move (a fragment navigation, a reload) runs as `then` on landing.
 function dropModalEntriesBeforeMove(then: () => void): boolean {
   return dropModalEntries({ newerIntent: false, then }, then)
 }
@@ -4685,26 +3301,18 @@ function dropModalEntries(pending: PendingTraversal, onFail: () => void): boolea
   return traverseExactly(nav, behind, pending, onFail)
 }
 
-// Reload the page, the one place the app does (`reloadPage`), with the modal
-// entries taken away first: a reload starts with no modals open, so an entry
-// left current would be a stop Back spends on nothing.
+/** Reloads the page after stepping off any open modal history entries. */
 export function reloadLeavingNoModalEntry(): void {
   if (!dropModalEntriesBeforeMove(reloadPage)) reloadPage()
 }
 
-// The Navigation API keys of every modal entry this page has taken away or
-// left. Those entries are still in the browser's list, ahead of the page (a
-// Back that closes a modal leaves its entry as the Forward one), and none of
-// them is a place: a traversal that lands on one moves on (`stepOffRetiredEntry`).
+// Navigation API keys of closed/dropped modal entries that Forward/Back should skip over.
 const retiredModalKeys = new Set<string>()
 
 function retireModalEntries(entries: readonly ModalEntry[]): void {
   for (const entry of entries) retiredModalKeys.add(entry.navKey)
 }
 
-// Where the browser was before the traversal now being handled, so a landing on
-// a retired modal entry knows which way the user was going. Recorded after
-// every push and every traversal.
 let lastEntryIndex: number | null = null
 let lastEntryKey: string | null = null
 
@@ -4718,16 +3326,10 @@ function rememberEntryIndex(): void {
   for (const entry of nav?.entries() ?? []) knownEntryKeys.add(entry.key)
 }
 
-// Every entry the browser has listed while this page was loaded, by Navigation
-// API key, so a landing can tell an entry it already had (Back or Forward) from
-// a new one (a link, an address typed into the bar).
+// Navigation API keys seen in this load, distinguishing Back/Forward from newly entered URLs.
 const knownEntryKeys = new Set<string>()
 
-// A traversal landed on a modal entry that holds no open modal: one this page
-// retired, or one an earlier load of the page left behind. It moves on, by
-// exact key, to the nearest entry that is a place, in the direction the user
-// was going (or the other way when there is none that way). Returns true when
-// it did.
+// Steps past a retired or pre-reload modal entry in the direction of traversal.
 function stepOffRetiredEntry(): boolean {
   const nav = navigationApi()
   if (nav === null || nav.transition) return false
@@ -4756,11 +3358,7 @@ function carriesModalLabel(entryState: unknown): boolean {
   )
 }
 
-// A page loaded onto a modal entry (a reload, by dux or by the browser, while a
-// modal was open) has no modal for it: the modal state did not survive the
-// load. The entry was pushed at the address of the one behind it, so the page
-// steps back onto that one by its exact key, or, where it cannot, rewrites the
-// entry as a plain one, so the first Back is never spent on nothing.
+// Steps off a modal entry stranded by a page reload (or strips its label if traversal fails).
 function recoverFromStrandedModalEntry(): void {
   if (typeof history === "undefined" || !carriesModalLabel(history.state)) return
   const nav = navigationApi()
@@ -4786,31 +3384,18 @@ function stripModalLabel(): void {
   }
 }
 
-// The hash the browser is parked on, or "" where there is no browser to ask:
-// the store is imported by the marketing site's static render, which runs under
-// plain Node.
 function currentHash(): string {
   if (typeof location === "undefined") return ""
   return location.hash ?? ""
 }
 
-// The URL to write for a hash. An empty target hash collapses to the bare path
-// so the URL doesn't keep a dangling "#"; otherwise write just the hash,
-// preserving path + query.
+// Collapses an empty hash to path+search so the URL has no dangling "#".
 function historyUrlFor(hash: string): string {
   if (hash !== "") return hash
   if (typeof location === "undefined") return ""
   return (location.pathname ?? "") + (location.search ?? "")
 }
 
-// Whether writing `next` over `current` is a move Back should come out of.
-//
-// `routePushKey`, not `routeScreen`: the editor-open bit must push and pop like
-// a screen without being one. `mode: "push"` is for a move the key cannot
-// describe: entering theater is a position Back must come out of, while still
-// being the terminal screen. Leaving theater and closing the editor push as
-// well, deliberately, so Back after leaving re-enters the mode just dismissed
-// rather than being a dead press.
 function movesScreen(
   mode: "replace" | "push" | undefined,
   next: string,
@@ -4820,41 +3405,24 @@ function movesScreen(
   return routePushKey(parseRoute(next)) !== routePushKey(parseRoute(current))
 }
 
-// Adopt the route the URL currently names. Called from popstate, where the
-// browser has already moved its cursor, so this only mirrors the destination
-// into state and must never write the URL back.
+// Mirrors the current URL into state on traversal without writing the URL back.
 function applyUrlRoute(): void {
   let route = parseRoute(currentHash())
   const phoneAddress = phoneEditorAddress(route)
   if (phoneAddress !== null) {
     rewriteEntry(phoneAddress)
-    // Gone onto a neighbouring entry that already held it: that landing
-    // applies the address.
+    // Traversal onto an adjacent identical entry will apply the route on landing.
     if (currentHash() !== phoneAddress) return
     route = parseRoute(phoneAddress)
   }
-  // The surface bit follows the URL immediately, spine or no spine: which
-  // shell renders must not wait on a fetch, and it is what lets the
-  // standalone header's plain-anchor open-in-dux link (and a Back across it)
-  // swap surfaces with no code of its own.
+  // Flip the standalone surface bit immediately without waiting for the spine.
   if (route.standalone !== state.standaloneEditor) {
     setState({ standaloneEditor: route.standalone })
-    // The surface bit decides which agents the attention count covers, so the
-    // favicon dot must re-render the moment it flips (the other refresh
-    // triggers are spine applies and bootstraps, which need not coincide).
     refreshAttentionChrome()
   }
   const spine = state.spine
   if (!spine) {
-    // A popstate before the first spine landed. The route cannot be left to the
-    // boot deep-link restore, which resolves the BOOT hash the browser has
-    // since moved off: that either strands the address bar on an agent the app
-    // never selects, or silently undoes the Back.
-    //
-    // So the pending boot link is replaced by where the browser actually is,
-    // for `restoreDeepLink` to resolve against the first spine, and a route
-    // naming home replaces it with null. Resolving a target needs a session
-    // list, so nothing more can happen here.
+    // Replace the pending boot deep-link with where the browser actually landed.
     pendingDeepLink = route.target
     pendingDeepLinkStack = route.stack ?? null
     pendingDeepLinkChanges = route.changes
@@ -4863,20 +3431,11 @@ function applyUrlRoute(): void {
     return
   }
   if (!route.target) {
-    // Home names no editor, so a Back that lands here closes an open one:
-    // state only; the selection clear below is the URL's writer (and writes
-    // nothing, since the browser is already parked on home).
     clearEditorStateSilently()
-    // Through `selectSessionRoute`, not `clearSelection`, because pressing Back
-    // to home is the user taking control: it must disarm the reconnect
-    // deep-link intent, or a reconnect could yank them back to the agent they
-    // just left.
+    // Go through `selectSessionRoute` so Back to home disarms any reconnect deep-link.
     selectSessionRoute(null)
     return
   }
-  // Back and Forward land on an entry the browser already had; a link or an
-  // address typed into the bar arrives on a new one, and resolves the way a
-  // boot does.
   landing = landingKind()
   traversing = landing !== "new"
   try {
@@ -4887,17 +3446,14 @@ function applyUrlRoute(): void {
   }
 }
 
-// The phone's editor address for the computer's in-page editor address, whose
-// overlay a phone does not render; null for any other address.
+// Rewrites an in-page editor route to the standalone form on phones (where no overlay renders).
 function phoneEditorAddress(route: Route): string | null {
   if (!isMobileViewport() || route.standalone) return null
   if (route.editor === null || route.target === null) return null
   return standaloneEditorHash(editorRootForTarget(route.target), route.editor)
 }
 
-// How the page arrived at the entry it is on: back or forward onto one it
-// already had, or onto a new one. Without the Navigation API an entry this page
-// labelled is the only sign of a traversal, and its direction is unknown.
+// Classifies arrival direction; falls back to `ownLabel` when the Navigation API is absent.
 function landingKind(): "back" | "forward" | "new" {
   const here = navigationApi()?.currentEntry
   if (!here) return ownLabel(history.state) !== null ? "back" : "new"
@@ -4907,14 +3463,10 @@ function landingKind(): "back" | "forward" | "new" {
 
 let landing: "back" | "forward" | "new" = "new"
 
-// The entry the last landing arrived on, and how many times the cursor had
-// moved by then (pushes and landings). A rewrite since keeps the entry, so it
-// updates the address this landing stands at.
+// Last landing entry and cursor-move counter for deduplicating paired popstate/hashchange events.
 let landedAt: { key: string | null; hash: string; moves: number } | null = null
 let cursorMoves = 0
 
-// Where the screen was before the landing being handled: the place Back or
-// Forward left.
 let addressLeft = ""
 
 function sameLandingAgain(): boolean {
@@ -4923,21 +3475,10 @@ function sameLandingAgain(): boolean {
   return key !== null ? key === landedAt.key : currentHash() === landedAt.hash
 }
 
-// Set while a route Back or Forward landed on is being resolved. That entry was
-// a position the user was on, so a bare agent address there means its first
-// tab, the one it was written for, rather than whichever tab the agent
-// remembers: following the memory would make Back land on the tab it was
-// meant to leave.
+// True during Back/Forward resolution so bare agent hashes open the first tab instead of remembered tab.
 let traversing = false
 
-// Clear the editor's open state WITHOUT writing the URL, for the paths that
-// must not write it: reconstitution, where the browser is already parked on an
-// address naming no editor, and the spine prune, whose single URL writer is
-// `pruneSelectionIfGone`. Everything user-initiated uses `closeEditor`.
-//
-// It also drops the standalone-surface flag, because a shell left up over a
-// null `editorTarget` is a permanent boot spinner. Popstate is unaffected:
-// `applyUrlRoute` re-syncs that flag from the URL before this runs.
+// Clears open editor state and standalone flag without touching the URL.
 function clearEditorStateSilently(): void {
   if (
     state.editorTarget === null &&
@@ -4949,21 +3490,11 @@ function clearEditorStateSilently(): void {
   setState({ editorTarget: null, editorRoute: null, standaloneEditor: false })
 }
 
-// Has the open editor, on either surface, lost what it was rooted at? An editor
-// does not outlive its target, but only a destructive confirm may discard typed
-// text, and both surfaces compose those two rulings alike.
-//
-// Answering true owns the whole pass, so the ordinary selection and editor
-// prunes do not also run: the editor prune would delete the very tabs a dirty
-// hold protects, and the selection prune would blank the standalone tab.
+// Handles an open editor whose root vanished; returns true when holding dirty tabs open to skip prunes.
 function endOpenEditorIfRootGone(spine: Spine): boolean {
   const root = state.editorTarget?.root ?? state.editorRoute?.root ?? null
   if (root === null || rootIsLive(spine, root)) return false
   if (hasDirtyTabForRoot(root)) {
-    // Hold the pass for this root: what vanished is the root that could have
-    // saved this text, so the tab stays as it is until the confirm behind
-    // `editorTargetGone` is answered, and the dead selection it holds resolves
-    // then. Other dead roots have nothing on screen and are pruned as usual.
     const key = rootKey(root)
     pruneDeadEditorTabs(liveEditorRootKeys(spine), key)
     if (vanishedEditorAsked !== key) {
@@ -4972,17 +3503,11 @@ function endOpenEditorIfRootGone(spine: Spine): boolean {
     }
     return true
   }
-  // Nothing to lose: say what happened and let the ordinary prunes do the
-  // leaving, which already lands on a real surface (pinned for the standalone
-  // tab by "swaps the standalone tab to the ordinary shell when its session
-  // vanishes" in storeRouting.test.ts).
   notifyWarning(vanishedEditorMessage(root))
   return false
 }
 
-// Which root the vanish question has already been asked about, so a second
-// spine does not ask again. Module state rather than store state: it is about
-// a question that was answered, not about anything the UI renders.
+// Tracks which vanished root already prompted so subsequent spines do not re-ask.
 let vanishedEditorAsked: string | null = null
 
 function hasDirtyTabForRoot(root: EditorRoot): boolean {
@@ -4998,31 +3523,19 @@ Nothing unsaved was open. You are back at the workspace."
 open. You are back at the workspace."
 }
 
-// Leave the vanished editor: drop its state and land on home. The confirm
-// behind the dirty case calls this, and so does the clean case directly.
+/** Discards a vanished editor and returns to home via a fallback replace. */
 export function discardVanishedEditor(): void {
   setState({ editorTargetGone: null })
   clearEditorStateSilently()
-  // There is no selection worth keeping once the editor is gone: the held
-  // selection named the vanished root itself. Landing on home is the one URL
-  // write in the pass, and it is a replace, because the address behind it
-  // names a target that no longer exists and must not be re-enterable by
-  // Back. A fallback, so when home is already the entry behind, the app goes
-  // back to it instead. Both surfaces take this same exit.
   fallBackTo(() => selectSessionRoute(null, "replace"))
 }
 
-// Keep it open: the text stays on screen to be copied out, and nothing asks
-// again for this root.
+/** Keeps a dirty vanished editor on screen so the user can copy its contents out. */
 export function keepVanishedEditor(): void {
   setState({ editorTargetGone: null })
 }
 
-// Mirror a parsed route's editor half into state, directly and silently. The
-// reconstitution path: it never calls `openEditor`, whose `selectSession` would
-// re-write an address the browser is already parked on, and writes no URL
-// itself. An editor half naming a session this spine does not have, or no
-// editor half at all, closes an open editor as state only.
+// Reconstitutes editor state from a parsed route without writing the URL.
 function syncEditorStateFromRoute(spine: Spine, route: Route): void {
   const root =
     route.editor !== null && route.target !== null
@@ -5034,17 +3547,12 @@ function syncEditorStateFromRoute(spine: Spine, route: Route): void {
   }
   const mode = editorMode(root, route.editor.mode, route.editor.path)
   const { path } = route.editor
-  // Keep the existing mount seed when it already points at this root:
-  // `EditorBody` is keyed by the root key, so churning the seed would remount
-  // it for nothing on every Back/Forward inside the same editor.
+  // Preserve `editorTarget` identity for the same root so `EditorBody` does not remount.
   const editorTarget =
     state.editorTarget !== null && sameRoot(state.editorTarget.root, root)
       ? state.editorTarget
       : { root, initialPath: path, initialMode: mode }
-  // Re-canonical for the mode the store settled on (a terminal root's diff is
-  // its file mode). An equal view keeps its object, so the paired popstate and
-  // hashchange a fragment navigation delivers hand the editor ONE arrival, and
-  // it can tell a spot it already went to from a new one by identity.
+  // Preserve `view` identity when equal so paired popstate/hashchange triggers only one arrival jump.
   const cur = state.editorRoute
   const parsed = canonicalEditorView(mode, path, route.editor.view)
   const view =
@@ -5055,9 +3563,6 @@ function syncEditorStateFromRoute(spine: Spine, route: Route): void {
   if (path !== null) editorOpenFile(root, path, { mode })
 }
 
-// Does this spine still have the thing the root names? The two kinds are
-// looked up in different lists, and both have to be, or a closed terminal
-// would keep an editor open over a directory nothing is running in.
 function rootIsLive(spine: Spine, root: EditorRoot): boolean {
   if (root.kind === "agent") {
     return spine.sessions.some((session) => session.id === root.sessionId)
@@ -5065,18 +3570,9 @@ function rootIsLive(spine: Spine, root: EditorRoot): boolean {
   return spine.terminals.some((terminal) => terminal.id === root.terminalId)
 }
 
-// Resolve a whole parsed route against a spine: the editor half first (state
-// only), then the target half, which owns any URL correction. Shared by
-// popstate, the boot deep-link restore, and the not-found retry, so all three
-// reconstitute the editor identically.
 function resolveRoute(spine: Spine, route: Route): void {
   if (route.target === null) return
   syncEditorStateFromRoute(spine, route)
-  // The address wins over the pane's remembered mode while a route resolves,
-  // because the route is the user's position: a shared theater link and a Back
-  // out of theater both have to override that memory. Armed around the commit
-  // and dropped in a `finally`, so a route resolving to not-found cannot leave
-  // the override armed for the next selection.
   pendingTheater = route.theater
   try {
     resolveRouteTarget(spine, route.target, route.changes, route.stack ?? null, route.editor !== null)
@@ -5085,21 +3581,12 @@ function resolveRoute(spine: Spine, route: Route): void {
   }
 }
 
-// The theater flag a route being resolved carries, consumed by the very next
-// selection commit (see `theaterPatch`). Module state rather than a parameter
-// threaded through five restore paths: every one of them ends in one of the
-// three selection actions, and this is the one place that has to know.
+// Route theater override consumed by the next selection commit (armed and cleared by `resolveRoute`).
 let pendingTheater: boolean | undefined
 
-// The theater half of a selection commit, landing in the SAME state patch as
-// the target so `syncUrl` never writes an address from a half-applied
-// position. With no route override in flight it is the row's own remembered
-// mode; with one, the address wins and is written back to the memory, because
-// following a link into theater is as much a choice as pressing the button.
+// Computes the theater field for a selection commit, preferring `pendingTheater` over stored memory.
 function theaterPatch(target: SelectedTarget | null): { theater: boolean } {
   const explicit = pendingTheater
-  // Always dropped, override or not: a route's flag belongs to the very next
-  // commit and nothing else.
   pendingTheater = undefined
   const theater = (() => {
     if (target === null) return false
@@ -5108,19 +3595,10 @@ function theaterPatch(target: SelectedTarget | null): { theater: boolean } {
     writeTheaterMemory(key, explicit)
     return explicit
   })()
-  // Selecting a pane whose memory says theater is an entry like any other, and
-  // selecting away from one is an exit: the side panels have to be captured and
-  // restored on those transitions too, not only on the button's. The snapshot
-  // itself is left to `withTheaterLayout`, which every commit that carries this
-  // patch goes through: a caller's `extra` can still overrule the flag, and the
-  // snapshot has to follow the value that wins.
   return { theater }
 }
 
-// Resolve a route's target against a spine and commit it, or record not-found
-// when the agent it names is gone. The URL is not rewritten on the not-found
-// path: the address the user is looking at stays truthful, and Forward still
-// works.
+// Resolves a route target against the spine or sets not-found (leaving the URL intact).
 function resolveRouteTarget(
   spine: Spine,
   target: SelectedTarget,
@@ -5130,14 +3608,9 @@ function resolveRouteTarget(
 ): void {
   let sessionId: string
   if (target.kind === "terminal") {
-    // How a terminal route RESOLVES depends on its owner, so this is a switch:
-    // an owner that is not a session cannot resolve through the session list and
-    // must say what it resolves against instead.
     const owner = target.owner
     switch (owner.kind) {
       case "project":
-        // A project terminal belongs to no session, so it resolves against the
-        // project list on its own.
         applyProjectTerminalDeepLink(
           spine,
           target.terminalId,
@@ -5150,8 +3623,6 @@ function resolveRouteTarget(
         sessionId = owner.sessionId
         break
       case "standalone":
-        // No owner to resolve against, so the only question is whether the
-        // terminal is still there.
         applyStandaloneTerminalDeepLink(
           spine,
           target.terminalId,
@@ -5170,13 +3641,8 @@ function resolveRouteTarget(
     setRouteNotFound(sessionId)
     return
   }
-  // A terminal the address names that has closed is reported where the user
-  // asked for it, on every arrival, Back included, never quietly swapped for
-  // another part of the agent.
   if (target.kind === "terminal" && !ownerHasTerminal(spine.terminals, target.owner, target.terminalId)) {
-    // An editor address is about the agent's worktree, which is still there:
-    // the terminal it passed through is incidental, so the agent opens with its
-    // editor and the address drops the terminal.
+    // An editor route targets the agent's worktree, so drop the closed terminal instead of 404ing.
     if (withEditor) {
       const firstTab: SelectedTarget = { kind: "agent", sessionId, tabId: session.slot_tab_id }
       leaveTakenAwayEntry(null, sessionLabel(session), addressShowing(firstTab, changes), () =>
@@ -5187,33 +3653,15 @@ function resolveRouteTarget(
     setTerminalNotFound(target.terminalId, target.owner)
     return
   }
-  // `changes` travels with the target rather than after it: `syncUrl` reads the
-  // screen off state, so committing them separately would write the address
-  // from a half-applied route and strip `/changes` off the URL being resolved.
-  //
-  // The `"replace"` is belt and braces (every caller is already parked on this
-  // hash), passed so the call site states the intent: a restore, not a new
-  // position.
   applyDeepLinkSelection(session, spine.terminals, target, "replace", changes, stack)
 }
 
-// The session a route target belongs to, or null for a terminal owned by
-// something that is not a session. The lossy `ownerSessionId` is right here
-// because every caller only asks whether there is session-scoped state to
-// resolve; a non-session owner has none, whichever kind it is.
 function targetSessionId(target: SelectedTarget): string | null {
   if (target.kind === "agent") return target.sessionId
   return ownerSessionId(target.owner)
 }
 
-// Retire the not-found screen once a spine carries the agent its URL names.
-// Nothing else on the spine path clears the flag: the prune returns early with
-// no selection to prune, so without this the screen sticks after the agent
-// comes back, and on a phone it is the whole shell.
-//
-// Re-checking that the URL still names the flagged agent is belt and braces:
-// any patch carrying a target already clears the flag. It stays because it
-// makes "never re-read a stale hash" true by inspection.
+// Clears a not-found screen when a newer spine contains the missing route target.
 function retryRouteNotFound(spine: Spine): void {
   const missing = state.routeNotFound
   if (!missing) return
@@ -5223,7 +3671,6 @@ function retryRouteNotFound(spine: Spine): void {
   resolveRoute(spine, route)
 }
 
-// Whether the address still names what was missing and the spine now has it.
 function missingIsBack(
   spine: Spine,
   missing: RouteNotFound,
@@ -5246,9 +3693,6 @@ function missingIsBack(
   }
 }
 
-// The URL names an agent this workspace does not have. Clear the selection and
-// hand the surfaces something truthful to render (see `AgentNotFound`); pressing
-// Back onto a deleted agent is a normal thing to do.
 function setRouteNotFound(sessionId: string): void {
   const prev = state.selectedSessionId
   setState(
@@ -5265,9 +3709,6 @@ function setRouteNotFound(sessionId: string): void {
   switchChangesSubscription(prev, null)
 }
 
-// The URL names a terminal that has closed. Like an agent that is gone, the
-// address stays as it is and the surfaces say so (see `TerminalNotFound`),
-// offering a new terminal for the same owner.
 function setTerminalNotFound(terminalId: string, owner: TerminalOwnerRef): void {
   const prev = state.selectedSessionId
   setState(
@@ -5284,36 +3725,22 @@ function setTerminalNotFound(terminalId: string, owner: TerminalOwnerRef): void 
   switchChangesSubscription(prev, null)
 }
 
-// A not-found screen has nothing for the in-app editor to be about, so it closes
-// with no write: the address keeps naming what was asked for. The standalone tab
-// keeps its surface, and says not found itself.
+// Closes the in-app editor on not-found; standalone editor tabs render their own not-found state.
 function notFoundEditorPatch(): Partial<DuxState> {
   return state.standaloneEditor ? {} : { editorTarget: null, editorRoute: null }
 }
 
-// The route parsed from the URL at module load, restored once the first spine
-// lands (a target can't be resolved until the session list exists). One-shot:
-// consumed (and cleared) on the first `applyWorkspace` so later spine refetches don't
-// re-yank a user who has since navigated away.
+// One-shot boot URL route resolved against the first spine (overwritten if popstate beats it).
 const bootRoute: Route =
   typeof location !== "undefined"
     ? parseRoute(location.hash ?? "")
     : { target: null, changes: false, editor: null, standalone: false, theater: false }
-// All three halves are mutable: a popstate that beats the first spine
-// overwrites them with the address the browser actually moved to (see
-// `applyUrlRoute`), so the restore resolves that rather than a boot hash the
-// user has already left.
 let pendingDeepLink: SelectedTarget | null = bootRoute.target
 let pendingDeepLinkStack: AgentAddress | null = bootRoute.stack ?? null
 let pendingDeepLinkChanges = bootRoute.changes
 let pendingDeepLinkEditor = bootRoute.editor
 let pendingDeepLinkTheater = bootRoute.theater
 
-// Route a normalized route target onto an already-resolved session: restore a
-// still-present terminal or extra tab, else fall back to the session-slot tab.
-// Shared by every restore path so all of them honor tabs and terminals alike.
-// `changes` is committed in the same patch as the target, never after it, so
-// the URL is only ever written from a whole route.
 function applyDeepLinkSelection(
   session: Spine["sessions"][number],
   terminals: readonly TerminalView[],
@@ -5323,12 +3750,6 @@ function applyDeepLinkSelection(
   stack?: AgentAddress | null,
 ): void {
   if (target.kind === "terminal") {
-    // A handler per owner variant, not `if (owner.kind !== "session") return`.
-    //
-    // An early return is silent about which owner it declines and keeps
-    // declining a third kind that has no other restore path, dropping the
-    // user's position with no trace. Written as a match, a new variant cannot
-    // be added without answering for it here.
     const terminal = target
     matchOwner(target.owner, {
       session: (owner) => {
@@ -5336,17 +3757,11 @@ function applyDeepLinkSelection(
           selectAgentAddress(session, terminal.terminalId, stack?.tabId ?? null, urlMode, changes)
           return
         }
-        // The terminal the address was about has closed: say so, and put that
-        // address back if something rewrote it meanwhile.
         setTerminalNotFound(terminal.terminalId, owner)
         syncUrl("replace")
       },
-      // Project-terminal links restore through `applyProjectTerminalDeepLink`,
-      // which resolves them against the project rather than a session, so they
-      // never reach this function. Nothing to do, stated rather than implied.
+      // Project and standalone terminals resolve before reaching this function.
       project: () => {},
-      // Standalone links restore through `applyStandaloneTerminalDeepLink` for
-      // the same reason, and never reach this function either.
       standalone: () => {},
     })
     return
@@ -5355,15 +3770,11 @@ function applyDeepLinkSelection(
     !isFirstTab(session, target.tabId) &&
     session.tabs.some((t) => t.id === target.tabId)
   ) {
-    // An extra-tab deep link: restore it only if the tab still exists, else fall
-    // through to the session-slot tab. `persist: false` because merely FOLLOWING
-    // a shared link must not rewrite the workspace-shared remembered tab for
-    // everyone that opens it.
+    // `persist: false` so following a link does not overwrite the shared remembered tab.
     selectTab(target.sessionId, target.tabId, { persist: false, urlMode, changes })
     return
   }
   if (!isFirstTab(session, target.tabId) && !isSlotTabOf(target.sessionId, target.tabId)) {
-    // The tab the address names has closed, here or on another device.
     const firstTab: SelectedTarget = {
       kind: "agent",
       sessionId: target.sessionId,
@@ -5382,8 +3793,7 @@ function applyDeepLinkSelection(
     )
     return
   }
-  // A first tab named by its own id is the tab asked for; only the agent's own
-  // address leaves the choice to the remembered tab.
+  // An explicit slot-tab id or traversal opens the slot tab; bare agent links use the remembered tab.
   if (traversing || isFirstTab(session, target.tabId)) {
     selectTab(target.sessionId, session.slot_tab_id, { persist: false, urlMode, changes })
     return
@@ -5391,8 +3801,6 @@ function applyDeepLinkSelection(
   selectSessionRoute(target.sessionId, urlMode, changes)
 }
 
-// Arrive at an address naming one of an agent's terminals and the tab above it.
-// The terminal is what the address is about, so typing goes to it.
 function selectAgentAddress(
   session: Spine["sessions"][number],
   terminalId: string,
@@ -5411,15 +3819,10 @@ function selectAgentAddress(
   })
 }
 
-// Restore the boot URL against the first spine: the terminal when it still
-// exists, else the session, else the not-found screen. The mobile shell lands
-// on the screen the URL names, which is what makes an agent link open its
-// terminal rather than leaving the hub on top of it. Nothing is pushed: the
-// browser is already parked on this entry.
 function restoreDeepLink(spine: Spine): void {
   const link = pendingDeepLink
   if (!link) return
-  pendingDeepLink = null // one-shot, whatever the outcome
+  pendingDeepLink = null
   if (phoneEditorAddress(parseRoute(currentHash())) !== null) {
     applyUrlRoute()
     return
@@ -5434,8 +3837,6 @@ function restoreDeepLink(spine: Spine): void {
   })
 }
 
-// Restore a project-terminal route against a spine, or say the terminal is not
-// found when either the project or the terminal is gone.
 function applyProjectTerminalDeepLink(
   spine: Spine,
   terminalId: string,
@@ -5454,9 +3855,6 @@ function applyProjectTerminalDeepLink(
   setTerminalNotFound(terminalId, owner)
 }
 
-// The standalone twin of `applyProjectTerminalDeepLink`: select the terminal
-// when the workspace still carries it, and say it is not found when it is gone.
-// There is no owner to check first, which is the only difference.
 function applyStandaloneTerminalDeepLink(
   spine: Spine,
   terminalId: string,
@@ -5471,16 +3869,7 @@ function applyStandaloneTerminalDeepLink(
   setTerminalNotFound(terminalId, owner)
 }
 
-// Deep-link intent re-armed on an events-socket reconnect, distinct from the
-// boot `pendingDeepLink` one-shot: a reconnect can eject to the welcome screen
-// while the agent is momentarily `detached`, wiping the hash, and the boot
-// one-shot is spent. The route is captured before any spine apply can wipe it
-// and restored only once the agent is back to `active`, since restoring while
-// still `detached` ping-pongs with the eject.
-//
-// It carries the whole position, not just the target: `parseSelectionHash`
-// reads `#/agent/<sid>/changes` as no link, so a target-only intent would drop
-// a user reading changed files onto the terminal screen.
+// Re-armed on socket reconnect so a transient `detached` eject restores once the agent is `active`.
 interface ReconnectDeepLink {
   target: SelectedTarget
   stack: AgentAddress | null
@@ -5489,34 +3878,18 @@ interface ReconnectDeepLink {
 }
 let reconnectDeepLink: ReconnectDeepLink | null = null
 
-// How long the re-armed intent stays live, measured from the latest
-// events-socket reopen, which `armReconnectDeepLink` refreshes `armedAt` on. A
-// best-effort bound well above a normal provider resume: an agent that never
-// returns to `active` within it gives up rather than chase indefinitely. A
-// sleep gets a fresh window on the wake-triggered reopen, so this mostly only
-// bites a resume that is genuinely stuck.
+// Window from the latest reconnect open before giving up on a stuck resume.
 const RECONNECT_DEEPLINK_TTL_MS = 60_000
 
-// Set by `ejectSelectionForReconnect` immediately around its own
-// `selectSession(null)` call, and cleared (to `false`) by every OTHER entry
-// into `selectSession`. This is how `restoreReconnectDeepLink` tells "the
-// center pane's transient reconnect-eject just cleared the selection" apart
-// from "the user deliberately navigated (including to home) on their own":
-// only the former should be undone once the agent comes back.
+// Distinguishes `ejectSelectionForReconnect` from user-initiated home navigation.
 let lastClearWasReconnectEject = false
 
-// Capture the current route as the reconnect deep-link intent. Called from the
-// events socket's reconnect `onOpen` BEFORE `loadWorkspace`, so the hash is read
-// while it still names the agent (the transient eject happens later, during the
-// spine apply).
 function armReconnectDeepLink(): void {
   if (typeof location === "undefined") {
     reconnectDeepLink = null
     return
   }
-  // Through `parseRoute`, never `parseSelectionHash`: the latter's regexes are
-  // anchored, so a hash carrying the `/changes` suffix parses as null and the
-  // whole reconnect would arm nothing.
+  // Use `parseRoute` so `/changes` suffixes are preserved instead of parsing as null.
   const route = parseRoute(location.hash ?? "")
   if (route.target) {
     reconnectDeepLink = {
@@ -5527,12 +3900,7 @@ function armReconnectDeepLink(): void {
     }
     return
   }
-  // The hash reads as home. This is either a genuine "nothing was deep-linked"
-  // reconnect, OR a second (or later) reopen arriving after OUR OWN transient
-  // eject already wiped the hash while the agent was still resuming from the
-  // first drop. The boot one-shot is already spent, so if we discard the
-  // still-armed intent here the user is stranded. Keep it alive and refresh its
-  // `armedAt` so this fresh reopen grants the agent another full resume window.
+  // Keep an unexpired intent alive across repeat drops after our transient eject cleared the hash.
   if (
     reconnectDeepLink &&
     Date.now() - reconnectDeepLink.armedAt <= RECONNECT_DEEPLINK_TTL_MS
@@ -5543,10 +3911,6 @@ function armReconnectDeepLink(): void {
   reconnectDeepLink = null
 }
 
-// Re-restore a reconnect deep-link once the agent is present and active again.
-// Runs on every spine apply while an intent is armed; it self-clears on success,
-// on a genuine deletion, on a deliberate navigation away, or on TTL expiry, so
-// it never re-yanks a user or chases a phantom session.
 function restoreReconnectDeepLink(spine: Spine): void {
   const armed = reconnectDeepLink
   if (!armed) return
@@ -5555,32 +3919,17 @@ function restoreReconnectDeepLink(spine: Spine): void {
     restoreSessionScopedReconnect(spine, armed, armedTarget.sessionId)
     return
   }
-  // A handler per owner variant, not a predicate plus a nullable id: reducing
-  // the owner to a nullable session id would silently drop an unhandled kind's
-  // restoration intent, while the matcher's object literal is missing a key the
-  // moment a variant is added, which is a compile error here.
   const terminal = armedTarget
   matchOwner(terminal.owner, {
     session: (owner) =>
       restoreSessionScopedReconnect(spine, armed, owner.sessionId),
     project: (owner) =>
       restoreAgentlessTerminalReconnect(spine, armed, terminal.terminalId, owner),
-    // A standalone terminal restores on exactly the same terms as a project one
-    // (no resume phase, no reconnect eject, so the selection normally survives
-    // on its own), so it shares the restore rather than getting a near-copy of
-    // it. The owner is passed through because it is what `selectTerminal` needs.
     standalone: (owner) =>
       restoreAgentlessTerminalReconnect(spine, armed, terminal.terminalId, owner),
   })
 }
 
-// The agentless half of `restoreReconnectDeepLink`: a terminal owned by a
-// project or by nothing, which restore on identical terms.
-//
-// Neither has a resume phase and neither pane issues the reconnect eject, so
-// the selection normally survives on its own and this disarms as a no-op. The
-// one restorable gap is a selection cleared by our own eject while the intent
-// was armed; any deliberate navigation disarms instead.
 function restoreAgentlessTerminalReconnect(
   spine: Spine,
   armed: ReconnectDeepLink,
@@ -5590,17 +3939,14 @@ function restoreAgentlessTerminalReconnect(
   const sel = state.selectedSessionId
   const cur = state.selectedTarget
   if (cur?.kind === "terminal" && cur.terminalId === terminalId) {
-    // Still on the armed terminal: the route survived, nothing to undo.
     reconnectDeepLink = null
     return
   }
   if (sel !== null || cur !== null) {
-    // The user moved somewhere else on their own; respect it.
     reconnectDeepLink = null
     return
   }
   if (!lastClearWasReconnectEject) {
-    // A deliberate home navigation, not our eject.
     reconnectDeepLink = null
     return
   }
@@ -5608,9 +3954,6 @@ function restoreAgentlessTerminalReconnect(
     reconnectDeepLink = null
     return
   }
-  // The owner must still be there too, where there IS one. A standalone
-  // terminal has no owner that could have gone, so its existence is the whole
-  // question; a project terminal's project must have survived as well.
   const ownerStillThere =
     owner.kind === "project"
       ? spine.projects.some((p) => p.id === owner.projectId)
@@ -5618,10 +3961,6 @@ function restoreAgentlessTerminalReconnect(
   const exists =
     ownerStillThere && ownerHasTerminal(spine.terminals, owner, terminalId)
   if (!exists) return // keep waiting within the TTL (the spine may lag)
-  // A replace: this restores the position the browser is ALREADY parked on
-  // (the hash still names it, or our own eject rewrote it). Pushing would add
-  // an entry per reconnect, so a flaky link would put an unbounded pile of
-  // duplicates between the user and home.
   selectTerminal(terminalId, owner, {
     urlMode: "replace",
     changes: armed.changes,
@@ -5629,27 +3968,16 @@ function restoreAgentlessTerminalReconnect(
   reconnectDeepLink = null
 }
 
-// The session-scoped half of `restoreReconnectDeepLink`: an agent target, or a
-// terminal owned by a session. `armedSessionId` is the session to wait for and
-// is never null, because the caller reached here by MATCHING an owner variant
-// that has one rather than by reducing an owner to a nullable id.
 function restoreSessionScopedReconnect(
   spine: Spine,
   armed: ReconnectDeepLink,
   armedSessionId: string,
 ): void {
   const sel = state.selectedSessionId
-  // The user actively moved to a DIFFERENT agent since we armed, respect it and
-  // drop the intent so we never yank them back.
   if (sel !== null && sel !== armedSessionId) {
     reconnectDeepLink = null
     return
   }
-  // A cleared selection (`null`) is ambiguous on its own: it is either the
-  // transient reconnect-eject we are here to undo, or the user deliberately
-  // navigating home (a "back to home" control, say) while the agent was still
-  // resuming. `lastClearWasReconnectEject` disambiguates: only our own eject
-  // leaves it `true`. A deliberate clear must disarm, not merely wait.
   if (sel === null && !lastClearWasReconnectEject) {
     reconnectDeepLink = null
     return
@@ -5660,20 +3988,11 @@ function restoreSessionScopedReconnect(
   }
   const session = spine.sessions.find((s) => s.id === armedSessionId)
   if (!session) {
-    // Genuinely gone (deleted here or by another client): a deletion legitimately
-    // ejects to home, so drop the intent rather than resurrect a phantom.
     reconnectDeepLink = null
     return
   }
-  // Wait until the agent has finished resuming (back to `active`). Until then we
-  // stay armed: a still-`detached` agent is about to be ejected by the center
-  // pane, and restoring now would just ping-pong with that eject.
+  // Wait for `active` so restoring does not ping-pong with the detached eject.
   if (session.status !== "active") return
-  // The agent is present and running again. If the eject already cleared the
-  // selection, re-restore the captured route; if it never cleared, this is a
-  // no-op. Either way, disarm.
-  // A replace, for the same reason as the project-terminal branch above: this is
-  // a restore of the position the URL already named, not a move the user made.
   if (sel !== armedSessionId) {
     applyDeepLinkSelection(
       session,
@@ -5687,21 +4006,9 @@ function restoreSessionScopedReconnect(
   reconnectDeepLink = null
 }
 
-// Select an agent session as the streamed target.
-//
-// Restores the agent's remembered tab-focus (`resolveFocusedTab`, backed by
-// `SessionView.last_focused_tab`) by routing through `selectTab` when that tab
-// is still live, so the wiring matches an explicit tab click. A read of the
-// memory only: `selectTab` owns persisting an actual switch.
-//
-// Every caller is a user's request for the agent, so it also lets go of a tab
-// resting on the idle screen after a clean exit (`endedInViewTab`): clicking the
-// agent already in view is how the user asks for it to start again.
+/** Selects an agent session (restoring its remembered tab or phone view) and releases `endedInViewTab`. */
 export function selectSession(id: string | null): void {
   const extra = id === null ? undefined : { endedInViewTab: null }
-  // Asking for an agent names no part of it, so a phone opens it on the part
-  // this device left it on. An address that names the agent is a position and
-  // never comes through here.
   const session = id === null ? undefined : state.spine?.sessions.find((s) => s.id === id)
   const phoneTerminal = session === undefined ? null : phoneOpeningTerminal(session)
   if (id !== null && phoneTerminal !== null) {
@@ -5711,44 +4018,24 @@ export function selectSession(id: string | null): void {
   selectSessionRoute(id, undefined, undefined, extra)
 }
 
-// The screen half of a route commit. A selection carries it so the target and
-// the screen land in ONE state patch, which is what lets `syncUrl` write a whole
-// route; `undefined` means "the ordinary derivation" (a target is the terminal
-// screen), and only a route that explicitly names `/changes` passes `true`.
 function screenPatch(changes?: boolean): { mobileScreen: MobileScreen } | object {
   return changes ? { mobileScreen: "changes" as const } : {}
 }
 
-// The editor half of a selection commit. Moving to a session other than the
-// open editor's closes the editor in the same patch, because the hash must name
-// the visible position and dropping the suffix alone leaves the two
-// disagreeing. Closing also drops the standalone surface flag, as every editor
-// clear outside popstate does. `openEditor` overrides this patch with its own,
-// which is how its selection move and its open land as one commit.
+// Closes any open editor whose root does not match `target` in the same commit as the selection.
 function editorSelectionPatch(target: SelectedTarget | null): Partial<DuxState> {
   const openRoot = state.editorRoute?.root ?? state.editorTarget?.root ?? null
   if (openRoot === null) return {}
-  // Compared as ROOTS, not as session ids, so a terminal-rooted editor is kept
-  // by a selection of its own terminal and closed by everything else. An
-  // agent's editor keeps its old behavior for free: every tab and every
-  // session-owned terminal of that agent resolves to the same agent root.
   if (target !== null && sameRoot(editorRootForTarget(target), openRoot)) return {}
   return { editorTarget: null, editorRoute: null, standaloneEditor: false }
 }
 
-// `selectSession` with control over how the URL is written. `urlMode:
-// "replace"` is for a move the user did not make. `extra` is a state patch
-// committed in the same `setState` as the selection, and so serialized by the
-// same single `syncUrl` write, which is what lets a selection move and an
-// editor open land as one history entry.
 function selectSessionRoute(
   id: string | null,
   urlMode?: "replace",
   changes?: boolean,
   extra?: Partial<DuxState>,
 ): void {
-  // Any deliberate selection (to an agent OR to null/home) means the user took
-  // control. See `ejectSelectionForReconnect` below for the one carve-out.
   lastClearWasReconnectEject = false
   const prev = state.selectedSessionId
   if (id === null) {
@@ -5758,9 +4045,6 @@ function selectSessionRoute(
   const session = state.spine?.sessions.find((s) => s.id === id)
   const focusedTab = session ? resolveFocusedTab(session) : null
   if (session && focusedTab !== null && !isFirstTab(session, focusedTab)) {
-    // A remembered extra tab is still live: select it directly so the
-    // hash/changes wiring and the persistence write match an explicit tab
-    // click exactly.
     selectTab(id, focusedTab, { urlMode, changes, extra })
     return
   }
@@ -5770,31 +4054,19 @@ function selectSessionRoute(
       selectedTarget: { kind: "agent", sessionId: id, tabId: slotTab },
       selectedSessionId: id,
       ...theaterPatch({ kind: "agent", sessionId: id, tabId: slotTab }),
-      // Re-selecting the same session keeps its loaded data; a real switch
-      // enters the loading window so the pane shows a spinner, not the
-      // previous session's files.
       changes: prev === id ? state.changes : loadingChanges(id),
       ...editorSelectionPatch({ kind: "agent", sessionId: id, tabId: slotTab }),
       ...screenPatch(changes),
-      // LAST, and the snapshot is decided around the whole merged patch for
-      // exactly that reason: a caller's `extra` may carry a mode of its own
-      // (the editor's suspend does), and it is the winning flag the snapshot
-      // has to agree with.
+      // Applied last so `withTheaterLayout` sees any theater override in `extra`.
       ...(extra ?? {}),
     }),
   )
-  // Move the per-session changed-files subscription, THEN fetch; subscribing
-  // before the GET means an invalidation that races the fetch is never missed.
+  // Subscribe before fetching so an invalidation racing the GET is not missed.
   switchChangesSubscription(prev, id)
   syncUrl(urlMode)
   if (prev !== id) void restartChanges(id)
 }
 
-// The terminal a phone opens an agent on when the request names no part of it
-// (a row of the list), or null when it opens on the agent: the view this
-// device last left the agent in, or its terminals when the agent is stopped
-// while one of them runs, because that is the only part with anything live in
-// it. Opening it never starts the agent.
 function phoneOpeningTerminal(session: SessionView): string | null {
   if (!isMobileViewport()) return null
   const dock = dockTerminalIds(session.id)
@@ -5811,8 +4083,6 @@ function phoneOpeningTerminal(session: SessionView): string | null {
   return lastShownTerminal(session.id, dock)
 }
 
-// The agent's terminal shown last on this device while it is still running,
-// else the first in its dock.
 function lastShownTerminal(sessionId: string, dock: string[]): string | null {
   return resolveStackOpening({
     addressTerminal: null,
@@ -5824,9 +4094,7 @@ function lastShownTerminal(sessionId: string, dock: string[]): string | null {
   }).activeTerminal
 }
 
-// The phone's agent/terminals switch: show the part that is not on screen, the
-// agent's tab this page showed last or the terminal used last. Another part is
-// another position, so it pushes and Back flips back.
+/** Switches between an agent's provider tab and its dock terminal on mobile. */
 export function switchPhonePart(sessionId: string): void {
   const target = state.selectedTarget
   if (target?.kind === "terminal" && target.owner.kind === "session") {
@@ -5838,51 +4106,29 @@ export function switchPhonePart(sessionId: string): void {
   selectTerminal(terminal, { kind: "session", sessionId })
 }
 
-// Drop the focused target and land on home. The target is cleared FIRST so any
-// synchronous re-render shows the fallback; the URL is written after, and the
-// screen follows the empty target (see `setState`). Home names no editor, so
-// an open one closes in the same commit (`editorSelectionPatch`).
 function clearSelection(urlMode?: "replace", extra?: Partial<DuxState>): void {
   const prev = state.selectedSessionId
   setState(
     withTheaterLayout({
       selectedTarget: null,
       selectedSessionId: null,
-      // Nothing focused is nothing to fill the screen with, so home is never in
-      // theater; the pane's own memory is untouched and brings it back.
       theater: false,
       changes: emptyChanges(),
       ...editorSelectionPatch(null),
       ...(extra ?? {}),
     }),
   )
-  // Drop the previous session's changed-files subscription; there is no global
-  // watch to clear, so the cross-client clobber is gone by construction.
   switchChangesSubscription(prev, null)
   syncUrl(urlMode)
 }
 
-// The one carve-out to `selectSession`'s "any clear disarms the reconnect
-// intent" rule, for the center pane's transient reconnect-eject and never for a
-// user-initiated navigation. It marks this `selectSession(null)` as our own
-// eject, so `restoreReconnectDeepLink` can tell it apart from a deliberate home
-// navigation: only the former is undone once the agent is `active` again.
+/** Transiently clears selection during a reconnect so `restoreReconnectDeepLink` can restore it. */
 export function ejectSelectionForReconnect(): void {
-  // A replace, not a push: the eject is transient (the reconnect re-restore
-  // undoes it), so it must not leave a home entry between the user and the
-  // agent they were on.
   selectSessionRoute(null, "replace")
   lastClearWasReconnectEject = true
 }
 
-// The center pane saw its agent's first tab end cleanly (`slotTabEndedInView`).
-// The agent is still there, so its address is still true: the user stays on
-// it, with no history write, and the tab rests on the idle screen rather than
-// relaunching under someone who just quit it.
-//
-// The one exception is a reconnect still settling for this agent: there the
-// stop is the transient one an events-socket drop reports, and the eject the
-// reconnect restore knows how to undo is kept exactly as it was.
+/** Holds a cleanly exited first tab idle on screen, or ejects if a reconnect is settling. */
 export function settleSlotTabExit(sessionId: string, tabId: string): void {
   if (reconnectArmedFor(sessionId)) {
     ejectSelectionForReconnect()
@@ -5893,8 +4139,6 @@ export function settleSlotTabExit(sessionId: string, tabId: string): void {
   setState({ endedInViewTab: tabId })
 }
 
-// Whether a reconnect deep-link intent is live and names this agent, or a
-// terminal it owns.
 function reconnectArmedFor(sessionId: string): boolean {
   const armed = reconnectDeepLink
   if (!armed) return false
@@ -5905,14 +4149,7 @@ function reconnectArmedFor(sessionId: string): boolean {
   return armedSession === sessionId
 }
 
-// Focus a specific provider tab of a session. Naming the session-slot tab is
-// equivalent to `selectSession`. The changed files belong to the SESSION, so the
-// subscription/fetch key off `sessionId` regardless of tab.
-//
-// Persists the choice as the agent's remembered tab-focus, fire and forget, so
-// a later `selectSession` restores it on any client of the same server. Pass
-// `persist: false` for a selection that must not rewrite that shared memory,
-// such as following a link rather than stating an intent.
+/** Selects an agent tab and persists focus to the server unless `opts.persist === false`. */
 export function selectTab(
   sessionId: string,
   tabId: string,
@@ -5920,9 +4157,6 @@ export function selectTab(
     persist?: boolean
     urlMode?: "replace"
     changes?: boolean
-    // Same contract as `selectSessionRoute`'s: a patch committed in the same
-    // setState, threaded through when a remembered tab diverts an
-    // `openEditor` selection here.
     extra?: Partial<DuxState>
   },
 ): void {
@@ -5945,18 +4179,12 @@ export function selectTab(
   persistFocusedTab(sessionId, isSlotTabOf(sessionId, tabId) ? null : tabId)
 }
 
-// A click on a pill in the tab strip. Like `selectSession`, it is a request for
-// the tab, so a tab resting on the idle screen after a clean exit lets go and
-// can start again; `selectTab` itself keeps the rest for its internal callers.
+/** User tab-strip click: selects the tab and releases any `endedInViewTab` hold. */
 export function clickTab(sessionId: string, tabId: string): void {
   selectTab(sessionId, tabId, { extra: { endedInViewTab: null } })
 }
 
-// Per-session bookkeeping for the fire-and-forget focus-tab PUT: only the
-// latest intended `(generation, tabId)` is kept. Rapid tab switching settles
-// out of order, so a stale generation whose value differs from the current
-// intent re-issues a PUT (`shouldRefireFocusPut`), keeping the server's last
-// write equal to the user's last click.
+// Tracks latest focus-tab PUT per session so out-of-order replies re-issue the final click.
 const focusPutIntent = new Map<
   string,
   { generation: number; tabId: string | null }
@@ -5982,29 +4210,19 @@ function fireFocusedTabPut(
   })
 }
 
-// Select a companion terminal as the streamed target. A session-owned terminal
-// retains its owning session id so session-scoped UI keeps resolving; a project
-// terminal has NO session context (`selectedSessionId` stays null and the
-// changes pane shows its empty state, since changed files belong to a session's
-// worktree, and the project's source checkout has no diff pipeline).
+/** Selects a terminal; session-owned terminals keep their parent session's changes subscription. */
 export function selectTerminal(
   terminalId: string,
   owner: TerminalOwnerRef,
   opts?: {
     urlMode?: "replace"
     changes?: boolean
-    // Same contract as `selectSessionRoute`'s: a patch committed in the same
-    // setState, so opening a terminal's editor is one navigation and one
-    // history entry rather than a selection followed by an open.
     extra?: Partial<DuxState>
   },
 ): void {
   const prev = state.selectedSessionId
-  // Lossy on purpose: `selectedSessionId` exists to scope session-only UI, so
-  // "is this owner a session" is the entire question. Any other owner leaves it
-  // null, which is exactly the state a project terminal already puts it in.
   const sessionId = ownerSessionId(owner)
-  // The row record, not the workspace, which does not list a tab just added.
+  // Read from the row cache rather than the spine, which may not list a newly added tab yet.
   const rowId = terminalRowOf(terminalId)
   if (rowId !== null) lastShownRowTab.set(rowId, terminalId)
   setState(
@@ -6012,42 +4230,28 @@ export function selectTerminal(
       selectedTarget: { kind: "terminal", terminalId, owner },
       selectedSessionId: sessionId,
       ...theaterPatch({ kind: "terminal", terminalId, owner }),
-      // Switching from the agent to one of its own terminals keeps the same
-      // session's loaded changes; only a different session (or a project
-      // terminal, which has none) enters loading/empty.
       changes:
         sessionId === null
           ? emptyChanges()
           : prev === sessionId
             ? state.changes
             : loadingChanges(sessionId),
-      // A terminal of the editor's own session keeps the editor, and so does
-      // the terminal whose OWN editor is open; anything else closes it, the
-      // same rule as an agent selection.
       ...editorSelectionPatch({ kind: "terminal", terminalId, owner }),
       ...screenPatch(opts?.changes),
       ...(sessionId === null ? {} : dockTerminalPatch(sessionId, terminalId)),
       ...(opts?.extra ?? {}),
     }),
   )
-  // The changed files belong to the SESSION, so subscribe/fetch the parent
-  // session even when a companion terminal is the streamed target; a project
-  // terminal drops the subscription entirely.
   switchChangesSubscription(prev, sessionId)
   syncUrl(opts?.urlMode)
   if (sessionId !== null && prev !== sessionId) void restartChanges(sessionId)
 }
 
-// What bringing one of an agent's terminals to the front of its dock changes:
-// the dock remembers it, and a layout with the dock folded away opens so the
-// terminal asked for is on screen. Arriving at the agent this way opens it the
-// way a link naming the terminal does.
 function dockTerminalPatch(sessionId: string, terminalId: string): Partial<DuxState> {
   writeStackMemory(sessionId, { terminal: terminalId })
   const stackTerminals = { ...state.stackTerminals, [sessionId]: terminalId }
   const dock = dockTerminalIds(sessionId)
-  // A dock that was empty had no layout of its own: its first terminal opens
-  // the way an arrival does.
+  // An empty dock resolves its initial layout like an arrival.
   const current =
     sessionId === state.selectedSessionId && dock.some((id) => id !== terminalId)
       ? state.stackLayouts[sessionId]
@@ -6069,37 +4273,26 @@ function dockTerminalPatch(sessionId: string, terminalId: string): Partial<DuxSt
   return { stackTerminals, stackLayouts: { ...state.stackLayouts, [sessionId]: layout } }
 }
 
-// An agent's own terminals, in its dock's order.
 function dockTerminalIds(sessionId: string): string[] {
   const own = (state.spine?.terminals ?? [])
     .filter((t) => t.owner.kind === "session" && t.owner.session_id === sessionId)
     .sort((a, b) => a.sort_order - b.sort_order)
-  // A drag just made is the order on screen until the server confirms it.
   const order = state.pendingTerminalOrder
   return (order ? reorderById(own, order) : own).map((t) => t.id)
 }
 
-// Put an agent's stack in a layout from one of its controls (the dock strip's
-// buttons, the floating layout pill, a divider drag that folded a part). The
-// choice is remembered for this device, so the agent reopens in it. Both parts
-// are held through the change and refit once at the layout they land in.
+/** Persists a user-chosen stack layout and shifts typing focus if it folds away the active part. */
 export function setStackLayout(sessionId: string, layout: ComputerLayout): void {
   if (state.stackLayouts[sessionId] === layout) return
   holdLayoutForGesture(0)
   writeStackMemory(sessionId, { layout })
   const stackLayouts = { ...state.stackLayouts, [sessionId]: layout }
-  // A layout the user chose that folds away the part typing goes to moves
-  // typing to the part left on screen, and the address, which names that part,
-  // follows: a press, with no dialog up. The layout itself rides no address.
   const typing = typingAfterLayout(sessionId, stackLayouts)
   const moved = typing === null ? null : stackPartPatch(sessionId, typing)
   setState({ stackLayouts, ...(moved ?? {}) })
   if (moved !== null) fallBackTo(() => syncUrl("replace"))
 }
 
-// The part typing goes to once the selected agent's stack is in `stackLayouts`,
-// read off the same model the stack draws from, or null when it is not on
-// screen here.
 function typingAfterLayout(
   sessionId: string,
   stackLayouts: DuxState["stackLayouts"],
@@ -6125,31 +4318,21 @@ function typingAfterLayout(
   }).typingPtyId
 }
 
-// Record the layout an agent opened in, so it holds while the user works in
-// it: the opening rule reads the address and the agent's state, and either can
-// change under an open agent without that being a request to move anything.
-// Not remembered: memory is what the user chose, not what an opening decided.
+/** Latches the initial opening layout in memory (without persisting to device preferences). */
 export function settleStackOpening(sessionId: string, layout: ComputerLayout): void {
   if (sessionId !== state.selectedSessionId) return
   if (state.stackLayouts[sessionId] !== undefined) return
   setState({ stackLayouts: { ...state.stackLayouts, [sessionId]: layout } })
 }
 
-// Make one part of an agent's stack the one typing goes to: a press into its
-// terminal does it. Focus moving between the parts on screen is not a move to
-// another position, so the address, which names the part typing goes to, is
-// rewritten rather than pushed.
+/** Moves typing focus within an agent's stack and rewrites the URL in place. */
 export function chooseStackPart(sessionId: string, ptyId: string): void {
   const patch = stackPartPatch(sessionId, ptyId)
   if (patch === null) return
   setState(patch)
-  // Through the fallback's collapse: when the entry behind already names the
-  // part pressed into, the page goes back onto it rather than writing a copy.
   fallBackTo(() => syncUrl("replace"))
 }
 
-// The store's half of moving typing to one part of an agent's stack, or null
-// when it is already there.
 function stackPartPatch(sessionId: string, ptyId: string): Partial<DuxState> | null {
   const cur = state.selectedTarget
   if (cur?.kind === "terminal" && cur.terminalId === ptyId) return null
@@ -6164,25 +4347,17 @@ function stackPartPatch(sessionId: string, ptyId: string): Partial<DuxState> | n
   }
 }
 
-// Hand the store the part typing actually goes to when the one it names is
-// folded away. The view changed, not the position, so nothing is written to the
-// address or to history: the address keeps naming what the link or Back named,
-// and an open dialog keeps its own entry.
+/** Reconciles the typing target in state without writing the URL or disturbing modal history. */
 export function reconcileStackPart(sessionId: string, ptyId: string): void {
   setState(stackPartPatch(sessionId, ptyId) ?? {})
 }
 
-// The Start on a stopped agent's band or its short card: start its first tab,
-// and put the stack back in the layout this device last chose for it, or the
-// split.
+/** Starts a stopped agent's first tab and restores its remembered (or split) stack layout. */
 export function startStoppedAgent(sessionId: string, tabId: string): void {
   setStackLayout(sessionId, layoutOnStart(readStackMemory(sessionId).layout))
   startDormantTab(sessionId, tabId)
 }
 
-// The terminal beside a closed one in an agent's dock, read off the dock as it
-// stood before the close: the one to its right, else the one to its left, as
-// long as it is still there.
 function dockNeighbour(
   before: readonly TerminalView[],
   pendingOrder: string[] | null,
@@ -6195,7 +4370,6 @@ function dockNeighbour(
       .filter((t) => t.owner.kind === "session" && t.owner.session_id === sessionId)
       .slice()
       .sort((a, b) => a.sort_order - b.sort_order)
-  // The dock as it was drawn: a drag the server has not confirmed yet included.
   const drawn = own(before)
   const order = (pendingOrder ? reorderById(drawn, pendingOrder) : drawn).map((t) => t.id)
   const alive = new Set(own(now).map((t) => t.id))
@@ -6207,8 +4381,6 @@ function dockNeighbour(
   return null
 }
 
-// The tab beside a closed tab of a terminal row as it stood before the close,
-// to its right else its left, or null when no other tab of the row is left.
 function terminalRowNeighbour(
   before: readonly TerminalView[],
   now: readonly TerminalView[],
@@ -6225,8 +4397,6 @@ function terminalRowNeighbour(
   return null
 }
 
-// The agent alone once its dock has emptied under the user: the tab this page
-// last showed. A dormant first tab stays resting (`heldFirstTab`).
 function showAgentAfterDock(spine: Spine, sessionId: string): void {
   const session = spine.sessions.find((s) => s.id === sessionId)
   if (session === undefined) return
@@ -6238,23 +4408,14 @@ function showAgentAfterDock(spine: Spine, sessionId: string): void {
   selectTab(sessionId, tabId, { urlMode: "replace", persist: false })
 }
 
-// Spawn a new companion terminal for a session via REST. The 201 reply
-// carries the new terminal id, so we focus it immediately, opening its PTY
-// socket (`TerminalPane`), rather than waiting for a `terminal_created` frame.
-// The terminal also lands in the spine via the `sessions.changed` refetch, which
-// fills in its label/status; focusing first is safe because the PTY socket only
-// needs the ids the create returned. A failure surfaces as a toast.
+/** Spawns a companion terminal for a session and selects it immediately from the 201 response. */
 export function createTerminal(sessionId: string): void {
   const appliedAtStart = workspaceApplies
   terminalsApi
     .create(sessionId)
     .then(async (created) => {
       const id = created.terminal_id
-      // A workspace that landed while the create was in flight and does not
-      // list the new terminal may already have seen it end, and nothing would
-      // clear a selection of a terminal that is gone. Ask the server's live
-      // list before opening it, not the workspace document, which can still
-      // predate the create; when it cannot answer, open it as usual.
+      // If a spine landed mid-create without this terminal, check the live list before selecting it.
       if (workspaceApplies !== appliedAtStart && !spineListsTerminal(state.spine?.terminals, id)) {
         const live = await terminalsApi.list().catch(() => null)
         if (Array.isArray(live) && !live.some((t) => t.id === id)) {
@@ -6274,8 +4435,7 @@ export function createTerminal(sessionId: string): void {
     )
 }
 
-// Spawn a new project terminal (a plain shell at the project's repo root with
-// no agent attached) via REST, then focus it, mirroring `createTerminal`.
+/** Spawns a project-owned terminal at the project root and selects it. */
 export function createProjectTerminal(projectId: string): void {
   terminalsApi
     .createForProject(projectId)
@@ -6291,9 +4451,7 @@ export function createProjectTerminal(projectId: string): void {
     )
 }
 
-// Spawn a new STANDALONE terminal (a plain shell in the user's home directory,
-// owned by neither an agent nor a project) via REST, then focus it, mirroring
-// `createTerminal`. It takes no id, because nothing has to exist first.
+/** Spawns a standalone terminal in the user's home directory and selects it. */
 export function createStandaloneTerminal(): void {
   terminalsApi
     .createStandalone()
@@ -6311,21 +4469,13 @@ export function createStandaloneTerminal(): void {
     )
 }
 
-// The row a create's answer names, learnt before any workspace document lists
-// the new terminal, so its pane drives the row from its first frame.
 function noteCreatedRow(created: { terminal_id: string; row_id?: string }): void {
   if (created.row_id !== undefined) noteTerminalRow(created.terminal_id, created.row_id)
 }
 
-// Terminals this page created that no applied workspace document has listed
-// yet. A document made before such a terminal existed can arrive after the
-// create's answer, so a document that leaves one out does not prove it ended.
+// Newly created terminals not yet seen in a workspace document, preventing a stale spine from pruning them.
 const createdTerminalsNotYetListed = new Set<string>()
 
-// A document left out a terminal this page just created. The server's live list
-// says whether it is still running; once it says the terminal is gone, the
-// selection is pruned the way it is for any ended terminal. When the list
-// cannot answer, the terminal stays on screen and the next document asks again.
 function checkCreatedTerminalStillRuns(terminalId: string): void {
   terminalsApi.list().then(
     (live) => {
@@ -6340,8 +4490,7 @@ function checkCreatedTerminalStillRuns(terminalId: string): void {
   )
 }
 
-// Add a tab at the end of a terminal row and open it. A refusal (the row at its
-// tab limit) is said in the server's words.
+/** Adds a tab to a terminal row and selects it. */
 export function addTerminalRowTab(rowId: string, owner: TerminalOwnerRef): void {
   if (state.addRowTabInFlight.includes(rowId)) return
   setState({ addRowTabInFlight: [...state.addRowTabInFlight, rowId] })
@@ -6361,24 +4510,17 @@ export function addTerminalRowTab(rowId: string, owner: TerminalOwnerRef): void 
     })
 }
 
-// A terminal row's tabs in the order just dragged, and, once the server has
-// answered, when: the document sequence then and the revision the answer named.
 export type PendingRowTabOrder = PendingTabOrder
 
-// Put a terminal row's tabs in the order just dragged. The order shows at once
-// and until the workspace catches up with it (`reconcilePendingRowTabOrder`); a
-// refusal puts the row back and says why.
+/** Optimistically reorders a terminal row's tabs until confirmed by the server. */
 export function reorderTerminalRow(rowId: string, orderedIds: string[]): void {
   const entry: PendingRowTabOrder = { ids: orderedIds, answered: null }
   setState({ pendingRowTabOrder: { ...state.pendingRowTabOrder, [rowId]: entry } })
   terminalsApi.reorderRow(rowId, orderedIds).then(
     (reordered) => {
-      // Only this request's own overlay: a later drag is waiting on its own answer.
       if (state.pendingRowTabOrder[rowId] !== entry) return
       const minRev = reordered?.min_workspace_rev ?? null
-      // A document at or past the named revision may have arrived before this
-      // answer; it is newer than the drag, so it shows now rather than at the
-      // next document.
+      // Drop the overlay immediately if a workspace at or past `minRev` already landed.
       if (minRev !== null && appliedWorkspaceRev !== null && appliedWorkspaceRev >= minRev) {
         const { [rowId]: _dropped, ...rest } = state.pendingRowTabOrder
         setState({ pendingRowTabOrder: rest })
@@ -6401,7 +4543,6 @@ export function reorderTerminalRow(rowId: string, orderedIds: string[]): void {
   )
 }
 
-// Open the confirmation for closing a terminal row, every tab of it.
 export function openDeleteTerminalRow(rowId: string): void {
   setState({ deleteTerminalRowTarget: rowId })
 }
@@ -6410,8 +4551,7 @@ export function closeDeleteTerminalRow(): void {
   setState({ deleteTerminalRowTarget: null })
 }
 
-// Close a terminal row, every tab of it, in one request. The selection leaves
-// it through the spine prune, as it does for a closed terminal.
+/** Closes every tab of a terminal row in one request. */
 export function deleteTerminalRow(
   rowId: string,
   accepted: readonly string[] | null = null,
@@ -6421,8 +4561,7 @@ export function deleteTerminalRow(
   )
 }
 
-// The tab a press on a terminal row's list entry opens: the one this page last
-// showed in the row while it is still there, else `terminalId`.
+/** Returns the last shown tab in `terminalId`'s row if still live, else `terminalId`. */
 export function terminalRowLanding(terminalId: string): string {
   const terminals = state.spine?.terminals ?? []
   const rowId = terminals.find((t) => t.id === terminalId)?.row?.id
@@ -6433,12 +4572,8 @@ export function terminalRowLanding(terminalId: string): string {
     : terminalId
 }
 
-// The tab last shown in each terminal row on this page, by row id.
 const lastShownRowTab = new Map<string, string>()
 
-// Open the close-terminal confirmation dialog for a companion terminal. The TUI
-// always confirms before killing a terminal's running process, so the web does
-// too.
 export function openDeleteTerminal(terminalId: string): void {
   setState({ deleteTerminalTarget: terminalId })
 }
@@ -6447,9 +4582,7 @@ export function closeDeleteTerminal(): void {
   setState({ deleteTerminalTarget: null })
 }
 
-// Resolve a terminal's owner from the spine: the terminal carries its owner, so
-// this is a lookup by id and a conversion. Undefined when the terminal has
-// already vanished.
+/** Resolves a terminal's owner from the current spine, or undefined if gone. */
 export function findTerminalOwner(
   terminalId: string,
 ): TerminalOwnerRef | undefined {
@@ -6457,8 +4590,6 @@ export function findTerminalOwner(
   return terminal ? ownerRefFromWire(terminal.owner) : undefined
 }
 
-// The DELETE endpoint for a terminal is nested under its owner, so which URL to
-// call is an owner decision and gets an exhaustive switch of its own.
 function terminalDeleteRequest(
   owner: TerminalOwnerRef,
   terminalId: string,
@@ -6469,7 +4600,6 @@ function terminalDeleteRequest(
       return terminalsApi.remove(owner.sessionId, terminalId, accepted)
     case "project":
       return terminalsApi.removeForProject(owner.projectId, terminalId, accepted)
-    // Un-nested, because there is no owner to nest under.
     case "standalone":
       return terminalsApi.removeStandalone(terminalId, accepted)
     default:
@@ -6477,10 +4607,7 @@ function terminalDeleteRequest(
   }
 }
 
-// Close a terminal via REST. The owner is resolved from the spine across every
-// owner kind, since a session-only scan would make project terminals
-// undeletable, and a terminal that already vanished is a no-op. A focused
-// terminal's selection clears through the spine prune, not from here.
+/** Closes a terminal via its owner's REST endpoint; selection clears on the next spine prune. */
 export function deleteTerminal(
   terminalId: string,
   accepted: readonly string[] | null = null,
@@ -6494,20 +4621,11 @@ export function deleteTerminal(
   )
 }
 
-// --- Agent tabs -------------------------------------------------------------
+// --- Agent tabs ---
 
-// Add an extra tab to a session, then focus it. The 201 reply carries the new
-// tab id; focus it immediately (opening its PTY socket, which launches it fresh)
-// rather than waiting for the spine refetch, mirroring `createTerminal`. The "+"
-// is disabled while a create is in flight so a double-click can't spawn two tabs.
-// Agent tabs this page added that no applied workspace document has listed yet,
-// for the same reason as `createdTerminalsNotYetListed`.
+// Newly added tabs not yet seen in a workspace document, preventing a stale spine from pruning them.
 const addedAgentTabsNotYetListed = new Set<string>()
 
-// A document left out an agent tab this page just added. The server's live read
-// of the agent says whether the tab is still there; once it says the tab or the
-// agent is gone, the selection is pruned the way it is for any closed tab. When
-// the read cannot answer, the tab stays on screen and the next document asks again.
 function checkAddedAgentTabStillThere(sessionId: string, tabId: string): void {
   sessionsApi.liveTabs(sessionId).then(
     (live) => {
@@ -6528,6 +4646,7 @@ function pruneAddedAgentTab(tabId: string): void {
   pruneSelectionIfGone(spine, spine.sessions, spine.terminals, state.pendingTerminalOrder)
 }
 
+/** Adds an extra provider tab to a session and selects it immediately from the 201 reply. */
 export function addTab(sessionId: string, provider?: string): void {
   if (state.createTabInFlight.includes(sessionId)) return
   setState({ createTabInFlight: [...state.createTabInFlight, sessionId] })
@@ -6540,8 +4659,6 @@ export function addTab(sessionId: string, provider?: string): void {
     .then((created) => {
       clearInFlight()
       addedAgentTabsNotYetListed.add(created.tab_id)
-      // A newly-added tab launches immediately (never dormant), so just focus it;
-      // the pane subscribes on mount.
       selectTab(sessionId, created.tab_id)
     })
     .catch((e) => {
@@ -6550,10 +4667,6 @@ export function addTab(sessionId: string, provider?: string): void {
     })
 }
 
-// Open the close-tab confirmation; closing always confirms. Two gestures do not
-// come here: an agent's only tab, whose close the server refuses and whose menu
-// item is disabled with the reason, and the Task Manager's first-tab row, which
-// is a Stop and routes to `openStopAgent`.
 export function openCloseTab(sessionId: string, tabId: string): void {
   setState({ closeTabTarget: { sessionId, tabId } })
 }
@@ -6562,8 +4675,6 @@ export function closeCloseTab(): void {
   setState({ closeTabTarget: null })
 }
 
-// Open the stop-tab confirmation, from a running tab's menu. Stopping always
-// confirms: it ends whatever the tab's session was doing.
 export function openStopTab(sessionId: string, tabId: string): void {
   setState({ stopTabTarget: { sessionId, tabId } })
 }
@@ -6572,8 +4683,7 @@ export function closeStopTab(): void {
   setState({ stopTabTarget: null })
 }
 
-// The server raises a stop's outcome as a status, so only a refused request
-// toasts here; focus stays, since the pane now shows the tab's dormant card.
+/** Stops a running tab's process without closing the tab; outcome rides the status stream. */
 export function stopTab(
   sessionId: string,
   tabId: string,
@@ -6584,10 +4694,7 @@ export function stopTab(
   )
 }
 
-// Open the POLITE detach confirmation, from the agent's row menu.
-// `killSessionPty` behind it asks every one of the agent's provider processes to
-// shut down, waits the configured grace, then forces whatever is left; the agent
-// stays in the list as Detached.
+/** Opens the polite detach confirmation (graceful shutdown; agent remains listed as Detached). */
 export function openStopAgent(sessionId: string): void {
   setState({ stopAgentTarget: sessionId })
 }
@@ -6596,7 +4703,6 @@ export function closeStopAgent(): void {
   setState({ stopAgentTarget: null })
 }
 
-// Open the recreate-working-copy confirmation, from the agent's row menu.
 export function openRecreateWorkingCopy(sessionId: string): void {
   setState({ recreateWorkingCopyTarget: sessionId })
 }
@@ -6605,12 +4711,7 @@ export function closeRecreateWorkingCopy(): void {
   setState({ recreateWorkingCopyTarget: null })
 }
 
-// Open the FORCED stop confirmation, from the Task Manager's row for an agent's
-// first tab. That row is a Force stop control, not a close: what the user is
-// asking for on a process monitor is to end the process the row is showing
-// numbers for, not to delete the tab it runs in. It is the immediate path, like
-// everything else on that surface, so nothing waits out the shutdown grace; the
-// agent still stays in the list as Detached.
+/** Opens the immediate force-stop confirmation (Task Manager; skips shutdown grace). */
 export function openForceStopAgent(sessionId: string): void {
   setState({ forceStopAgentTarget: sessionId })
 }
@@ -6619,21 +4720,13 @@ export function closeForceStopAgent(): void {
   setState({ forceStopAgentTarget: null })
 }
 
-// Close a tab via REST. Any tab may go, the slot tab included: the server hands
-// the slot on and names the successor back as `promoted`, and reports
-// `{ detached }` when the close took the agent's last live tab. An agent's only
-// tab is refused by the engine.
-//
-// Nothing is optimistic: focus and latches move only once the DELETE resolves,
-// or a failed request would leave the UI navigated away from a live tab with no
-// rollback. Focus must leave the closed tab, since subscribing relaunches it.
+/** Closes a tab after the server confirms, moving focus off it so subscribing does not relaunch it. */
 export function closeTab(
   sessionId: string,
   tabId: string,
   accepted: readonly string[] | null = null,
 ): Promise<AttachedBlocker[] | null> {
-  // The neighbour is read from the strip the user is looking at when they ask,
-  // before the answer can change it.
+  // Capture the neighbour from the strip as shown before the DELETE changes it.
   const listed = state.spine?.sessions.find((s) => s.id === sessionId)
   const neighbour = tabAfterClose(
     listed
@@ -6647,9 +4740,7 @@ export function closeTab(
   )
   const closing = tabsApi.remove(sessionId, tabId, accepted).then((closed) => {
       dropTabStarted(tabId)
-      // Record the promotion before anything reads the slot: the spine is still
-      // the pre-close one here, so `slotTabIdFor` would otherwise answer with
-      // the tab that was just deleted.
+      // Record slot promotion before reading `slotTabIdFor`, since the spine is still pre-close.
       if (closed?.promoted) {
         setState({
           pendingSlotTab: {
@@ -6667,8 +4758,6 @@ export function closeTab(
         target.sessionId === sessionId &&
         target.tabId === tabId
       if (!focused) {
-        // Typing is in the dock, but the closed tab was the one on top of it,
-        // and the address names it: both move to the neighbour.
         if (state.selectedSessionId === sessionId && shownStackTab(sessionId) === tabId) {
           const onTop = neighbour ?? slotTabIdFor(sessionId)
           writeStackMemory(sessionId, { tab: onTop })
@@ -6677,17 +4766,7 @@ export function closeTab(
         }
         return
       }
-      // Land on the tab beside the closed one, like a browser tab, DIRECTLY via
-      // `selectTab`, not `selectSession`: the spine may still be stale at this
-      // point (no `sessions.changed` refetch has pruned it yet), and
-      // `selectSession` would resolve the remembered tab against that stale
-      // spine, which can still name the tab we just deleted. With no neighbour
-      // to name, whichever tab holds the slot NOW (the promoted one after a
-      // slot close) is the answer.
-      //
-      // A replace, through a fallback: the closed tab is no place to come back
-      // to, so its entry becomes the neighbour's, or the entry behind is gone
-      // back to when it already names the neighbour.
+      // Select via `selectTab` (not `selectSession`) so a stale spine cannot re-focus the closed tab.
       const landing = neighbour ?? slotTabIdFor(sessionId)
       fallBackTo(() => selectTab(sessionId, landing, { urlMode: "replace" }))
     })
@@ -6696,24 +4775,17 @@ export function closeTab(
   )
 }
 
-// Reorder one agent's tab strip. `orderedIds` must be the complete set of its tab
-// ids, validated server-side as a strict permutation. The optimistic overlay
-// clears when the next spine confirms the order, or on error. Which tab holds
-// the slot does not change.
+/** Optimistically reorders a session's tab strip (`orderedIds` must be a complete permutation). */
 export function reorderTabs(sessionId: string, orderedIds: string[]): void {
   const entry: PendingTabOrder = { ids: orderedIds, answered: null }
   setState({ pendingTabOrder: { ...state.pendingTabOrder, [sessionId]: entry } })
   const drop = () => {
-    // Only this request's own overlay: a later reorder that replaced it is still
-    // waiting on its own answer.
     if (state.pendingTabOrder[sessionId] !== entry) return
     const { [sessionId]: _dropped, ...rest } = state.pendingTabOrder
     setState({ pendingTabOrder: rest })
   }
   tabsApi.reorder(sessionId, orderedIds).then(
     (reordered) => {
-      // Answered: the overlay now only bridges the wait for a document made
-      // after this answer, which retires it whatever order it shows.
       if (state.pendingTabOrder[sessionId] !== entry) return
       setState({
         pendingTabOrder: {
@@ -6729,17 +4801,13 @@ export function reorderTabs(sessionId: string, orderedIds: string[]): void {
       })
     },
     (e) => {
-      // A rejected reorder is never reconciled by a spine, so the overlay would
-      // linger forever.
       drop()
       notifyError(e instanceof Error ? e.message : "Could not reorder the tabs.")
     },
   )
 }
 
-// Retarget a tab's provider (effective on its next launch). Validated up front
-// against the configured list, mirroring `changeAgentProvider`. Resolves `true`
-// on success, `false` (after toasting) so a dialog can stay open.
+/** Changes a tab's provider for its next launch; resolves false (after toasting) on refusal. */
 export async function retargetTab(
   sessionId: string,
   tabId: string,
@@ -6758,9 +4826,7 @@ export async function retargetTab(
   }
 }
 
-// Make a tab the agent's first tab. Nothing is shown ahead of the server: the
-// pin moves when the workspace document says so, on every device at once, and
-// the server's status confirms it. A refusal says why.
+/** Pins a tab as the agent's first tab; reflected once the server pushes the updated spine. */
 export function makeTabFirst(sessionId: string, tabId: string): void {
   tabsApi
     .makeFirst(sessionId, tabId)
@@ -6769,12 +4835,7 @@ export function makeTabFirst(sessionId: string, tabId: string): void {
     )
 }
 
-// Explicitly start a dormant tab from its dormant card. Selection is immediate,
-// because it is what the press meant and navigating away mid-flight must stick.
-// The latch waits for the server's answer, so the card stays up and no PTY
-// socket opens until the launch is dispatched: the socket path refuses a tab
-// whose last run failed, and this route is the only way past that. A refusal
-// leaves the card where it is and says why.
+/** Starts a dormant tab from its card, latching it started only after the server accepts. */
 export function startDormantTab(sessionId: string, tabId: string): void {
   selectTab(sessionId, tabId)
   tabsApi
@@ -6785,14 +4846,6 @@ export function startDormantTab(sessionId: string, tabId: string): void {
     )
 }
 
-// Latch a tab as started by this client so the dormant card does not sit in
-// front of a launch already on its way. Only the card's own button needs it,
-// for the gap between the server accepting the start and the spine reporting
-// the tab live.
-//
-// `applyWorkspace` drops it when the tab goes live and equally when the spine
-// says the run failed, which is the same launch coming back with a verdict.
-// There is no timer: neither outcome arriving is not a state a clock improves.
 function markTabStarted(tabId: string): void {
   if (state.startedDormantTabs.includes(tabId)) return
   setState({ startedDormantTabs: [...state.startedDormantTabs, tabId] })
@@ -6805,18 +4858,12 @@ function dropTabStarted(tabId: string): void {
   })
 }
 
-// An extra tab's PTY socket found the tab gone (`isTabGone`), closed by another
-// client mid-retry. The route will keep 404ing, so the started-dormant latch is
-// cleared here: `applyWorkspace` only clears it once a tab goes live, which this
-// one never will. The toast says why the pane stopped retrying.
+/** Clears the dormant-start latch and notifies when a retrying PTY socket hits 404 (tab closed). */
 export function handleTabGone(tabId: string): void {
   dropTabStarted(tabId)
   notifyError("This tab was closed elsewhere.")
 }
 
-// Open the discard-confirmation dialog for an unstaged file. The TUI confirms
-// every discard because it's destructive: an untracked file is deleted, a
-// tracked one loses its working-tree changes. The web mirrors that.
 export function openDiscard(target: DiscardTarget): void {
   setState({ discardTarget: target })
 }
@@ -6825,14 +4872,7 @@ export function closeDiscard(): void {
   setState({ discardTarget: null })
 }
 
-// Ask the server to discard a file's working-tree changes. The server re-derives
-// the tracked/untracked distinction from live git status and rejects the command
-// if the file is staged, so this never trusts the client about the destructive
-// outcome.
-//
-// A destructive act is always confirmed once it lands, in words that say what
-// went, so the caller hands over the row it discarded: a folded folder is many
-// files, and a repository of its own goes with its history.
+/** Discards working-tree changes for `row` (re-validated server-side) and confirms with a toast. */
 export function discardFile(sessionId: string, row: ChangedFileView): void {
   git
     .discard(sessionId, row.path, discardConfirmation(row))
@@ -6846,9 +4886,7 @@ export function openCommit(sessionId: string): void {
   setState({ commitTarget: sessionId, commitDraft: state.commitDrafts[sessionId] ?? "" })
 }
 
-// Closes Commit without committing, keeping its message for the agent while
-// the agent exists. The box keeps the text too, so the dialog does not empty
-// while it animates out.
+/** Closes the commit dialog while preserving the draft for this agent (and keeping text during close animation). */
 export function closeCommit(): void {
   const target = state.commitTarget
   if (target === null) return
@@ -6859,8 +4897,7 @@ export function closeCommit(): void {
   })
 }
 
-// A commit of `message` landed for `sessionId`: the message is no longer a
-// draft, and Commit closes when it is still open on that agent with that text.
+/** Clears the saved draft and closes Commit when a matching commit message lands. */
 export function commitLanded(sessionId: string, message: string): void {
   const kept = state.commitDrafts[sessionId] === message
   const open = state.commitTarget === sessionId && state.commitDraft === message
@@ -6886,28 +4923,15 @@ export function setCommitDraft(text: string): void {
   setState({ commitDraft: text })
 }
 
-// Open the code-editor overlay for a session. Selecting the session first
-// points the engine's changed-files watch at its worktree, so the file list
-// comes from the same broadcast the changes pane uses. `initialPath` is seeded
-// through `editorOpenFile`, so an external open uses the same preview model as
-// the tree. Does not clear the session's tab list: `editorTabs` outlives
-// `closeEditor` and only `editorClearSession` drops it.
+/** Opens the code editor for `root` (overlay on desktop, standalone route on mobile), keeping existing tabs. */
 export function openEditor(
   root: EditorRoot,
   initialPath: string | null = null,
   mode: EditorViewMode = "file",
   opts?: { urlMode?: "replace" },
 ): void {
-  // An image path never opens in diff mode: there is no text to diff, so a
-  // changed image clicked in the Changes pane (which asks for "diff") must
-  // show the picture rather than dead-end on the binary-diff refusal. This
-  // is the open choke point; `editorOpenFile` coerces too, and the render
-  // keeps the image arm above the diff arm as defense in depth.
   const effectiveMode: EditorViewMode = editorMode(root, mode, initialPath)
-  // The overlay does not render on a phone, so its address would be one the
-  // screen cannot show (and would outrank the changes screen in the hash).
-  // The phone's editor is the standalone surface in this same tab, the road
-  // the Changes list takes, so an opener that reaches here goes there too.
+  // Mobile renders no overlay; open the standalone editor route in this tab instead.
   if (isMobileViewport()) {
     openStandaloneEditorInThisTab(root, { mode: effectiveMode, path: initialPath })
     return
@@ -6917,18 +4941,9 @@ export function openEditor(
     editorRoute: { root, mode: effectiveMode, path: initialPath },
     ...theaterSuspendPatch(),
   }
-  // Tab seeding first: it touches only `editorTabs`, which the URL never
-  // serializes, so ordering it before the route commit changes nothing the
-  // history sees.
   if (initialPath !== null)
     editorOpenFile(root, initialPath, { mode: effectiveMode })
-  // Opening the editor pushes, so one Back closes it and lands where it was
-  // opened from. A selection move and the editor open are one navigation, so
-  // they commit as one setState and one `syncUrl`, never two pushes with a
-  // never-visited agent screen between. `urlMode: "replace"` is for restores.
-  //
-  // A terminal root selects its terminal rather than a session: the editor's
-  // address rides on the target's hash, so the two must name the same thing.
+  // Commit target selection and editor open in one patch so history gets a single entry.
   if (root.kind === "terminal") {
     const selected = state.selectedTarget
     if (
@@ -6956,40 +4971,18 @@ export function openEditor(
 
 export function closeEditor(opts?: { urlMode?: "replace" }): void {
   if (state.editorTarget === null && state.editorRoute === null) return
-  // The surface flag drops with the editor state, the same rule every
-  // non-popstate clear follows (see `clearEditorStateSilently`): a standalone
-  // shell kept up over a closed editor is the boot spinner forever. Unreachable
-  // from the standalone UI today (its body hides the Close button), so this is
-  // defense in depth.
   setState(
     withTheaterLayout({
       editorTarget: null,
       editorRoute: null,
       standaloneEditor: false,
-      // Landing back on the pane restores whatever mode it remembers, which is
-      // the other half of the suspend `openEditor` wrote.
       ...theaterResumePatch(),
     }),
   )
-  // Closing is a move too (Esc, the Close button): the push-key drops its
-  // editor bit, so this pushes the closed position like any other navigation
-  // between two real places. The popstate path never comes through here (see
-  // `syncEditorStateFromRoute`), so Back itself writes nothing.
   syncUrl(opts?.urlMode)
 }
 
-// EditorBody reports its active tab here on every change of mode/path, which
-// is what keeps the URL naming the file actually on screen. Same push key
-// before and after (the editor stays open), so `syncUrl` REPLACES: switching
-// files inside the editor never piles up history entries. A report for a
-// session whose editor is not open is dropped: a late effect from an
-// unmounting body must not resurrect a closed editor's suffix.
-//
-// `view` is how the editor is looking at the newly active file. It is taken
-// only on a MOVE to another file or mode: a report of the file the route
-// already names keeps the route's view, which is what lets an address's view
-// survive the editor mounting with its defaults. A spot still waiting to be
-// gone to (`line`, `top`) never moves with it: it was about the other file.
+/** Syncs `editorRoute` and URL when `EditorBody` switches active tab or mode (ignores stale/unchanged reports). */
 export function editorSyncActiveTab(
   root: EditorRoot,
   mode: EditorViewMode,
@@ -7007,10 +5000,7 @@ export function editorSyncActiveTab(
   syncUrl()
 }
 
-// How the editor is looking at its active file changed by the person's hand
-// (Preview, a language picked, a reopen in another encoding): written in place,
-// a replace, since it is the same position. A report about a file the route no
-// longer names is dropped.
+/** Replaces the active file's view query parameters (preview, language, encoding) in the URL. */
 export function editorSyncView(
   root: EditorRoot,
   path: string,
@@ -7027,9 +5017,7 @@ export function editorSyncView(
   syncUrl()
 }
 
-// The arrival's cursor and scroll have been gone to, or cannot be (the file is
-// showing a preview, or is binary): they leave the route and the address, and
-// the rest of the view stays.
+/** Clears one-shot arrival coordinates (`line`, `top`) from the route once handled. */
 export function editorConsumeArrival(root: EditorRoot, path: string): void {
   const cur = state.editorRoute
   if (cur === null || !sameRoot(cur.root, root) || cur.path !== path) return
@@ -7043,21 +5031,13 @@ export function editorConsumeArrival(root: EditorRoot, path: string): void {
   syncUrl()
 }
 
-// --- Editor tabs: thin store wrappers over the pure reducer (lib/editorTabs.ts).
-// Each mutates only `editorTabs[rootKey(root)]`, leaving every other root's
-// tabs untouched. Components/dialogs call ONLY these, never the pure functions
-// directly, so the store stays the single place that knows how to read/write
-// the per-root slice.
+// --- Editor tabs ---
 
 export function editorTabsFor(root: EditorRoot): EditorTabsState {
   return state.editorTabs[rootKey(root)] ?? emptyTabsState()
 }
 
-// Skips `setState` when `next` is reference-equal to the session's current
-// tabs state, which is what a reducer returns when nothing changed. `useDux()`
-// is an unselective `useSyncExternalStore`, so every consumer re-renders on
-// every `setState`, and a no-op dispatch on each keystroke would fan out a
-// global re-render for nothing.
+// Skips `setState` on reference-equal reducer output to avoid fanning out global re-renders on no-ops.
 function setEditorTabsFor(
   root: EditorRoot,
   next: EditorTabsState,
@@ -7066,28 +5046,17 @@ function setEditorTabsFor(
   const key = rootKey(root)
   if (state.editorTabs[key] === next) return
   setState({ ...also, editorTabs: { ...state.editorTabs, [key]: next } })
-  // A tab that no longer exists takes its cached draft with it (per-tab
-  // discard confirmed, a deleted file closing its tabs, a rename collision),
-  // whether or not an EditorBody is mounted at the time. And the unload
-  // guard tracks the STORE dirty flags, which outlive the editor body: it
-  // stays armed while the editor is closed over a dirty cached draft, and a
-  // discard that clears the last flag disarms it.
   pruneRootDrafts(key, new Set(next.tabs.map((t) => t.id)))
   syncBeforeUnloadGuard(hasAnyDirtyTab(state.editorTabs))
 }
 
-// Open, activate or preview-replace a file in a session's tab list; the
-// promotion rules live in `openFile` in `lib/editorTabs.ts`. `opts.mode` is an
-// explicit mode intent and retargets an already-open tab; omit it for a plain
-// activation, so re-clicking an open path never flips its diff view back.
+/** Opens, activates, or preview-replaces a file tab; omitting `opts.mode` preserves an open tab's mode. */
 export function editorOpenFile(
   root: EditorRoot,
   path: string,
   opts: { mode?: EditorViewMode; pin?: boolean } = {},
 ): void {
-  // An image path never opens or retargets into diff mode (see openEditor's
-  // comment); an undefined mode stays undefined so a plain activation keeps
-  // its no-intent semantics.
+  // Keep `undefined` untouched so plain activation preserves an existing diff view.
   const mode =
     opts.mode !== undefined ? editorMode(root, opts.mode, path) : undefined
   const prev = editorTabsFor(root)
@@ -7105,9 +5074,7 @@ export function editorOpenFile(
   )
 }
 
-// The mode a tab may actually open in. Two coercions, both to "file", and both
-// because the alternative is a dead end rather than a view: an image has no
-// text to diff, and a terminal root has no diff at all (see `rootHasDiff`).
+// Coerces to "file" when the root has no diff pipeline or the path is a binary image.
 function editorMode(
   root: EditorRoot,
   mode: EditorViewMode,
@@ -7120,7 +5087,6 @@ function editorMode(
 export function editorActivateTab(root: EditorRoot, tabId: string): void {
   const prev = editorTabsFor(root)
   const next = editorActivateTabPure(prev, tabId)
-  // Pressing another open tab's pill brings a file to the front like an open.
   setEditorTabsFor(
     root,
     next,
@@ -7130,16 +5096,10 @@ export function editorActivateTab(root: EditorRoot, tabId: string): void {
   )
 }
 
-// Promote a tab to permanent: double-click on the row/pill, or the tab's first
-// edit (a dirty preview tab is promoted so an edit is never silently discarded
-// by a later preview-replace).
 export function editorPinTab(root: EditorRoot, tabId: string): void {
   setEditorTabsFor(root, editorPinTabPure(editorTabsFor(root), tabId))
 }
 
-// Mirrors the buffer's dirty state up to the store so the strip's dot and the
-// close-confirm gating read from one place, without putting file contents in
-// the global store (see lib/editorTabs.ts header comment).
 export function editorSetTabDirty(
   root: EditorRoot,
   tabId: string,
@@ -7156,21 +5116,11 @@ export function editorSetTabMode(
   setEditorTabsFor(root, editorSetTabModePure(editorTabsFor(root), tabId, mode))
 }
 
-// Unconditional close (post-confirm, or the tab was clean). Picks the next
-// active tab via the VS Code right-then-left rule.
 export function editorCloseTab(root: EditorRoot, tabId: string): void {
   setEditorTabsFor(root, editorCloseTabPure(editorTabsFor(root), tabId))
 }
 
-// Rename retarget: rewrite the path of the tab(s) affected by renaming a file
-// or folder from `from` to `to`. See `lib/editorTabs.ts` `renameTabPaths` for
-// the folder-prefix rewrite and the pre-existing-destination-tab collision
-// close.
-//
-// The route moves in the same step when it names a file under `from`, its view
-// with it: the editor's own reports would otherwise name the new path before
-// the editor's per-path state (a picked language, a chosen encoding) had
-// followed, and the view the address carried would be lost in between.
+/** Retargets open tabs and the active `editorRoute` (preserving view state) across a file or folder rename. */
 export function editorRenameTabPaths(
   root: EditorRoot,
   from: string,
@@ -7190,28 +5140,19 @@ export function editorRenameTabPaths(
   if (moved !== null) syncUrl()
 }
 
-// Where `path` lands when `from` is renamed to `to`, a folder's contents
-// included, or null when the rename does not touch it.
 function renamedUnder(path: string, from: string, to: string): string | null {
   if (path === from) return to
   return path.startsWith(`${from}/`) ? to + path.slice(from.length) : null
 }
 
-// Close every tab under a deleted file or folder path. See
-// `lib/editorTabs.ts` `closeTabsUnderPath`.
 export function editorCloseTabsUnderPath(root: EditorRoot, path: string): void {
   setEditorTabsFor(root, editorCloseTabsUnderPathPure(editorTabsFor(root), path))
 }
 
-// Drop all of a root's editor tabs, because the thing it was rooted at is gone
-// from the spine. See the `editorTabs` prune in `applyWorkspace`, which calls
-// this for any key no longer present.
 export function editorClearRoot(root: EditorRoot): void {
   clearEditorTabsForKey(rootKey(root))
 }
 
-// The same by raw key, for the prune, which is walking keys whose roots it can
-// no longer reconstruct: the target they named is exactly what has vanished.
 function clearEditorTabsForKey(key: string): void {
   clearRootDrafts(key)
   if (!(key in state.editorTabs)) return
@@ -7221,7 +5162,6 @@ function clearEditorTabsForKey(key: string): void {
   syncBeforeUnloadGuard(hasAnyDirtyTab(state.editorTabs))
 }
 
-// Open the dirty-tab close confirmation.
 export function openEditorCloseTab(root: EditorRoot, tabId: string): void {
   setState({ editorCloseTabTarget: { root, tabId } })
 }
@@ -7238,10 +5178,7 @@ export function closeDelete(): void {
   setState({ deleteTarget: null })
 }
 
-// Ask the server to delete an agent session. `deleteWorktree` opts into the
-// destructive removal of the git worktree on disk (default off in the UI).
-// `branches` is the dialog's two branch boxes, or `null` when it showed none,
-// and `deleteFolder` its folder box, `null` when it showed none.
+/** Deletes an agent session; `branches` and `deleteFolder` are null when omitted by the dialog. */
 export function deleteSession(
   sessionId: string,
   deleteWorktree: boolean,
@@ -7252,10 +5189,7 @@ export function deleteSession(
   return guardedChange(
     sessionsApi.remove(sessionId, deleteWorktree, branches, accepted, deleteFolder),
     (e) => {
-      // A 409 is a refusal (a tab is still launching, or a delete is already in
-      // flight). The server already surfaces that message over the `/ws/events`
-      // status stream, so don't toast it a second time. Mirrors
-      // `toastCreateError`.
+      // 409 refusals already surface over `/ws/events`; avoid duplicating the toast.
       if (e instanceof SessionsApiError && e.status === 409) return
       notifyError(
         e instanceof Error ? e.message : "Could not delete the session.",
@@ -7264,8 +5198,6 @@ export function deleteSession(
   )
 }
 
-// Open the rename dialog for a session, pre-filling the current custom title
-// (empty when none, so the placeholder shows the branch or folder name).
 export function openRename(sessionId: string): void {
   const session = state.spine?.sessions.find((s) => s.id === sessionId)
   setState({
@@ -7279,8 +5211,7 @@ export function closeRename(): void {
   setState({ renameTarget: null, renameDraft: "", renameBranch: false })
 }
 
-// Whether the agent being renamed has a branch its name can become. An agent
-// the spine no longer has is treated as having one, the stricter reading.
+// Treats an absent session as branch-named (the stricter validation rule).
 function renameTargetBranchNamed(): boolean {
   const session = state.spine?.sessions.find((s) => s.id === state.renameTarget)
   return session ? supportsBranchGit(session.workspace) : true
@@ -7294,10 +5225,7 @@ export function setRenameBranch(renameBranch: boolean): void {
   setState({ renameBranch })
 }
 
-// Ask the server to rename an agent, and its git branch when `renameBranch`. An
-// empty title clears the custom name. Resolves `true` on success, `false` (after
-// toasting the server's refusal) on failure, so the dialog can stay open and keep
-// what the user typed. A branch rename's outcome arrives later as a status.
+/** Renames an agent (empty title clears custom name); resolves false after toasting on refusal. */
 export async function renameSession(
   sessionId: string,
   title: string,
@@ -7312,9 +5240,7 @@ export async function renameSession(
   }
 }
 
-// Submit the rename dialog, closing it only once the PATCH succeeds. On failure
-// the dialog stays open (the error is toasted) so the user does not lose the name
-// they typed and can retry or cancel.
+/** Submits the rename dialog, closing it only on success so the user keeps their draft on failure. */
 export async function submitRename(): Promise<void> {
   const id = state.renameTarget
   if (!id || state.renamePending) return
@@ -7329,9 +5255,7 @@ export async function submitRename(): Promise<void> {
   }
 }
 
-// Open the attach-pull-request dialog for a session with an empty draft. It
-// takes the Pull requests dialog's place rather than stacking over it, and
-// gives it back when it closes, however it closes.
+/** Opens the attach-PR dialog in place of the Pull requests dialog (restored on close). */
 export function openAttachPullRequest(sessionId: string): void {
   setState({
     attachPullRequestTarget: sessionId,
@@ -7352,11 +5276,7 @@ export function setAttachPullRequestDraft(raw: string): void {
   setState({ attachPullRequestDraft: raw })
 }
 
-// Submit the attach dialog: fire the PUT and close immediately. The request is
-// deferred server-side (202 + op id), so the outcome, the busy, the attached
-// info or the lookup error, rides the status toast stream; only a synchronous
-// HTTP refusal (gh unavailable, empty reference) is toasted here, matching the
-// sibling deferred actions (e.g. deleteSession).
+/** Submits the deferred attach-PR PUT and closes; async progress and results ride the status stream. */
 export function submitAttachPullRequest(): void {
   const id = state.attachPullRequestTarget
   if (!id) return
@@ -7382,15 +5302,12 @@ function toastPullRequestRefusal(fallback: string): (e: unknown) => void {
   return (e) => notifyError(e instanceof Error ? e.message : fallback)
 }
 
-// Flip `ui.hide_finished_pull_requests` for every agent.
 export function toggleHideFinishedPullRequests(): void {
   configApi
     .toggleHideFinishedPullRequests()
     .catch(toastPullRequestRefusal("Could not change whether finished pull requests are hidden."))
 }
 
-// Hide a pull request dux found. Reversible from the dialog's Hidden section,
-// so no confirm; the server's info status says where it went.
 export function hidePullRequest(sessionId: string, pr: PrKeyView): void {
   sessionsApi
     .hidePullRequest(sessionId, pr)
@@ -7422,8 +5339,7 @@ export function movePullRequest(
     .catch(toastPullRequestRefusal("Could not move the pull request."))
 }
 
-// Resolves whether the server took the order, so a drag shown ahead of the
-// server can snap back when it did not.
+/** Persists a pull-request drag order; resolves false after toasting so the UI can snap back. */
 export function reorderPullRequests(
   sessionId: string,
   order: PrKeyView[],
@@ -7437,9 +5353,6 @@ export function reorderPullRequests(
   )
 }
 
-// Detach one pull request the user attached to a session. No confirm: nothing
-// is destroyed and attaching it again is the way back, so a dialog would only
-// be in the way. The server's info status rides the toast stream.
 export function detachPullRequest(sessionId: string, pr: PrKeyView): void {
   sessionsApi.detachPullRequest(sessionId, pr).catch((e) => {
     notifyError(
@@ -7448,8 +5361,6 @@ export function detachPullRequest(sessionId: string, pr: PrKeyView): void {
   })
 }
 
-// Open the change-provider dialog for a session. The dialog pre-selects the
-// session's current provider from the ViewModel.
 export function openChangeProvider(sessionId: string): void {
   setState({ changeProviderTarget: sessionId })
 }
@@ -7467,17 +5378,11 @@ function providerIsConfigured(provider: string): boolean {
   return (state.bootstrap?.available_providers ?? []).includes(provider)
 }
 
-// The same refusal the server gives, so a pre-flight toast and a refused
-// request read alike; the browser raises this one itself, so it chips the name.
 function providerNotConfigured(provider: string): Prose {
   return prose`Provider ${chip(provider)} is not configured. Pick one of the configured providers.`
 }
 
-// Ask the server to swap which provider a session uses. The provider is validated
-// against the configured list up front (the server re-validates), persisted for
-// the next launch, with the outcome (swapped / already-uses-it / still-running)
-// reported on the status stream. Resolves `true` on success, `false` (after
-// toasting) on a rejected/invalid provider so the dialog can stay open.
+/** Swaps a session's provider for its next launch; resolves false after toasting on refusal. */
 export async function changeAgentProvider(
   sessionId: string,
   provider: string,
@@ -7495,8 +5400,6 @@ export async function changeAgentProvider(
   }
 }
 
-// Toggle a session's auto-reopen preference (PATCH `auto_reopen`). Shared by the
-// desktop sidebar and the mobile session menu so the two surfaces never drift.
 export function toggleSessionAutoReopen(
   sessionId: string,
   enabled: boolean,
@@ -7510,13 +5413,7 @@ export function toggleSessionAutoReopen(
     )
 }
 
-// Ask the server to reconnect (relaunch) an agent. `force` starts a fresh
-// session with no resume args; the default resumes the prior conversation where
-// the provider supports it. Once the server has gone ahead, `terminalEpoch` is
-// bumped so the pane remounts and re-subscribes: the reconnect swaps in a new
-// provider and the attached forwarder is dead, so even an already-focused pane
-// must re-issue `subscribe`. A reconnect that was refused or failed swapped
-// nothing, so the pane and what it shows stay as they are.
+/** Relaunches an agent (`force` starts fresh without resume) and bumps `terminalEpoch` on success. */
 export function reconnectSession(
   sessionId: string,
   force: boolean,
@@ -7535,28 +5432,18 @@ export function reconnectSession(
     if (blockers === null && went) setState({ terminalEpoch: state.terminalEpoch + 1 })
     return blockers
   })
-  // No latch: the reconnect dispatches a launch server-side, and dispatching is
-  // what clears the tab's recorded failure, so the card cannot show for the
-  // reconnect's own tab.
   const reconnectTarget = {
     kind: "agent" as const,
     sessionId,
-    // Reconnect is a session-slot-tab operation, so focus the session-slot tab.
     tabId: slotTabIdFor(sessionId),
   }
   setState(
     withTheaterLayout({
       selectedTarget: reconnectTarget,
       selectedSessionId: sessionId,
-      // This IS a selection commit, so it restores the pane's remembered mode
-      // like every other one. Skipping it would leave the flag saying whatever the
-      // previously focused pane said, and the URL would be written from that.
       ...theaterPatch(reconnectTarget),
     }),
   )
-  // This focuses an agent like any other selection, so the URL has to say so
-  // too: a position the address bar does not name is a position Back cannot
-  // return to.
   syncUrl()
   return answer
 }
@@ -7576,20 +5463,18 @@ export function closeGlobalEnv(): void {
   setState({ globalEnvOpen: false, globalEnvDraft: null, globalEnvConflict: null })
 }
 
-// The dialog's own sentence rather than the server's, which tells the user to
-// make the edit again when the dialog has kept it.
+// Dialog-specific wording because the dialog retains the user's edits (unlike the server's generic error).
 const GLOBAL_ENV_SAVE_REFUSED =
   "The global environment changed after this dialog read it, so nothing was saved. Reload the environment shows it as it is now and drops your edits. Keep editing keeps them, but saving them is refused until you reload."
 
-// The dialog closes as it saves; a save refused because the table changed since
-// the dialog read it reopens the dialog with these edits and the refusal on it.
+/** Persists global env, reopening the dialog with conflict state if the server version changed. */
 export function saveGlobalEnv(env: Record<string, string>): void {
   const version = state.globalEnvVersion
   const session = state.globalEnvSession
   configApi.persistGlobalEnv(env, version ?? undefined).catch((e) => {
     if (e instanceof SetChangedError) {
       if (state.globalEnvOpen && state.globalEnvSession !== session) {
-        // The dialog was opened again since: leave that edit as it is.
+        // Leave the newer opening's draft intact when an earlier save is refused.
         setState({
           globalEnvRejected: env,
           globalEnvConflict: earlierSaveRefused("global environment"),
@@ -7612,8 +5497,7 @@ export function saveGlobalEnv(env: Record<string, string>): void {
   })
 }
 
-/// Drop the refused edits and reseed the dialog from the server's table as
-/// it is now.
+/** Discards refused edits and reseeds the global env dialog from the server's current bootstrap. */
 export function reloadGlobalEnvDraft(): Promise<void> {
   return refetchBootstrap()
     .then((b) =>
@@ -7630,8 +5514,7 @@ export function reloadGlobalEnvDraft(): Promise<void> {
     )
 }
 
-/// Close the refusal and keep the edits; the next save still meets the
-/// changed table until the dialog reloads it.
+/** Dismisses the conflict notice while keeping the current edits in the dialog. */
 export function dismissGlobalEnvConflict(): void {
   setState({ globalEnvConflict: null })
 }
@@ -7644,9 +5527,7 @@ export function closeProjectSettings(): void {
   setState({ projectSettingsTarget: null })
 }
 
-// Open the agent-scoped startup-command editor. The target is the SESSION id; the
-// dialog resolves and edits that agent's PROJECT startup command (startup command
-// is project-scoped; there is no per-agent startup command).
+/** Opens the project startup-command editor resolved from `sessionId`. */
 export function openAgentStartupCommand(sessionId: string): void {
   setState({ agentStartupCommandTarget: sessionId })
 }
@@ -7655,9 +5536,7 @@ export function closeAgentStartupCommand(): void {
   setState({ agentStartupCommandTarget: null })
 }
 
-// Open the agent-scoped environment editor. The target is the SESSION id; the
-// dialog resolves and edits that agent's PROJECT env (env is project-scoped; it
-// applies to every agent and terminal in the project).
+/** Opens the project environment editor resolved from `sessionId`. */
 export function openAgentEnv(sessionId: string): void {
   setState({ agentEnvTarget: sessionId })
 }
@@ -7666,10 +5545,7 @@ export function closeAgentEnv(): void {
   setState({ agentEnvTarget: null })
 }
 
-// Whether the viewer is still pointed at the (scope, id) a reply was issued for.
-// Both halves matter: session ids and project ids live in separate namespaces,
-// so an id alone could theoretically match across a scope switch and let a late
-// agent-scope reply repopulate a project-scope viewer.
+// Session and project ids share no namespace, so check both scope and target.
 function startupLogsStillTargets(
   scope: StartupLogsScope,
   id: string,
@@ -7677,16 +5553,10 @@ function startupLogsStillTargets(
   return state.startupLogsScope === scope && state.startupLogsTarget === id
 }
 
-// The REST pair for a scope. The two clients return the same shapes, which is
-// what lets one viewer (and one set of store actions) serve both.
 function startupLogsClient(scope: StartupLogsScope) {
   return scope === "project" ? projectsApi : sessionsApi
 }
 
-// Open the startup-command log viewer for `id` in `scope` and fetch its log
-// files (with the newest file's contents pre-loaded). A reply is ignored once
-// the viewer has closed or retargeted, so a late frame can't repopulate a stale
-// viewer (the browse/attach-worktree precedent).
 function loadStartupLogs(scope: StartupLogsScope, id: string): void {
   setState({
     startupLogsScope: scope,
@@ -7719,20 +5589,14 @@ function loadStartupLogs(scope: StartupLogsScope, id: string): void {
     })
 }
 
-// Agent scope: one agent's runs, from the agent row's ⋯ menu.
 export function openStartupLogs(sessionId: string): void {
   loadStartupLogs("agent", sessionId)
 }
 
-// Project scope: every run across every agent of the project, from the project
-// row's ⋯ menu. The TUI reaches the same scope by running
-// `read-startup-command-logs` with a project (not an agent) selected.
 export function openProjectStartupLogs(projectId: string): void {
   loadStartupLogs("project", projectId)
 }
 
-// Switch the viewer to a different log file (fetches that file's contents from
-// whichever scope is open).
 export function selectStartupLog(name: string): void {
   const id = state.startupLogsTarget
   if (!id) return
@@ -7758,8 +5622,6 @@ export function selectStartupLog(name: string): void {
 
 export function closeStartupLogs(): void {
   setState({
-    // Back to the default scope, so a closed viewer never leaves "project"
-    // behind for a later agent-scope open to trip over.
     startupLogsScope: "agent",
     startupLogsTarget: null,
     startupLogsEntries: [],
@@ -7769,10 +5631,6 @@ export function closeStartupLogs(): void {
   })
 }
 
-// Re-run the agent's project startup command in its worktree (the TUI's
-// `rerun-startup-command-on-agent`). The server runs it off-thread and reports
-// busy/success/failure on the status stream; nothing to do here but fire the
-// command and surface a transport/validation error if the request is rejected.
 export function rerunStartupCommand(sessionId: string): void {
   sessionsApi
     .rerunStartupCommand(sessionId)
@@ -7801,9 +5659,6 @@ export function closeAgentInfo(): void {
   setState({ agentInfoTarget: null })
 }
 
-// The force-recreate confirmation ("Force recreate agent…" in the agent ⋯
-// menus). Open/close only move the target; the dialog itself calls
-// `reconnectSession(id, true)` on confirm.
 export function openForceReconnect(sessionId: string): void {
   setState({ forceReconnectTarget: sessionId })
 }
@@ -7812,27 +5667,14 @@ export function closeForceReconnect(): void {
   setState({ forceReconnectTarget: null })
 }
 
-// Browse a directory for the add-project picker over REST. A null path resolves
-// the server's configured default start directory. The reply is ignored once the
-// dialog has closed so a late response can't repopulate a closed picker.
-/** Whether SOME folder picker is still open. The browse reply is dropped
- * otherwise, so a late response cannot repopulate a closed picker. Both
- * pickers share the slice, so both must be consulted. */
 function browsingOpen(): boolean {
   return state.addProjectOpen || state.standaloneAgentPickerOpen
 }
 
-// Which browse is the latest one asked for. Both pickers share the one browse
-// slice, so they share the counter: an answer lands only while it is still the
-// latest, which is what keeps a slow earlier browse (the opening one, or one
-// from a picker since closed and reopened) from moving the explorer back after
-// a newer browse has answered, or from raising its failure over the new one.
+// Sequence counter shared by both folder pickers so stale browse replies are dropped.
 let browseSeq = 0
 
-/** Browse `path` into the shared slice. Resolves with the folder the explorer
- * landed in when THIS browse is the one that landed, and with null when it
- * failed, was replaced by a newer browse, or answered a picker since closed,
- * so a caller can act on the folder only once the explorer is really there. */
+// Browses `path` (null = server's default start directory); resolves with the landed path or null if superseded/closed.
 function runBrowse(path: string | null): Promise<string | null> {
   const seq = ++browseSeq
   const current = () => seq === browseSeq && browsingOpen()
@@ -7857,15 +5699,9 @@ function runBrowse(path: string | null): Promise<string | null> {
     })
 }
 
-// Which request for the standalone picker's project shortcuts is the latest,
-// for the same reason: close and reopen must not let the first open's answer,
-// or its failure toast, land on the second.
 let shortcutsSeq = 0
 
-/** Open the standalone-agent folder picker at the server's configured default
- * start directory. Deliberately no inspection, unlike the add-project picker:
- * a project must be a repository, while a standalone agent accepts whatever is
- * there, so there is nothing to check. */
+/** Opens the standalone-agent folder picker (skips git inspection, unlike add-project). */
 export function openStandaloneAgentPicker(): void {
   setState({
     standaloneAgentPickerOpen: true,
@@ -7874,9 +5710,6 @@ export function openStandaloneAgentPicker(): void {
     browseEntries: [],
   })
   void runBrowse(null)
-  // The project shortcuts above the explorer, built whole by the server. Asked
-  // on every open, so a project added or an agent created since is reflected.
-  // Only the latest request's answer lands, and only while the picker is open.
   const seq = ++shortcutsSeq
   const current = () =>
     seq === shortcutsSeq && state.standaloneAgentPickerOpen
@@ -7888,9 +5721,7 @@ export function openStandaloneAgentPicker(): void {
     })
     .catch((e) => {
       if (!current()) return
-      // The explorer still works without them, so the picker stays open and
-      // says what is missing. An empty list, not null: null is "on its way",
-      // which the picker holds room for.
+      // Empty list (not null, which holds loading space) so the explorer remains usable.
       setState({ standaloneProjectShortcuts: { caption: "", rows: [] } })
       notifyError(
         e instanceof Error
@@ -7904,16 +5735,8 @@ export function closeStandaloneAgentPicker(): void {
   setState({ standaloneAgentPickerOpen: false })
 }
 
-/** Create a standalone agent in `folder`, with an optional display name.
- *
- * Every refusal (a relative path, a folder that already hosts one) is the
- * server's, shared with the terminal UI, so the two surfaces cannot answer
- * differently. */
+/** Creates a standalone agent in `folder` and arms create-focus for it. */
 export function createStandaloneAgent(folder: string, name: string, provider?: string): void {
-  // The same auto-focus token every other creation path arms, scoped to "an
-  // agent with no project" because that is what a standalone agent is. Without
-  // it the agent lands in the sidebar and the URL stays where it was, which is
-  // the one creation gesture that did not take the user to what it made.
   armCreateFocus({ kind: "standalone" })
   void sessionsApi
     .create({ kind: "standalone", folder, name, provider })
@@ -7926,9 +5749,7 @@ export function createStandaloneAgent(folder: string, name: string, provider?: s
     )
 }
 
-/** Create a standalone agent in a new folder the server creates for it, named
- * after the agent, in the standalone agents folder. A name whose folder is
- * already there is the server's refusal, said in a toast. */
+/** Creates a standalone agent in a new server-created folder named after the agent. */
 export function createStandaloneAgentInNewFolder(name: string, provider?: string): void {
   armCreateFocus({ kind: "standalone" })
   void sessionsApi
@@ -7949,14 +5770,10 @@ export function openAddProject(): void {
     browseLoading: true,
     browseEntries: [],
   })
-  // A null path tells the server to open at the configured default
-  // (`defaults.start_directory`, resolved from the live config), not $HOME.
+  // Null opens at the server's configured `defaults.start_directory`.
   void runBrowse(null)
 }
 
-// Open the same picker with the "init" intent (the "Initialize a
-// repository" entry of the New dialog and the cog menu). The intent only changes a header hint;
-// the primary-action ladder decides the real action from the inspection.
 export function openAddProjectForInit(): void {
   setState({
     addProjectOpen: true,
@@ -7968,9 +5785,6 @@ export function openAddProjectForInit(): void {
 }
 
 export function closeAddProject(): void {
-  // Only this dialog's own flag: the standalone-agent picker is a separate
-  // dialog with its own close (`closeStandaloneAgentPicker`), and the two are
-  // never open at once.
   setState({
     addProjectOpen: false,
     addProjectIntent: "add",
@@ -7978,33 +5792,20 @@ export function closeAddProject(): void {
   })
 }
 
-// The clone dialog's destination while the user has not typed one: the start
-// folder plus the folder the address would clone into, or nothing until both
-// are known. The hosts are the server's, so the folder is the one its clone
-// reads out of the address; before the bootstrap document arrives (or from a
-// server that does not send them) only github.com is GitHub's.
 function defaultCloneDestination(url: string, startFolder: string | null): string {
   const name = cloneDirName(url, state.bootstrap?.github_hosts ?? GITHUB_COM_ONLY)
   if (startFolder === null || name === null) return ""
   return `${startFolder.replace(/\/+$/, "")}/${name}`
 }
 
-// Counters behind the clone dialog's replies: each opening of the dialog, each
-// pet-name request and each submit gets the next number, and a reply acts only
-// while its number is still the current one.
+// Monotonic sequence counters for dropping stale clone-dialog replies.
 let cloneOpenSeq = 0
 let cloneNameRequestSeq = 0
 let cloneSubmitSeq = 0
-// Each look at the folder in pull-request mode gets the next number, so a
-// reply about a folder the user has since changed (or about a closed dialog)
-// acts on nothing.
 let cloneCheckSeq = 0
-// The check a button press is waiting on, or null when none is: while it is
-// out, an edit cancels the press; once the request is sent, nothing does.
+// Active pre-submit folder check; editing the form cancels it until the actual clone POST fires.
 let submitCheckSeq: number | null = null
 
-// What a press that did not go ahead leaves on the form: the press is over,
-// so the button is free again.
 function cancelSubmitCheck(): Partial<CloneProjectForm> {
   if (submitCheckSeq === null) return {}
   cloneCheckSeq++
@@ -8012,7 +5813,6 @@ function cancelSubmitCheck(): Partial<CloneProjectForm> {
   return { submitting: false }
 }
 
-// What the form held when a pull request clone was sent.
 interface PrCloneSnapshot {
   reference: string
   repository: string
@@ -8024,20 +5824,12 @@ interface PrCloneSnapshot {
   name: string
 }
 
-// The pull request clones this tab started and has not yet heard the end of.
-// A question found after the clone (or before it, by the worker) arrives on a
-// status of its own, so it is matched on the pull request it names. An entry
-// is registered before the request goes out, so an answer that beats the reply
-// is not lost, and it goes when its answer arrives; the age bound is only for
-// the ones that never get one.
+// In-flight PR clones started by this tab, registered pre-request so async review-copy prompts match.
 const pendingPrClones = new Map<number, { snapshot: PrCloneSnapshot; opId: string | null; at: number }>()
 let pendingPrCloneSeq = 0
 const PENDING_PR_CLONE_MS = 2 * 60 * 60 * 1000
 
-// Write the form, refreshing the destination the address chooses. A change the
-// user made is the answer to a refusal, so it retires the refusal's sentence; a
-// reply landing in the background (the start folder, a pet name) is not, and
-// leaves it on screen.
+// Updates the clone form and refreshes auto-derived destination; user edits clear `error`, background replies keep it.
 function patchCloneProject(patch: Partial<CloneProjectForm>, byUser: boolean): void {
   const form = state.cloneProject
   if (!form) return
@@ -8049,14 +5841,12 @@ function patchCloneProject(patch: Partial<CloneProjectForm>, byUser: boolean): v
   setState({ cloneProject: next })
 }
 
-// The dialog as opening `openId` left it, or null once it closed or reopened.
 function cloneFormFor(openId: number): CloneProjectForm | null {
   const form = state.cloneProject
   return form?.openId === openId ? form : null
 }
 
-/** What the reference dialog hands the clone dialog when it offers a pull
- * request's repository. */
+/** Initial state handed to the clone dialog when offering to clone a PR's repository. */
 export interface ClonePullRequestInit {
   reference: string
   repository: string
@@ -8064,8 +5854,7 @@ export interface ClonePullRequestInit {
   hasProjects: boolean
   name: string
   offer: PullRequestCloneOffer
-  /** Reopening a clone the server refused for want of an answer: the folder
-   * as it was, what it held, and the question to put. */
+  /** Populated when reopening a PR clone that was refused pending review-copy confirmation. */
   reopened?: {
     path: string
     folder: "free" | "checkout"
@@ -8074,8 +5863,7 @@ export interface ClonePullRequestInit {
 }
 
 export function openCloneProject(pull?: ClonePullRequestInit): void {
-  // A pull request's agent is named after its branch, never a pet name: the
-  // branch is what the pull request's head is fetched into.
+  // PR agents name their worktree after the PR head branch rather than a random pet name.
   const randomize = pull ? false : (state.bootstrap?.randomize_agent_names_by_default ?? false)
   const openId = ++cloneOpenSeq
   cloneCheckSeq++
@@ -8102,7 +5890,6 @@ export function openCloneProject(pull?: ClonePullRequestInit): void {
             hasProjects: pull.hasProjects,
             offer: pull.offer,
             folder: reopened?.folder ?? "free",
-            // The question the server put, for the name it was put for.
             reviewCopy:
               reopened && pull.name.trim() === pull.offer.head_branch
                 ? reopened.asked
@@ -8117,18 +5904,12 @@ export function openCloneProject(pull?: ClonePullRequestInit): void {
     },
   })
   if (randomize) requestCloneAgentName()
-  // A reopened form has its folder already, and its question is the server's.
   if (reopened) return
-  // The destination defaults into the server's configured start folder. A
-  // failed read leaves it unknown and the destination to be typed, which the
-  // server checks like any other, so there is nothing to toast.
   browseApi
     .browse(null)
     .then((res) => {
       if (cloneFormFor(openId)?.startFolder === null) {
         patchCloneProject({ startFolder: res.path }, false)
-        // Late news about the default must not disturb a folder the user has
-        // chosen or a press already out.
         const form = cloneFormFor(openId)
         if (form && !form.pathEdited && !form.submitting) lookAtCloneFolder(openId)
       }
@@ -8150,9 +5931,7 @@ export function setCloneProjectPath(raw: string): void {
     patchCloneProject({ path: raw, pathEdited: true }, true)
     return
   }
-  // A check already out was about the old folder, and so is a tick and any
-  // answer the old folder gave: the review-copy answer is the folder's, so it
-  // goes back to the offer's. The next press checks this one.
+  // Changing the folder invalidates any in-flight folder check and prior review-copy confirmation.
   cloneCheckSeq++
   patchCloneProject(
     {
@@ -8177,8 +5956,6 @@ export function setCloneProjectReviewCopyAgreed(agreed: boolean): void {
   }
 }
 
-// Keep the dialog's reference and open the picker over every project, the way
-// the reference dialog's own link does.
 export function chooseExistingProjectForClone(): void {
   const pr = state.cloneProject?.pr
   if (!pr) return
@@ -8191,8 +5968,6 @@ export function setCloneProjectName(raw: string): void {
   const form = state.cloneProject
   if (!form) return
   const name = sanitizeAgentName(raw)
-  // The tick answers the question for the name it was given beside; another
-  // name asks again.
   const pr =
     form.pr && name.trim() !== form.name.trim()
       ? { ...form.pr, reviewCopyAgreed: false }
@@ -8206,13 +5981,9 @@ export function setCloneProjectName(raw: string): void {
     },
     true,
   )
-  // Whether such a name needs a review copy is the server's to say.
   if (pr && looksLikeReviewCopy(pr, name) && !form.submitting) lookAtCloneFolder(form.openId)
 }
 
-// The pet-name preview for the clone dialog. Only the latest request's reply
-// is shown, and only in the opening that asked while the box is still checked;
-// a failure stops the spinner so a name can be typed by hand.
 function requestCloneAgentName(): void {
   const form = state.cloneProject
   if (!form) return
@@ -8258,12 +6029,7 @@ export function toggleCloneProjectRandomize(): void {
   )
 }
 
-// Ask the server to clone the address into the destination and start the agent.
-// The token is armed before the request; a refusal disarms it and keeps the
-// dialog open with the sentence, and the 202 closes the dialog and hands the
-// token the operation whose record names the agent. Each reply acts only on
-// the dialog opening and the token this submit made: the dialog may have been
-// closed, reopened and submitted again while it was on the way.
+/** Submits the clone dialog (either a plain URL clone or a PR repository clone). */
 export function submitCloneProject(): void {
   const form = state.cloneProject
   if (!form || form.submitting) return
@@ -8284,9 +6050,6 @@ export function submitCloneProject(): void {
   })
 }
 
-// Look at the folder for the name as it stands, without a press behind it: when
-// the dialog opens, and when the name becomes one that may need a review copy.
-// A refusal shows as the dialog's own error.
 function lookAtCloneFolder(openId: number): void {
   const form = cloneFormFor(openId)
   if (!form?.pr || form.path.trim() === "") return
@@ -8321,10 +6084,7 @@ function errorText(e: unknown, fallback: string): string {
   return e instanceof Error ? e.message : fallback
 }
 
-// The button press in pull-request mode: look at the folder again, and send
-// only when it holds what the dialog said it did. A different answer (a folder
-// that became a checkout, a review-copy question that changed) is shown and
-// waits for another press, so the user agrees to what will actually happen.
+// Re-checks the destination before posting; if folder/review-copy state changed, pauses for confirmation.
 function submitCloneProjectForPullRequest(form: CloneProjectForm, pr: CloneProjectPr): void {
   if (!pressCanGoAhead(form, pr)) return
   const openId = form.openId
@@ -8341,8 +6101,6 @@ function submitCloneProjectForPullRequest(form: CloneProjectForm, pr: CloneProje
         patchCloneProject({ pr: next, submitting: false }, false)
         return
       }
-      // Whatever the form says now is what goes, under the same rules the
-      // press was held to.
       if (!pressCanGoAhead(current, current.pr)) {
         patchCloneProject({ submitting: false }, false)
         return
@@ -8386,8 +6144,6 @@ function submitCloneProjectForPullRequest(form: CloneProjectForm, pr: CloneProje
     })
 }
 
-// A press may go ahead only with a usable name, a folder, and no review-copy
-// question still unanswered.
 function pressCanGoAhead(form: CloneProjectForm, pr: CloneProjectPr): boolean {
   const name = form.name.trim()
   return (
@@ -8398,11 +6154,6 @@ function pressCanGoAhead(form: CloneProjectForm, pr: CloneProjectPr): boolean {
   )
 }
 
-// Send the clone. The token is armed before the request; a refusal disarms it
-// and keeps the dialog open with the sentence, and the 202 closes the dialog
-// and hands the token the operation whose record names the agent. Each reply
-// acts only on the dialog opening and the token this submit made: the dialog
-// may have been closed, reopened and submitted again while it was on the way.
 function postCloneProject(
   openId: number,
   body: Parameters<typeof projectsApi.create>[0],
@@ -8454,21 +6205,13 @@ function rememberPrClone(snapshot: PrCloneSnapshot): number {
   return id
 }
 
-/** Send the open picker's explorer to `path`. The promise answers what
- * `runBrowse` answers: the folder landed in, or null when this browse was not
- * the one that landed. */
+/** Browses the open folder picker to `path`; resolves with the landed path or null if superseded/closed. */
 export function browseDir(path: string | null): Promise<string | null> {
-  // Navigating away abandons any pending/resolved branch inspection so a late
-  // reply for the old selection can't resurface in the new directory.
   setState({ browseLoading: true, projectPathInspection: null })
   return runBrowse(path)
 }
 
-// Fire the branch pre-flight for a selected git repo, mirroring the TUI's
-// `add_project`, which inspects the current branch before adding. The reply
-// fills `projectPathInspection` when it lands; the dialog shows
-// a warning step when it carries one. Runs in the click handler that selects the
-// repo, never an effect, like `openAttachWorktree` kicks off its listing.
+/** Runs branch and repository preflight inspection for a selected add-project path. */
 export function inspectProjectPath(path: string): void {
   setState({
     projectPathInspection: {
@@ -8483,9 +6226,6 @@ export function inspectProjectPath(path: string): void {
       loading: true,
     },
   })
-  // Resolve over REST. Ignore a stale reply whose path no longer matches the pending inspection (the
-  // user picked a different repo, or the dialog closed) so a late frame can never
-  // repopulate a closed/changed selection.
   projectsApi
     .inspectPath(path)
     .then((res) => {
@@ -8493,17 +6233,12 @@ export function inspectProjectPath(path: string): void {
       setState({
         projectPathInspection: {
           path,
-          // Treat a missing kind as "repo" (the same version-skew stance as
-          // `has_commits !== false` below): an older backend never blocks or
-          // offers init, it just behaves as before.
+          // Default omitted fields for older servers so version skew never triggers init/unborn prompts.
           kind: res.kind ?? "repo",
           repoRoot: res.repo_root ?? null,
           gitignoreCandidates: res.gitignore_candidates ?? [],
           currentBranch: res.current_branch,
           warning: res.warning,
-          // Treat a missing/non-false value as "has commits" so an older
-          // backend that predates this field (version skew: rolled-back server
-          // + cached newer bundle) never wrongly flags every repo as unborn.
           hasCommits: res.has_commits !== false,
           error: null,
           loading: false,
@@ -8534,29 +6269,21 @@ export function addProject(path: string, name: string): void {
     .catch(toastAddProjectError)
 }
 
-// Check out the repo's default branch first, then add it; the TUI's
-// "Check Out & Add" path. Only offered for the Known warning (the server
-// re-validates and rejects otherwise). The switch + add run server-side through
-// the worker chain; the status stream reports the outcome.
+/** Checks out the repository's default branch server-side and registers the project. */
 export function addProjectCheckoutDefault(path: string, name: string): void {
   projectsApi
     .create({ path, name, checkout_default: true })
     .catch(toastAddProjectError)
 }
 
-// Birth an unborn repo (fresh `git init`, no commits) with an empty initial
-// commit, then add it; the server creates the commit before registering so the
-// repo can back worktrees. Offered when inspect reports `hasCommits: false`.
+/** Creates an empty initial commit in an unborn repository and registers the project. */
 export function addProjectCreateInitialCommit(path: string, name: string): void {
   projectsApi
     .create({ path, name, create_initial_commit: true })
     .catch(toastAddProjectError)
 }
 
-// Adopt a plain (non-repo) folder: the server runs `git init`, seeds a starter
-// .gitignore, creates an empty initial commit, then registers the project.
-// Offered when inspect reports `kind: "plain"`. Fire-and-forget like the other
-// add variants; the keyed status stream reports the outcome.
+/** Runs `git init`, seeds `.gitignore`, creates an initial commit, and registers a plain folder. */
 export function initProject(path: string, name: string): void {
   projectsApi
     .create({ path, name, init_repo: true })
@@ -8588,9 +6315,7 @@ export function closeDeleteProject(): void {
   setState({ deleteProjectTarget: null })
 }
 
-// The destructive cascade: removes the project, its agents, AND their worktrees
-// from disk, where `removeProject` keeps the worktrees. The keyed status stream
-// reports the outcome.
+/** Removes a project, its agents, and their worktrees from disk (unlike `removeProject`). */
 export function deleteProject(
   projectId: string,
   accepted: readonly string[] | null = null,
@@ -8600,15 +6325,7 @@ export function deleteProject(
   )
 }
 
-// Update a project's settings (provider / auto-reopen / startup-command / env)
-// in one tri-state PATCH. The caller includes only the fields that changed; an
-// omitted field is left untouched, `null` clears it. `subject` names what the
-// calling dialog edits, for the nothing-to-save sentence.
-//
-// Every outcome is said here, because the engine raises no status for a project
-// settings change and the dialog closing is not proof that anything was saved:
-// success names what was saved, an empty patch says nothing changed (the state
-// already held), and a refusal keeps its error.
+/** Applies a tri-state project settings PATCH (omitted = untouched, null = clear) and toasts the outcome. */
 export async function updateProjectSettings(
   projectId: string,
   patch: PatchProjectBody,
@@ -8616,7 +6333,6 @@ export async function updateProjectSettings(
 ): Promise<boolean> {
   const projectName =
     state.spine?.projects.find((p) => p.id === projectId)?.name ?? projectId
-  // Empty patch (nothing changed) is a successful no-op, let the dialog close.
   if (Object.keys(patch).length === 0) {
     notifyInfo(projectSettingsUnchanged(projectName, subject))
     return true
@@ -8638,12 +6354,7 @@ export async function updateProjectSettings(
     notifySuccess(projectSettingsSaved(projectName, patch))
     return true
   } catch (e) {
-    // Sticky (weighed): a 500 is the one answer that means a field reached
-    // the session database but not config.toml, so it can quietly revert the
-    // next time dux starts, and fixing that means editing config.toml, outside
-    // anything the toast can offer. Every other refusal names what it saved
-    // and what it did not, and the dialog shows the settings as they now
-    // stand, so it is not sticky.
+    // Sticky only on 500, where SQLite updated but config.toml failed (requires manual config fix).
     const halfSaved = e instanceof ProjectsApiError && e.status === 500
     notifyError(
       e instanceof Error ? e.message : "Could not update project settings.",
@@ -8653,20 +6364,12 @@ export async function updateProjectSettings(
   }
 }
 
-// Refresh a project's source checkout from remote (the TUI's
-// `refresh_selected_project`). The server resolves the project, runs the pull
-// against its source checkout, and reports busy/success/failure on the status
-// stream; nothing to do here but fire the command.
 export function pullProject(projectId: string): void {
   projectsApi
     .pull(projectId)
     .catch((e) => notifyError(e instanceof Error ? e.message : "pull failed"))
 }
 
-// Open the confirm dialog for switching a project's source checkout back to its
-// default branch. The actual git work happens server-side after the user
-// confirms (the checkout moves HEAD, so it is gated behind a confirmation the
-// TUI's deliberate palette action does not need).
 export function openCheckoutDefaultBranch(projectId: string): void {
   setState({ checkoutDefaultBranchTarget: projectId })
 }
@@ -8675,9 +6378,6 @@ export function closeCheckoutDefaultBranch(): void {
   setState({ checkoutDefaultBranchTarget: null })
 }
 
-// Tell the server to inspect and check out the project's default branch. The
-// server reports the outcome (switched / already on it / can't determine) on
-// the command result, so there is nothing to do here but fire the command.
 export function checkoutDefaultBranch(projectId: string): void {
   projectsApi
     .checkoutDefault(projectId)
@@ -8686,19 +6386,12 @@ export function checkoutDefaultBranch(projectId: string): void {
     )
 }
 
-// Open the "Change base branch" picker for a project and request its branch
-// listing at once, from the click handler that opens it (never an effect), the
-// way `openAttachWorktree` requests its listing. The server fetches origin
-// first, bounded, so the reply can take a few seconds; the dialog shows that
-// it is loading until then.
-// Bumped on every open, so a reply is kept only by the open that asked for it:
-// the target id alone cannot tell a second open of the same project from the
-// first.
+// Bumped on every open/close so stale branch-listing replies from earlier opens are ignored.
 let changeBaseBranchOpenToken = 0
 
+/** Opens the Change base branch picker and fetches the project's branch list. */
 export function openChangeBaseBranch(projectId: string): void {
   const token = ++changeBaseBranchOpenToken
-  // Only this open's own reply, and only while it is still the open one.
   const current = () =>
     token === changeBaseBranchOpenToken &&
     state.changeBaseBranchTarget === projectId
@@ -8709,8 +6402,6 @@ export function openChangeBaseBranch(projectId: string): void {
   projectsApi
     .branches(projectId)
     .then((reply) => {
-      // A reply for a dialog that closed, was reopened, or moved to another
-      // project is somebody else's answer.
       if (!current()) return
       setState({
         changeBaseBranchListing: {
@@ -8723,8 +6414,6 @@ export function openChangeBaseBranch(projectId: string): void {
     })
     .catch((e) => {
       if (!current()) return
-      // Said inside the dialog, which is where the user is looking, rather
-      // than in a toast behind it.
       setState({
         changeBaseBranchListing: {
           kind: "failed",
@@ -8736,7 +6425,6 @@ export function openChangeBaseBranch(projectId: string): void {
 }
 
 export function closeChangeBaseBranch(): void {
-  // A reply still in flight belongs to the open that just ended.
   changeBaseBranchOpenToken++
   setState({
     changeBaseBranchTarget: null,
@@ -8744,10 +6432,6 @@ export function closeChangeBaseBranch(): void {
   })
 }
 
-// Switch the project folder to `branch` and make it the base new agents start
-// from. The server answers at once and reports the outcome (busy, then the
-// checkout's success or a sticky failure) on the status stream, so only a
-// refusal needs a toast of dux's own.
 export function changeBaseBranch(projectId: string, branch: string): void {
   projectsApi
     .changeBaseBranch(projectId, branch)
@@ -8766,11 +6450,7 @@ export function closeProjects(): void {
   setState({ projectsDialogOpen: false })
 }
 
-// Open the attach-worktree dialog for a project and immediately request its
-// managed-worktree listing (the server classifies in spawn_blocking). The
-// listing reply fills `attachWorktreeEntries` when it lands. Runs in
-// the click handler that opens the dialog, never an effect, mirroring how
-// `openAddProject` kicks off its browse.
+/** Opens the managed-worktree adoption dialog and fetches the project's worktree list. */
 export function openAttachWorktree(
   projectId: string,
   fromPicker = false,
@@ -8785,10 +6465,6 @@ export function openAttachWorktree(
   loadProjectWorktrees(projectId)
 }
 
-// Fetch the managed-worktree listing over REST. Ignore a stale reply if
-// the dialog closed (or switched projects) before it arrived. Shared by the
-// opener and by the post-delete refresh so the list can never drift from what
-// the server would answer.
 function loadProjectWorktrees(projectId: string): void {
   projectsApi
     .worktrees(projectId)
@@ -8813,9 +6489,7 @@ function loadProjectWorktrees(projectId: string): void {
     })
 }
 
-// Fetch the per-project managed-worktree counts for the project picker's row
-// labels. Never toasts: an unavailable count degrades to no label at all, which
-// is strictly better than a scary error for a decoration.
+/** Fetches per-project worktree counts for picker labels; failures degrade silently to null. */
 export function loadProjectWorktreeCounts(): void {
   projectsApi
     .worktreeCounts()
@@ -8823,10 +6497,6 @@ export function loadProjectWorktreeCounts(): void {
     .catch(() => setState({ projectWorktreeCounts: null }))
 }
 
-// Arm the delete confirmation for one worktree. Only ever called from an
-// ADOPTABLE row: an attached worktree has no delete action, because removing it
-// from under a live agent leaves a broken session and deleting the agent is the
-// supported route. The server refuses it too.
 export function openDeleteWorktree(
   projectId: string,
   entry: ProjectWorktreeEntryView,
@@ -8838,9 +6508,7 @@ export function closeDeleteWorktree(): void {
   setState({ deleteWorktreeTarget: null })
 }
 
-// Remove one managed worktree from disk, then reload the listing so the row
-// disappears (and so a refusal the client did not predict shows up as the
-// server's answer rather than a stale row).
+/** Removes an adoptable worktree, reports the server's outcome, and refreshes the listing. */
 export function deleteProjectWorktree(
   projectId: string,
   worktreePath: string,
@@ -8849,9 +6517,7 @@ export function deleteProjectWorktree(
   projectsApi
     .deleteWorktree(projectId, worktreePath, deleteBranch)
     .then((reply) => {
-      // The report comes from the SERVER'S answer, never from `deleteBranch`:
-      // that flag is what was asked for, and `git branch -D` refuses a branch
-      // that is still checked out somewhere. See lib/worktreeDelete.ts.
+      // Build the toast from the server reply rather than `deleteBranch`, since git can refuse branch deletion.
       const report = worktreeDeleteReport(worktreePath, reply)
       notify(report.tone, report.message, { sticky: report.sticky })
       if (state.attachWorktreeTarget === projectId) {
@@ -8866,8 +6532,6 @@ export function deleteProjectWorktree(
     )
 }
 
-// Arm the delete confirmation for one left-over folder. Only ever called from
-// a row with nothing using the folder; the server refuses one in use too.
 export function openDeleteLeftover(
   projectId: string,
   folder: LeftoverFolderView,
@@ -8879,11 +6543,7 @@ export function closeDeleteLeftover(): void {
   setState({ deleteLeftoverTarget: null })
 }
 
-// Delete one left-over folder, and the kept branches in `deleteBranches` with
-// it, then reload the listing so the row reflects the server's answer. A
-// refusal is a 200 like any other decided outcome, so it arrives here as a
-// warning rather than as an error. See lib/worktreeDelete.ts for the tone, and
-// for why no outcome is sticky.
+/** Deletes a leftover worktree folder and chosen kept branches, then refreshes the listing. */
 export function deleteLeftoverFolder(
   projectId: string,
   path: string,
@@ -8920,10 +6580,7 @@ export function closeAttachWorktree(): void {
   })
 }
 
-// Ask the server to adopt a managed worktree as a new agent. The server
-// re-validates the path against a fresh classification (never trusting this
-// list) and validates `name` as a display name, then dispatches the create
-// worker; the outcome (busy/success/failure) arrives on the status stream.
+/** Adopts a managed worktree as a new agent and arms create-focus for it. */
 export function attachWorktree(
   projectId: string,
   worktreePath: string,
@@ -8935,37 +6592,19 @@ export function attachWorktree(
     .catch((e) => toastCreateError(e, "Could not attach the worktree."))
 }
 
-// Open the new-agent dialog. The checkbox starts checked when
-// `randomize_agent_names_by_default` is set (mirroring the TUI prompt, which
-// pre-checks when opened with no initial name); in that case we request a name
-// right away so the input previews it. This runs in the click handler that opens
-// the dialog, never an effect, so there is no set-state-in-effect.
 export function openCreateAgent(projectId: string): void {
   openNameDialog({ kind: "new", projectId })
 }
 
-// Open the name dialog in fork mode for an existing session. Reuses the exact
-// new-agent UX (sanitized input, pet-name checkbox, generated-name plumbing);
-// only the dispatch target differs. Unlike create, a fork REQUIRES a name (the
-// server rejects an empty fork), so the dialog's Fork button is disabled while
-// the input is empty.
 export function openForkAgent(sessionId: string): void {
   openNameDialog({ kind: "fork", sessionId })
 }
 
-// Open the name dialog in "from PR" mode.
-//
-// `projectId` is the project-first shape, opened from a project's own menu.
-// `null` is the reference-first shape, opened from the global command: no
-// project is chosen or asked for, and the reference decides where it lands.
+/** Opens the from-PR dialog (`projectId: null` uses the reference-first flow). */
 export function openCreateAgentFromPr(projectId: string | null): void {
   openNameDialog({ kind: "pr", projectId })
 }
 
-// Request a fresh pet name over REST. The generated name is stashed as well as
-// filled, so a later uncheck can tell it from one the user typed. A reply that
-// lands after the dialog closed or the box was unchecked is ignored, and a
-// failure stops the spinner so a name can be typed by hand.
 function requestAgentName(): void {
   browseApi
     .agentName()
@@ -8975,8 +6614,6 @@ function requestAgentName(): void {
           createAgentDraft: res.name,
           createAgentGeneratedName: res.name,
           createAgentNamePending: false,
-          // This fill replaces the name too, so it retires an in-flight
-          // resolve for the same reason typing one does.
           ...retireInFlightPrResolve(),
         })
       }
@@ -8988,11 +6625,8 @@ function requestAgentName(): void {
     })
 }
 
-// Shared opener for every mode of the name dialog. Pre-checks randomize and
-// requests a name at once so the input previews it, except in PR mode, where a
-// pet name would become the branch the PR head is fetched into. Runs in the
-// click handler rather than an effect, so there is no set-state-in-effect.
 function openNameDialog(target: CreateAgentTarget): void {
+  // Never pre-check randomize in PR mode, where a pet name would override the PR branch.
   const randomize =
     target.kind !== "pr" &&
     (state.bootstrap?.randomize_agent_names_by_default ?? false)
@@ -9000,21 +6634,15 @@ function openNameDialog(target: CreateAgentTarget): void {
     createAgentTarget: target,
     createAgentDraft: "",
     createAgentRandomize: randomize,
-    // Seeded from the config default; older servers omit the field, so fall
-    // back to true (the server-side default). Only "new" mode surfaces it.
     createAgentCopyChanges:
       state.bootstrap?.copy_uncommitted_changes_by_default ?? true,
     createAgentGeneratedName: null,
     createAgentNamePending: randomize,
-    // A reference typed before a trip through the project picker travels back
-    // into the field, so choosing a project never costs the user their text.
     createAgentPrInput:
       target.kind === "pr" ? (state.pendingPrReference ?? "") : "",
     createAgentPrResolving: false,
     createAgentSubmitting: false,
     createAgentPrError: null,
-    // Retargeting the dialog retires whatever resolve was out for the previous
-    // one: its answer is about a question this dialog is no longer asking.
     createAgentPrRequestId: null,
     pendingPrReference: null,
   })
@@ -9033,31 +6661,22 @@ export function closeCreateAgent(): void {
     createAgentSubmitting: false,
     createAgentPrError: null,
     createAgentReviewCopy: null,
-    // Closing retires the resolve. The reply cannot be recalled, so it has to
-    // land on nothing when it arrives.
     createAgentPrRequestId: null,
   })
 }
 
-// Park a typed pull-request reference so the next PR dialog opens with it
-// already in the field. Used by the secondary "or choose an existing project"
-// action and by the resolution branches that hand over to the picker.
+/** Stashes a typed PR reference across a trip through the project picker. */
 export function setPendingPrReference(reference: string | null): void {
   setState({ pendingPrReference: reference })
 }
 
-// Editing either field retires the active resolve generation so its response
-// cannot create an agent from stale submitted text. Return the cancellation
-// patch for the caller to fold into the same state write.
 function retireInFlightPrResolve(): Partial<DuxState> {
   if (state.createAgentPrRequestId === null) return {}
   return { createAgentPrRequestId: null, createAgentPrResolving: false }
 }
 
-// Update the PR-reference field. Free text; unlike the agent name, this is NOT
-// sanitized (a PR URL contains slashes, colons, etc.); the server parses it.
+/** Updates the unsanitized PR reference field and cancels any in-flight resolve. */
 export function setCreateAgentPrInput(raw: string): void {
-  // Editing the field retires its refusal: the user is answering it.
   setState({
     createAgentPrInput: raw,
     createAgentPrError: null,
@@ -9065,9 +6684,6 @@ export function setCreateAgentPrInput(raw: string): void {
   })
 }
 
-// Update the input as the user types, sanitizing live (space -> dash, drop
-// disallowed chars, etc.) exactly like the TUI char map. Editing away from the
-// generated name clears the remembered name so a later uncheck keeps the edits.
 export function setCreateAgentDraft(raw: string): void {
   const draft = sanitizeAgentName(raw)
   const generated = generatedNameAfterEdit(draft, state.createAgentGeneratedName)
@@ -9078,15 +6694,10 @@ export function setCreateAgentDraft(raw: string): void {
   })
 }
 
-// Toggle the "Copy uncommitted changes from the project checkout" checkbox.
 export function toggleCreateAgentCopyChanges(): void {
   setState({ createAgentCopyChanges: !state.createAgentCopyChanges })
 }
 
-// Toggle the "Use randomized pet name" checkbox with the TUI's exact semantics:
-//   ON  -> request a fresh name (the reply fills the input).
-//   OFF -> clear the input ONLY if it still equals the generated name; otherwise
-//          keep the user's edits. Either way, forget the generated name.
 export function toggleCreateAgentRandomize(): void {
   if (!state.createAgentRandomize) {
     setState({
@@ -9103,18 +6714,13 @@ export function toggleCreateAgentRandomize(): void {
         state.createAgentGeneratedName,
       ),
       createAgentGeneratedName: null,
-      // Unchecking abandons any in-flight request; its reply is dropped
-      // (randomize is false by then), so stop the spinner now.
       createAgentNamePending: false,
       ...retireInFlightPrResolve(),
     })
   }
 }
 
-// Toast a REST error unless the `/ws/events` status stream is already carrying
-// the same message to this connection, in which case toasting here would say it
-// twice. Each caller passes the codes ITS route actually answers that way, so a
-// route never suppresses a code it cannot produce.
+// Suppresses HTTP codes whose error message is already delivered over `/ws/events`.
 function toastUnlessOnTheStatusStream(
   e: unknown,
   status: number | undefined,
@@ -9125,25 +6731,17 @@ function toastUnlessOnTheStatusStream(
   notifyError(e instanceof Error ? e.message : fallback)
 }
 
-// The session create suppresses two: 409, the engine's in-flight guard, and
-// 422, an operation that was dispatched and failed (the reply body is that
-// failure's own final).
 function toastCreateError(e: unknown, fallback: string): void {
   const status = e instanceof SessionsApiError ? e.status : undefined
   toastUnlessOnTheStatusStream(e, status, [409, 422], fallback)
 }
 
-// The project add's four entry points suppress 422 alone: the add route has no
-// 409 of its own, so listing one would be suppressing a code it never answers.
 function toastAddProjectError(e: unknown): void {
   const status = e instanceof ProjectsApiError ? e.status : undefined
   toastUnlessOnTheStatusStream(e, status, [422], "Could not add the project.")
 }
 
-// Ask the server to create a new agent in a project. An empty name lets the
-// server auto-generate a branch name (the equivalent outcome to the TUI's
-// generate-a-pet-name path). With the checkbox checked the input is effectively
-// never empty, so the empty path is the unchecked-and-blank case.
+/** Creates a new agent in `projectId` (blank name auto-generates); prompts if the branch already exists. */
 export function createAgent(
   projectId: string,
   name: string,
@@ -9159,9 +6757,6 @@ export function createAgent(
       use_existing_branch: useExistingBranch,
     })
     .catch((e) => {
-      // The server refused an unconfirmed existing-branch attach: open the
-      // confirmation instead of toasting, so the user can consent (or cancel)
-      // rather than silently adopting that branch's history.
       const conflict = existingBranchConflict(e)
       if (conflict) {
         setState({
@@ -9178,33 +6773,22 @@ export function createAgent(
     })
 }
 
-/** Confirm the pending existing-branch attach: re-create with the flag set. */
+/** Confirms attaching to an existing branch and retries agent creation with `use_existing_branch: true`. */
 export function confirmCreateWithExistingBranch(): void {
   const target = state.existingBranchTarget
   if (!target) return
   setState({ existingBranchTarget: null })
-  // The form it was asked over is done with: the create goes ahead.
   if (state.createAgentTarget?.kind === "new") closeCreateAgent()
   createAgent(target.projectId, target.name, target.copyChanges, true)
 }
 
-// The New agent form's own create, followed as an operation so the server's
-// first answer comes back before the agent exists: the form closes once the
-// create has started, and stays, with what was typed, when the name is an
-// existing branch's and the question goes up over it.
-//
-// The create still out, if any. A create the server has not answered within
-// `[server] new_agent_request_timeout_seconds` frees the form and is
-// forgotten: its late answer opens no question and closes nothing. The wait
-// bounds that first answer, not the creation, which runs on as an operation
-// once started.
+// Identity token for the active followed create; cleared on answer or request-timeout expiry.
 let newAgentCreate: object | null = null
-// Numbers the creates sent with no name, which have nothing else to key on.
 let unnamedNewAgentCreates = 0
 
+// Keeps the New agent form busy until the initial server answer arrives (or times out),
+// so existing-branch prompts open over the preserved form.
 function submitNewAgent(projectId: string, name: string, copyChanges: boolean): void {
-  // One create at a time: a second press before the first is answered would
-  // send the same create again.
   if (state.createAgentSubmitting) return
   const form = state.createAgentTarget
   const stillOpen = () => state.createAgentTarget === form
@@ -9217,8 +6801,6 @@ function submitNewAgent(projectId: string, name: string, copyChanges: boolean): 
     return true
   }
   setState({ createAgentSubmitting: true })
-  // One toast per agent asked for: the deadline's warning, and whatever the
-  // late answer then says in its place.
   const toastId =
     name === ""
       ? `new-agent-create:${projectId}:#${String(++unnamedNewAgentCreates)}`
@@ -9229,8 +6811,6 @@ function submitNewAgent(projectId: string, name: string, copyChanges: boolean): 
     newAgentCreate = null
     if (stillOpen()) setState({ createAgentSubmitting: false })
     const agent = name === "" ? prose`the agent` : prose`the agent ${chip(name)}`
-    // Not sticky: nothing is lost (the form keeps what was typed) and the list
-    // is where the outcome shows, whatever the toast's window.
     notifyWarning(
       prose`The server has not answered the request to create ${agent} after ${String(Math.round(wait / 1000))} seconds. The agent may still appear in the list, so look there before creating it again.`,
       { id: toastId },
@@ -9272,9 +6852,6 @@ function submitNewAgent(projectId: string, name: string, copyChanges: boolean): 
     )
 }
 
-// The failed answer to a create the form no longer waits for (another create
-// replaced it, or its deadline passed) opens no question and closes nothing,
-// so this toast is the only word the user gets of how it ended.
 function toastForgottenCreateAnswer(
   name: string,
   e: unknown,
@@ -9289,21 +6866,16 @@ function toastForgottenCreateAnswer(
     return
   }
   const status = e instanceof SessionsApiError ? e.status : undefined
-  // The status stream already says these to this connection, so the deadline's
-  // warning, no longer true, goes rather than sitting beside it.
+  // Status stream already reports 409/422, so dismiss the superseded timeout warning.
   if (status === 409 || status === 422) {
     dismissNotification(id)
     return
   }
   const lower = name === "" ? prose`the agent` : prose`the agent ${chip(name)}`
-  // Only dux refusing the request says the agent was not created. A fetch that
-  // never reached it, or a 5xx (a gateway's included), says nothing either way.
+  // Only 4xx/AttachedError proves the agent was not created; network/5xx leaves creation uncertain.
   const refused =
     e instanceof AttachedError || (status !== undefined && status >= 400 && status < 500)
   if (!refused) {
-    // A reason that came with a 5xx is said as what the server answered, with
-    // no claim either way about the agent: a gateway's short text is not dux's
-    // word, and dux's own may say the change was made.
     const reason = status !== undefined && status >= 500 ? serverReason(e) : null
     if (reason !== null && status !== undefined) {
       notifyWarning(
@@ -9331,14 +6903,9 @@ function toastForgottenCreateAnswer(
   notifyError(prose`${agent} was not created. ${reason}`, { id })
 }
 
-// The longest error answer read out as dux's own words. Its refusals are a
-// sentence or two; anything longer is somebody else's page.
+// Cap plain-text error snippets to filter out HTML/proxy error pages.
 const SERVER_REASON_MAX_CHARS = 300
 
-// A short plain-text error answer read as a sentence between the toast's own
-// (some start lowercase and end with no stop), or null for an empty answer, a
-// JSON body, or an HTML page. It may be dux's or a proxy's, so callers say
-// "the server answered" and never speak for either.
 function serverReason(e: unknown): string | null {
   if (!(e instanceof SessionsApiError) || e.body !== null) return null
   const text = e.message.trim()
@@ -9352,10 +6919,7 @@ export function closeExistingBranch(): void {
   setState({ existingBranchTarget: null })
 }
 
-// Set the flat-list sort mode and persist it to `config.ui.agent_sort` through
-// its dedicated endpoint. The override is optimistic, dropped by
-// `applyBootstrap` once config matches, and cleared on failure so the UI snaps
-// back to the authoritative value.
+/** Optimistically sets `config.ui.agent_sort` and persists it; rolls back on error. */
 export function setAgentSort(sort: FlatSortKey): void {
   setState({ agentSort: sort })
   configApi.setAgentSort(sort).catch((e) => {
@@ -9366,8 +6930,7 @@ export function setAgentSort(sort: FlatSortKey): void {
   })
 }
 
-// The effective sort mode: optimistic override, else the server-persisted config,
-// else the default. Consumers read this, never the raw override field.
+/** Effective agent sort mode: optimistic override, else persisted config, else `"active"`. */
 export function agentSortValue(s: DuxState): FlatSortKey {
   return s.agentSort ?? s.bootstrap?.agent_sort ?? "active"
 }
@@ -9380,8 +6943,7 @@ export function openNewLauncher(): void {
   setState({ newLauncherOpen: true, newLauncherStep: "list" })
 }
 
-/** Opens the New dialog's agent-picking step as a dialog of its own: which
- *  agent's copy of the code a new terminal opens in. */
+/** Opens the New dialog directly on the agent-picking step for creating a session terminal. */
 export function openAgentTerminalPicker(): void {
   setState({ newLauncherOpen: true, newLauncherStep: "pick-agent" })
 }
@@ -9398,14 +6960,9 @@ export function openNewAgentPicker(
     newAgentPickerOpen: true,
     newAgentPickerIntent: intent,
     newAgentPickerOnlyIds: onlyIds,
-    // Drop a previous answer so a stale count never labels a row while the
-    // fresh one is in flight.
     projectWorktreeCounts:
       intent === "from_worktree" ? null : state.projectWorktreeCounts,
   })
-  // Only the worktree intent labels its rows with a count, so only it pays for
-  // the listing (one git call per project). Kicked off from the click handler
-  // that opens the picker, never an effect.
   if (intent === "from_worktree") loadProjectWorktreeCounts()
 }
 
@@ -9413,11 +6970,7 @@ export function closeNewAgentPicker(): void {
   setState({ newAgentPickerOpen: false, newAgentPickerOnlyIds: null })
 }
 
-// Dismiss the picker WITHOUT picking anything. Distinct from
-// `closeNewAgentPicker`, which a project row calls on its way to opening that
-// project's dialog: a parked pull-request reference has to survive that hop and
-// must NOT survive this one, or the next from-PR dialog would open prefilled
-// with text the user walked away from.
+/** Dismisses the picker without selecting a project, clearing any stashed PR reference. */
 export function dismissNewAgentPicker(): void {
   setState({
     newAgentPickerOpen: false,
@@ -9426,40 +6979,26 @@ export function dismissNewAgentPicker(): void {
   })
 }
 
-// Ask the server to fork an existing session into a fresh branched worktree.
-// Unlike create, a fork requires a non-empty name (the server rejects empty).
 export function forkAgent(sessionId: string, name: string): void {
   sessionsApi
     .create({ kind: "fork", session_id: sessionId, name })
     .catch((e) => toastCreateError(e, "Could not fork the session."))
 }
 
-// Ask the server to create an agent checked out on a GitHub PR's head branch.
-// `pr` is the raw reference (URL, `#123`, or `123`); the server resolves it via
-// `gh pr view`. An empty `name` falls back to the PR head branch, matching the
-// TUI prompt default. The lookup+create runs asynchronously: the command returns
-// a busy status synchronously and the outcome arrives on the status stream.
+/** Creates an agent from a PR reference; registers an `ask_id` so async review-copy prompts reopen the dialog. */
 export function createAgentFromPr(
   projectId: string,
   pr: string,
   name: string,
   reviewCopyWarned: string | null = null,
 ): void {
-  // Remembered so a refusal that asks about a review copy can reopen the
-  // dialog on what was typed. Without this tab having asked for a create, the
-  // same refusal is an ordinary error toast.
-  //
-  // Each submission has an id of its own, which the server echoes on the
-  // question it asks, so a question is put back to the submission it answers
-  // even when a later one has been sent since.
   const now = Date.now()
   for (const [id, old] of pendingPrSubmissions) {
     if (now - old.at > PENDING_PR_SUBMISSION_MS) pendingPrSubmissions.delete(id)
   }
   const askId = randomAskId()
   pendingPrSubmissions.set(askId, { projectId, pr, name, at: now })
-  // The request ends the wait when it fails or the agent exists. A reply of
-  // "under way" does not: the answer comes later on the events socket.
+  // Only synchronous completion/failure settles immediately; 202 (`op_id`) resolves via `/ws/events`.
   const settle = () => {
     pendingPrSubmissions.delete(askId)
   }
@@ -9483,23 +7022,18 @@ export function createAgentFromPr(
     })
 }
 
-// The from-PR create this tab last sent, kept for as long as an answer to it
-// can still arrive. The refusal comes later over the events socket, not in the
-// reply to the request, which only says the create is under way.
 const pendingPrSubmissions = new Map<
   string,
   { projectId: string; pr: string; name: string; at: number }
 >()
 
-// 128 random bits as hex, from `getRandomValues`: `randomUUID` does not exist
-// on the plain-HTTP origins dux is served from, and two tabs must not collide.
+// Uses `getRandomValues` because `crypto.randomUUID` is unavailable on plain-HTTP origins.
 function randomAskId(): string {
   const bytes = new Uint8Array(16)
   crypto.getRandomValues(bytes)
   return `pr-${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`
 }
 const PENDING_PR_SUBMISSION_MS = 120_000
-// Keys of the refusals already put to the user as a question.
 const askedKeys = new Set<string>()
 
 function readReviewCopyAsk(
@@ -9511,16 +7045,12 @@ function readReviewCopyAsk(
   return { ...parts, request }
 }
 
-// The warned word and the warning, checked for shape alone: a malformed one is
-// no question.
 function readReviewCopyParts(
   ask: unknown,
 ): Omit<ReviewCopyAsk, "agreed"> | null {
   if (typeof ask !== "object" || ask === null) return null
   const { kind, warned, warning } = ask as Record<string, unknown>
   if (kind !== "review_copy" || typeof warned !== "string") return null
-  // The warning has no plain spelling beside it to check the parts against,
-  // so they are checked for shape alone and a malformed one is no question.
   const wellFormed =
     Array.isArray(warning) &&
     warning.length > 0 &&
@@ -9536,12 +7066,7 @@ function readReviewCopyParts(
   return { warned, warning: warning as Prose }
 }
 
-// A pull request clone this tab started ended short of an agent for want of an
-// answer on a review copy. Either the worker refused it before cloning or
-// adding (the question names the pull request and no project), or the project
-// was made and the create refused (it names the project too). The status is the
-// create's own, so it is matched on the pull request, not on the operation. A
-// dialog the user has open is never overwritten: the toast alone says it.
+// Reopens the PR or clone dialog when a pending PR clone fails needing review-copy consent.
 function askReviewCopyForPrClone(event: EventsServerMessage): void {
   const parts = readReviewCopyParts(event.ask)
   const ask = event.ask as Record<string, unknown> | undefined
@@ -9574,8 +7099,7 @@ function askReviewCopyForPrClone(event: EventsServerMessage): void {
     })
     return
   }
-  // Nothing exists yet: the question is `reason:copy branch`, and the form
-  // comes back as it was, to be answered and pressed again.
+  // Wire format for pre-create review-copy warnings is "reason:copy_branch".
   const split = parts.warned.indexOf(":")
   if (split < 0) return
   openCloneProject({
@@ -9599,8 +7123,6 @@ function askReviewCopyForPrClone(event: EventsServerMessage): void {
   })
 }
 
-// A final for a clone that asked nothing ends its wait; one that asked has
-// already been taken above.
 function forgetFinishedPrClone(event: EventsServerMessage): void {
   if (!event.key || event.tone === "busy") return
   for (const [id, entry] of pendingPrClones) {
@@ -9608,14 +7130,10 @@ function forgetFinishedPrClone(event: EventsServerMessage): void {
   }
 }
 
-// Reopen the dialog on the refused create, showing why. Returns whether this
-// tab took the question: only the tab that sent the create has the typed
-// values to put back.
+// Reopens the PR dialog on a review-copy refusal if this tab submitted `asked.request`.
 function askReviewCopy(event: EventsServerMessage): boolean {
   const asked = readReviewCopyAsk(event.ask)
   if (!asked) return false
-  // Only the create this tab sent under that id: another surface's question,
-  // or one for a create this tab no longer waits for, is an ordinary refusal.
   const pending = pendingPrSubmissions.get(asked.request)
   if (!pending) return false
   pendingPrSubmissions.delete(asked.request)
@@ -9624,7 +7142,6 @@ function askReviewCopy(event: EventsServerMessage): boolean {
     if (askedKeys.size >= 20) askedKeys.clear()
     askedKeys.add(event.key)
   }
-  // The create's spinner would otherwise outlive the answer that replaces it.
   dismissNotification(event.key ?? ANON_TOAST_ID)
   setState({
     createAgentTarget: { kind: "pr", projectId: pending.projectId },
@@ -9650,12 +7167,7 @@ export function setCreateAgentReviewCopyAgreed(agreed: boolean): void {
   if (ask) setState({ createAgentReviewCopy: { ...ask, agreed } })
 }
 
-// Text that names a pull request number and nothing else, with or without the
-// `#`. It names no repository, so with no project chosen the server can only
-// refuse it, and the refusal belongs next to the field that fixes it.
-//
-// Deliberately the only shape refused in the browser: the full grammar lives in
-// `dux_core::pr_reference` and a second copy here would drift.
+/** True for a bare PR number (`123` / `#123`), the only shape rejected client-side (full grammar lives in `dux_core::pr_reference`). */
 export function isBareNumberReference(raw: string): boolean {
   return /^#?\d+$/.test(raw.trim())
 }
@@ -9663,25 +7175,14 @@ export function isBareNumberReference(raw: string): boolean {
 const BARE_NUMBER_REFUSAL =
   "A pull request number on its own does not say which repository it is in. Paste a link, type owner/repo#123, or choose an existing project below."
 
-// Generations for the reference-first resolve. Module-level rather than in
-// state because it must keep counting across a dialog that opens and closes.
 let prResolveGeneration = 0
 
-// The reference-first submit: resolve the typed reference to a project, then
-// branch on the answer. Three shapes, matching the terminal UI exactly.
-//
-// The resolve runs per submit and is never cached: the answer changes when an
-// address is edited, when git's rewrite configuration changes, and when a
-// project's path moves, and nothing the browser can see would say so.
+// Resolves a PR reference to a project per submit (uncached because git remotes and project paths can change).
 function submitPrReferenceFirst(reference: string, name: string): void {
   if (isBareNumberReference(reference)) {
-    // Refused before anything is sent, per the design: no project is chosen,
-    // so this names nothing dux could look for.
     setState({ createAgentPrError: BARE_NUMBER_REFUSAL, createAgentPrResolving: false })
     return
   }
-  // Stamp this submit. A resubmit bumps the generation, which is what
-  // supersedes the reply already out.
   const generation = ++prResolveGeneration
   setState({
     createAgentPrResolving: true,
@@ -9691,12 +7192,6 @@ function submitPrReferenceFirst(reference: string, name: string): void {
   sessionsApi
     .resolvePullRequest(reference)
     .then((resolved) => {
-      // The generation guard. A reply that is not the one this dialog is
-      // waiting for belongs to a question the user has already replaced (they
-      // cancelled, retargeted at a project, submitted a different reference,
-      // or EDITED either field, since `reference` and `name` here are the
-      // values as they were at submit), and acting on it would create an agent
-      // from the old reference and close the dialog showing the new one.
       if (state.createAgentPrRequestId !== generation) return
       setState({ createAgentPrResolving: false, createAgentPrRequestId: null })
       const repository = resolved.repository ?? reference
@@ -9709,8 +7204,6 @@ function submitPrReferenceFirst(reference: string, name: string): void {
       }
       if (resolved.projects.length === 0) {
         if (resolved.clone) {
-          // The repository can be fetched: offer that, and keep the picker one
-          // click away. Nothing here is a failure, so there is no toast.
           const typed = name.trim()
           const branch = resolved.clone.head_branch
           closeCreateAgent()
@@ -9724,11 +7217,6 @@ function submitPrReferenceFirst(reference: string, name: string): void {
           })
           return
         }
-        // What dux may claim depends on whether the server managed to look at
-        // everything. With a project it could not inspect, "no project is a
-        // checkout of this" is a certainty dux does not have, and the one
-        // project that mattered may be exactly the unreadable one. A lookup
-        // that failed is why there is no offer, and is said beside it.
         const why = resolved.clone_unavailable
           ? prose` dux could not look the pull request up to offer a clone: ${resolved.clone_unavailable}`
           : []
@@ -9742,8 +7230,6 @@ function submitPrReferenceFirst(reference: string, name: string): void {
           prose`${resolved.projects.length} projects are checkouts of ${chip(repository)}. Choose which one this agent belongs in.`,
         )
       }
-      // Either way the picker is offered, over just the matches when there are
-      // any. The reference rides across so the project they pick completes it.
       setState({ pendingPrReference: reference })
       closeCreateAgent()
       openNewAgentPicker(
@@ -9754,9 +7240,6 @@ function submitPrReferenceFirst(reference: string, name: string): void {
       )
     })
     .catch((e) => {
-      // The rejection path needs the same guard: without it a failed stale
-      // request clears a newer submit's spinner and shows its error over a
-      // dialog asking something else entirely.
       if (state.createAgentPrRequestId !== generation) return
       setState({ createAgentPrResolving: false, createAgentPrRequestId: null })
       notifyError(
@@ -9767,9 +7250,7 @@ function submitPrReferenceFirst(reference: string, name: string): void {
     })
 }
 
-// Submit the name dialog: dispatch create, fork, or create-from-PR based on the
-// current target, then close. Mirrors the TUI, where the same name prompt drives
-// these flows.
+/** Dispatches create, fork, or from-PR submission for the open name dialog. */
 export function submitNameDialog(name: string): void {
   const target = state.createAgentTarget
   if (!target) return
@@ -9778,10 +7259,7 @@ export function submitNameDialog(name: string): void {
     submitNewAgent(target.projectId, name, state.createAgentCopyChanges)
     return
   } else if (target.kind === "fork") {
-    // A fork lands in the same project as its source session; resolve it so the
-    // focus diff is scoped to that project. If the source vanished from the
-    // ViewModel, skip auto-focus rather than arming an unscoped token that could
-    // grab any project's next new session.
+    // Skip arming focus if the fork source already vanished rather than arming an unscoped token.
     const forkSource = state.spine?.sessions.find(
       (s) => s.id === target.sessionId,
     )
@@ -9791,13 +7269,10 @@ export function submitNameDialog(name: string): void {
     if (projectId) armCreateFocus({ kind: "project", projectId })
     forkAgent(target.sessionId, name)
   } else if (target.projectId === null) {
-    // Reference-first: dux has to work out the project before anything is
-    // created, so the dialog stays open until the answer arrives.
+    // Keep dialog open until reference resolution picks a project or offers a clone.
     submitPrReferenceFirst(state.createAgentPrInput.trim(), name)
     return
   } else {
-    // A refusal asked about a review copy: nothing goes out until the box is
-    // ticked, and what goes out names the warning it answers.
     const ask = state.createAgentReviewCopy
     if (ask && !ask.agreed) return
     armCreateFocus({ kind: "project", projectId: target.projectId })
@@ -9811,36 +7286,20 @@ export function submitNameDialog(name: string): void {
   closeCreateAgent()
 }
 
-// Reorder every agent as one global list. `orderedIds` must be the complete set
-// of session ids: the server validates it as a strict permutation and rejects a
-// partial or stale one. The optimistic overlay clears when the next spine
-// confirms the order, or on error.
+/** Optimistically reorders all agents (`orderedIds` must be a complete permutation); rolls back on error. */
 export function reorderAgents(orderedIds: string[]): void {
   setState({ pendingAgentOrder: orderedIds })
   sessionsApi.reorderGlobal(orderedIds).catch((e) => {
-    // A rejected reorder is never reconciled by a spine, so the overlay would
-    // linger forever. Clear it so the UI snaps back to the authoritative order,
-    // then surface the failure. Only this request's own overlay: a later
-    // reorder or sort that replaced it is still waiting on its own answer.
     if (state.pendingAgentOrder === orderedIds) setState({ pendingAgentOrder: null })
     notifyError(e instanceof Error ? e.message : "Could not reorder the agents.")
   })
 }
 
-// Reorder every terminal as one global list, the twin of `reorderAgents`.
-// `orderedIds` must be the complete set of terminal ids of any owner, validated
-// server-side as a strict permutation. Terminal order is runtime-only, so it
-// resets to creation order on restart. Resolves whether the server took the
-// order: it refuses one that moves the terminals of an agent another device
-// drives, and what a caller does on the strength of the new order waits for that.
+/** Optimistically reorders all terminals (runtime-only complete permutation); resolves whether the server accepted it. */
 export function reorderTerminals(orderedIds: string[]): Promise<boolean> {
   const rows = agentRowsReordered(shownTerminalOrder(), orderedIds)
   setState({ pendingTerminalOrder: orderedIds })
   const fail = (message: string) => {
-    // A rejected reorder is never reconciled by a spine, so the overlay would
-    // linger forever. Clear it so the UI snaps back to the authoritative order,
-    // then surface the failure. Only this request's own overlay: a later
-    // reorder that replaced it is still waiting on its own answer.
     if (state.pendingTerminalOrder === orderedIds) setState({ pendingTerminalOrder: null })
     notifyError(message)
     return false
@@ -9850,22 +7309,18 @@ export function reorderTerminals(orderedIds: string[]): Promise<boolean> {
       () => true,
       (e) => fail(e instanceof Error ? e.message : "Could not reorder the terminals."),
     )
-  // A take-over this page pressed on a row the order changes is waited out
-  // first, as `apiFetch` waits for a request whose address names its row.
+  // Wait for any in-flight take-over on affected rows before sending.
   const held = takeoverRefusalForRows(rows)
   if (held === null) return send()
   return held.then((refusal) => (refusal === null ? send() : fail(refusal)))
 }
 
-/// Every terminal id in the order on screen: the one just dragged, or the spine's.
 function shownTerminalOrder(): string[] {
   const all = (state.spine?.terminals ?? []).slice().sort((a, b) => a.sort_order - b.sort_order)
   const pending = state.pendingTerminalOrder
   return (pending ? reorderById(all, pending) : all).map((t) => t.id)
 }
 
-/// The rows of the agents whose own terminals `next` puts in another order
-/// than `before`, which are the rows the server judges a reorder by.
 function agentRowsReordered(before: readonly string[], next: readonly string[]): string[] {
   const agentOf = new Map<string, string>()
   for (const t of state.spine?.terminals ?? []) {
@@ -9880,10 +7335,7 @@ function agentRowsReordered(before: readonly string[], next: readonly string[]):
     .map(agentRowKey)
 }
 
-// Place project and standalone terminals' rows in the agents list, each right
-// after the agent it names (null for the top). Silent like the other reorders:
-// the list moving is the feedback. A refusal drops that terminal's overlay so
-// the row snaps back, then says why.
+/** Places project/standalone terminal rows after named agents (null = top), rolling back on error. */
 export function placeTerminalsInList(placements: Record<string, string | null>): void {
   setState({
     pendingTerminalPlacement: { ...state.pendingTerminalPlacement, ...placements },
@@ -9901,10 +7353,7 @@ export function placeTerminalsInList(placements: Record<string, string | null>):
   }
 }
 
-// Reorder one agent's terminal dock, a drag along its strip. The dock's order
-// is each terminal's place in the one runtime terminal order, so the agent's
-// terminals trade the places they already hold and nothing else moves: no
-// other dock, and no row of the agents list, whose sort mode stays as it is.
+/** Reorders one agent's dock terminals within the global terminal order without moving other rows. */
 export function reorderDock(sessionId: string, dockOrder: string[]): void {
   const base = shownTerminalOrder()
   const mine = new Set(dockTerminalIds(sessionId))
@@ -9914,37 +7363,17 @@ export function reorderDock(sessionId: string, dockOrder: string[]): void {
   void reorderTerminals(base.map((id) => (mine.has(id) ? next[i++] : id)))
 }
 
-// One-shot reorder of every agent, distinct from `setAgentSort`, which sets the
-// shared display mode. Agents are one global list, so the sort persists one
-// global order through `reorderAgents`, which the terminal UI's manual order
-// shows too, and the optimistic overlay covers every row at once.
+/** Performs a one-shot global agent reorder (persisted via `reorderAgents`, distinct from `setAgentSort`). */
 export function sortAgents(by: SortKey): void {
   const sessions = state.spine?.sessions ?? []
   if (sessions.length < 2) return
-  // The sort's order replaces any in-flight drag's overlay.
   reorderAgents(sortedSessionIds(sessions, by))
 }
 
-
-// Where a picked macro landed: the compose draft, the PTY, or nowhere (an
-// unknown macro, or a refusal). The macro popover reads this to decide its
-// close-focus target: a compose insert must land focus in the draft, while the
-// PTY path keeps today's focus behavior.
+/** Where a picked macro landed, used by the popover to decide post-close focus. */
 export type MacroDestination = "compose" | "pty" | "none"
 
-// Run a macro by name on the pane the picker belongs to, client-side: the text
-// comes from the bootstrap document and goes to that pane, resolved by its pty
-// id, never to whichever pane mounted last.
-//
-// With the pane's compose bar up, the RAW text joins the compose draft at the
-// caret, because the Send path owns the newline to keystroke transform.
-// Otherwise `macroPayloadBytes` applies that transform and the pane writes it
-// down its own socket. Neither path appends a submit: the user presses Enter.
-//
-// A pane this tab does not drive is refused here as well as by its disabled
-// control, because a write to a pty nobody drives would claim it: a macro must
-// never be how a terminal changes hands. The refusal says so rather than doing
-// nothing.
+/** Runs a named macro on `target`'s pane (compose draft if open, else PTY socket); refuses unowned panes. */
 export function runMacro(name: string, target: SelectedTarget): MacroDestination {
   const macro = (state.bootstrap?.macros ?? []).find((m) => m.name === name)
   if (!macro) return "none"
@@ -9978,10 +7407,7 @@ export function runMacro(name: string, target: SelectedTarget): MacroDestination
 
 let macrosReturnFocus: (() => HTMLElement | null) | null = null
 
-// Open the macro-editor dialog, on the edits a Back set aside when there are
-// any, else on the saved list (copied, so edits never touch the bootstrap).
-// Runs in the click/palette handler that opens the dialog, never an effect.
-// `returnFocus` says where focus goes on close.
+/** Opens the macro editor on set-aside edits if present, else a copy of the saved bootstrap list. */
 export function openMacrosDialog(
   returnFocus: (() => HTMLElement | null) | null = null,
 ): void {
@@ -10005,9 +7431,6 @@ export function openMacrosDialog(
   })
 }
 
-// Opens the dialog on edits it did not save. When the saved list has moved on
-// since they were made, a save would be refused, so the dialog says so at once
-// unless `conflict` already does.
 function reopenMacrosDialog(edit: MacrosEdit, conflict: string | null): void {
   macrosSetAside = null
   dismissNotification(MACROS_SET_ASIDE_ID)
@@ -10022,15 +7445,13 @@ function reopenMacrosDialog(edit: MacrosEdit, conflict: string | null): void {
   })
 }
 
-// The dialog's own sentence rather than the server's, which tells the user to
-// make the edit again when the dialog has kept it.
+// Dialog-specific wording because the dialog retains the user's edits.
 const MACROS_SAVE_REFUSED =
   "The macro list changed after this dialog read it, so nothing was saved. Reload macros shows the list as it is now and drops your edits. Keep editing keeps them, but saving them is refused until you reload."
 
 const MACROS_EDIT_BEHIND =
   "The macros were changed elsewhere after these edits were made, so saving them would be refused. Reload to start again from the saved list, which drops these edits."
 
-/// Where the Macros dialog hands focus when it closes, as its opener named.
 export function macrosDialogReturnFocus(): HTMLElement | null {
   return macrosReturnFocus?.() ?? null
 }
@@ -10043,9 +7464,7 @@ export function closeMacrosDialog(): void {
   })
 }
 
-// The edits a Back closed the dialog on. Back cannot stop to ask, so it sets
-// them aside, and the next opening of the dialog, by any route, comes back
-// with them; only a discard in the dialog drops them.
+// Unsaved macro edits preserved when Back closes the dialog without confirming.
 let macrosSetAside: MacrosEdit | null = null
 const MACROS_SET_ASIDE_ID = "macros-set-aside"
 
@@ -10053,7 +7472,6 @@ export function setAsideMacrosDraft(edit: MacrosEdit, changes: number): void {
   macrosSetAside = edit
   closeMacrosDialog()
   const what = unsavedChangesLabel(changes)
-  // Sticky: the edits are on no screen while the dialog is closed.
   notifyInfo(
     `The Macros dialog closed with ${what}, and nothing was saved. Restore reopens it with them.`,
     {
@@ -10072,13 +7490,11 @@ export function restoreSetAsideMacros(): void {
   reopenMacrosDialog(macrosSetAside, null)
 }
 
-/// The notice for a whole-set save refused after its dialog was opened again.
 function earlierSaveRefused(what: string): string {
   return `An earlier save of the ${what} was not written: it changed after that save's dialog read it. What you are editing now is untouched. Reload to see the change.`
 }
 
-/// Drop the refused edits and reseed the editor from the server's list as it
-/// is now.
+/** Discards refused macro edits and reseeds the dialog from the server's current bootstrap. */
 export function reloadMacrosDraft(): Promise<void> {
   return refetchBootstrap()
     .then((b) =>
@@ -10091,18 +7507,14 @@ export function reloadMacrosDraft(): Promise<void> {
     .catch(() => notifyError("Could not reload the macros. Try again in a moment."))
 }
 
-/// Close the refusal and keep the edits; the next save still meets the
-/// changed list until the editor reloads it.
+/** Dismisses the macro conflict notice while keeping the current edits in the dialog. */
 export function dismissMacrosConflict(): void {
   setState({ macrosConflict: null })
 }
 
-// Writes the edited list in one request, all or nothing, as of the version
-// the edits were made against. The dialog closes at once and comes back with
-// the edits if nothing was written.
+/** Persists the full macro list with optimistic version check, reopening with edits on refusal. */
 export function saveMacros(edit: MacrosEdit): void {
-  // The save replaces the whole list, so one made before the server's list
-  // was read would wipe it.
+  // Refuse before bootstrap loads so a full-list write cannot wipe server macros.
   if (state.bootstrap === null) {
     notifyError("Macros aren't loaded yet. Try again in a moment.")
     return
@@ -10115,26 +7527,22 @@ export function saveMacros(edit: MacrosEdit): void {
       notifyError(e instanceof Error ? e.message : "Could not save the macros.")
     }
     if (state.macrosDialogOpen && state.macrosEditSession !== session) {
-      // The editor was opened again since: leave that edit as it is.
       if (stale) {
         setState({ macrosConflict: earlierSaveRefused("macro list") })
       }
       return
     }
     if (macrosSetAside !== null && state.macrosEditSession !== session) {
-      // Edits from a later opening are set aside: they are the newer ones,
-      // and the dialog comes back with them rather than over them.
+      // Preserve newer set-aside edits instead of overwriting them with the failed older save.
       reopenMacrosDialog(macrosSetAside, stale ? earlierSaveRefused("macro list") : null)
       return
     }
-    // Nothing was written, so the dialog comes back with the edits rather
-    // than leaving them only in a toast.
     reopenMacrosDialog(edit, stale ? MACROS_SAVE_REFUSED : null)
   })
   closeMacrosDialog()
 }
 
-// --- Providers dialog -------------------------------------------------------
+// --- Providers dialog ---
 
 let providersReturnFocus: (() => HTMLElement | null) | null = null
 let providersSetAside: ProvidersEdit | null = null
@@ -10338,20 +7746,9 @@ export async function saveProviders(edit: ProvidersEdit): Promise<void> {
   }
 }
 
-// --- Theater mode ----------------------------------------------------------
-//
-// One pane, no chrome: the header, the pull-request band and the tab strip
-// leave and the terminal takes their height.
-//
-// Both directions push, so a Back straight after enter-then-exit re-enters
-// theater rather than doing nothing. Both write the pane's memory, so returning
-// to the pane returns to the mode.
+// --- Theater mode ---
 
-// Theater is a modifier on a pane, and neither the editor nor the phone's
-// changes screen is that pane: the address cannot carry the modifier there
-// (`theaterSerializable`), so a live flag would make state and URL disagree
-// about a mode the user can neither see nor leave. Opening either suspends the
-// mode and leaves the pane's memory alone, which is what makes it a round trip.
+// Suspends theater while an overlay (editor or mobile changes) covers the pane without altering memory.
 function theaterSuspendPatch(): { theater: boolean } {
   return { theater: false }
 }
@@ -10364,26 +7761,14 @@ function theaterResumePatch(): { theater: boolean } {
   return { theater }
 }
 
-// The layout theater borrows, restored on the way out. Theater unmounts the
-// sidebar and the Changes pane without the user having changed any preference,
-// so the shell derives its layout from the live `theater` flag and writes none.
-//
-// The Changes pane's visibility is deliberately absent: it is server-persisted
-// config shared by every client, so putting a captured value back would
-// overwrite a preference changed elsewhere while the mode was on. The pane
-// returns when the suppression lifts, which needs no write at all.
+/** Local desktop layout captured on entering theater and restored on exit (excludes shared server config). */
 export interface TheaterLayoutSnapshot {
   sidebarOpen: boolean
   sidebarWidth: string
   changesPanePercent: number
 }
 
-// The one owner of the snapshot: hand it the patch a commit is about to apply
-// and it appends the capture or restore for the `theater` value that patch
-// settles on. Two halves of one commit can each have an opinion about the mode,
-// both read against the pre-commit state, and the later spread wins the flag.
-// Deciding beside either half pairs one half's flag with the other's snapshot,
-// which restores a layout captured with the mode off.
+// Appends theater layout capture/restore based on the final `theater` value of the merged patch.
 function withTheaterLayout(
   patch: Partial<DuxState> & { theater?: boolean },
 ): Partial<DuxState> {
@@ -10392,9 +7777,6 @@ function withTheaterLayout(
 }
 
 function theaterLayoutPatch(next: boolean): Partial<DuxState> {
-  // Nothing changed, so nothing is captured and nothing is put back: a second
-  // capture inside the mode would overwrite the layout the user came from with
-  // the one the mode imposed.
   if (next === state.theater) return {}
   if (next) {
     return {
@@ -10415,7 +7797,7 @@ function theaterLayoutPatch(next: boolean): Partial<DuxState> {
   }
 }
 
-/** Put the focused pane in theater. Nothing focused, nothing to do. */
+/** Enters theater mode for the focused pane and pushes a history entry. */
 export function enterTheater(): void {
   if (!state.selectedTarget || state.theater) return
   writeTheaterMemory(theaterMemoryKey(state.selectedTarget), true)
@@ -10423,7 +7805,7 @@ export function enterTheater(): void {
   syncUrl("push")
 }
 
-/** Give the chrome back. */
+/** Exits theater mode and pushes a history entry. */
 export function exitTheater(): void {
   if (!state.theater) return
   writeTheaterMemory(theaterMemoryKey(state.selectedTarget), false)
@@ -10431,24 +7813,12 @@ export function exitTheater(): void {
   syncUrl("push")
 }
 
-/** What the one button in the pane header calls. */
 export function toggleTheater(): void {
   if (state.theater) exitTheater()
   else enterTheater()
 }
 
-/**
- * A mounted pane lost input ownership of its PTY, so the take-over card is
- * about to cover it. Theater leaves and so does the pane's memory of it:
- * deciding what to do about a take-over wants the chrome in view, and
- * re-entering is then a fresh press. Losing ownership itself stays sticky.
- *
- * Keyed on the PTY's row, not the selection, so an unfocused row forgets too.
- * Within the row on screen only the part shown counts, as for the cover that
- * brings the top bar back: a take-over moves the whole row, so the shown part
- * loses too, and a part off screen losing on its own is not what anybody is
- * looking at.
- */
+/** Clears theater memory and exits theater when the shown PTY loses input ownership. */
 export function noteTheaterOwnershipLost(
   kind: "agent" | "terminal",
   id: string,
@@ -10465,9 +7835,6 @@ export function noteTheaterOwnershipLost(
   syncUrl("replace")
 }
 
-// The theater memory of the row a pty belongs to: an agent tab's agent, a dock
-// terminal's agent, or a project or standalone terminal's own row. Null when the
-// workspace no longer carries the pty, which leaves nothing to forget.
 function theaterRowKeyForPty(kind: "agent" | "terminal", id: string): string | null {
   const spine = state.spine
   if (kind === "agent") {
@@ -10479,23 +7846,14 @@ function theaterRowKeyForPty(kind: "agent" | "terminal", id: string): string | n
   return theaterMemoryKey({ kind: "terminal", terminalId: id, owner: ownerRefFromWire(terminal.owner) })
 }
 
-// Open the mobile changes screen over the focused agent. It is a position of its
-// own in the URL (`#/agent/<sid>/changes`), so entering it pushes an entry and
-// the browser's Back leaves it. There is no matching "go to the terminal screen"
-// or "go home" call: focusing a target IS the terminal screen and clearing the
-// target IS home, both through the ordinary selection functions.
+/** Opens the mobile changes screen over the focused target and pushes a history entry. */
 export function openChangesScreen(): void {
   if (!state.selectedTarget || state.mobileScreen === "changes") return
   setState(withTheaterLayout({ mobileScreen: "changes", ...theaterSuspendPatch() }))
   syncUrl()
 }
 
-// What the theater pill's changed-file count does. On a phone that is the
-// changes screen. On a computer there is no such screen (the address would
-// look like the plain layout and Back would seem to do nothing): the Changes
-// pane is the place the files are, and theater is what hides it, so the count
-// leaves the mode the way the toggle does and shows the pane if the user had
-// hidden it.
+/** Opens changed files (mobile changes screen on phones; exits theater and reveals the pane on desktop). */
 export function openChangedFiles(): void {
   if (isMobileViewport()) {
     openChangesScreen()
@@ -10505,24 +7863,16 @@ export function openChangedFiles(): void {
   if (changesPaneEffectivelyHidden(state, isNarrowComputerLayout())) showChangesPane()
 }
 
-// Navigate to the parent route rather than stepping browser history. Real route
-// changes push; leaving a not-found URL is a fallback, which replaces so Back
-// cannot reopen it, or goes back when home is the entry right behind.
+/** Navigates to the parent route (pushes normally; replaces when leaving a not-found screen). */
 export function navigateUp(): void {
   const urlMode = state.routeNotFound ? ("replace" as const) : undefined
-  // Belt and braces for the standalone shell: with no editor state left there
-  // is nothing for that surface to render but its boot spinner, so the way
-  // out must land on the ordinary shell. The clear paths already drop the
-  // flag with the editor state (`clearEditorStateSilently`); this guard makes
-  // the escape hatch safe even if a future path forgets.
+  // Exit standalone shell if no editor state remains.
   if (
     state.standaloneEditor &&
     state.editorTarget === null &&
     state.editorRoute === null
   ) {
     setState({ standaloneEditor: false })
-    // The surface bit drives the tab title and the attention count, so it has
-    // to be re-rendered wherever the flag drops.
     refreshAttentionChrome()
   }
   if (state.mobileScreen === "changes" && state.selectedTarget) {
@@ -10536,9 +7886,7 @@ export function navigateUp(): void {
   else selectSessionRoute(null)
 }
 
-/// Drop every draft whose target is no longer in the spine. Returns the SAME
-/// object when nothing changed, so an unrelated spine push does not invalidate
-/// every subscriber that reads the map.
+// Drops drafts for targets no longer in the spine, preserving object identity when unchanged.
 function pruneComposeDrafts(
   drafts: Record<string, string>,
   spine: Spine,
@@ -10556,8 +7904,6 @@ function pruneComposeDrafts(
   return next
 }
 
-/// Drop the kept commit message of every agent no longer in the spine,
-/// returning the same object when nothing changed.
 function pruneCommitDrafts(drafts: Record<string, string>, spine: Spine): Record<string, string> {
   const live = new Set(spine.sessions.map((s) => s.id))
   const keys = Object.keys(drafts)
@@ -10567,8 +7913,6 @@ function pruneCommitDrafts(drafts: Record<string, string>, spine: Spine): Record
   return next
 }
 
-/// Record (or clear) one target compose draft. Called on every keystroke in the
-/// box, so it writes only when the value really moved.
 export function setComposeDraft(targetId: string, text: string): void {
   if (composeDraft(state, targetId) === text) return
   const next = { ...state.composeDrafts }
@@ -10577,10 +7921,7 @@ export function setComposeDraft(targetId: string, text: string): void {
   setState({ composeDrafts: next })
 }
 
-/// One target draft read at CALL time, outside a render. The compose-insert sink
-/// is registered once and lives across every later keystroke, so reading the
-/// draft out of its render closure would splice a macro into whatever the box
-/// held when the sink was registered.
+/** Reads a target's compose draft live outside React render closures (used by macro insertion). */
 export function peekComposeDraft(targetId: string): string {
   return composeDraft(state, targetId)
 }
@@ -10596,24 +7937,12 @@ export function composeDraft(s: DuxState, targetId: string): string {
 }
 
 export function reconnect(): void {
-  // The one way back that is always offered, in every face of the overlay:
-  // waiting out a backoff, mid-attempt, or stopped for good. `connect()` resets
-  // the events budget to attempt one and the backoff to the floor, and the
-  // `terminalEpoch` bump remounts the focused TerminalPane so its PTY socket
-  // reattaches rather than waiting out its own gap.
-  //
-  // That remount is why the compose draft lives in this store and not the pane.
+  // Reset events backoff and bump `terminalEpoch` so the focused TerminalPane remounts and reattaches.
   eventsSocket.connect()
   setState({ terminalEpoch: state.terminalEpoch + 1 })
 }
 
-// Expand or collapse the desktop sidebar, and remember the choice.
-//
-// Inert in theater, as is the width below: the panel is unmounted there, and
-// the primitive's keyboard shortcut would otherwise flip a panel nobody can see
-// and write the preference for it. Inert rather than exiting the mode, because
-// a key meaning "collapse the sidebar" must not become a way out of an
-// unrelated mode that has exits of its own.
+/** Expands or collapses the desktop sidebar (inert in theater mode) and persists the cookie. */
 export function setSidebarOpen(open: boolean): void {
   if (state.theater) return
   if (state.sidebarOpen === open) return
@@ -10621,8 +7950,7 @@ export function setSidebarOpen(open: boolean): void {
   persistSidebarOpen(open)
 }
 
-// Update the expanded sidebar width during a drag. Pass `persist` on release to
-// write the final value to localStorage.
+/** Updates the desktop sidebar width during a drag (inert in theater); persists on release. */
 export function setSidebarWidth(width: string, persist = false): void {
   if (state.theater) return
   setState({ sidebarWidth: width })
@@ -10631,72 +7959,43 @@ export function setSidebarWidth(width: string, persist = false): void {
   }
 }
 
-// The Changes pane's effective visibility (desktop): the per-session override if
-// set, else the config default from the bootstrap document, else visible (the
-// pre-load window before the first bootstrap fetch lands).
+/** Effective desktop Changes pane visibility (override, else bootstrap config, else true). */
 export function changesPaneVisible(s: DuxState): boolean {
   return s.changesPaneOverride ?? s.bootstrap?.show_changes_pane ?? true
 }
 
-// Record the live split. Called from the panel group's onLayoutChange on every
-// pointer move of a drag (the header's spacer must track the divider, not jump
-// to it on release), so it is written far more often than it changes value:
-// `setState` re-renders every subscriber, and a pointer move that lands the
-// divider on the same percentage twice must not cost one.
 export function setChangesPanePercent(percent: number): void {
   const next = Math.min(100, Math.max(0, percent))
   if (state.changesPanePercent === next) return
   setState({ changesPanePercent: next })
 }
 
-// Remember a released split, so the Changes divider comes back where it was
-// left. Called at the END of a gesture only, never on the per-move cadence
-// above, which is the same rule the sidebar's edge follows.
-//
-// A split at or under the pane's own minimum is not written: a collapse is
-// carried by the visibility preference (see `collapseChangesPaneFromDrag`), and
-// remembering the zero as well would re-hide a pane the user had reopened.
+/** Persists a released Changes pane split when within valid bounds (collapsed sizes are not saved). */
 export function persistChangesPanePercent(percent: number): void {
   if (percent < CHANGES_PANE_MIN_PERCENT) return
   if (percent > CHANGES_PANE_MAX_PERCENT) return
   writeStoredPanePercent(DIVIDER_STORAGE_KEYS.changesPanePercent, percent)
 }
 
-// What the header must reserve on its right so the control before the spacer
-// lands on the terminal pane's right edge. Zero when the Changes pane is hidden
-// and zero in theater, by the same rule the shell lays out with
-// (`changesPaneVisible(dux) && !theater`): the mode suppresses the pane without
-// touching the preference, so the preference alone would reserve a strip of
-// nothing.
+/** Header right-hand spacer percentage matching the visible Changes pane (0 when hidden or in theater). */
 export function changesSpacerPercent(s: DuxState, narrow = false): number {
   return changesPaneShown(s, narrow) ? s.changesPanePercent : 0
 }
 
-// Whether the computer layout lays the Changes pane out: never in theater; on a
-// window narrower than the breakpoint (`narrow`) only once the person opened it
-// there, whatever the preference says, because at that width it would be a
-// sliver; elsewhere the preference.
+/** Whether the desktop layout renders the Changes pane (never in theater; page-local when narrow). */
 export function changesPaneShown(s: DuxState, narrow: boolean): boolean {
   if (s.theater) return false
   return narrow ? s.changesPaneNarrowShown : changesPaneVisible(s)
 }
 
-// Close the pane a narrow window opened, as leaving that width does.
 export function resetNarrowChangesPane(): void {
   if (state.changesPaneNarrowShown) setState({ changesPaneNarrowShown: false })
 }
 
-// A collapsed collapsible panel snaps to its collapsedSize, which defaults to
-// 0% (the Changes panel does not override it); the epsilon is that zero plus
-// float slop in the reported percentages. Same threshold, and same reasoning,
-// as `isExplorerCollapsed` in lib/editorLayout.ts.
+/** Zero-percent collapse tolerance (float slop), matching `isExplorerCollapsed` in `lib/editorLayout.ts`. */
 export const CHANGES_PANE_COLLAPSE_EPSILON = 1
 
-// Did this layout report take the Changes panel from a measured, open width to
-// nothing? That is the one state that strands the pane: zero-width but still
-// "visible", so its own menu is inside the zero. An undefined `prevPercent` is
-// a panel's first report and never a collapse, or the pane would hide during
-// its own mount.
+/** True when a layout report transitions the Changes pane from open to collapsed (ignores initial report). */
 export function isChangesPaneDragCollapse(
   percent: number,
   prevPercent: number | undefined,
@@ -10708,13 +8007,7 @@ export function isChangesPaneDragCollapse(
   )
 }
 
-// What a layout report means for the drag-collapse latch.
-//
-//   arm      a collapse arrived mid-gesture; remember it, write nothing yet
-//   commit   write the preference now
-//   disarm   the pane came back out before the pointer was released
-//   restore  nobody asked for this; put the split back and write nothing
-//   none     nothing to do
+/** Drag-collapse latch action: arm mid-drag, commit, disarm if reopened, restore spurious zero, or none. */
 export type ChangesPaneCollapseStep =
   | "none"
   | "arm"
@@ -10722,15 +8015,8 @@ export type ChangesPaneCollapseStep =
   | "disarm"
   | "restore"
 
-// A collapse to zero is decided during the drag and written only at its end:
-// writing on the report unmounts the separator mid-gesture, and
-// react-resizable-panels 4.11.2 re-registers the dead group from its own
-// `pointerup`, leaving a phantom separator that swallows presses.
-//
-// A zero is believed only when the gesture was real: a press the browser claims
-// as a scroll reaches the library as a full-scale delta and drives the pane to
-// zero unasked, and `reshowPending` is the cached mount width of a pane that
-// left at zero, healed by the re-show rather than latched here.
+/** Defers writing a drag-collapse until pointerup: unmounting mid-drag causes react-resizable-panels 4.11.2
+ *  to re-register a dead separator on pointerup, and spurious zero reports from scroll gestures are restored. */
 export function changesPaneCollapseStep(args: {
   percent: number
   prevPercent: number | undefined
@@ -10753,21 +8039,13 @@ export function changesPaneCollapseStep(args: {
   return "none"
 }
 
-// Is the Changes pane out of reach right now: the preference off, or on with
-// the pane at zero width? The reopen button gates on this rather than the
-// preference alone, so a zero-width pane still has a way back. It reads
-// `changesPanePercent` raw, because `changesSpacerPercent` is defined as zero
-// while the preference is off and cannot tell the two hidden states apart.
+/** True when the Changes pane is hidden by preference or collapsed to zero width. */
 export function changesPaneEffectivelyHidden(s: DuxState, narrow = false): boolean {
   if (narrow ? !s.changesPaneNarrowShown : !changesPaneVisible(s)) return true
   return s.changesPanePercent < CHANGES_PANE_COLLAPSE_EPSILON
 }
 
-// A drag collapse writes the same preference the pane's hide item writes, so
-// there is one hidden state with one way back. Guarded on current visibility
-// because a panel can report zero repeatedly and each write is a config PUT,
-// and on theater, which unmounts the pane it is only borrowing and may never
-// write that preference for every connected client.
+/** Persists a drag-collapse as hidden (ignored in theater or if already hidden). */
 export function collapseChangesPaneFromDrag(): void {
   if (state.theater) return
   if (isNarrowComputerLayout()) {
@@ -10778,15 +8056,11 @@ export function collapseChangesPaneFromDrag(): void {
   setChangesPaneVisibility(false)
 }
 
-// Show the Changes pane, healing a width of nothing on the way. The preference
-// and the split are unrelated variables, so re-showing a pane that was dragged
-// to zero would otherwise re-show a zero. A width the user actually chose is
-// left alone.
+/** Shows the Changes pane, restoring the default width if it was collapsed to zero. */
 export function showChangesPane(): void {
   if (state.changesPanePercent < CHANGES_PANE_COLLAPSE_EPSILON) {
     setChangesPanePercent(CHANGES_PANE_DEFAULT_PERCENT)
   }
-  // At this width the pane is the page's own and the preference is not asked.
   if (isNarrowComputerLayout()) {
     setState({ changesPaneNarrowShown: true })
     return
@@ -10794,19 +8068,13 @@ export function showChangesPane(): void {
   setChangesPaneVisibility(true)
 }
 
-// Set the Changes pane's visibility and persist it to
-// `config.ui.show_changes_pane`. The override is optimistic so the pane moves
-// at once, dropped by `applyBootstrap` once config confirms it, and rolled back
-// with a toast on error. Resolves to whether the persist succeeded, so a caller
-// can gate on it.
+/** Optimistically updates `config.ui.show_changes_pane` and rolls back on failure; resolves to success. */
 export function setChangesPaneVisibility(next: boolean): Promise<boolean> {
   setState({ changesPaneOverride: next })
   return configApi
     .setChangesPaneVisible(next)
     .then(() => true)
     .catch((e) => {
-      // Roll the optimistic override back so the pane doesn't strand in the
-      // toggled state when the persist fails.
       setState({ changesPaneOverride: null })
       notifyError(
         e instanceof Error ? e.message : "Could not toggle the Changes pane.",
@@ -10815,8 +8083,6 @@ export function setChangesPaneVisibility(next: boolean): Promise<boolean> {
     })
 }
 
-// Toggle the Changes pane's visibility. Called by the Changes actions menu; the
-// saved preference itself is the `ui.show_changes_pane` Preferences row.
 export function toggleChangesPane(): void {
   if (isNarrowComputerLayout()) {
     setState({ changesPaneNarrowShown: !state.changesPaneNarrowShown })
@@ -10825,39 +8091,25 @@ export function toggleChangesPane(): void {
   setChangesPaneVisibility(!changesPaneVisible(state))
 }
 
-// ── The hideable touch terminal-keys bar (ui.mobile_accessory_bar) ─────────
-// The key row's own preference, independent of the message box. Where a row is
-// on offer at all is `terminalKeysApply` in `composebar.ts`.
+// --- Touch terminal-keys bar ---
 
-// The accessory key bar's effective visibility: the optimistic override if set,
-// else the config default, else visible for the window before the first
-// bootstrap fetch lands.
+/** Effective touch terminal-keys bar visibility (override, else bootstrap config, else true). */
 export function mobileAccessoryBarVisible(s: DuxState): boolean {
   return (
     s.mobileAccessoryBarOverride ?? s.bootstrap?.mobile_accessory_bar ?? true
   )
 }
 
-// Set the accessory key bar's visibility and persist it through the generic
-// settings PATCH, which it may use because the preference is a pure render gate
-// with no server-side effect. The override is optimistic so the bar moves on
-// tap, dropped by `applyBootstrap` once config confirms it, and rolled back
-// with a toast on error. Resolves to whether the persist succeeded.
+/** Optimistically updates `ui.mobile_accessory_bar` via settings PATCH; rolls back on error. */
 export function setAccessoryBarVisibility(next: boolean): Promise<boolean> {
   const prev = state.mobileAccessoryBarOverride
   setState({ mobileAccessoryBarOverride: next })
-  // `quiet: true`: success is silence. The bar visibly moving IS the
-  // feedback, so the server is asked to skip its "Settings updated." status
-  // for this write; a failed PATCH still toasts below.
+  // `quiet: true` suppresses the generic server toast because the bar visibly moving is confirmation.
   return configApi
     .patchSettings({ ui: { mobile_accessory_bar: next }, quiet: true })
     .then(() => true)
     .catch((e) => {
-      // Roll the optimistic override back so the bar doesn't strand in the
-      // toggled state when the persist fails, but ONLY while the override
-      // still holds the value this call wrote. A newer tap may have landed
-      // while this write was in flight, and rolling back over it would snap
-      // the bar to a state the user already corrected.
+      // Roll back only if no newer tap replaced this optimistic value while in flight.
       if (state.mobileAccessoryBarOverride === next)
         setState({ mobileAccessoryBarOverride: prev })
       notifyError(
@@ -10869,14 +8121,9 @@ export function setAccessoryBarVisibility(next: boolean): Promise<boolean> {
     })
 }
 
-// ── Per-PTY input ownership (the `ptyOwnership` ledger) ─────────────────────
+// --- Per-PTY input ownership ---
 
-// TerminalPane's reporter: record this pane's live ownership verdict for the
-// AGENT PTY it renders ("mine" while it holds input, "elsewhere" while another
-// connection does), or retire the verdict ("unknown", from the unmount
-// cleanup; with the pane gone this client has no live verdict and the
-// server-published spine field takes over). Idempotent so the per-render
-// effect churn never re-publishes an unchanged verdict.
+/** Records or retires (`"unknown"`) a mounted pane's live ownership verdict for `ptyId`. */
 export function noteAgentPtyOwnership(
   ptyId: string,
   verdict: "mine" | "elsewhere" | "unknown",
@@ -10890,17 +8137,10 @@ export function noteAgentPtyOwnership(
   setState({ ptyOwnership: map })
 }
 
-// Which of this page's sockets hold each id. Every terminal this page has open
-// on one row acts as one driver and is handed the SAME id, so an id leaves the
-// set only when the last socket holding it retires it, never when a sibling
-// that is still open does.
+// Ref-counts sockets sharing a row's connection id so closing one sibling does not retire it.
 const ownPtyConnHolders = new Map<string, Set<unknown>>()
 
-// TerminalPane's other reporter: register (live) or retire (dead) one of this
-// client's OWN PTY-socket connection ids, from the socket's `connected` frame
-// and its reconnect/close paths. See the `ownPtyConnIds` field doc. `holder`
-// names the socket holding it, and defaults to the id itself for a caller with
-// one socket per id.
+/** Registers or retires one of this page's PTY-socket connection ids (ref-counted by `holder`). */
 export function noteOwnPtyConnection(
   connId: string,
   live: boolean,
@@ -10949,8 +8189,7 @@ export function sessionActiveElsewhere(
     return ownedElsewhere(t.input_owner)
   })
   if (byTab) return true
-  // A tab this page drives says the row is this page's, whatever a spine that
-  // has not caught up yet says of its terminals.
+  // A tab driven by this page overrides a lagging spine for its dock terminals.
   if (tabs.some((t) => s.ptyOwnership?.[t.id] === "mine")) return false
   return (s.spine?.terminals ?? []).some(
     (t) =>
@@ -10960,8 +8199,7 @@ export function sessionActiveElsewhere(
   )
 }
 
-/// The spine's word on whether another device drives a terminal's row: a
-/// mounted pane's verdict first, then each tab's owner against this page's ids.
+/** True when another device drives a terminal's row (prefers mounted pane verdict over spine). */
 export function terminalActiveElsewhere(s: DuxState, terminalId: string): boolean {
   const tabs = rowTabsOf(s, terminalId)
   const ids = tabs.length === 0 ? [terminalId] : tabs.map((t) => t.id)
@@ -10972,8 +8210,6 @@ export function terminalActiveElsewhere(s: DuxState, terminalId: string): boolea
   )
 }
 
-/// The tabs of a terminal's row, the terminal alone when it has no row, or none
-/// while the spine does not list it.
 function rowTabsOf(s: DuxState, terminalId: string): readonly TerminalView[] {
   const terminals = s.spine?.terminals ?? []
   const terminal = terminals.find((t) => t.id === terminalId)
@@ -10981,10 +8217,7 @@ function rowTabsOf(s: DuxState, terminalId: string): readonly TerminalView[] {
   return terminal === undefined ? [] : [terminal]
 }
 
-/** Why this page may not change the row a part belongs to, or null when it
- * may. An agent's tab or terminal answers for the agent's row, a project or
- * standalone terminal for its own. A mounted pane of the row answers first;
- * without one the spine can only say that another device drives. */
+/** Returns why this page cannot mutate `part`'s row, or null when allowed (prefers mounted pane state). */
 export function partChangeBlock(
   s: DuxState,
   part: { sessionId: string } | { terminalId: string },
@@ -11001,9 +8234,7 @@ export function partChangeBlock(
   return terminalActiveElsewhere(s, part.terminalId) ? "other" : null
 }
 
-/** The label of the device driving a part's row, or null when this page does
- * not know it: a mounted pane of the row heard it, or the workspace document
- * names the device behind a connection that is not this page's. */
+/** Returns the display label of the device driving `part`'s row, or null if unknown. */
 export function rowDriverLabel(
   s: DuxState,
   part: { sessionId: string } | { terminalId: string },
@@ -11029,14 +8260,10 @@ export function rowDriverLabel(
       ])
     )
   }
-  // A project or standalone terminal's row, every tab of it, as `partChangeBlock`.
   const row = terminalRowKeyOf(part.terminalId)
   return rowDriverDevice(row) ?? named(rowTabsOf(s, part.terminalId))
 }
 
-// The Task Manager (the app menu's "Task Manager…"). Open/close just flip the
-// gate; the dialog derives its rows from the spine and polls the stats itself
-// while open.
 export function openTaskManager(): void {
   setState({ taskManagerOpen: true })
 }
@@ -11045,7 +8272,6 @@ export function closeTaskManager(): void {
   setState({ taskManagerOpen: false, stopAllOpen: false })
 }
 
-// The "Force stop everything…" confirmation nested inside the Task Manager.
 export function openStopAll(): void {
   setState({ stopAllOpen: true })
 }
@@ -11054,30 +8280,22 @@ export function closeStopAll(): void {
   setState({ stopAllOpen: false })
 }
 
-/** A row "Force stop everything" leaves running because this page may not
- * change it: an agent with its own terminals, or a terminal that is a row of
- * its own. */
+/** Row skipped by "Force stop everything" because this page may not mutate it. */
 export interface LeftRunning {
   kind: "agent" | "terminal"
   id: string
   name: string
-  /** An agent's own running terminals, left with it. */
+  /** Count of the agent's own running terminals left with it. */
   terminals: number
-  /** An agent that is not running, stopped now or before, so only its
-   * terminals were left. */
+  /** True when the agent itself is not running and only its terminals were left. */
   terminalsOnly?: boolean
-  /** The driving device's label, when this page knows it. */
   device: string | null
-  /** Why this page may not change the row. */
   block: RowBlock
-  /** What the server said when it refused the row, which then says why in
-   * place of `block` and `device`. */
+  /** Server refusal text, overriding `block` and `device` when present. */
   said?: string
 }
 
-/** What "Force stop everything" stops: every running agent and every terminal,
- * except the rows this page may not change, by the answer a row's own Force
- * stop gives (`partChangeBlock`). */
+/** Partitions running agents and terminals into those this page can stop vs those left running. */
 export function stopAllPlan(s: DuxState): {
   agents: string[]
   terminals: string[]
@@ -11112,7 +8330,6 @@ export function stopAllPlan(s: DuxState): {
     }
   }
   const stopped: string[] = []
-  // A terminal row is left once, by its name, whichever of its tabs runs.
   const rowsLeft = new Set<string>()
   for (const t of terminals) {
     if (t.owner.kind === "session") {
@@ -11137,15 +8354,12 @@ export function stopAllPlan(s: DuxState): {
   return { agents, terminals: stopped, left }
 }
 
-/** The name a terminal's row goes by, its first tab's label, or the terminal's
- * own label when it is no row's tab. */
 function terminalRowName(terminals: readonly TerminalView[], terminal: TerminalView): string {
   if (terminal.row === undefined) return terminal.label
   return terminalRowTabs(terminals, terminal.row.id)[0]?.label ?? terminal.label
 }
 
-/** What "Force stop everything" leaves running, and why: one sentence per
- * reason, in the order the reasons are first met. */
+/** Formats `LeftRunning` entries into one prose sentence per refusal reason. */
 export function leftRunningProse(left: readonly LeftRunning[]): Prose {
   const byBlock = new Map<RowBlock, LeftRunning[]>()
   const bySaid = new Map<string, LeftRunning[]>()
@@ -11164,8 +8378,6 @@ export function leftRunningProse(left: readonly LeftRunning[]): Prose {
       if (index > 0) out.push(index === parts.length - 1 ? " and " : ", ")
       out.push(...leftPartProse(part))
     })
-    // The server's sentence is about one row, so after several it is said as
-    // the answer each of them got.
     out.push(parts.length === 1 ? `. ${said}` : `. Each was refused with the same answer: ${said}`)
   }
   for (const [block, parts] of byBlock) {
@@ -11182,8 +8394,7 @@ export function leftRunningProse(left: readonly LeftRunning[]): Prose {
   return out
 }
 
-/** Why "Force stop everything" would stop nothing from this device, or null
- * while it stops something. */
+/** Returns why "Force stop everything" would stop nothing from this device, or null if it stops at least one row. */
 export function stopAllNothingReason(plan: ReturnType<typeof stopAllPlan>): string | null {
   if (plan.agents.length + plan.terminals.length > 0) return null
   if (plan.left.length === 0) return "Nothing is running that this would stop."
@@ -11249,21 +8460,15 @@ function leftRunningNotice(
   ]
 }
 
-// Force-stop every running agent (detached, not closed, so its tabs survive) and every
-// terminal. Stops refused for somebody attached come back; `only` retries exactly those.
+/** Force-stops every stoppable running agent and terminal; `only` retries prior attached-blocker refusals. */
 export async function stopAllRunning(
   only: StopAllRefusal | null = null,
   accepted: readonly string[] | null = null,
 ): Promise<StopAllRefusal | null> {
   const plan = only === null ? stopAllPlan(state) : null
   const agents = only?.agents ?? plan?.agents ?? []
-  // One flat collection, so every terminal of every owner is reached by one
-  // loop and no owner kind can be missed.
   const terminals = only?.terminals ?? plan?.terminals ?? []
-  // One row of the agents list at a time: an agent with its own terminals, or
-  // a project or standalone terminal row, every tab of it. A row another device
-  // drives refuses every stop in it the same way, so its first refusal ends that
-  // row's stops and the rows refused are said once, together, below.
+  // Group by agents-list row so the first row-driven refusal short-circuits the rest of that row.
   type StopRow = { agent: string | null; session: string | null; terminals: string[] }
   const rows = new Map<string, StopRow>()
   for (const id of agents) rows.set(agentRowKey(id), { agent: id, session: id, terminals: [] })
@@ -11294,16 +8499,11 @@ export async function stopAllRunning(
         for (const blocker of e.blockers) blockers.set(blocker.key, blocker)
         return "attached"
       }
-      // The refusal's own sentence: the server's names the device driving the
-      // row, and the one `apiFetch` gives for this page's own take-over says
-      // that it did not land.
       if (isRowDriven(e)) return { said: e.message }
       notifyError(e instanceof Error ? e.message : fallback)
       return "failed"
     }
   }
-  // A row the server refused at its terminal `from` on (0 for the agent itself),
-  // though this page did not know: everything of it from there is left.
   const refusedRow = (row: StopRow, from: number, terminalsOnly: boolean, said: string) => {
     const session =
       row.session === null ? undefined : state.spine?.sessions.find((s) => s.id === row.session)
@@ -11321,7 +8521,6 @@ export async function stopAllRunning(
       })
       return
     }
-    // A terminal row: what is left of it is said once, by the row's name.
     const terminals = state.spine?.terminals ?? []
     const id = rest[0]
     const t = terminals.find((x) => x.id === id)
@@ -11337,8 +8536,6 @@ export async function stopAllRunning(
   }
   await Promise.all(
     [...rows.values()].map(async (row) => {
-      // An agent this stop does not reach was not running, so only its
-      // terminals can be left.
       let terminalsOnly = row.agent === null
       if (row.agent !== null) {
         const answer = await stop(
@@ -11378,16 +8575,14 @@ export async function stopAllRunning(
   }
 }
 
-/** The stops "Force stop everything" could not make because somebody else is
- * attached, and who. */
+/** Targets that `stopAllRunning` could not stop because another device is attached. */
 export interface StopAllRefusal {
   agents: string[]
   terminals: string[]
   blockers: AttachedBlocker[]
 }
 
-// Opens Preferences on `topic`, with any edits a Back set aside. Named no
-// topic, it opens on the first one holding a set-aside edit, as Restore does.
+/** Opens Preferences on `topic` (or the first topic with set-aside edits if null). */
 export function openCustomizeWebapp(topic: SettingTopic | null = null): void {
   const draft = preferencesSetAside
   preferencesSetAside = null
@@ -11404,26 +8599,22 @@ export function closeCustomizeWebapp(): void {
   setState({ customizeWebappOpen: false, customizeWebappDraft: null })
 }
 
-/// Edits Preferences did not save: each row's draft value, and the saved value
-/// it was made over.
+/** Unsaved Preferences edits alongside the saved baseline values they were edited over. */
 export interface PreferencesDraft {
   values: Record<string, SettingValue>
   saved: Record<string, SettingValue>
 }
 
-// The edits a Back closed Preferences on. Back cannot stop to ask, so they
-// are kept for the next opening, and a sticky toast offers them back.
+// Unsaved Preferences edits preserved when Back closes the dialog without confirming.
 let preferencesSetAside: PreferencesDraft | null = null
 const PREFERENCES_SET_ASIDE_ID = "preferences-set-aside"
 
-// The first topic, in the side list's order, holding one of `draft`'s edits.
 function draftTopic(draft: PreferencesDraft): SettingTopic | null {
   const edited = allSettingDescriptors().filter((d) => d.key in draft.values)
   return SETTING_TOPICS.find((t) => edited.some((d) => d.topic === t.id))?.id ?? null
 }
 
-/// Close Preferences on `draft`, keeping it for the next opening. `passwordDropped`
-/// says the password fields held text, which is never kept.
+/** Closes Preferences while keeping `draft` for the next open (passwords are always dropped). */
 export function setAsidePreferencesDraft(
   draft: PreferencesDraft,
   changes: number,
@@ -11439,7 +8630,6 @@ export function setAsidePreferencesDraft(
   }
   preferencesSetAside = draft
   const what = unsavedChangesLabel(changes)
-  // Sticky: the edits are on no screen while the dialog is closed.
   notifyInfo(
     `Preferences closed with ${what}, and nothing was saved. Restore reopens it with them.${password}`,
     {
@@ -11454,40 +8644,20 @@ export function setAsidePreferencesDraft(
   )
 }
 
-// ── The two first-load screens ───────────────────────────────────────────────
-//
-// One dialog, two screens, three entry points: the server's automatic offer (via
-// `applyBootstrap`) and the app menu's two on-demand items. Only the automatic
-// one dismisses on close.
+// --- First-load screens ---
 
-// Open the automatic screen the server offered in the bootstrap document, if any.
-// Called from `applyBootstrap`, so it runs on first load AND on every
-// `config.changed` refetch; hence the three guards below, each of which is the
-// difference between "shown once" and "pops up while you work".
 function offerAutomaticFirstLoad(pending: PendingFirstLoad | null): void {
   if (pending === null) {
-    // The server has no pending screen. If THIS tab is showing the AUTOMATIC one,
-    // it has been settled elsewhere: another browser tab dismissed it, and the
-    // server emitted `config.changed` precisely so we find out. Close ours rather
-    // than leaving a dialog up over a screen nobody owes an acknowledgement for.
-    // Scoped to `automatic`: an on-demand dialog the user opened themselves is
-    // never yanked away by a background refetch.
+    // Close an automatic launch screen settled by another tab; leave on-demand opens alone.
     if (state.firstLoad?.automatic) setState({ firstLoad: null })
     return
   }
-  // Already dismissed in this browser session: the server clears its pending
-  // screen on dismissal, but a refetch that raced the clear would otherwise
-  // re-open what the user just closed.
   if (state.firstLoadDismissed) return
-  // A dialog is already up (this screen, or the same screen opened on demand).
-  // Re-opening would reset the user's scroll position mid-read.
   if (state.firstLoad !== null) return
   setState({
     firstLoad: {
       screen: pending.screen,
       automatic: true,
-      // The server never offers the what's-new screen without notes in hand, so
-      // the automatic path never loads and never fails.
       notes: pending.notes ?? null,
       loading: false,
       error: null,
@@ -11495,8 +8665,6 @@ function offerAutomaticFirstLoad(pending: PendingFirstLoad | null): void {
   })
 }
 
-// The app menu's "Welcome screen…". Needs no fetch: the copy rides the bootstrap
-// document unconditionally, exactly so this entry always works.
 export function openWelcomeScreen(): void {
   setState({
     firstLoad: {
@@ -11509,10 +8677,7 @@ export function openWelcomeScreen(): void {
   })
 }
 
-// The app menu's "What's new…". Opens immediately in a loading state and fetches
-// the notes, because the server may have to reach GitHub. Works even when
-// `ui.disable_release_notes` is set: that preference suppresses the AUTOMATIC
-// screen only. A failure lands in the dialog body AND a toast, never silent.
+/** Opens the What's new dialog on demand and fetches release notes (ignores `ui.disable_release_notes`). */
 export function openReleaseNotes(): void {
   setState({
     firstLoad: {
@@ -11526,8 +8691,6 @@ export function openReleaseNotes(): void {
   firstLoadApi
     .fetchReleaseNotes()
     .then((notes) => {
-      // Drop a late reply if the user closed the dialog or navigated to the
-      // other screen meanwhile.
       if (state.firstLoad === null) return
       if (state.firstLoad.screen !== "whats_new") return
       setState({
@@ -11546,31 +8709,18 @@ export function openReleaseNotes(): void {
     })
 }
 
-// Close the first-load dialog. Closing an automatic screen also dismisses it
-// server-side, settling it on both surfaces; an on-demand open dismisses
-// nothing.
-//
-// The close is optimistic and unconditional, since a failed dismissal must not
-// trap the user behind a modal, and the re-open guard is set in the same
-// `setState`, then rolled back if the write fails. It cannot wait for the POST:
-// a `config.changed` arriving in that window would reopen the dialog.
+/** Closes the first-load dialog; automatic launch screens are optimistically dismissed server-side. */
 export function closeFirstLoad(): void {
   const open = state.firstLoad
   if (open === null) return
   if (!open.automatic) {
     setState({ firstLoad: null })
-    // Nothing to dismiss, but the offer may have been DROPPED while this dialog
-    // was up: `offerAutomaticFirstLoad` runs only from `applyBootstrap` and bails
-    // when a dialog is already open, and nothing else retries it. Re-check the
-    // last bootstrap now that the slot is free, or a real pending screen that
-    // landed mid-read is lost for this tab's whole session.
+    // Re-check for a pending launch offer that arrived while this on-demand dialog was open.
     offerAutomaticFirstLoad(state.bootstrap?.pending_first_load ?? null)
     return
   }
   setState({ firstLoad: null, firstLoadDismissed: true })
   firstLoadApi.dismiss().catch((e) => {
-    // The durable record was not written, so this launch's screen is still
-    // pending: drop the guard again so the next bootstrap can re-offer it.
     setState({ firstLoadDismissed: false })
     notifyError(
       e instanceof Error
@@ -11580,11 +8730,7 @@ export function closeFirstLoad(): void {
   })
 }
 
-// Persist the instance identity (browser tab title and favicon colour).
-// Nothing is hand-applied here: `applyBootstrap` re-applies the title,
-// wordmark and favicon on every client once config confirms them. The success
-// toast is the engine's routed status, so only a failure is surfaced here.
-// Resolves to whether the persist succeeded, so a dialog can gate on it.
+/** Persists instance title/favicon (reflected via bootstrap refetch); resolves to success. */
 export function setInstanceIdentity(body: {
   title?: string
   favicon?: string
@@ -11600,11 +8746,7 @@ export function setInstanceIdentity(body: {
     })
 }
 
-// Persist the Settings modal's `[ui]` and `[capabilities]` fields; title and
-// favicon stay on `setInstanceIdentity`. Same resolves-to-boolean and
-// toast-on-error contract as that function, so the dialog can `Promise.all`
-// both writes. Nothing is hand-applied here: the refetched bootstrap is the
-// single source of truth and the dialog re-seeds from it.
+/** Persists `[ui]` and `[capabilities]` settings; resolves to success. */
 export function saveSettings(
   patch: Parameters<typeof configApi.patchSettings>[0],
 ): Promise<boolean> {
@@ -11617,22 +8759,7 @@ export function saveSettings(
     })
 }
 
-// Ask every one of an agent's provider processes to shut down. The agent
-// detaches (it is NOT deleted) and can be reconnected; the spine refetch flips
-// its row to detached. The engine answers with a keyed spinner and replaces it
-// with the outcome once the last process is actually gone, so here we only
-// surface a transport failure. Companion terminals are killed through the
-// existing `deleteTerminal`.
-//
-// `force` ends the processes at once with no grace. It belongs to the Task
-// Manager, which is the panic surface: both its per-row Force stop and its
-// "Force stop everything" pass it, and the polite detach in the agent's row
-// menu is the only caller that does not.
-// Put a managed agent's working copy back at the path it already had, and with
-// `restartTabs` restart the running tabs that cannot follow the folder. The
-// outcome rides the status stream, like every other keyed operation; only a
-// synchronous refusal is reported here. Resolves with who is attached when the
-// restart was refused for them, so the dialog can name them and ask again.
+/** Recreates a managed agent's missing working copy and optionally restarts its running tabs. */
 export function recreateWorkingCopy(
   sessionId: string,
   restartTabs: boolean,
@@ -11647,6 +8774,7 @@ export function recreateWorkingCopy(
   )
 }
 
+/** Detaches an agent by stopping its provider processes (`force` skips the shutdown grace). */
 export function killSessionPty(
   sessionId: string,
   force = false,
@@ -11657,8 +8785,7 @@ export function killSessionPty(
   )
 }
 
-// Resolves the blockers when somebody else is attached to what the change would
-// end; `null` when it went ahead or failed some other way, which `onError` reports.
+// Resolves attached blockers on `AttachedError`, or null after invoking `onError` on any other error.
 function guardedChange(
   request: Promise<unknown>,
   onError: (e: unknown) => void,
@@ -11673,11 +8800,7 @@ function guardedChange(
   )
 }
 
-// The Monaco config.toml editor (the app menu's "Edit config file…"). Open fetches the raw
-// file text into the store so the editor seeds from a settled value. The
-// monotonic epoch makes each open session unique: a fetch reply is applied only
-// if its epoch still matches, so an open-close-open (or Retry) within the fetch
-// round-trip can't seed the editor with a previous session's stale content.
+// Monotonic open counter so stale `readRawConfig` replies from earlier opens are dropped.
 let configEditorEpoch = 0
 
 export function openConfigEditor(): void {
@@ -11711,7 +8834,6 @@ export function openConfigEditor(): void {
 }
 
 export function closeConfigEditor(): void {
-  // Bump the epoch so any in-flight open fetch is ignored when it resolves.
   configEditorEpoch++
   setState({
     configEditorOpen: false,
@@ -11723,32 +8845,21 @@ export function closeConfigEditor(): void {
   })
 }
 
-/// Close the conflict notice and keep editing; the next save still meets the
-/// changed file until the editor reloads it.
 export function dismissConfigEditorConflict(): void {
   setState({ configEditorConflict: null })
 }
 
-// Save the edited config.toml. The server validates the TOML before writing: a
-// rejection (invalid TOML) surfaces inline via `configEditorError` and keeps the
-// modal open so the user can fix it. On a successful write we adopt it with the
-// existing reload (best-effort: the file is already persisted), close, and toast.
+/** Writes `config.toml` without reloading it; validation and conflict errors stay inline in the modal. */
 export function saveConfigEditor(content: string): void {
   setState({ configEditorError: null, configEditorConflict: null })
   configApi
     .writeRawConfig(content, state.configEditorToken ?? "")
     .then(() => {
-      // Save persists but does not apply: config.toml is written and the running
-      // config is untouched until the user runs "Reload config", which the toast
-      // says so the lack of a visible change is not read as a no-op. Not sticky:
-      // nothing is lost, and the action it names is a permanent menu entry.
       closeConfigEditor()
       notifySuccess("Saved config.toml. Run “Reload config” to apply it.")
     })
     .catch((e) => {
       if (e instanceof ConfigChangedError) {
-        // Nothing was written; the edits stay in the editor, and the dialog
-        // offers to reload the file or keep editing.
         setState({ configEditorConflict: e.message })
         return
       }

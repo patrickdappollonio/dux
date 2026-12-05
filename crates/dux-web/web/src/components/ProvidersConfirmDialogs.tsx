@@ -35,10 +35,8 @@ function uniqueTabAgentNames(provider: DraftProvider): string[] {
   return names
 }
 
-/**
- * Confirmation before reverting a built-in provider to dux's shipped settings.
- * Kept as a sibling of the editor modal so it draws its own backdrop.
- */
+/** Confirms reverting a built-in provider to shipped settings; rendered as a
+ * sibling of the editor modal so it draws its own backdrop. */
 export function ConfirmResetProvider({
   provider: live,
   onCancel,
@@ -80,11 +78,8 @@ export interface DefaultCandidate {
   name: string
 }
 
-/**
- * Confirmation before removing a custom provider from the draft. Lists live
- * usage when anything references it, and requires picking a replacement default
- * when deleting the current default for new agents.
- */
+/** Confirms removing a custom provider from the draft, listing live usage
+ * and requiring a replacement default when deleting the current default. */
 export function ConfirmDeleteProvider({
   provider: live,
   isDefault: liveIsDefault,

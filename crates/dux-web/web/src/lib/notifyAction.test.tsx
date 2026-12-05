@@ -23,7 +23,6 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-// Draws the action button the last raise handed the toaster, focused.
 function pressAction(): HTMLElement {
   const options = vi.mocked(toast.info).mock.calls.at(-1)![1] as { action: ReactElement }
   render(options.action)

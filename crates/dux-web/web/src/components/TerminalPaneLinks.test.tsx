@@ -27,9 +27,7 @@ class FakePtySocket {
   url: string
   // The first connect opens and answers with a handshake naming nobody as the
   // driver, in the real socket's order, so a foregrounded pane drives as soon as
-  // it mounts. A pane drives only once the server has answered, and most tests
-  // here are about a pane that drives; one about the time before the handshake
-  // turns this off.
+  // it mounts.
   static autoHandshake = true
   private handshook = false
   connect = vi.fn(() => {
@@ -104,8 +102,6 @@ vi.mock("@/lib/ptySocket", async (importOriginal) => {
 })
 
 let mockState: DuxState
-// The compose drafts live in the real store, which is module state that outlives
-// one test. Cleared per test through the real setter (the ids these suites use).
 vi.mock("@/lib/store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/store")>()
   // The compose draft genuinely lives in the store now (keyed by target id, so
@@ -286,8 +282,6 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-// Mount the pane, push an OSC 8 hyperlink through the PTY socket, and hand back
-// the xterm screen element the Linkifier listens on.
 async function mountWithLink(): Promise<HTMLElement> {
   return (await mountLinkPane({ mouseTracking: false })).screen
 }
@@ -341,14 +335,12 @@ async function mountLinkPane({
   }
 }
 
-/** Everything the pane sent to the PTY, as one string. */
 function sentBytes(sock: FakePtySocket): string {
   return sock.sendInput.mock.calls
     .map(([b]) => String.fromCharCode(...(b as Uint8Array)))
     .join("")
 }
 
-/** A press and release with no mousemove in front of them. */
 async function pressReleaseNoMove(
   el: HTMLElement,
   clientX: number,
@@ -361,7 +353,6 @@ async function pressReleaseNoMove(
   })
 }
 
-/** A press/release pair at an arbitrary point, with optional modifiers. */
 async function clickAt(
   el: HTMLElement,
   clientX: number,
@@ -477,7 +468,6 @@ describe("a link click under a mouse-tracking app", () => {
   it("POSITIVE CONTROL: an ordinary click off the link is still reported", async () => {
     const { screen, sock } = await mountLinkPane({ mouseTracking: true })
     await clickAt(screen, ...OFF_LINK)
-    // SGR press and release at the clicked cell.
     expect(sentBytes(sock)).toMatch(SGR_PRESS)
     expect(sentBytes(sock)).toMatch(SGR_RELEASE)
     expect(openSpy).not.toHaveBeenCalled()

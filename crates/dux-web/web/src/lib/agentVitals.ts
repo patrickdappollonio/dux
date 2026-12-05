@@ -28,8 +28,7 @@ export interface AgentVitalsModel {
   rows: AgentVitalsRow[]
 }
 
-// The status line's label, mirroring StatusBadge's precedence: needs_attention, then
-// working, then active; anything else is the raw status word, capitalized.
+// Mirrors StatusBadge's status precedence.
 function vitalsStatusLabel(session: SessionView): string {
   if (session.needs_attention) return "Needs attention"
   if (session.status === "active" && session.working) return "Working"
@@ -37,8 +36,7 @@ function vitalsStatusLabel(session: SessionView): string {
   return session.status.charAt(0).toUpperCase() + session.status.slice(1)
 }
 
-// Live/total tab count ("2 of 3 live"), or null for a single-tab agent, whose liveness the
-// status line already shows.
+// Null for a single-tab agent since the status line already shows its liveness.
 function tabsSummary(session: SessionView): string | null {
   const total = session.tabs.length
   if (total <= 1) return null
@@ -59,8 +57,6 @@ export function providersSummary(session: SessionView): string {
     .join(", ")
 }
 
-// Plain current branch, or an "initial → current" drift form when the worktree has moved off
-// the branch the agent was created on. `null` for a standalone agent, which has no branch.
 function branchValue(session: SessionView): string | null {
   const managed = managedWorkspace(session.workspace)
   if (!managed) return null
@@ -73,9 +69,7 @@ function branchValue(session: SessionView): string | null {
   return managed.branch_name
 }
 
-// The changed-files store slice only ever holds the selected session's data, so any other
-// session omits the count rather than showing another session's. Shared by both sidebar
-// surfaces so they cannot drift.
+/** Returns the loaded changed-file count only when `changes` belongs to `sessionId`, else `null`. */
 export function changesCountFor(
   changes: ChangesSlice | null | undefined,
   sessionId: string,
@@ -90,8 +84,6 @@ export function changesCountFor(
   )
 }
 
-// Builds the vitals row model for one session. `changesCount` is this session's staged plus
-// unstaged file count, or null when unavailable, and the row is then omitted.
 export function buildAgentVitals(
   session: SessionView,
   projectName: string,
@@ -103,8 +95,6 @@ export function buildAgentVitals(
   if (branch) rows.push({ key: "branch", label: "Branch", value: branch, mono: true })
 
   const managed = managedWorkspace(session.workspace)
-  // The branch this agent was forked from. Skipped when it matches the current
-  // branch, where it would say nothing the branch row doesn't.
   if (
     managed &&
     managed.source_branch &&
@@ -118,8 +108,7 @@ export function buildAgentVitals(
     })
   }
 
-  // A standalone agent's folder. The managed shape has no directory row, because a worktree
-  // is named after its branch, but a user's own folder is named nothing in particular.
+  // Standalone gets a folder row; managed intentionally omits worktree (the branch row identifies it).
   const folder = folderWorkspace(session.workspace)
   if (folder) {
     rows.push({
@@ -148,9 +137,6 @@ export function buildAgentVitals(
       value: `#${session.pr.number} ${session.pr.state}`,
     })
   }
-
-  // No worktree row: worktree directories are named after the branch, so the
-  // branch row above already identifies it without repeating a long path.
 
   return {
     name: sessionLabel(session),

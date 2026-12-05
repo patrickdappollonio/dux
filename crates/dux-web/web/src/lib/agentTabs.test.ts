@@ -148,7 +148,6 @@ describe("isSlotTabTarget", () => {
 })
 
 describe("dormantTabNeedsCard", () => {
-  // A session whose slot tab is `slot`, which is all this helper asks of it.
   const withSlot = (slot: string) =>
     ({ id: "s1", slot_tab_id: slot }) as unknown as SessionView
   const slotSession = withSlot("s1")
@@ -358,8 +357,6 @@ describe("agentTabSocketGone", () => {
   })
 })
 
-// A minimal SessionView for defaultProviderForSession (only `project_id` and
-// `provider` matter here).
 function session(projectId: string, provider: string): SessionView {
   return {
     workspace: { kind: "managed", project_id: projectId },
@@ -465,8 +462,6 @@ describe("slotTabIdOf", () => {
   })
 })
 
-// A minimal SessionView for resolveFocusedTab (only `id`, `tabs`, and
-// `last_focused_tab` matter here).
 function sessionWithTabs(
   id: string,
   tabs: AgentTabView[],
@@ -519,8 +514,6 @@ describe("shouldRefireFocusPut", () => {
   })
 
   it("does not refire a stale response whose value happens to already match the latest intent", () => {
-    // Generation is stale, but the tab id it settled with is coincidentally
-    // the same as the current intent, so there is nothing to correct.
     const latest = { generation: 3, tabId: "t2" }
     const settled = { generation: 2, tabId: "t2" }
     expect(shouldRefireFocusPut(latest, settled)).toBe(false)
@@ -536,8 +529,6 @@ describe("shouldRefireFocusPut", () => {
   })
 })
 
-// A session whose slot tab is named explicitly, so a close of the slot tab and a
-// close of an extra tab can both be posed to `closeTabConsequences`.
 function sessionWithSlot(slotTabId: string, tabs: AgentTabView[]): SessionView {
   return { id: "s1", slot_tab_id: slotTabId, tabs } as unknown as SessionView
 }

@@ -274,8 +274,6 @@ describe("ProjectsDialog", () => {
     ).toEqual(["Remove project…"])
   })
 
-  // The whole row is a target: a click anywhere on it opens the same menu the
-  // ⋯ does.
   it("opens the row's menu when the row itself is clicked", async () => {
     openList()
     fireEvent.click(within(row("beta")).getByRole("button", { name: /beta/ }))

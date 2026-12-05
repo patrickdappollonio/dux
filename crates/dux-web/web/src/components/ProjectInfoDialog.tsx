@@ -13,12 +13,9 @@ import type { ProjectView } from "@/lib/types"
 export function ProjectInfoDialog() {
   const live = useDux()
   const open = live.projectInfoTarget !== null
-  // What the dialog showed when the close began, kept while the close animates.
   const projectInfoTarget = useHeldWhileClosed(open, live.projectInfoTarget)
   const spine = useHeldWhileClosed(open, live.spine)
 
-  // Derive the project from the ViewModel so a project removed while the dialog
-  // is open closes it gracefully, mirroring the terminal confirmation dialog.
   let project: ProjectView | undefined
   if (projectInfoTarget && spine) {
     project = spine.projects.find((p) => p.id === projectInfoTarget)
@@ -91,7 +88,6 @@ export function ProjectInfoDialog() {
     <Modal
       kind="report"
       open={open}
-      // A project removed while the dialog is open closes it.
       vanished={open && project === undefined}
       onClose={closeProjectInfo}
       title={project?.name ?? "Project info"}

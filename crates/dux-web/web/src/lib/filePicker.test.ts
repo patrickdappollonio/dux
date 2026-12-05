@@ -5,9 +5,8 @@ import { pickFiles } from "./filePicker"
 
 // jsdom refuses to let a test assign `input.files`, so the chosen files are
 // installed the way the browser would present them and a `change` is dispatched
-// by hand. The native dialog itself cannot be opened headlessly at all, which
-// is stated in the plan's verification notes: what is testable here is the
-// contract around it, and that is where the three real bugs live.
+// by hand. The native dialog itself cannot be opened headlessly; what is
+// testable here is the contract around it.
 function makeInput(): HTMLInputElement {
   const input = document.createElement("input")
   input.type = "file"

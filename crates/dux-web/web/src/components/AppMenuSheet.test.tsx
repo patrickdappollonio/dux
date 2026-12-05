@@ -10,7 +10,6 @@ const openNewAgentPicker = vi.fn()
 const openAddProjectForInit = vi.fn()
 const openCloneProject = vi.fn()
 const createStandaloneTerminal = vi.fn()
-// The renderer reads gh availability from the live bootstrap; tests flip this.
 let ghAvailable = true
 vi.mock("@/lib/store", async (importOriginal) => ({
   // The real store underneath, because the browser's Back reaches the sheet
@@ -35,7 +34,6 @@ vi.mock("@/lib/store", async (importOriginal) => ({
     bootstrap: { gh_available: ghAvailable, github_integration: true },
   }),
 }))
-// The sign-in state the menu reads to offer Sign out; tests flip it.
 let authPhase: import("@/lib/authGate").AuthPhase = { kind: "open", status: null }
 vi.mock("@/lib/authGate", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/authGate")>()

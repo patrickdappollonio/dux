@@ -9,10 +9,8 @@ import { cn } from "@/lib/utils"
 
 import type { AgentStackModel } from "./agentStackModel"
 
-// An agent's stack on a phone: the agent or its terminal, never both. The part
-// that is not on screen stays mounted in a box the size of the one that is,
-// clipped, so its program keeps a real grid and switching back costs no
-// reattach. The part on screen is the one typing goes to.
+// Phone stack showing an agent or its dock terminal; the off-screen part stays
+// mounted at full size and clipped so its PTY keeps its grid without reattaching.
 export function PhoneAgentStack({
   model,
   terminalEpoch,
@@ -24,9 +22,8 @@ export function PhoneAgentStack({
 }) {
   const { sessionId, parts: on } = model
   const hasDock = model.activeTerminal !== null
-  // With a terminal mounted, the row's card covers the whole stack and what is
-  // under it, the agent's card and its Start included, leaves the tab order and
-  // the accessibility tree. With none, the agent's own part paints the card.
+  // When a dock terminal is mounted, one take-over card covers the whole stack
+  // and makes both boxes inert; otherwise the agent pane renders its own card.
   const underCard = useAgentRowWatch(sessionId).watched && hasDock
   const stackParts: StackPartSpec[] = []
   if (on.agentLiveSocket) {
@@ -69,8 +66,7 @@ export function PhoneAgentStack({
           parts={stackParts}
           overlay={overlay}
           typingTarget={model.typingPtyId}
-          // A phone has one part on screen and it is already where typing goes;
-          // moving between the parts is the switch's job.
+          // No-op on phone: the single on-screen part already owns typing.
           onChooseTypingTarget={() => {}}
           cardOverStack={hasDock}
           arrange={(rendered) => (
@@ -89,8 +85,7 @@ export function PhoneAgentStack({
   )
 }
 
-// One part's box. On screen it fills the stack; off screen it keeps that same
-// box just below the stack's edge, where the stack clips it.
+// Off-screen parts sit at full height below the clipped stack so xterm keeps its size.
 function PhonePartBox({
   onScreen,
   inert,

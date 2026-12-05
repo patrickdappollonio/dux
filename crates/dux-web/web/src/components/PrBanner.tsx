@@ -21,20 +21,8 @@ import {
 import { cn } from "@/lib/utils"
 import type { PrKeyView, PrView } from "@/lib/types"
 
-// A slim, one-line PR info strip mirroring the TUI's PR banner lane
-// (`render_pr_banner`): a state-colored surface carrying the PR icon, its
-// name, the state word, and the (truncated) title of the pull request at the
-// stepping cursor, the first in the agent's order until the user steps.
-// Everything but the trailing controls is one anchor through to that pull
-// request, keyboard-focusable like any link. The controls are the "n of m"
-// counter and the ‹ › stepper (with two or more), and the list `⋯` (always,
-// since a surface's `⋯` never depends on what the surface holds); they share
-// the strip's height token, 40px under a coarse pointer.
-//
-// `position` is where the strip sits relative to the terminal (top = above,
-// bottom = below). It draws a border only on the edge FACING the terminal: the
-// opposite edge already abuts a bordered element (the header above / the status
-// bar below), so a two-sided border would read as a doubled line.
+// One-line pull request strip with stepper and list menu; draws a border only
+// on the terminal-facing edge to avoid doubling the adjacent header or bar border.
 export function PrBanner({
   prs,
   cursor,
@@ -85,14 +73,10 @@ export function PrBanner({
         )}
       >
         <GitPullRequest className="size-4 shrink-0" />
-        {/* Single font (sans) across the strip: a mono `#N` next to the sans
-            state/title misaligned vertically under items-center. */}
+        {/* Sans rather than mono so `#N` aligns vertically with the state and title under items-center. */}
         <span className="shrink-0 font-semibold">{prName(pr)}</span>
         <span className="shrink-0 capitalize opacity-80">{state}</span>
-        {/* Only the title carries a tooltip: the name is already fully visible
-            so repeating it would be redundant. The title itself is `truncate`
-            and can clip at narrow widths, so it always gets the full text on
-            hover. */}
+        {/* Tooltip wraps only the truncatable title; the PR number is already visible. */}
         <SimpleTooltip content={pr.title}>
           <span className="truncate text-foreground/80">{pr.title}</span>
         </SimpleTooltip>

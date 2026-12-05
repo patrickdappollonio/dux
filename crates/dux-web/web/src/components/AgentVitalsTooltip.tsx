@@ -6,10 +6,6 @@ import { buildAgentVitals } from "@/lib/agentVitals"
 import type { SessionView } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
-// The full-vitals tooltip content, shared by the collapsed icon rail and the
-// expanded sidebar rows so the two cannot drift. Purely presentational: the row
-// model is built by the framework-free `buildAgentVitals`, and the popover
-// surface is inherited from the wrapping tooltip.
 export function AgentVitalsTooltip({
   session,
   projectName,
@@ -32,9 +28,6 @@ export function AgentVitalsTooltip({
       <div className="flex items-center gap-1.5 text-muted-foreground">
         <Circle className={cn("size-2 shrink-0 fill-current", vitals.statusColorClass)} />
         <span className={vitals.statusColorClass}>{vitals.statusLabel}</span>
-        {/* The separator belongs to the name, not to the row: a standalone agent
-            has no project, and an unconditional middot left a dangling "· " with
-            nothing after it. Its folder is a row of its own below. */}
         {vitals.projectName ? <span>· {vitals.projectName}</span> : null}
       </div>
       {vitals.rows.length > 0 ? (

@@ -60,7 +60,6 @@ function state(theater: boolean): DuxState {
   return { theater } as unknown as DuxState
 }
 
-/// Mount the machine and hand back a setter for the two inputs it reads.
 function mount(theater: boolean, cover: boolean) {
   mockState = state(theater)
   const view = renderHook(

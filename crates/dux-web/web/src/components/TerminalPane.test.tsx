@@ -524,8 +524,6 @@ let mockState: DuxState
 // The pane's theater seam, spied so the ownership-transition rule can be
 // observed without a store and a localStorage behind it.
 const theaterOwnershipLost = vi.fn()
-// The compose drafts live in the real store, which is module state that outlives
-// one test. Cleared per test through the real setter (the ids these suites use).
 vi.mock("@/lib/store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/store")>()
   // The compose draft genuinely lives in the store now (keyed by target id, so
@@ -696,17 +694,15 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-// Run the same behavioral contract for both surfaces the pane serves. The
-// companion-terminal ("terminal") case is the load-bearing one: an epoch-only
-// reconnect is a NO-OP for it.
-// Build the pane's (union-typed) props for either surface: an agent carries
-// its owning session id, a terminal its owner ref.
 function paneProps(kind: "agent" | "terminal", id: string) {
   return kind === "agent"
     ? ({ kind: "agent", id, sessionId: "s1" } as const)
     : ({ kind: "terminal", id, owner: { kind: "session", sessionId: "s1" } } as const)
 }
 
+// Run the same behavioral contract for both surfaces the pane serves. The
+// companion-terminal ("terminal") case is the load-bearing one: an epoch-only
+// reconnect is a NO-OP for it.
 describe.each([
   { kind: "agent" as const, id: "s1" },
   { kind: "terminal" as const, id: "t1" },
@@ -914,8 +910,8 @@ describe("TerminalPane self-succession from a page hidden since it armed", () =>
 // child repaint scrolls mangled rows into its LOCAL scrollback, which nothing
 // but a fresh attach ever cleans up. Two answers, pinned here: the pane ADOPTS
 // the PTY's grid so the divergence never happens, and it HEALS the scrollback
-// it already recorded BY RE-ATTACHING (never by resizing the PTY, which is the
-// silent steal this whole arc exists to kill).
+// it already recorded BY RE-ATTACHING (never by resizing the PTY, which would
+// silently steal ownership).
 //
 // The stub terminal's grid is 24x80, so a reported grid of anything else is a
 // diverged viewer.
@@ -1131,8 +1127,8 @@ describe("TerminalPane take-over card", () => {
 
 // The take-over placeholder's device naming: a `pty.owner` handover carrying the
 // other device's raw User-Agent must render "Active on {parsed label}", our own claim
-// echo must restore the owner view, and a non-open events socket must drop the
-// specific name back to the generic copy (the stale-name-on-reconnect fix).
+// echo must restore the owner view, and a non-open events socket keeps the
+// specific name until a newer fact replaces it.
 describe("TerminalPane take-over device naming", () => {
   const chromeMac =
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
@@ -1345,7 +1341,7 @@ describe("TerminalPane take-over is a fresh attach", () => {
     expect(pty.sendResize).toHaveBeenCalledWith(30, 100, true, undefined)
   })
 
-  // THE POINT OF THE WHOLE ARC. A take-over must run the reset-then-replay path,
+  // A take-over must run the reset-then-replay path,
   // because this viewer's own scrollback is the thing that is polluted: while
   // the owner drove a wider grid, every repaint overflowed this narrower
   // viewport and scrolled mangled wrapped rows into it. Resizing the PTY makes
@@ -1631,7 +1627,7 @@ describe("TerminalPane terminal lifecycle resources", () => {
   })
 })
 
-// T9: a project terminal must resolve its OWNER (a project), not scan sessions.
+// A project terminal must resolve its OWNER (a project), not scan sessions.
 // With the old session-only resolution, its desktop notifications were titled
 // "Agent", its readiness never latched (hasOutput stayed false), and the pane
 // opened the session-nested PTY route (a silent 404).
@@ -2051,7 +2047,7 @@ describe("TerminalPane mobile compose bar", () => {
       target: { value: "draft survives" },
     })
     // The preference flips off: the bar unmounts. The buffer lives in
-    // TerminalPane state, not the bar, so it must survive the round trip.
+    // the store, not the bar, so it must survive the round trip.
     const off = makeState()
     ;(off.bootstrap as unknown as { compose_bar?: string }).compose_bar = "never"
     mockState = off
@@ -2169,7 +2165,6 @@ describe("TerminalPane accessory keys preserve the keyboard state", () => {
 // to the PTY. The sink exists exactly while the bar is rendered: desktop, a
 // disabled preference, and a non-owner viewer all leave it unregistered, which
 // is what keeps today's direct-to-PTY path for those cases.
-// The compose draft a picked macro lands in, as this pane publishes it.
 const composeSink = () => paneMacroTargetFor("s1")?.compose ?? null
 
 describe("TerminalPane compose macro insert sink", () => {
@@ -2513,9 +2508,6 @@ describe("TerminalPane tap-to-focus redirect", () => {
 
 })
 
-// The accessory-bar render gate (the `ui.mobile_accessory_bar` preference,
-// default on) sits beside the owner gate: hiding the key rows returns them to
-// the terminal, while the compose bar (its own preference) stays.
 // A touch drag on the ALT SCREEN of a mouse-tracking app is forwarded as wheel
 // notches. Same replay, same reason: the app, not dux, picks the wire format.
 describe("TerminalPane forwards a touch drag as wheel reports", () => {
@@ -2571,6 +2563,9 @@ describe("TerminalPane forwards a touch drag as wheel reports", () => {
   })
 })
 
+// The accessory-bar render gate (the `ui.mobile_accessory_bar` preference,
+// default on) sits beside the owner gate: hiding the key rows returns them to
+// the terminal, while the compose bar (its own preference) stays.
 describe("TerminalPane mobile accessory-bar preference", () => {
   const desktopWidth = window.innerWidth
   // `goMobile` now means "the phone SHELL is up AND touch is the primary
@@ -2901,7 +2896,7 @@ describe("TerminalPane holds the PTY resize while a touch-scroll gesture is acti
   })
 })
 
-// MITIGATION B: the viewer must not volunteer focus state while a replay is
+// The viewer must not volunteer focus state while a replay is
 // being applied. Parsing the replay's `?1004h` mode-restore tail makes xterm
 // emit a focus report of its own through `onData` (measured against xterm
 // 6.0.0; see `lib/suppressViewerReports.ts` for the exact call chain), so every
@@ -3372,7 +3367,7 @@ describe("TerminalPane reports every local re-grid to the PTY", () => {
     expect(pty.sendResize).toHaveBeenCalledWith(24, 80)
   })
 
-  // Re-scoped at the take-over arc. Take-over no longer sends anything itself:
+  // Take-over does not send a resize itself:
   // it bounces the socket, and the REOPEN's ordinary first-frame resize carries
   // the claim, flagged. So the property this suite cares about (a take-over
   // still tells the PTY this viewport's size) now holds one reconnect later,
@@ -3912,13 +3907,11 @@ describe("TerminalPane input group for a non-owner", () => {
     const { paneInputGroupFor } = await import("@/lib/paneInputGroup")
     renderViewer(makeState())
     expect(paneInputGroupFor(["s1"])).toBeNull()
-    // No typing surfaces for a viewer.
     expect(screen.queryByRole("textbox", { name: "Message" })).toBeNull()
     expect(screen.queryByRole("button", { name: "Esc" })).toBeNull()
   })
 
   it("gets none even with a stored top-bar preference on the bootstrap", () => {
-    // A viewer has no reason for an input row.
     const state = makeState()
     ;(
       state.bootstrap as unknown as { mobile_top_bar?: boolean }
@@ -4057,7 +4050,7 @@ describe("TerminalPane typing-surface toggle", () => {
     }
   })
 
-  // AND THE KEY ROW CARRIES NONE OF THIS. It is terminal keys and the `⋯`,
+  // AND THE KEY ROW CARRIES NONE OF THIS. It is terminal keys only,
   // never a control that changes what the typing surface is.
   it("puts no surface control in the key row", () => {
     render(<TerminalPane kind="agent" id="s1" sessionId="s1" />)

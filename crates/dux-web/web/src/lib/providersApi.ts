@@ -1,6 +1,3 @@
-// HTTP client for reading and saving the running provider configuration
-// (`GET /api/v1/providers` and `PUT /api/v1/providers`).
-
 import { apiFetch, rethrowAuthInterruption } from "./apiFetch"
 import { SetChangedError } from "./configApi"
 import { getConnectionId } from "./connection"

@@ -1,6 +1,3 @@
-// Shell-style splitting and joining for the provider editor's single-line
-// argument fields, plus the command's file name for icon lookup.
-
 export type SplitArgLineResult =
   | { ok: true; args: string[] }
   | { ok: false; quote: "'" | '"' | "\\" }
@@ -89,10 +86,7 @@ export function formatArgLine(args: readonly string[]): string {
   return args.map(formatOneArg).join(" ")
 }
 
-/**
- * The file name component of a configured command (matching Rust's
- * `Path::file_name` on Unix), or `undefined` when empty or a bare root/`..`.
- */
+/** Matches Rust's `Path::file_name` on Unix; returns `undefined` when empty or a bare root/`..`. */
 export function commandFileName(command: string): string | undefined {
   const trimmed = command.trim()
   if (trimmed === "") return undefined

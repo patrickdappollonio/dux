@@ -1,6 +1,5 @@
 import { useCallback, useRef, type RefObject } from "react"
 
-// What a popup's `finalFocus` may be, as base-ui takes it.
 type FinalFocus<C> =
   | boolean
   | RefObject<HTMLElement | null>
@@ -9,9 +8,8 @@ type FinalFocus<C> =
 
 const LAYER = '[role="dialog"], [role="alertdialog"]'
 
-/// A popup's `finalFocus`, and the ref its popup must carry, that leaves focus
-/// alone while a dialog opened after the popup is up: base-ui otherwise moves
-/// focus to a named target even once that dialog has taken it.
+/** Wraps a base-ui `finalFocus` target so focus is left alone if a newer dialog
+ * opened after this popup; attach the returned ref to the popup element. */
 export function usePopupFinalFocus<C>(
   finalFocus: FinalFocus<C>,
 ): [(el: HTMLElement | null) => void, FinalFocus<C>] {

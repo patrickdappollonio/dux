@@ -35,7 +35,6 @@ vi.mock("@/components/LazyTerminalPane", () => ({
   LazyTerminalPane: ({ overlay }: { overlay?: ReactNode }) => (
     <div data-testid="pane-stub">{overlay}</div>
   ),
-  // An agent's screen is its stack, the same stand-in with the same overlay.
   LazyTerminalStack: ({ overlay }: { overlay?: ReactNode }) => (
     <div data-testid="pane-stub">{overlay}</div>
   ),
@@ -139,9 +138,9 @@ function makeState(theater: boolean): DuxState {
   } as unknown as DuxState
 }
 
-/// The header's own theater trigger. Scoped to the header element, because in
-/// theater the pill's exit carries the same name, and the question here is
-/// whether the top BAR came back.
+// The header's own theater trigger. Scoped to the header element, because in
+// theater the pill's exit carries the same name, and the question here is
+// whether the top BAR came back.
 function theaterButton(): HTMLElement | null {
   const header = document.querySelector("header")
   if (!header) return null

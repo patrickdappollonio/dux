@@ -1,6 +1,5 @@
-// Turn an agent's OSC sequences into a browser Notification (9 / 99 / 777) or a
-// clipboard write (52 SET). The parsing rules must match the Rust scanner in
-// `crates/dux-core/src/attention.rs` so both surfaces agree on what is a notification.
+// Maps terminal OSC sequences to browser Notifications (9/99/777) and clipboard
+// writes (52 SET), mirroring the scanner in crates/dux-core/src/attention.rs.
 import type { Terminal } from "@xterm/xterm"
 
 import { copyKeepingFocus, reportBlockedCopy } from "./agentCopy"
@@ -119,14 +118,9 @@ export interface AgentNotificationOptions {
   /** Live read of `capabilities.clipboard_passthrough`, into which the server has already
    * resolved the `capabilities.passthrough` master switch. Defaults to "focused". */
   clipboardMode?: () => ClipboardPassthroughMode
-  /** A stable per-session/tab id used as the Notification `tag` so a repeat from
-   * the same agent replaces the previous one instead of stacking. The pane's
-   * blocked-copy toast is keyed by it for the same reason. */
+  /** Stable per-session/tab id used to coalesce notifications and blocked-copy toasts. */
   tag?: () => string
-  /** Live read of whether this tab owns the pane's input. Every tab watching a
-   * pane sees the same copy, and only the owner's user asked for it, so only the
-   * owner's tab raises the toast for a copy its browser refused. Defaults to
-   * owning. */
+  /** Whether this tab owns the pane's input (defaults to true); only the owner raises blocked-copy toasts. */
   ownsInput?: () => boolean
 }
 

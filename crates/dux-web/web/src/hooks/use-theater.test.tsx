@@ -6,9 +6,6 @@ import * as React from "react"
 
 import type { DuxState } from "@/lib/store"
 
-// The two page-wide pieces of theater mode: the ONE refit the gesture costs,
-// and the Escape rule that must not steal the child's Escape.
-
 let mockState: DuxState
 const exitTheaterMock = vi.fn()
 vi.mock("@/lib/store", async (importOriginal) => {

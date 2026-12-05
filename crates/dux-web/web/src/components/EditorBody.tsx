@@ -1,9 +1,5 @@
-// The editor BODY: the header row, the tab strip, the explorer panel, and
-// the Monaco/diff/preview panes. Two shells compose it: the desktop overlay
-// Dialog (EditorOverlay.tsx) and the standalone whole-tab surface
-// (StandaloneEditor.tsx). Exactly one of the two mounts it at a time (the
-// overlay stands down while the tab is the standalone surface), so there is
-// never a second Monaco model set or a second buffer map over the same files.
+// Shared editor body mounted by either EditorOverlay or StandaloneEditor, never
+// both at once, so Monaco models and buffers stay single-owner.
 import { changedStatusLookup } from "@/lib/changedFiles"
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import {
@@ -212,27 +208,19 @@ import {
   type ChangesSlice,
 } from "@/lib/store"
 
-// Monaco is multiple MB; keep both surfaces off the main bundle by loading them
-// only when the editor actually opens. They share the self-host bootstrap
-// (lib/monacoSetup), so the heavy monaco chunk is loaded once for both.
+// Lazy-loaded so Monaco stays off the main bundle; these chunks share
+// lib/monacoSetup and load the Monaco runtime once.
 const CodeEditor = lazy(() => import("./CodeEditor"))
 const DiffViewer = lazy(() => import("./DiffViewer"))
 const DiffHeadViewer = lazy(() => import("./DiffHeadViewer"))
-// react-markdown is only needed when previewing a markdown file, so lazy-load it
-// into its own chunk so it never weighs on the main bundle or the editor open.
+// Separate chunk so react-markdown stays off the main bundle and editor open.
 const MarkdownPreview = lazy(() => import("./MarkdownPreview"))
 
 // Cap how many results the search list renders so a 1-char query in a huge repo
 // can't mount thousands of rows.
 const MAX_SEARCH_RESULTS = 300
 
-// The two lines of I/O around the explorer's persisted width. The decisions
-// (what the value means, what an unrecognised one does) are all in the pure
-// helpers in lib/editorLayout.ts; these only touch storage.
-//
-// Both swallow: `localStorage` THROWS on access in a browser with site data
-// disabled, and an explorer that fails to remember its width is not a reason
-// to fail to open the editor.
+// localStorage throws when site data is disabled; swallow so the editor still opens.
 function readExplorerLayoutRaw(): string | null {
   try {
     return localStorage.getItem(EXPLORER_LAYOUT_KEY)
@@ -242,9 +230,7 @@ function readExplorerLayoutRaw(): string | null {
 }
 
 function writeExplorerLayout(px: number | null, collapsed: boolean): void {
-  // Nothing worth remembering yet: the panel has never reported a usable
-  // width (a first open that was collapsed before it was ever dragged), and
-  // writing a placeholder would just be discarded on the way back in.
+  // Skip until the panel has reported an expanded width.
   if (px === null) return
   try {
     localStorage.setItem(
@@ -257,15 +243,8 @@ function writeExplorerLayout(px: number | null, collapsed: boolean): void {
 }
 
 interface EditorBodyProps {
-  // What this editor is rooted at: an agent's worktree, or the directory a
-  // terminal was spawned in. Every file call, tab-list lookup and draft-cache
-  // entry keys off it rather than off a bare id.
   root: EditorRoot
-  // True when composed by StandaloneEditorShell: the body IS the tab, so the
-  // header drops its Close button (there is nothing to close into) and its
-  // open-in-new-tab anchor (this already is that tab), and on a phone it leads
-  // with the Back control every phone screen has and starts the explorer
-  // collapsed.
+  // True when rendered as a full-tab editor rather than inside EditorOverlay.
   standalone?: boolean
 }
 
@@ -275,15 +254,7 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
   // The namespaced key for every per-root map, and the stable dependency for
   // every effect below: the root itself is a fresh object on each render.
   const key = rootKey(root)
-  // Whether this editor has a diff view at all. A terminal root does not: it is
-  // a plain directory with no HEAD behind it and no diff route on the server,
-  // so every diff affordance below is ABSENT rather than disabled, and the
-  // store refuses the mode even when an address asks for it.
   const hasDiff = rootHasDiff(root)
-  // Why this page may read the root's files but not write them, or null when
-  // it may write: it does not drive the row they belong to, and the server
-  // refuses the write. Every write below is greyed with this sentence, and a
-  // dirty buffer keeps its text, read-only, until this page drives again.
   const changeBlock = useEditorRootChangeBlock(root)
   const driver = useRowDriverLabel(
     root.kind === "terminal" ? { terminalId: root.terminalId } : { sessionId: root.sessionId },
@@ -300,65 +271,40 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     path: activeTabPath,
     dirty,
   } = activeTabFacts(activeTab)
-  // How the address says to look at the active file, when the store's route
-  // names that file (see `editorRouteViewFor`).
   const routeView = editorRouteViewFor(editorRoute, key, activeTab)
 
-  // Per-tab Monaco buffers (file content + diff cache), keyed by tab id, kept
-  // OUT of the global store deliberately (see lib/editorTabs.ts header
-  // comment): putting file contents in zustand-style global state would fire
-  // a store-wide update on every keystroke. Seeded from the module-level
-  // draft cache (lib/editorDrafts.ts) and written back below, which is what
-  // lets an unsaved draft survive the editor being closed and reopened.
+  // Kept in component state (not the global store) so keystrokes don't fan out
+  // store-wide re-renders; persisted across closes via lib/editorDrafts.ts.
   const [buffers, setBuffers] = useState<Map<string, TabBuffer>>(() =>
     loadRootDrafts(key),
   )
   const activeBuffer = bufferForTab(buffers, activeTab)
 
-  // Mirror every buffer change into the draft cache. The cache outlives this
-  // component; the store prunes it when tabs close and clears it on session
-  // delete, so this side is write-only.
+  // Write-only mirror; the store prunes drafts on tab close and session delete.
   useEffect(() => {
     storeRootDrafts(key, buffers)
   }, [key, buffers])
 
-  // The `monaco` instance, captured once CodeEditor mounts (see CodeEditor's
-  // `onReady`). EditorBody, not CodeEditor, owns disposal because it owns
-  // tab lifecycle; see the model-lifecycle effect below.
+  // EditorBody owns Monaco model disposal because it owns tab lifecycle.
   const monacoRef = useRef<MonacoInstance | null>(null)
-  // The set of open PATHS as of the last run of the disposal effect. Disposal
-  // diffs by PATH (not tab id): paths are unique across tabs (openFile rule 1
-  // activates rather than duplicates an already-open path), so a path leaving
-  // this set unambiguously means no tab holds it open anymore, including the
-  // OLD path of a tab that just preview-replaced onto a new one.
+  // Model disposal diffs by path, not tab id: paths are unique across tabs and
+  // preview replacement reuses a tab's id for a new path.
   const prevOpenPathsRef = useRef<Set<string>>(new Set())
 
-  // The latest `tabs` array, kept current every render (see the closeReqRef
-  // effect below for the identical pattern). `save()`'s `.then()` needs the
-  // LIVE tab list at RESOLVE time, not the `tabs` closed over when `save()`
-  // was called: a delete confirmed while the write was in flight closes the
-  // tab, and the save must notice that at resolve time to avoid a false
-  // "Saved" toast (see `saveResolutionOutcome`).
+  // Latest tabs for async callbacks (save/read) that check tab survival at resolve time.
   const tabsRef = useRef<typeof tabs>(tabs)
   useEffect(() => {
     tabsRef.current = tabs
   })
 
-  // The live buffers and changed-files slice, for the same reason `tabsRef`
-  // exists: the freshness check and the save both resolve LATER, and they must
-  // decide against the buffer and the slice as they are at that moment, not as
-  // they were when the request went out. Copied in the commit itself: passive
-  // effects can run a task later, and a window focus landing in between would
-  // find the buffer from before its read and drop the check.
+  // Synced in useLayoutEffect rather than useEffect: a window focus event between
+  // commit and passive effects would otherwise read the pre-load buffer.
   const buffersRef = useRef(buffers)
   useLayoutEffect(() => {
     buffersRef.current = buffers
   })
 
-  // Whether this editor is still mounted. Every asynchronous answer (a
-  // save's, a read's) checks it before touching anything, the tab's unsaved
-  // mark in the global store above all: an editor closed and opened again is
-  // a new one, and the old one's answers belong to nobody.
+  // Guards async callbacks from updating store state after unmount and reopen.
   const aliveRef = useRef(true)
   useEffect(() => {
     aliveRef.current = true
@@ -367,9 +313,6 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     }
   }, [])
 
-  // Markdown preview toggle: render the buffer instead of the Monaco editor.
-  // Kept per tab id rather than as one shared boolean, so each tab remembers
-  // its own choice and no effect has to reset it on every tab switch.
   const [previewOpenTabIds, setPreviewOpenTabIds] = useState<Set<string>>(
     () => new Set(),
   )
@@ -385,17 +328,11 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     })
   }
 
-  // The path currently revealed on first mount (deep link / opened-from-
-  // elsewhere), frozen once, since FileTree only consumes it in a mount-only
-  // effect. Later opens reveal themselves via FileTree's own openPath-change
-  // effect, so this doesn't need to track subsequent opens. A lazy `useState`
-  // initializer (not a ref) so it's safe to read during render.
+  // Frozen at mount for FileTree's initial reveal (subsequent opens use openPath);
+  // useState rather than a ref so it is safe to read during render.
   const [initialPath] = useState(() => editorTarget?.initialPath ?? null)
 
-  // New File…/New Folder…/Rename…/Move…/Delete… dialog targets. Local
-  // EditorBody state, not store targets: the file tree is a client-owned lazy
-  // cache, not a server-broadcast ViewModel slice. Each closes itself when a
-  // refetch of the tree finds its entry gone (`handleEntriesGone`).
+  // Dialog targets live locally rather than in the store because FileTree is client-owned.
   const [newEntryTarget, setNewEntryTarget] = useState<NewEntryTarget | null>(
     null,
   )
@@ -405,8 +342,7 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     useState<DeleteEntryTarget | null>(null)
   const [moveEntryTarget, setMoveEntryTarget] =
     useState<MoveEntryTarget | null>(null)
-  // The one of those four targets whose entry a tree refetch found gone, by
-  // identity, so a dialog opened later on the same path is not caught by it.
+  // Matched by target identity so a later dialog on the same path is not closed.
   const [goneEntryTarget, setGoneEntryTarget] = useState<object | null>(null)
   const entryTargetsRef = useRef<readonly { target: object; path: string }[]>([])
   useEffect(() => {
@@ -423,28 +359,20 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     )
     if (hit) setGoneEntryTarget(hit.target)
   }
-  // The info panel closes itself when its entry vanishes too, on the server's
-  // own answer rather than a tree refetch; the guard lives inside the dialog,
-  // next to the fetch that learns about it.
+  // Deliberately omitted from entryTargetsRef: FileInfoDialog closes itself on
+  // a 404 from its own info fetch rather than from a tree refetch.
   const [fileInfoTarget, setFileInfoTarget] = useState<FileInfoTarget | null>(
     null,
   )
-  // The two disk-freshness dialogs. Both are local like the four above, and
-  // each closes on a truth of its own: the reload confirm on a `present`
-  // predicate recomputed from the buffer (see below), and the save conflict
-  // when its tab goes away.
   const [reloadTarget, setReloadTarget] = useState<ReloadFileTarget | null>(
     null,
   )
-  // Reopening a dirty buffer in another encoding discards the edits, so it
-  // asks first, with the same live truth as the reload confirm: still dirty.
   const [reopenTarget, setReopenTarget] =
     useState<ReopenEncodingTarget | null>(null)
   // The fallback notice's dismissals live in a page-session set outside React
   // (lib/editorEncoding.ts); this only makes a dismissal re-render.
   const [, setNoticeDismissals] = useState(0)
-  // Bumped by `revalidateDirs` after a create/rename/delete lands, so
-  // `FileTree` force-refetches the affected dir(s) past its lazy-load cache.
+  // Nonce-keyed signal to force FileTree to refetch mutated dirs past its cache.
   const [treeRevalidate, setTreeRevalidate] = useState<{
     dirs: string[]
     nonce: number
@@ -453,105 +381,58 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
   function revalidateDirs(dirs: string[]): void {
     revalidateNonceRef.current += 1
     const nonce = revalidateNonceRef.current
-    // Functional update: unions `dirs` into whatever batch is already pending
-    // rather than overwriting it, so two mutations calling `revalidateDirs`
-    // before React flushes a render between them both survive.
+    // Union into any pending batch so rapid mutations before render aren't lost.
     setTreeRevalidate((prev) => unionRevalidateBatch(prev, dirs, nonce))
   }
-  // The tree's loaded directories, as it last reported them. A ref, not state:
-  // only the freshness triggers read it, and nothing on screen depends on it.
   const loadedTreeDirsRef = useRef<readonly string[]>([])
-  // The flat file list backing the "Search files…" box (fetched from the
-  // editor's session directly, independent of the changed-files watch). The
-  // TREE does not consume this: it browses lazily via fileApi.tree.
   const [searchIndex, setSearchIndex] = useState<string[]>([])
   const [searchLoading, setSearchLoading] = useState(true)
-  // True when the server capped the search index before sending all paths.
   const [searchTruncated, setSearchTruncated] = useState(false)
   const [search, setSearch] = useState("")
-  // "Open editor" request in flight.
   const [openingEditor, setOpeningEditor] = useState(false)
 
-  // The language picker's two pieces of state.
-  //
-  // The registry, read off Monaco through a dynamic import so this module never
-  // pulls the Monaco bundle into the main chunk (see `loadRegisteredLanguages`).
-  // Read in an effect rather than
-  // from CodeEditor's `onReady`, because the picker must also work in diff
-  // mode, where CodeEditor never mounts.
+  // Loaded via effect rather than CodeEditor's onReady so the language picker
+  // also works in diff mode, where CodeEditor does not mount.
   const [registeredLanguages, setRegisteredLanguages] = useState<
     RegisteredLanguage[]
   >([])
-  // The OVERRIDES, keyed by tab PATH, one entry per file the user has
-  // corrected. Session-lived and deliberately NOT persisted: a language
-  // override is a reaction to what is on screen right now, and a file
-  // reopened later re-infers, which is the behavior a user gets from every
-  // other editor. It also means there is no stored shape to migrate when
-  // Monaco's language ids move. Closing the editor clears it with the
-  // component.
+  // Per-path language overrides; intentionally session-only (not persisted).
   const [languageOverrides, setLanguageOverrides] = useState<
     Map<string, string>
   >(() => new Map())
 
-  // The live Monaco editor while the file pane is showing it, for the status
-  // bar to follow. State rather than a ref so the bar re-subscribes when the
-  // editor comes and goes; the bar's own cursor reads stay inside the bar.
+  // State rather than a ref so EditorStatusBar re-subscribes when the editor mounts.
   const [codeEditor, setCodeEditor] = useState<LiveCodeEditor | null>(null)
-  // The pixel size of the last image tab that finished loading, for the
-  // status bar. Tagged with its path, so a picture still loading never shows
-  // the previous one's.
+  // Tagged with path so a loading image does not display the previous image's size.
   const [imageDims, setImageDims] = useState<ImageDimensions | null>(null)
 
-  // Explorer panel layout, persisted by dux rather than by the panel library's
-  // `useDefaultLayout`, which persists a percentage and so makes the explorer
-  // two different widths in the two shells (see lib/editorLayout.ts). Read once
-  // at mount, like the panel props below.
+  // Persisted in pixels rather than via useDefaultLayout (which stores percentages
+  // and yields different widths in overlay vs. standalone); read once at mount.
   const [storedExplorer] = useState(() =>
     parseExplorerLayout(readExplorerLayoutRaw()),
   )
-  // In the phone layout the viewport barely fits Monaco alone, so the
-  // explorer is hidden while a file is open and shown while none is; the
-  // explorer effect below keeps that true as files open and close and as the
-  // layout turns into the phone's. Read at mount by editorMountLayout below.
   const isMobile = useIsMobile()
   const startExplorerCollapsed = shouldStartExplorerCollapsed(
     isMobile,
     activeTab !== null,
     storedExplorer?.collapsed,
   )
-  // What the group actually mounts with: undefined in the ordinary case, so
-  // the explorer panel's own PIXEL defaultSize decides its width, or a true
-  // 0%/100% collapse when this open starts collapsed. Structural on purpose:
-  // mounting collapsed (rather than relying only on the belt-and-braces
-  // collapse() effect below) leaves no frame where the explorer renders
-  // expanded and no race with the library's initial layout.
+  // Mount collapsed via defaultLayout so the explorer never flashes open on first paint.
   const mountLayout = editorMountLayout(startExplorerCollapsed)
-  // The header toggle's icon/label state. Seeded from the same flag the mount
-  // layout is (so a collapsed explorer stays collapsed across opens, and the
-  // phone standalone's forced-collapsed mount shows "Show" from the first
-  // frame) and kept current by onLayoutChanged, which fires for drag-collapse
-  // and toggle alike.
   const [explorerCollapsed, setExplorerCollapsed] = useState(
     startExplorerCollapsed,
   )
   const explorerPanelRef = useRef<PanelImperativeHandle | null>(null)
-  // The last width the explorer had while expanded, IN PIXELS, seeded from
-  // storage and folded forward on every layout report. Toggling open resizes
-  // to THIS rather than calling `panel.expand()`: expand() falls back to
-  // minSize when it has no in-memory expand size (a fresh page load after
-  // collapsing), which would reopen the explorer at the minimum.
+  // Passed to panel.resize() instead of panel.expand(), which falls back to
+  // minSize when a fresh mount starts collapsed.
   const lastExpandedExplorerPxRef = useRef<number | null>(
     storedExplorer?.px ?? null,
   )
-  // The panel group's box, measured when the explorer opens.
   const bodyRef = useRef<HTMLDivElement | null>(null)
   function toggleExplorer(): void {
     const panel = explorerPanelRef.current
     if (!panel) return
     if (panel.isCollapsed()) {
-      // In the phone layout a group too narrow for the remembered pixel width
-      // opens to the widest width the content pane's minimum permits, as a
-      // percentage. See explorerExpandTarget.
       panel.resize(
         explorerExpandTarget(
           lastExpandedExplorerPxRef.current,
@@ -570,21 +451,16 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     if (fileOpen) panel.collapse()
     else toggleExplorer()
   }
-  // Follows a file being opened (the store's counter), not every change of
-  // the front tab: closing the front tab or moving the open file brings a
-  // neighbour forward without anybody opening a file, and must not hide a tree
-  // the user is working in. Showing again when the last file closes is the
-  // change of `noFileOpen`.
+  // Keyed on editorFileOpens rather than activeTab so closing a tab doesn't
+  // collapse the mobile explorer when a neighbour becomes active.
   const noFileOpen = activeTab === null
   useEffect(() => {
     fitExplorerToFile(!noFileOpen)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [noFileOpen, editorFileOpens, isMobile])
 
-  // The phone layout's explorer follows the open file and writes nothing to
-  // storage, so the computer layout's own state is put back on returning to
-  // it. A layout effect, so this lands before the next layout report could be
-  // stored over it.
+  // Restores desktop explorer state when leaving phone layout; useLayoutEffect
+  // runs before onLayoutChanged can persist the phone's collapse state.
   const computerCollapsedRef = useRef(storedExplorer?.collapsed ?? false)
   const wasMobileRef = useRef(isMobile)
   useLayoutEffect(() => {
@@ -596,55 +472,32 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     else panel.resize(explorerExpandTarget(lastExpandedExplorerPxRef.current))
   }, [isMobile])
 
-  // Covers the one gap the mount layout has: the library ignores a
-  // defaultLayout whose keys do not cover every panel, so the explorer could
-  // otherwise mount expanded on a phone. A no-op when the layout landed, since
-  // collapse() bails at collapsedSize. Mount-only, so a later resize or
-  // rotation cannot re-collapse an explorer the user has expanded.
+  // Fallback if react-resizable-panels ignores defaultLayout on mount; mount-only
+  // so later resizes do not re-collapse an explorer the user opened.
   useEffect(() => {
     if (startExplorerCollapsed) explorerPanelRef.current?.collapse()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // Raster images never fetch /read (the 5 MiB /read cap refuses them before
-  // the binary flag exists, and fileReady would park the tab on a spinner);
-  // they render a read-only pane from /raw instead, and the buffer-derived
-  // toolbar controls (Save, the preview toggle) do not render for them. SVG
-  // is deliberately NOT an image tab: it opens in Monaco as editable text.
+  // Raster images bypass /read (which caps at 5 MiB) and render directly from
+  // /raw; SVGs stay text tabs so they can be edited in Monaco.
   const isImageTab = tabIsImage(activeTab)
-  // Which draft-accurate preview this tab's TEXT can offer: "markdown"
-  // (react-markdown) or "svg" (a Blob URL over the current draft), null when
-  // the Preview toggle should not render at all.
   const activePreviewKind = tabPreviewKind(activeTab)
   const fileReady = bufferIsFileReady(activeTab, activeBuffer)
   const binary = readyBufferFlag(fileReady, activeBuffer?.binary)
   const readOnly = readyBufferFlag(fileReady, activeBuffer?.readOnly)
-  // Read-only only because the encoding cannot write the file back unchanged:
-  // still text, and converting it to another encoding is the way out. Every
-  // other read-only (a symlink, a .git path) has no save at all.
+  // Encoding-unwritable files can still be converted; pathReadOnly files cannot save at all.
   const hardReadOnly = readyBufferFlag(fileReady, activeBuffer?.pathReadOnly)
   const encodingUnwritable =
     readOnly && !hardReadOnly && (activeBuffer?.unwritable ?? null) !== null
-  // File-mode readiness for the preview toggle: a loaded, non-binary buffer.
-  // The toggle itself is available in BOTH modes; its diff-mode half needs
-  // `diffReady`, declared further down, so `canPreview` lives beside it (one
-  // source of truth for both the toggle button and the render).
   const filePreviewReady = previewableFileIsReady(fileReady, binary)
-  // "Open editor" spawns a GUI editor on the SERVER, so it only helps when the
-  // server is the user's own machine. Enable for local-access URLs; for remote
-  // URLs keep the control but disable it with an explanatory tooltip.
+  // Local editors spawn on the server, so they are only offered on local hosts.
   const localAccess = isLocalAccessHost(window.location.hostname)
 
-  // The language picker, derived. It renders only for a TEXT tab (an image
-  // has no language to pick) and only once the registry has been read: an
-  // empty list would give a control whose menu is empty and whose trigger
-  // always reads "Plain text".
   const languageTabPath = languagePath(activeTab, isImageTab)
   useEffect(() => {
     if (languageTabPath === null) return
     let cancelled = false
-    // The registry does not change after the grammars register at import
-    // time, so this runs once and then short-circuits on the state check.
     void loadRegisteredLanguages()
       .then((languages) => {
         if (!cancelled) setRegisteredLanguages(languages)
@@ -670,10 +523,6 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     registeredLanguages,
   )
   const showLanguagePicker = hasLanguageChoices(languageTabPath, languageChoices)
-  // Follow a renamed or moved file, so a correction the user just made is not
-  // silently reverted, and so the old key is not left behind for whatever file
-  // lands on that path next. Mirrors `editorTabs.renameTabPaths`, directory
-  // prefixes included.
   function retargetOverrides(from: string, to: string): void {
     setLanguageOverrides((prev) => retargetLanguageOverrides(prev, from, to))
     encodingChoicesRef.current = retargetLanguageOverrides(
@@ -682,17 +531,12 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
       to,
     )
   }
-  // The phone fold's language sheet, and whether the fold is closing to hand
-  // focus to it (read once the fold has finished closing).
   const [languageSheetOpen, setLanguageSheetOpen] = useState(false)
   const languageSheetPendingRef = useRef(false)
-  // Whether the fold's close-focus pass must leave focus to the sheet.
   const languageSheetKeepsFocusRef = useRef(false)
-  // The fold's trigger, where focus goes back when the sheet closes.
   const mobileFoldRef = useRef<HTMLButtonElement | null>(null)
   const languageFieldRef = useRef<HTMLInputElement | null>(null)
-  // Closed with the picker when there is nothing to pick for (an image tab,
-  // no tab at all), so it never comes back open by itself on the next file.
+  // Reset while hidden so switching back to a text file does not reopen the sheet.
   if (!showLanguagePicker && languageSheetOpen) setLanguageSheetOpen(false)
   function pickLanguage(id: string | null): void {
     if (languageTabPath === null) return
@@ -702,29 +546,16 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     )
   }
 
-  // The changed-files slice, trusted only when it belongs to THIS editor's
-  // session (an agent editor always operates on the selected session, but a
-  // fast switch could momentarily leave the slice pointed elsewhere). A
-  // TERMINAL root has no session, so it never gets a slice: no diff mode, no
-  // changed-file decorations from the broadcast, and freshness rides window
-  // focus and tab activation instead.
+  // Null for terminal roots and while a fast session switch still shows the prior slice.
   const slice = changesForRoot(changes, root)
 
-  // Mark the tree's changed files from the slice: the raw git status code per
-  // path, a file inside a folded folder answering as that folder;
-  // FileStatusIcon maps it to an icon + label.
   const changedMap = useMemo(
     () => changedStatusLookup(slice ? [slice.unstaged, slice.staged] : []),
     [slice],
   )
 
-  // The File/Diff switch is for files with something to diff. A file already
-  // in Diff keeps it even once it stops being changed, so a revert never
-  // leaves the user stuck in a diff with no way out. The answer comes from the
-  // last LOADED slice of this root: a refetch empties the slice while it
-  // loads, and an error leaves it empty, neither of which says the file
-  // stopped being changed. Before the first load ever nothing is changed, so
-  // the switch is never shown and then taken back.
+  // Cache the last loaded slice so a refetch or error does not hide the File/Diff
+  // switch while the slice is temporarily empty.
   const [loadedChanges, setLoadedChanges] = useState<{
     key: string
     slice: ChangesSliceView
@@ -755,11 +586,6 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     activeTabPath != null &&
     (knownChanged(activeTabPath) || activeTabMode === "diff")
 
-  // A per-file change-signal for the open file: status plus line counts, which
-  // move when the content changes, though an edit keeping identical +/- counts
-  // will not move it. Used only to flag a stale diff, never to key the cache,
-  // so it drives no refetch. Deliberately not memoized: it re-evaluates every
-  // render, and two small scans over the slice are cheap enough.
   const openFileSignal = changeSignalFor(slice, activeTabPath)
   const openFileSignalRef = useRef("")
   // The slice as of the last render, for the callbacks that resolve later and
@@ -769,12 +595,8 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     sliceRef.current = slice
   })
 
-  // The tree's own freshness, on the same triggers the open buffers use: the
-  // changed-files broadcast, the window regaining focus, the page becoming
-  // visible, and switching editor tabs. Nothing polls.
-  // ONE walk at a time: the triggers can arrive in a burst and a second walk
-  // of the whole worktree would bring back nothing the first one is already
-  // fetching. Dropped rather than queued, for the same reason.
+  // Drop overlapping search-index walks: triggers fire in bursts and one in-flight
+  // walk already fetches the latest worktree listing.
   const searchWalkRef = useRef<Promise<void> | null>(null)
   function refreshSearchIndexOnce(): void {
     if (searchWalkRef.current) return
@@ -817,31 +639,16 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     setBuffers,
     raiseDiskBanner,
   })
-  // The operation out on the open file, if any (lib/editorLane.ts). While
-  // one is, every control that would start another is unavailable: Save, the
-  // encoding menu's rows, the banner's Reload and the conflict dialog's offers.
   const laneOp = useLaneBusy(
     activeTab === null ? null : laneKey(key, activeTab.path),
   )
   const fileBusy = laneOp !== undefined
-  // The encoding menu's two rows are both greyed while the file is busy, so
-  // one line above them says what it is busy with. "Save with encoding" is
-  // greyed by a second cause of its own, the editor being read-only, which
-  // outlasts any operation and is said beneath that row alone. A row greyed by
-  // both names both lines.
   const busyEncodingReason = useMenuReason(
     laneOp === undefined ? null : encodingBusyReason(laneOp),
   )
   const readOnlyEncodingReason = useMenuReason(writeBlocked)
-  // The diff is cached per tab+path; ready when the loaded diff is for the
-  // active tab's CURRENT path. While ready, a change-signal differing from the
-  // one captured at load means the file changed underneath, surface a reload
-  // button (diffStale).
   const diffReady = bufferIsDiffReady(activeTab, activeBuffer)
   const diffStale = diffBufferIsStale(diffReady, openFileSignal, activeBuffer)
-  // Diff-mode readiness for the preview: the diff is loaded for the tab's
-  // current path and neither side is binary (the `fileReady && !binary`
-  // equivalent for a tab whose only content is the diff cache).
   const diffPreviewReady = previewableDiffIsReady(diffReady, activeBuffer)
   const canPreview = previewIsAvailable(
     activePreviewKind,
@@ -850,24 +657,13 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     filePreviewReady,
   )
   const showPreview = previewIsOpen(activeTab, previewOpenTabIds, canPreview)
-  // What the preview renders: always the END STATE of the file. In file mode
-  // that is the draft. In diff mode the tab may have no file buffer at all,
-  // so the unsaved draft wins only when one actually exists (buffer loaded
-  // AND the tab is dirty); otherwise the diff's MODIFIED side (the file as on
-  // disk) is exactly what file-mode preview would show.
   const previewContent = contentForPreview(
     activeTab,
     activeBuffer,
     fileReady,
     dirty,
   )
-  // This tab's save is in flight.
   const isSaving = tabIsSaving(savingTabId, activeTab)
-  // What the status bar carries for what is on screen. The size is the disk's
-  // as of the last read or save (the freshness stamp), not the unsaved
-  // buffer's, so it never claims bytes that are not on disk yet.
-  // The encoding of a large file's diff (the head of git's patch), while that
-  // view is what is on screen and is not binary.
   const shownHead =
     activeTab?.mode === "diff" && diffReady ? activeBuffer?.diffHead : null
   const diffHeadEncoding =
@@ -886,8 +682,7 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     diffEditorShown: diffEditorIsShown(activeTab, diffReady, activeBuffer, showPreview),
     size: activeBuffer?.stamp.size ?? null,
     languageAvailable: showLanguagePicker,
-    // Every text file names its encoding, plain UTF-8 included, the way VS
-    // Code does, so any file can be reopened in any encoding from the bar.
+    // Include plain UTF-8 so any text file can open the encoding menu from the bar.
     encodingLabel:
       activeBuffer !== undefined
         ? encodingLabel(
@@ -906,19 +701,13 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
       : null,
   })
 
-  // The one preview pane both content arms share (file mode and diff mode),
-  // rendering `previewContent` (the file's end state, see its derivation
-  // above). A plain function, not a component: extracting it as a component
-  // would remount the pane (and re-mint the SVG blob URL) on every render.
+  // Plain render helper rather than a nested component so React does not remount
+  // the pane (and re-mint the SVG blob URL) on every render.
   function renderPreviewPane(path: string) {
     return activePreviewKind === "svg" ? (
-      // Rendered SVG of the end state (unsaved edits included when a draft
-      // exists): a Blob object URL, and an <img>-embedded SVG executes no
-      // scripts by spec. Not lazy: no heavy chunk to defer.
+      // Rendered via <img> Blob URL, which executes no embedded SVG scripts by spec.
       <SvgPreviewPane draft={previewContent} path={path} />
     ) : (
-      // Rendered markdown of the end state. Lazy like Monaco, so the same
-      // ChunkBoundary + Suspense applies.
       <ChunkBoundary area="editor" resetKey={path}>
         <Suspense
           fallback={
@@ -952,12 +741,6 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     onPick: (path) => requestOpen(path),
   })
 
-  // Refetch the search index (a capped flat walk of the worktree). Called on
-  // mount, after every create/rename/delete mutation, and on each of the
-  // tree's own freshness triggers, so a file somebody else wrote is findable
-  // in "Search files…" as soon as the tree shows it. The TREE never uses this:
-  // it browses lazily per directory via fileApi.tree, revalidated separately
-  // (see `revalidateDirs`).
   function refreshSearchIndex(): Promise<void> {
     return fileApi
       .list(root)
@@ -970,16 +753,14 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
       })
   }
 
-  // Mount-only: the body is keyed by session, so a new session remounts.
+  // Mount-only: EditorBody is keyed by root, so a new root remounts it.
   useEffect(() => {
     refreshSearchIndex().finally(() => setSearchLoading(false))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // The encoding the person chose for each open path, kept beside the buffers
-  // for the one moment a buffer cannot carry it: a rename, which moves the tab
-  // to a new path and so starts a fresh read. Same lifetime as a language
-  // pick: it follows a rename or move and dies when the file is closed.
+  // Per-path chosen encoding kept outside buffers so a rename's fresh read
+  // remembers it; retargeted on rename/move and pruned on tab close.
   const encodingChoicesRef = useRef<Map<string, string>>(new Map())
   useEffect(() => {
     for (const buffer of buffers.values()) {
@@ -1044,9 +825,7 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     setBuffers,
   })
 
-  // How this editor is looking at a tab right now, which is what a tab switch
-  // and the open-in-new-tab link hand over. The cursor and scroll are not in
-  // it: those are read off the live editor only when a link is taken.
+  // Current view state for a tab; cursor/scroll are read lazily on link activation.
   function localViewFor(tab: EditorTab): EditorViewState {
     return {
       ...DEFAULT_EDITOR_VIEW,
@@ -1056,12 +835,6 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     }
   }
 
-  // Report the active tab up as the editor's live URL position: the address
-  // bar names the file (and mode) actually on screen, and in-editor switches
-  // REPLACE the history entry (see the store's `editorSyncActiveTab`). No
-  // active tab reports a pathless open editor. The tab's own view goes with it,
-  // and the store takes it only on a move to another file, so an address's view
-  // is not overwritten by the defaults of an editor that has just mounted.
   useEffect(() => {
     editorSyncActiveTab(
       root,
@@ -1074,9 +847,6 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, activeTabMode, activeTabPath])
 
-  // An address's view arriving (on mount, or a navigation within this root):
-  // Preview and the language follow it. A language is taken only once Monaco's
-  // registry has loaded and has it; one it does not have leaves the address.
   useEffect(() => {
     if (activeTab === null || routeView === null) return
     const tabId = activeTab.id
@@ -1112,10 +882,7 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [routeView, activeTab?.id, registeredLanguages])
 
-  // An address naming another encoding for a file that is already open and
-  // clean reopens it in that encoding; an unsaved one is left as it is, since
-  // only the reopen confirm may throw typing away. A fresh read already asked
-  // for it (the seed above).
+  // Reopen a clean tab if the route changes encoding; dirty tabs keep their edits.
   useEffect(() => {
     const encoding = routeView?.encoding ?? null
     if (activeTab === null || encoding === null || activeTab.mode !== "file") return
@@ -1125,10 +892,8 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [routeView, activeTab?.id, fileReady])
 
-  // A reopen in another encoding, or a save that converted the file, is a
-  // change of view the address follows. Only a CHANGE on the same tab is
-  // reported: the value a buffer comes back from the draft cache with is not
-  // news, and reporting it would overwrite the encoding an address asked for.
+  // Sync encoding changes to the route only after mount on the same tab, so a
+  // cached buffer's encoding does not overwrite a URL-requested encoding.
   const reportedEncodingRef = useRef<{ tabId: string; encoding: string | null } | null>(
     null,
   )
@@ -1143,12 +908,8 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab?.id, activeEncoding])
 
-  // An address's cursor and scroll are gone to once, when the file's own
-  // model is in the editor and laid out, and then handed back to the store,
-  // which takes them out of the address. A file that opens in its preview, or
-  // turns out binary, has no editor to put them in, so they are dropped. The
-  // arrival is remembered by identity, so a second delivery of the same one
-  // (a paired popstate and hashchange) is not gone to twice.
+  // Jump to the route's line/scroll once after layout, then consume it; object
+  // identity deduplicates paired popstate and hashchange deliveries.
   const arrivedViewRef = useRef<EditorViewState | null>(null)
   useEffect(() => {
     const view = routeView
@@ -1198,33 +959,20 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     prevOpenPathsRef.current = currentPaths
 
     const liveIds = new Set(tabs.map((t) => t.id))
-    // Synchronous setState in this effect body is deliberate, matching
-    // `loadFileBuffer`'s seed above: this is a synchronize-with-`tabs`
-    // cleanup step (pruning caches keyed by ids that just left `tabs`), not
-    // state derived from a render. `pruneByIds`/`pruneSetByIds` return the
-    // SAME reference when nothing needs dropping, so React bails out of the
-    // re-render on every tick that isn't an actual tab close.
+    // Prune caches for closed tabs; prune helpers return the same reference when
+    // nothing was dropped, so React bails out when no tab closed.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setBuffers((prev) => pruneByIds(prev, liveIds))
     setPreviewOpenTabIds((prev) => pruneSetByIds(prev, liveIds))
-    // The overrides are keyed by path, so they prune against the same open-path
-    // set the model disposal above uses: an override lasts until the file is
-    // closed, and one left behind is re-applied when that path is reopened, or
-    // inherited by a different file that later takes it. Every way a tab leaves
-    // ends in `tabs` losing the entry, so this covers all of them.
     setLanguageOverrides((prev) => pruneLanguageOverrides(prev, currentPaths))
-    // The encoding choices die with their tab the same way.
     const choices = encodingChoicesRef.current
     for (const path of [...choices.keys()]) {
       if (!currentPaths.has(path)) choices.delete(path)
     }
   }, [tabs])
 
-  // Dispose every retained model when the body unmounts: @monaco-editor/react
-  // disposes only the current one, so every other path's model this tab strip
-  // accumulated is dux's to reclaim. The library's own module-level view-state
-  // cache is deliberately left alone: its per-entry cost is cursor and scroll
-  // coordinates, and `saveViewState={false}` would lose view-state restore.
+  // @monaco-editor/react only disposes the active model on unmount; dispose
+  // retained models for all other open tabs here.
   useEffect(() => {
     return () => {
       const mon = monacoRef.current
@@ -1235,13 +983,8 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     }
   }, [])
 
-  // Preview open (tree single-click, search click). Double-click / new-file
-  // pass { pin: true }. Single source of truth for every open entry point,
-  // see lib/editorTabs.ts `openFile` for the promotion rules. Deliberately
-  // carries no `mode` intent: a tree/search click is a plain activation, not
-  // an explicit Edit/Diff action, so re-clicking an already-open path must
-  // preserve whatever mode that tab is currently showing (openFile's rule 1)
-  // rather than silently flipping an open diff tab back to file view.
+  // Deliberately omits mode so re-clicking an already-open diff tab preserves
+  // its mode rather than flipping back to file view.
   function requestOpen(path: string, opts?: { pin?: boolean }): void {
     editorOpenFile(root, path, opts)
     // Picking the file already open changes no tab, and still asks for it.
@@ -1254,23 +997,16 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     openFileSignalRef.current = openFileSignal
   })
 
-  // Report the buffer's dirty state up to the store (so the strip's dot and
-  // the close-confirm gating read from one place), and promote a preview tab
-  // to permanent on its first edit, so an in-progress edit is never silently
-  // discarded by a later preview-replace.
-  // `path` is the file the change is the text of. It must be the file the
-  // buffer holds, checked against the LIVE buffer: a preview tab reuses its id
-  // for another file, and a change for one file must never land in another's
-  // draft, whatever order the editor wrapper delivers it in.
+  // Verify path against activeTab and the live buffer so a late onChange from a
+  // preview-replaced file cannot overwrite the new file's draft under the same tab id.
   function handleDraftChange(value: string, path: string): void {
     if (!activeTab || activeTab.path !== path) return
     const tabId = activeTab.id
     setBuffers((prev) => {
       const cur = prev.get(tabId)
       if (!cur || cur.path !== path || cur.loadedPath !== path) return prev
-      // Nobody can type into a read-only buffer (nor one an asked-for reopen
-      // or reload is reading), so a change here is the editor's own echo and
-      // never an edit; it must not move the text a conversion would write.
+      // Monaco can emit onChange programmatically (e.g. stripping a BOM on
+      // setValue); ignore echoes while read-only or locked for a reopen/reload.
       if (cur.readOnly || cur.readingLock) return prev
       const next = new Map(prev)
       next.set(tabId, { ...cur, draft: value })
@@ -1279,13 +1015,8 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     const cur = buffers.get(tabId)
     if (cur && cur.path === path && !cur.binary && !cur.readOnly) {
       const newDirty = isBufferDirty({ ...cur, draft: value })
-      // Only dispatch when the dirty flag actually flips: `useDux()` is an
-      // unselective `useSyncExternalStore`, so a dispatch on every keystroke
-      // fans out a store-wide re-render to every consumer, not just this
-      // overlay. `editorSetTabDirty`/`setTabDirty` also short-circuit on an
-      // unchanged value (belt-and-braces), but skipping the call entirely
-      // here avoids even constructing the new-tabs-array allocation the
-      // reducer would otherwise do on every keystroke.
+      // Skip no-op dispatches on every keystroke: useDux() fans out store updates
+      // to all subscribers and the reducer would allocate a new tabs array.
       if (newDirty !== activeTab.dirty) {
         editorSetTabDirty(root, tabId, newDirty)
       }
@@ -1293,10 +1024,6 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     }
   }
 
-  // Save the active tab. `expected` is the freshness token, present for an
-  // ordinary save and deliberately ABSENT for the conflict dialog's Overwrite:
-  // dropping the token is exactly what "yes, I know, do it anyway" means on
-  // this route.
   function save(): void {
     // A busy file is answered by `writeBuffer`, which says so.
     if (!activeTab || binary || !dirty || writeBlocked !== null) return
@@ -1309,19 +1036,12 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     )
   }
 
-  // "Save with encoding": write the buffer now in `choice`, with the same
-  // freshness token as any save. Offered whether or not there are edits, since
-  // converting the file is itself the change; a character the encoding cannot
-  // hold refuses the whole save and writes nothing.
+  // Unlike save(), allowed on a clean buffer because changing encoding is the edit.
   function saveWithEncoding(choice: SaveEncoding): void {
     if (!activeTab || binary || hardReadOnly || fileBusy || !fileReady) return
     if (!activeBuffer || writeBlocked !== null) return
-    // What the file is now; that row is inert, so a save from here is always
-    // a conversion.
     if (sameSaveEncoding(choice, bufferReadEncoding(activeBuffer))) return
-    // The text goes exactly as the editor holds it: the row's mark choice
-    // alone decides whether a mark is written, and nothing in the text is
-    // taken out or put in for it.
+    // Send draft verbatim; choice.bom alone controls whether a BOM is written.
     writeBuffer(
       activeTab.id,
       activeTab.path,
@@ -1332,10 +1052,6 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     )
   }
 
-  // "Reopen with encoding": read the file again in exactly `encoding`. With
-  // unsaved edits that throws them away, so it confirms first; a clean buffer
-  // reopens at once. A file that does not decode in it is refused by the
-  // server and the buffer stays as it was (see `reloadFileInPlace`).
   function requestReopen(encoding: string): void {
     // A save in flight would answer for whatever text this replaced it with.
     if (!activeTab || fileBusy) return
@@ -1354,10 +1070,6 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     reloadFileInPlace(tabId, path, true, { encoding })
   }
 
-  // The banner's "Reload from disk". Confirmed only when there is something to
-  // lose: with no unsaved edits the reload is exactly what the auto-reload
-  // would have done unasked, and a confirm for "replace text you did not
-  // write" is a dialog that teaches people to click through dialogs.
   function requestReload(tabId: string, path: string): void {
     const isDirty = tabsRef.current.find((t) => t.id === tabId)?.dirty ?? false
     if (!isDirty) {
@@ -1367,16 +1079,12 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     setReloadTarget({ tabId, path })
   }
 
-  // Open the current file in a locally-installed GUI editor (server-side spawn).
-  // `editorKey` is the one the user picked from the menu; the server launches it
-  // or reports it isn't installed. Only reachable when `localAccess` is true.
   function openInEditorAction(editorKey: string): void {
     if (!activeTab || openingEditor) return
     setOpeningEditor(true)
     fileApi
       .openInEditor(root, activeTab.path, editorKey)
-      // "Opening" not "Opened": we spawned the editor but can't confirm a window
-      // actually appeared (e.g. a headless server would launch-then-exit).
+      // "Opening" not "Opened": spawn succeeds without confirming a window appeared.
       .then((editor) => notifySuccess(prose`Opening in ${chip(editor)}…`))
       .catch((e) =>
         notifyError(e instanceof Error ? e.message : "could not open in editor"),
@@ -1384,22 +1092,16 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
       .finally(() => setOpeningEditor(false))
   }
 
-  // A dialog opened before this page stopped driving the row, or a drop, still
-  // reaches a write: it is refused here out loud, with the reason, rather than
-  // sent for the server to refuse.
+  // Guards writes from already-open dialogs or drops that fire after this page
+  // loses the row, reporting the refusal locally before calling the server.
   function refusedWhileBlocked(): boolean {
     if (writeBlocked === null) return false
     notifyError(writeBlocked)
     return true
   }
 
-  // New File… / New Folder…, unified: `newEntryTarget.kind` picks the server
-  // call. On success the dialog closes; a NEW file is also opened (pinned,
-  // forced to file mode (it can't have a diff since it was just created),
-  // matching the header FilePlus button's "New File at root" behavior. On
-  // error the dialog stays open (target untouched) so the user can fix the
-  // name and retry: the promise resolves either way so NewEntryDialog's
-  // submitting flag always clears.
+  // Resolves on both success and failure so NewEntryDialog clears its submitting
+  // flag while keeping the dialog open for retry on error.
   function handleNewEntrySubmit(name: string): Promise<void> {
     if (!newEntryTarget) return Promise.resolve()
     if (refusedWhileBlocked()) return Promise.resolve()
@@ -1412,9 +1114,7 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     return create
       .then(() => {
         setNewEntryTarget(null)
-        // No toast: the entry appears in the tree, and a new FILE also opens in
-        // a pinned tab. The failure arm below still speaks, because the dialog
-        // stays open with nothing else to say why.
+        // No success toast: the new entry appears in the tree (and opens if a file).
         revalidateDirs([dir])
         if (kind === "file") {
           editorOpenFile(root, path, { mode: "file", pin: true })
@@ -1430,12 +1130,6 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
       })
   }
 
-  // Rename…: retargets the open tab's path in place (see editorTabs.ts
-  // `renameTabPaths` for the tab-collision close and the accepted Monaco
-  // undo-history/view-state loss) and revalidates BOTH the source and
-  // destination parent dirs (a same-dir rename only needs one refetch, but a
-  // move across dirs needs both to reflect the entry leaving one and
-  // appearing in the other). On error the dialog stays open for a retry.
   function handleRenameSubmit(newName: string): Promise<void> {
     if (!renameEntryTarget) return Promise.resolve()
     if (refusedWhileBlocked()) return Promise.resolve()
@@ -1445,8 +1139,7 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
       .rename(root, from, to)
       .then(() => {
         setRenameEntryTarget(null)
-        // Said before the refetches, as a move's is: the rename has landed, and
-        // the re-sorted row can sit outside the part of the tree in view.
+        // Toast on rename (unlike create): the re-sorted row may scroll out of view.
         notifySuccess(renamedMessage(from, newName))
         editorRenameTabPaths(root, from, to)
         retargetOverrides(from, to)
@@ -1458,11 +1151,6 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
       })
   }
 
-  // A move is a rename on disk, so it takes the same route with a destination
-  // in another folder and reuses the rename's tab retargeting and
-  // two-directory revalidation. Overwriting is refused rather than confirmed:
-  // the server rejects an occupied destination and the toast says so. The
-  // ordering lives in `lib/moveEntry`; this is only the wiring.
   function handleMoveSubmit(destDir: string): Promise<void> {
     if (!moveEntryTarget) return Promise.resolve()
     if (refusedWhileBlocked()) return Promise.resolve()
@@ -1480,13 +1168,7 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     })
   }
 
-  // Fire-and-forget once confirmed: the destructive dialog already gated the
-  // action, so this closes immediately rather than waiting on the request and a
-  // failure only toasts.
-  //
-  // `savingPaths` is re-checked even though `DeleteEntryDialog`'s button is
-  // already disabled while a save for this path is in flight, because the
-  // dialog computes that from the render at which it opened.
+  // Closes the dialog immediately; re-checks savingPaths in case a save started concurrently.
   function handleDeleteConfirm(): void {
     const target = deleteEntryTarget
     if (!target || savingPaths.has(target.path)) return
@@ -1495,10 +1177,6 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     fileApi
       .remove(root, target.path)
       .then(() => {
-        // The one confirmation that is load-bearing rather than merely
-        // polite: the dialog closed the moment it was confirmed (see above),
-        // so without this a delete leaves no trace on screen at all and the
-        // user is left reading the tree to work out whether it happened.
         notifySuccess(deletedMessage(target.path, target.isDir))
         editorCloseTabsUnderPath(root, target.path)
         revalidateDirs([parentDir(target.path)])
@@ -1506,9 +1184,7 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
       })
       .catch((e) => {
         notifyError(e instanceof Error ? e.message : "could not delete")
-        // A failed delete can still have removed part of a directory, so the
-        // tree cache is stale either way. Revalidate the same directories the
-        // success path would, so `FileTree` re-reads what is really on disk.
+        // Revalidate on error too: a failed directory delete may have partially succeeded.
         revalidateDirs(
           target.isDir
             ? [parentDir(target.path), target.path]
@@ -1517,22 +1193,12 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
       })
   }
 
-  // Files dragged from the DESKTOP onto the tree. This is dux's durable drop
-  // intent, "add this file to my project": the file lands where the user
-  // pointed, as an ordinary visible file, and NOTHING is pasted into any
-  // terminal (that is the pane drop, and it is a different intent entirely).
-  //
-  // The refresh afterwards is the move path's, for the same reason: the tree's
-  // cached listing of that directory and the flat search index both went stale.
   function handleFilesDropped(dir: string, dropped: DroppedItems): void {
     if (refusedWhileBlocked()) return
     const toastId = nextFileDropToastId()
     void performTreeDrop(dir, dropped, {
       upload: (file, into) =>
-        // `conn` is null on purpose. It names the TERMINAL SOCKET, and the
-        // check it feeds exists only so a viewer who cannot paste is told
-        // before a file is written. A tree drop pastes nothing, so there is
-        // nothing to check and no socket to name.
+        // conn is null because tree drops write files without pasting to a terminal socket.
         uploadDroppedFile(file, {
           pty: rootPtyId(root),
           row: rowKeyOfTarget(root),
@@ -1544,18 +1210,12 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
       // Local, not wire: the upload is a fetch this tab awaits, so a
       // stranded spinner means a slow request rather than a quiet server.
       reportBusy: (message) => notifyBusy(message, { id: toastId, origin: "local" }),
-      // `sticky` is forwarded rather than dropped, so the decision stays in
-      // `editorDropToast`, the one place that makes it. Hardcoding it here
-      // would be a second opinion; omitting it makes a tree drop unpinnable
-      // whatever the report asked for.
       reportFinal: (t) => notify(t.tone, t.prose, { id: toastId, sticky: t.sticky }),
     })
   }
 
   const openPath = activeTabPath
 
-  // What the language picker lists and does, handed to the one list both the
-  // status bar's popover and the phone fold's sheet render.
   const languagePicker = {
     choices: languageChoices,
     current: activeLanguageOverride,
@@ -1563,14 +1223,7 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     fallbackFocus: () => contentRef.current,
   }
 
-  // The encoding menu's rows, behind the status bar's encoding selector on
-  // every screen. Two submenus, not dialogs, so no trailing ellipsis. Any file
-  // can be reopened in any encoding: a garbled result is the person's call and
-  // a reopen away from undone, while a decode that would lose bytes is refused
-  // by the server. Save with is gone for a read-only file, which has no save.
   function encodingMenuItems(): React.ReactNode {
-    // The large-file diff view rereads the patch and has no save; the file
-    // view reopens the file and can save in another encoding.
     const inDiff = activeTab?.mode === "diff"
     const current = inDiff
       ? { encoding: activeBuffer?.diffHead?.encoding ?? "UTF-8", bom: false }
@@ -1607,9 +1260,8 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     ))
   }
 
-  // Choosing File on a file that is no longer changed takes the switch away
-  // with the very button pressed, so focus moves to the editor surface first
-  // instead of dropping to the page body.
+  // Move focus to the editor before switching to File when the file is clean,
+  // since the switch unmounts immediately and focus would drop to body.
   function chooseFileView() {
     if (!activeTab) return
     if (activeTabPath != null && !knownChanged(activeTabPath)) {
@@ -1624,8 +1276,6 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     return (
       <>
         {activeTab && !isImageTab && showViewSwitch && (
-          // One switch, two outline buttons joined by the shared ButtonGroup;
-          // the Button toggle look's primary fill marks the current mode.
           <ButtonGroup className="shrink-0 max-md:hidden" aria-label="View mode">
             <SimpleTooltip content="File">
               <HeaderButton
@@ -1681,12 +1331,8 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
 
   function renderSaveAction(): React.ReactNode {
     if (activeTab?.mode !== "file" || isImageTab) return null
-    // The cluster's one filled primary action, beside its outline peers: Save
-    // commits the user's work, so it is the header's primary act. A
-    // exception, like the launcher corner's filled split button; it still
-    // keeps the header's one height.
-    // The wrapper is there whether or not the save is blocked, so the button
-    // never remounts when this page gains or loses the row.
+    // Keep ExplainedWhenDisabled mounted unconditionally so Save does not remount
+    // when this page gains or loses the row.
     return (
       <ExplainedWhenDisabled
         disabled={writeBlocked !== null}
@@ -1768,9 +1414,8 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
               // Opens the searchable sheet below rather than a submenu: a
               // search field inside a menu fights its typeahead and focus.
               <DropdownMenuItem
-                // The sheet opens at once; its field takes focus once this
-                // menu has finished closing, because a modal menu pulls focus
-                // back into itself while it is up.
+                // Defer focusing the sheet's search input until the menu finishes
+                // closing, since a modal menu traps focus while open.
                 onClick={() => {
                   languageSheetPendingRef.current = true
                   languageSheetKeepsFocusRef.current = true
@@ -1795,21 +1440,12 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
           </DropdownMenuContent>
         </DropdownMenu>
         {showLanguagePicker && (
-          // The phone's language picker: the shared bottom sheet a popover
-          // becomes on a phone, as the macro picker's is, so the search field
-          // stays pinned at its top and the list scrolls under it; the
-          // viewport resizes for the soft keyboard, and the sheet's height cap
-          // follows it.
           <Popover open={languageSheetOpen} onOpenChange={setLanguageSheetOpen}>
             <PopoverContent
-              // Back to the fold the sheet was opened from: it has no trigger
-              // of its own to return to.
+              // No PopoverTrigger of its own: anchor and return focus to the mobile fold.
               finalFocus={mobileFoldRef}
-              // No Trigger of its own: placed against the fold it opens from.
               anchor={mobileFoldRef}
               aria-label="Syntax language"
-              // The search field, not the sheet: the picker opens ready to
-              // type, soft keyboard and all.
               initialFocus={languageFieldRef}
               className={
                 isMobile
@@ -1833,11 +1469,8 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     )
   }
 
-  // The open-in-new-tab address for what is on screen. The cursor and scroll
-  // are read off the live editor at the moment the link is taken (a press of
-  // any button, so a middle click and "Copy link" get them, or keyboard focus),
-  // and written straight onto the anchor rather than through a render, so a
-  // cursor move costs nothing.
+  // Cursor/scroll are read lazily on link interaction and written straight to
+  // href so cursor movement triggers no React renders.
   function newTabHash(withSpot: boolean): string {
     if (activeTab === null) return standaloneEditorHash(root)
     const spot =
@@ -1853,8 +1486,6 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
   function takeNewTabLink(event: React.SyntheticEvent<HTMLAnchorElement>): void {
     event.currentTarget.setAttribute("href", newTabHash(true))
   }
-  // A new tab is a fresh page and the drafts live in this one's memory, so it
-  // opens the file as saved; this tab is the only one that knows otherwise.
   function noteUnsavedStayHere(): void {
     if (activeTab === null || !activeTab.dirty) return
     notifyInfo(
@@ -1864,10 +1495,6 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
 
   function renderStandaloneActions(): React.ReactNode {
     if (standalone) return null
-    // Both of these leave the overlay rather than act on the file, so they
-    // could be quieter; they wear the cluster's outline anyway, because a ghost
-    // label in a row of outlined buttons reads as text rather than as a
-    // control, and these are the overlay's only ways out.
     return (
       <>
         <SimpleTooltip content="Open in new tab">
@@ -1904,20 +1531,12 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     )
   }
 
-  // What the editor is rooted at, named from the same facts the sidebar row is
-  // drawn from, so the header and the row cannot call one thing two names. One
-  // line on a computer; two on a phone, where the words sit above the chip.
   function renderRootTitle(): React.ReactNode {
     const named = standaloneEditorName(root, spine)
     const Glyph = named.glyph === "terminal" ? SquareTerminal : FileCode2
-    // "Editor for <name>[ in <where>]" as prose segments. The leading words get
-    // their own line on a phone; the names follow on one line that truncates
-    // rather than wrapping the header, the first name holding on longest.
     const [lead, ...rest] = editorTitleProse(named)
     return (
       <>
-        {/* The root's own glyph, so a terminal-rooted editor reads as one at a
-            glance rather than as an agent whose name happens to be a path. */}
         <Glyph className="size-4 shrink-0 text-muted-foreground max-md:hidden" />
         <div className="flex min-w-0 flex-1 items-center gap-1.5 max-md:flex-col max-md:items-start max-md:gap-0.5">
           <span className="shrink-0 text-sm text-muted-foreground max-md:text-xs">
@@ -1952,27 +1571,15 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
   function renderHeader(): React.ReactNode {
     return (
       <>
-        {/* Header: what this editor is rooted at, the view toggle and the
-          actions. The open file's path lives in the status bar below.
-          Every control is a HeaderButton's h-8 (32px), so min-h-12.25 (49px)
-          is that plus the row's py-2 (16px) and its own border-b (1px; min-h
-          is border-box): the bar keeps one height as controls come and go.
-          For a finger every control is 40px, so the floor is 57px
-          (pointer-coarse:min-h-14.25). On a phone the painted controls take
-          the 40px floor, and the explorer toggle always renders there, so
-          the row is constant too. */}
+        {/* Fixed border-box heights prevent shift as controls come and go:
+            32px/40px HeaderButton + 16px py-2 + 1px border-b = 49px (12.25) / 57px (14.25). */}
       <div
         data-toast-clear
         className="flex min-h-12.25 items-center gap-2 pointer-coarse:min-h-14.25 border-b px-3 py-2"
       >
         {standalone && (
-          // The phone's Up control, the same generic Back every phone screen
-          // leads with, and as quiet as theirs: it navigates rather than acts,
-          // so it stays ghost beside the outline cluster. It PUSHES the screen
-          // the editor is about rather than stepping back through history,
-          // which has nothing behind it when the editor opened in a new tab.
-          // A computer has no such control: there the browser's own Back and
-          // closing the tab are the way out.
+          // Ghost rather than outline: navigation, not a file action. Pushes the
+          // target route instead of history.back(), which is empty in a new tab.
           <Button
             variant="ghost"
             size="icon"
@@ -1983,8 +1590,6 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
             <ChevronLeft />
           </Button>
         )}
-        {/* Explorer collapse/expand toggle: lives in the header, OUTSIDE the
-            panel it hides, so it stays reachable while collapsed. */}
         <SimpleTooltip
           content={
             explorerCollapsed ? "Show the file explorer" : "Hide the file explorer"
@@ -1997,17 +1602,14 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
                 ? "Show the file explorer"
                 : "Hide the file explorer"
             }
-            // No aria-pressed: the control's state is carried by its CHANGING
-            // accessible name (Hide/Show), and a pressed state on top of a
-            // changing name reads as contradictory to assistive tech.
+            // No aria-pressed: the changing Hide/Show label already carries state,
+            // and combining both is contradictory for assistive tech.
             onClick={toggleExplorer}
           />
         </SimpleTooltip>
         {renderRootTitle()}
-        {/* The header's buttons, straight in its own row, whose `gap-2` is the
-          * gap every header puts between its buttons: a wrapper of their own
-          * would add a gap after the title even when everything in it is
-          * hidden (a phone-only `⋯` on a computer). */}
+        {/* Rendered directly in the header row without a wrapper so CSS-hidden
+            groups (like the phone-only menu on desktop) do not leave an extra gap. */}
         {renderDesktopViewActions()}
         {renderSaveAction()}
         {renderMobileActions()}
@@ -2021,21 +1623,15 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     return (
       <>
         {writeBlocked !== null && <EditorReadOnlyBanner reason={writeBlocked} />}
-        {/* Tab strip, only renders once the session has at least one tab. */}
         <EditorTabsStrip root={root} />
 
-      {/* Body: worktree file tree (left, a collapsible resizable panel) +
-          Monaco editor/diff (right). The outer div mirrors DesktopShell's
-          panel-group mount (min-h-0 flex-1 wrapper, size-full group). */}
       <div ref={bodyRef} className="min-h-0 flex-1">
         <ResizablePanelGroup
           orientation="horizontal"
           id={EDITOR_LAYOUT_ID}
           defaultLayout={mountLayout}
-          // The collapse half of the report comes from the layout the library
-          // hands us (a collapsed panel is zero in every unit); the WIDTH half
-          // is read off the panel in PIXELS, because that is the unit dux
-          // stores and the layout has no way to express it.
+          // Layout reports percentages only; read expanded width in pixels from
+          // the panel ref for persistence.
           onLayoutChanged={(layout) => {
             const collapsed = isExplorerCollapsed(layout)
             setExplorerCollapsed(collapsed)
@@ -2052,46 +1648,22 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
           }}
           className="size-full"
         >
-          {/* Size props carry EXPLICIT units (see editorLayout.ts): the
-              explorer in px so both shells render the same tree, the content
-              pane in % as the relative half of the pair. The inline overflow:hidden
-              overrides the library wrapper's own overflow:auto (a className
-              cannot beat an inline style) so each pane owns its scrolling:
-              the tree/search ScrollAreas here, Monaco and the preview panes
-              in the content panel. Without it the wrapper sprouts its own
-              scrollbars around Monaco's (the nested-scrollbar bug) and
-              jitters during divider drags (see TerminalArea's identical
-              clip). */}
+          {/* Inline overflow:hidden overrides the library's inline overflow:auto
+              so each pane owns its own scrolling without nested scrollbars. */}
           <ResizablePanel
             id={EXPLORER_PANEL_ID}
             panelRef={explorerPanelRef}
             defaultSize={explorerMountSize(storedExplorer)}
             minSize={EXPLORER_MIN_SIZE_PROP}
-            // Keep the explorer's pixel width when the group resizes rather
-            // than rescaling it proportionally, or the width means different
-            // things in the two shells. The content pane keeps the library's
-            // relative behavior, which is also the one relative panel the group
-            // requires.
             groupResizeBehavior="preserve-pixel-size"
             style={{ overflow: "hidden" }}
             collapsible
           >
-            {/* min-w-0 so path truncation keeps working at narrow widths.
-                Deliberately no border-r: the ResizableHandle beside this panel
-                already draws the pane separator, and the app-wide idiom is
-                panes bleeding to the shell edge with the handle as the only
-                divider. A border here doubles the editor content's left edge
-                while its bottom and right have none. */}
-            {/* inert while folded: the panel collapses to 0px wide but keeps its
-                children mounted, so without it their controls stay Tab stops. */}
+            {/* inert while folded: the panel collapses to 0px with children still
+                mounted, so without it their controls remain Tab stops. */}
             <div className="flex h-full min-w-0 flex-col" inert={explorerCollapsed}>
-              {/* gap-2 (8px) is the repo's measured misclick spacing between
-                  adjacent icon squares, and this bar has two of them: New file
-                  and the explorer `⋯`, 28px with a mouse and 40px under a
-                  finger, with the search field as the third interactive
-                  neighbour on the row. Under a finger the bar ends 10px short
-                  of its right edge, where the divider's touch band reaches
-                  into this panel, so the `⋯` sits clear of it. */}
+              {/* pointer-coarse:pr-2.5 keeps the explorer menu clear of the
+                  ResizableHandle's 10px touch band on the right edge. */}
               <div data-toast-clear className="flex items-center gap-2 border-b p-2 pointer-coarse:pr-2.5">
                 <SearchField
                   value={search}
@@ -2100,9 +1672,7 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
                   placeholder="Search files…"
                   {...searchPick.fieldProps}
                 />
-                {/* Its own name while it works, the reason while this page
-                    may not write, on a wrapper that is always there so the
-                    button never remounts when that changes. */}
+                {/* Keep wrapper mounted so the button does not remount on row ownership changes. */}
                 <ExplainedWhenDisabled
                   disabled={writeBlocked !== null}
                   hint={writeBlocked ?? "New file"}
@@ -2119,9 +1689,6 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
                     <FilePlus />
                   </Button>
                 </ExplainedWhenDisabled>
-                {/* The explorer's own menu, on every surface: the tree keeps
-                    itself fresh on events, and this is the way to ask it
-                    anyway. Sized with New file beside it. */}
                 <DropdownMenu>
                   <EllipsisMenuTrigger
                     placement="toolbar"
@@ -2135,9 +1702,8 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
                   </DropdownMenuContent>
                 </DropdownMenu>
               </div>
-              {/* The tree owns its own ScrollArea (it virtualizes against its
-                  viewport, so it must be the element that scrolls); this outer one
-                  wraps only the flat search results. */}
+              {/* ScrollArea wraps only search results; FileTree owns its own
+                  ScrollArea so virtualization can measure its viewport. */}
               {search.trim() ? (
                 <ScrollArea className="min-h-0 flex-1">
                   <div className="p-1">
@@ -2156,9 +1722,8 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
                             type="button"
                             onClick={() => requestOpen(p)}
                             className={cn(
-                              // A tree row's height: 32px under a finger or at phone width,
-                              // under the floor like the file tree's rows: a missed tap
-                              // opens the neighbouring result, one tap to undo.
+                              // 32px touch height matching FileTree rows; a missed tap only
+                              // opens a neighbouring file (non-destructive).
                               "flex w-full items-center gap-1.5 rounded px-1 py-1 hover:bg-muted max-md:min-h-8 pointer-coarse:min-h-8",
                               p === openPath && "bg-muted",
                               p === searchPick.activeKey && ACTIVE_ROW_RING,
@@ -2167,8 +1732,6 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
                             {changedMap.get(p) && (
                               <FileStatusIcon status={changedMap.get(p)!} />
                             )}
-                            {/* The full path, giving way at its start so the
-                                filename stays visible. */}
                             <StartTruncatedText
                               text={p}
                               className="flex-1 font-mono text-sm"
@@ -2212,11 +1775,7 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
                   onLoadedDirsChange={(dirs) => {
                     loadedTreeDirsRef.current = dirs
                   }}
-                  // NOT YET KNOWN is NOT ENABLED, exactly as on the pane: the
-                  // bootstrap document and the workspace load in parallel, and
-                  // an older server never sends the field, so a drag arriving
-                  // in that window must not offer a feature dux cannot yet say
-                  // it has. The window closes in one fetch.
+                  // Default disabled while bootstrap loads or when an older server omits the field.
                   fileDropEnabled={(bootstrap?.file_drop_max_bytes ?? 0) > 0}
                   onFilesDropped={handleFilesDropped}
                   writeBlocked={writeBlocked}
@@ -2224,10 +1783,6 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
               )}
             </div>
           </ResizablePanel>
-          {/* Named, not hidden from the Tab order: a phone's expanded list
-              can still be dragged between its minimum and the content pane's,
-              and a narrow desktop window reaches this layout by width alone,
-              where the keyboard is the way to move it. */}
           <ResizableHandle aria-label="Resize file list" />
           <ResizablePanel
             id={EDITOR_CONTENT_PANEL_ID}
@@ -2235,13 +1790,7 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
             style={{ overflow: "hidden" }}
           >
             <div className="relative flex h-full min-w-0 flex-col">
-              {/* The disk-freshness notice, above the content and inside the
-                  pane: it is a fact about THIS tab, so it travels with the tab
-                  rather than floating over the app as a toast. It renders
-                  nothing in the ordinary case. */}
-              {/* File mode only: diff mode has its own staleness affordance
-                  (the header's Reload), and a diff the user is reading must
-                  not be reflowed or crowded by a second one. */}
+              {/* File mode only; diff mode surfaces staleness via the header Reload button. */}
               {activeTab !== null &&
                 activeTab.mode === "file" &&
                 !isBufferStale(activeBuffer, activeTab.path) && (
@@ -2254,21 +1803,13 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
                     onDismiss={() =>
                       dismissDiskBanner(activeTab.id, activeTab.path)
                     }
-                    // Same route the tab strip's own close takes, and here it
-                    // matters more: the file is GONE, so a dirty buffer is
-                    // the last copy of that text anywhere. Closing it without
-                    // the confirm would be the one destructive action in the
-                    // editor that never asks.
+                    // Confirm when dirty: the file is gone on disk, so this buffer is the only copy.
                     onCloseTab={() => {
                       if (dirty) openEditorCloseTab(root, activeTab.id)
                       else editorCloseTab(root, activeTab.id)
                     }}
                   />
                 )}
-              {/* The encoding notices: how this file was read decides what
-                  a save would do, so it is said before anything is written.
-                  Beside, never instead of, the disk banner above: separate
-                  facts. */}
               {activeTab !== null &&
                 activeTab.mode === "file" &&
                 fileReady &&
@@ -2321,16 +1862,12 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
           </ResizablePanel>
         </ResizablePanelGroup>
         </div>
-        {/* Full width under the explorer and the content: it describes the
-            open file, whichever pane has focus. */}
         <EditorStatusBar
           plan={statusPlan}
           editor={codeEditor}
           languageLabel={activeLanguageLabel}
           languagePicker={languagePicker}
           encodingItems={encodingMenuItems()}
-          // Spawns an editor on the server, so it is offered only where the
-          // page was opened at a local address.
           localEditor={
             localAccess && activeTab !== null
               ? { items: localEditorMenuItems(), opening: openingEditor }
@@ -2344,11 +1881,6 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
   function renderDialogs(): React.ReactNode {
     return (
       <>
-        {/* New File… / New Folder…, Rename…, Delete…: driven by the file
-          tree's right-click context menu (and the header FilePlus button,
-          which targets the root). Local EditorBody state, not store targets
-          (see the newEntryTarget/renameEntryTarget/deleteEntryTarget
-          declarations above). */}
       <NewEntryDialog
         target={newEntryTarget}
         writeBlocked={writeBlocked}
@@ -2390,10 +1922,6 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
         target={fileInfoTarget}
         onClose={() => setFileInfoTarget(null)}
       />
-      {/* Discarding your own edits for what is on disk. The vanished-target
-          predicate is "still worth asking": the tab still exists, is still
-          dirty, and the file is still reported changed. Saving, reverting, or
-          reloading from another surface while this is open all retire it. */}
       <ConfirmReloadFileDialog
         target={reloadTarget}
         present={
@@ -2407,9 +1935,7 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
           setReloadTarget(null)
         }}
       />
-      {/* The 409. Its own target vanishes with the tab (nothing else can
-          resolve a conflict that is waiting on an answer), so the guard is a
-          plain tab lookup rather than the shared hook's two-value form. */}
+      {/* Clears target directly when its tab closes (no separate present predicate). */}
       <SaveConflictDialog
         busy={fileBusy}
         writeBlocked={writeBlocked}
@@ -2431,9 +1957,6 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
         onReload={() => {
           const target = saveConflict!
           setSaveConflict(null)
-          // Straight into the destructive confirm: taking the disk version
-          // throws away everything the user typed, and that is the same act
-          // the banner's Reload asks about.
           requestReload(target.tabId, target.path)
         }}
       />
@@ -2579,8 +2102,6 @@ function previewableDiffIsReady(
   return ready && !(buffer?.diff?.binary ?? false) && !buffer?.diffHead
 }
 
-// Monaco's diff editor is what the content pane shows: not the patch head past
-// the size ceiling, not the binary refusal, and not a preview.
 function diffEditorIsShown(
   tab: EditorTab | null,
   diffReady: boolean,
@@ -2597,8 +2118,6 @@ function diffEditorIsShown(
   )
 }
 
-// The editor's live code editor: what the status bar follows, plus the reads
-// and moves an address's cursor and scroll need. Monaco's editor fits it.
 type LiveCodeModel = NonNullable<ReturnType<StatusBarEditor["getModel"]>> & {
   uri: { toString(): string }
   getLineCount(): number
@@ -2610,9 +2129,8 @@ type LiveCodeEditor = Omit<StatusBarEditor, "getModel"> &
     onDidLayoutChange(listener: () => void): { dispose(): void }
   }
 
-// The route's view, when the route names this root's active file in its mode;
-// `null` when it names something else (a report on its way up has not landed
-// yet), and `undefined` when it names this file with nothing to say about it.
+// Returns null when the route points elsewhere, undefined when it matches this
+// tab with no view params, or the route's view state.
 function editorRouteViewFor(
   route: { root: EditorRoot; mode: string; path: string | null; view?: EditorViewState } | null,
   key: string,
@@ -2674,7 +2192,6 @@ interface EditorContentPaneProps {
   onMonacoReady: (monaco: MonacoInstance) => void
   onEditorChange: (editor: LiveCodeEditor | null) => void
   onImageDims: (dims: ImageDimensions | null) => void
-  // Why this page may not write the file, or null when it may.
   writeBlocked: string | null
 }
 
@@ -2807,8 +2324,7 @@ function FileContentPane({
     )
   }
   if (preview) return <>{renderPreview(tab.path)}</>
-  // The path keys the boundary on all four editor cards: a preview tab keeps
-  // its id when it is replaced by another file, so the path is what changes.
+  // Keyed by path rather than tab.id so a preview-replaced tab resets its boundary.
   return (
     <ChunkBoundary area="editor" resetKey={tab.path}>
       <Suspense fallback={<LoadingPane />}>
@@ -2863,15 +2379,8 @@ function ErrorPane({
   )
 }
 
-// Read-only preview for a raster image tab, rendered straight from /raw with no
-// /read and no buffer. A refused request or undecodable bytes error the <img>
-// and swap in the error text; Retry bumps `attempt`, which keys the viewer, so a
-// fresh <img> re-fires at the same URL (/raw already sends
-// Cache-Control: no-cache). The caller keys the pane by path, so this state
-// resets on a preview-replace.
-//
-// The pixel dimensions go to the status bar, which already names the path. It
-// shows no byte size, because the pane never fetches the file through /read.
+// Raster preview served from /raw (Cache-Control: no-cache), so Retry remounts
+// the viewer at the same URL. Callers key by path to reset state on replace.
 function ImagePreviewPane({
   src,
   path,
@@ -2904,8 +2413,6 @@ function ImagePreviewPane({
       raster
       onNaturalSize={(size) => onDims({ path, ...size })}
       onError={() => {
-        // A picture that failed to load has no size to report, whatever the
-        // last successful load of this path measured.
         onDims(null)
         setFailed(true)
       }}
@@ -2913,11 +2420,6 @@ function ImagePreviewPane({
   )
 }
 
-// Draft-accurate SVG preview: the Blob URL is rebuilt on every draft change
-// and revoked by useObjectUrl, so unsaved edits render exactly like the
-// markdown preview's. A draft that is not (yet) valid SVG shows the browser's
-// broken-image state until the next keystroke fixes it; that is honest for a
-// live preview of text mid-edit.
 function SvgPreviewPane({ draft, path }: { draft: string; path: string }) {
   const url = useObjectUrl(draft, "image/svg+xml")
   const declaredSize = useMemo(() => svgIntrinsicSize(draft), [draft])
@@ -2933,8 +2435,6 @@ function SvgPreviewPane({ draft, path }: { draft: string; path: string }) {
   )
 }
 
-// What Monaco says when someone types into a read-only buffer: the same two
-// reasons the status bar's read-only label gives.
 function readOnlyReasonOf(buffer: TabBuffer | undefined): string | undefined {
   const lock = buffer?.readingLock ?? null
   if (lock?.kind === "reopen") {

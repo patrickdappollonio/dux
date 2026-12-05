@@ -1,33 +1,24 @@
-// Pure helpers for the editor's lazy file tree: a partially-loaded view of the
-// worktree, where each directory's children are fetched from `/files/tree` the
-// first time it is expanded and cached in a Map<dirPath, DirState> the
-// component owns.
+// Pure lazy-tree helpers; directory listings are fetched on expand and cached by path.
 
 // One directory entry from the server's `/files/tree` route (mirrors the Rust
 // `DirEntryInfo`), pre-sorted dirs-first, case-insensitive.
 export interface DirEntry {
-  // The child's own name (final path segment).
   name: string
-  // The child's worktree-relative path.
+  // Worktree-relative path.
   path: string
-  // True for a directory (including an in-worktree symlinked dir).
+  // Includes in-worktree symlinked dirs.
   is_dir: boolean
-  // True for a symlink of any kind. A symlinked dir that escapes the worktree
-  // is reported with is_dir=false and expandable=false.
+  // Symlinked dirs escaping the worktree have is_dir=false and expandable=false.
   is_symlink: boolean
-  // True when this entry's children may be requested via `/files/tree`.
   expandable: boolean
 }
 
-// The loaded-directory cache: dirPath ("" = root) → its children, or a
-// sentinel while loading / on error.
+// Cached directory state keyed by dirPath (`""` = root).
 export type DirState =
   | { status: "loading" }
   | { status: "error"; message: string }
   | { status: "loaded"; entries: DirEntry[] }
 
-/// The ancestor directory paths of a file path (e.g. "a/b/c.ts" → ["a", "a/b"]),
-/// used to auto-expand the tree down to a file opened from elsewhere.
 export function ancestorDirs(filePath: string): string[] {
   const segments = filePath.split("/").filter(Boolean)
   const dirs: string[] = []
@@ -39,13 +30,10 @@ export function ancestorDirs(filePath: string): string[] {
   return dirs
 }
 
-/// The ancestor dirs of `filePath` (root included) that still need fetching,
-/// top-down, so a deep link can expand the chain to reveal the file.
 export function dirsToLoadFor(filePath: string, loaded: Set<string>): string[] {
   return ["", ...ancestorDirs(filePath)].filter((d) => !loaded.has(d))
 }
 
-// One render row of the flattened lazy tree.
 export interface TreeRow {
   path: string
   name: string
@@ -53,24 +41,15 @@ export interface TreeRow {
   isDir: boolean
   expandable: boolean
   isSymlink: boolean
-  // For dir rows: "loading" while the children fetch is in flight or an expanded
-  // dir has no cache entry yet, "error" when the fetch failed. Placeholder child
-  // rows carry the same state at depth+1.
+  // For dir rows and placeholders: "loading" while fetching/uncached, "error" on failure.
   state: "idle" | "loading" | "error"
-  // Explicit discriminant for placeholder rows, checked instead of the row's
-  // path: `flattenLazy` synthesizes `<dir>/__loading__` and `<dir>/__error__`
-  // paths purely for React keys, so a real file named `__loading__` still gets
-  // `kind: "entry"`.
+  // Discriminant for placeholder rows (avoids colliding with real files named __loading__/__error__).
   kind: "entry" | "loading" | "error"
-  // True for a dir row whose cache entry is `loaded` with zero children,
-  // independent of `expanded`, so the icon reads empty either way. Always false
-  // for file rows and for dirs never fetched.
+  // True for a dir cached as loaded with zero children, regardless of expansion.
   empty: boolean
 }
 
-/// The cached dir paths strictly nested under `path`, not `path` itself, so a
-/// collapse can evict a subtree's cached listings (still-loading and errored
-/// entries included) instead of leaking them in memory.
+// Strictly nested cached dir paths (excludes `path` itself), used to evict subtrees on collapse.
 export function descendantDirPaths(
   dirs: Map<string, DirState>,
   path: string,
@@ -145,10 +124,8 @@ function expandedChildRows(
   return [placeholderRow(entry.path, depth + 1, state)]
 }
 
-/// Flatten the loaded tree into render rows honoring `expanded`. Descends only
-/// into dirs that are both expanded and loaded; one not yet loaded contributes a
-/// single "loading" placeholder row, an errored one an "error" row. Returns []
-/// when the root is not loaded.
+// Flattens loaded expanded dirs into render rows (returns [] if root is unloaded,
+// emitting a loading/error placeholder for expanded uncached or failed dirs).
 export function flattenLazy(
   dirs: Map<string, DirState>,
   expanded: Set<string>,

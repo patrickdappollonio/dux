@@ -4,11 +4,8 @@ import type { SVGProps } from "react"
 import { PROVIDER_MARK_BODIES } from "@/components/providerMarkAssets"
 import type { ProviderMark } from "@/lib/providerMark"
 
-/// The one place the browser draws what a provider stands for: the tool's own
-/// mark when dux recognises the program it runs, the robot everywhere else.
-/// The mark is one transformed group in currentColor inside a 24x24 box, so it
-/// takes the same size and colour classes as the robot; it is decorative and
-/// carries no spoken label, as the robot does not.
+// Renders a recognised provider's static SVG mark (24x24, currentColor) or
+// falls back to the generic robot icon when `mark` is null.
 export function ProviderIcon({
   mark,
   className,

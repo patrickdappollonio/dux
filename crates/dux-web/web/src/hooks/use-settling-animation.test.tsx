@@ -100,7 +100,6 @@ describe("useSettlingAnimation", () => {
 
       rerender(<Probe active={false} />)
       expect(bounce.updateTiming).toHaveBeenCalledWith({ iterations: 8 })
-      // Only the named animation is shortened.
       expect(pulse.updateTiming).not.toHaveBeenCalled()
       expect(animating()).toBe(true)
 
@@ -195,7 +194,6 @@ describe("useSettlingAnimation", () => {
       rerender(<Probe active={false} />)
       expect(animating()).toBe(true)
 
-      // Another animation's boundary on the same element is not this one's.
       iterate("working-pulse")
       expect(animating()).toBe(true)
 

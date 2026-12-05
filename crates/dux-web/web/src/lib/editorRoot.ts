@@ -1,20 +1,10 @@
-// What the code editor is rooted at.
-//
-// The root is a tagged value (agents and terminals draw ids from different
-// counters), and the API URL, tab-list key, draft-cache key, React key and
-// address all ask this module rather than reading a raw id. It is pinned at
-// spawn and is never the shell's live working directory: a root backs a tree, a
-// set of buffers, their drafts and a bookmarkable URL, all four of which a `cd`
-// would invalidate. Every question about a root is answered by a switch ending
-// in `assertNever`, so a third kind cannot be added without answering all of
-// them.
+// Tagged root for the code editor, pinned at spawn (never tracks a shell's `cd`,
+// which would invalidate open buffers, drafts, and bookmarkable URLs).
 
 import { assertNever } from "./assertNever"
 import { matchOwner, type TerminalOwnerRef } from "./terminalOwner"
 
-// The terminal shape `SelectedTarget` already uses, reused rather than
-// restated: a terminal is identified by its id and its owner everywhere else in
-// the app, and a second near-identical union would need keeping in step by hand.
+// Matches the terminal branch of SelectedTarget so callers pass it directly.
 export interface TerminalTarget {
   kind: "terminal"
   terminalId: string
@@ -27,11 +17,7 @@ export function agentRoot(sessionId: string): EditorRoot {
   return { kind: "agent", sessionId }
 }
 
-// The root an editor opened from `target` should use, and the one place the
-// session-owned terminal case is decided. A terminal spawned in an agent's
-// worktree already has the agent's editor, with the full git surface, so its
-// `#/agent/<sid>/terminal/<tid>/editor` address keeps meaning the agent's
-// worktree and no terminal root is ever built for one.
+// Session-owned terminals share their agent's worktree and git surface, so they normalize to an agent root.
 export function editorRootForTarget(target: EditorRoot): EditorRoot {
   if (target.kind === "agent") return agentRoot(target.sessionId)
   return matchOwner<EditorRoot>(target.owner, {
@@ -62,9 +48,7 @@ export function rootApiBase(root: EditorRoot): string {
       return sessionApiBase(root.sessionId)
     case "terminal":
       return matchOwner(root.owner, {
-        // Not reachable through `editorRootForTarget`, and still the right
-        // answer: the terminal shares that agent's worktree, and the agent's
-        // address is where the server serves it.
+        // Normalized away by editorRootForTarget, but still maps to the agent's route if called directly.
         session: (owner) => sessionApiBase(owner.sessionId),
         project: (owner) =>
           `/api/v1/projects/${encodeURIComponent(owner.projectId)}/terminals/${encodeURIComponent(root.terminalId)}`,
@@ -92,9 +76,7 @@ export function rootPtyId(root: EditorRoot): string {
   }
 }
 
-// The session whose changed files, diff mode and git actions belong to this
-// root. A terminal root answers null by design: no changes pane, no diff mode,
-// no broadcast.
+// Terminal roots return null: they have no git changes pane, diff mode, or change broadcast.
 export function rootSessionId(root: EditorRoot): string | null {
   switch (root.kind) {
     case "agent":
@@ -106,10 +88,7 @@ export function rootSessionId(root: EditorRoot): string | null {
   }
 }
 
-// Does this root have a diff to show? Only an agent's: diff mode is HEAD against
-// the working copy, and a terminal root may not be in a repository at all. The
-// server registers no diff route for one, so the mode is refused rather than
-// merely unoffered, since an address can still ask for it.
+// Only agent roots have a diff route; terminal roots may not be in a git repository.
 export function rootHasDiff(root: EditorRoot): boolean {
   return rootSessionId(root) !== null
 }
