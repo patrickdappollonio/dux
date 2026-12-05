@@ -484,16 +484,15 @@ mod tests {
     /// The set a running dux lists: the providers dux ships, and `mine`, the default
     /// for new agents, which a project, a running agent and a tab on another agent use.
     fn listed() -> String {
-        let shipped: String = crate::config::default_provider_commands()
-            .iter()
-            .map(|(name, _)| {
-                format!(
-                    r#"{{"name":"{name}","built_in":true,"settings":{SETTINGS},
-                    "shipped":{SETTINGS},
-                    "usage":{{"is_default":false,"projects":[],"agents":[],"tabs":[]}}}},"#
-                )
-            })
-            .collect();
+        let mut shipped = String::new();
+        for (name, _) in crate::config::default_provider_commands() {
+            let _ = write!(
+                shipped,
+                r#"{{"name":"{name}","built_in":true,"settings":{SETTINGS},
+                "shipped":{SETTINGS},
+                "usage":{{"is_default":false,"projects":[],"agents":[],"tabs":[]}}}},"#
+            );
+        }
         format!(
             r#"{{"default_provider":"mine","version":"v1","providers":[{shipped}
             {{"name":"mine","built_in":false,"settings":{SETTINGS},"shipped":null,
