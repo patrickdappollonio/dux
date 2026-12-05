@@ -17,7 +17,8 @@ use super::{
     PrLookupFinalOutcome, PrReferenceResolutionAnswer, PromptState, PruneViewContext,
     StartupCommandLogFocus, StartupCommandLogPrompt, TuiCheckoutInspectOutcome,
     TuiConfigReloadOutcome, TuiDeleteOutcome, TuiServerFlipOutcome, WorktreesFinalOutcome,
-    build_visual_rows, manager_selectable_rows, selectable_project_worktree_indices,
+    build_visual_rows, manager_selectable_rows, project_display_name,
+    selectable_project_worktree_indices,
 };
 use crate::config::Config;
 use crate::keybindings::Action;
@@ -2225,18 +2226,6 @@ fn is_agent_exit_prune(
     }
     engine.is_slot_tab_of(SessionIdRef::new(session_id), TabIdRef::new(&pty.id))
         || (pty.agent_detached && slot_before_prune == Some(pty.id.as_str()))
-}
-
-fn project_display_name(path: &str, name: &str) -> String {
-    if name.trim().is_empty() {
-        Path::new(path)
-            .file_name()
-            .and_then(|value| value.to_str())
-            .unwrap_or("project")
-            .to_string()
-    } else {
-        name.trim().to_string()
-    }
 }
 
 /// What adding a project with an initial commit did to its folder first.

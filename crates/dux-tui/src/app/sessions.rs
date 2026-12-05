@@ -14,6 +14,7 @@ use super::{
     SLOW_DIFF_READ, SearchableList, StartupCommandLogPrompt, StartupLogViewer,
     TuiCheckoutInspectOutcome, TuiDeleteOutcome, TuiServerFlipOutcome, WorktreesFinalOutcome,
     diff_read_busy, kill_running_matches, pick_project_matches, preflight_server_listeners,
+    project_display_name,
 };
 use crate::app::ui_jobs::RequestKind;
 use crate::config::provider_config;
@@ -686,16 +687,7 @@ impl App {
         branch: String,
         leading_branch: String,
     ) -> Result<()> {
-        let path_buf = PathBuf::from(&path);
-        let display_name = if name.trim().is_empty() {
-            path_buf
-                .file_name()
-                .and_then(|part| part.to_str())
-                .unwrap_or("project")
-                .to_string()
-        } else {
-            name.trim().to_string()
-        };
+        let display_name = project_display_name(name, path);
         let status_message = format!("Added project \"{display_name}\" to workspace");
         self.finish_add_project_with_status(path, name, branch, leading_branch, status_message)
     }
@@ -709,15 +701,7 @@ impl App {
         status_message: String,
     ) -> Result<()> {
         let path_buf = PathBuf::from(&path);
-        let display_name = if name.trim().is_empty() {
-            path_buf
-                .file_name()
-                .and_then(|part| part.to_str())
-                .unwrap_or("project")
-                .to_string()
-        } else {
-            name.trim().to_string()
-        };
+        let display_name = project_display_name(name, path);
         let project_id = Uuid::new_v4().to_string();
         let project = Project {
             id: project_id,
