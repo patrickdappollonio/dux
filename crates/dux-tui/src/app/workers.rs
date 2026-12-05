@@ -42,10 +42,8 @@ use std::time::{Duration, Instant};
 impl PruneViewContext {
     pub(super) fn capture(app: &App) -> Self {
         let selected_session = app.selected_session().map(|session| session.id.clone());
-        // The tab on screen when the strip was last drawn, if it has since been
-        // closed elsewhere: resolving the focus now would already have fallen
-        // back to another tab, and the close would look like one that was not
-        // on screen.
+        // The tab on screen when the strip was last drawn, if it has since
+        // closed elsewhere: resolving focus now would already have moved on.
         let focused_tab = selected_session.as_ref().map(|session_id| {
             let now = app.session_tab_ids(session_id);
             match &app.last_tab_strip {
@@ -204,9 +202,8 @@ impl App {
     }
 
     fn drain_event_sources(&mut self) {
-        // The release-notes worker's PAYLOAD rides its own channel (the keyed
-        // busy→final status rides the engine channel below as a
-        // `StatusOpCompleted`), so fold it in on the same tick.
+        // The release-notes payload rides its own channel (its keyed status
+        // arrives on the engine channel below), so fold it in on the same tick.
         self.drain_notes_fetch();
         self.drain_unpushed_count();
         self.drain_folder_files();
@@ -322,9 +319,8 @@ impl App {
         if tab_focus == FocusState::Unfocused {
             return;
         }
-        // The tab that closed was on screen, so the view lands beside where it
-        // was, like a browser tab; a neighbour that is gone too falls back to
-        // the first live tab.
+        // The closed tab was on screen, so the view lands beside where it was;
+        // a neighbour that is gone too falls back to the first live tab.
         let strip_now = self.session_tab_ids(session_id);
         let target = dux_core::agent_tabs::tab_after_close(&context.strip_before, &pty.id)
             .filter(|id| strip_now.iter().any(|now| now == id))
@@ -378,13 +374,7 @@ impl App {
     }
 
     /// Say that an agent's last live tab exited even when the user is looking at
-    /// a different agent.
-    ///
-    /// An agent detaching is a fact about the workspace, not about the pane in
-    /// front of you, so this is not conditional on selection: a browser is told
-    /// every time and the terminal UI must be too, or the same exit produces two
-    /// different screens. The sentence is the shared one; the selected agent
-    /// keeps the richer line above, which names the pane's own way back.
+    /// a different agent: a detached agent is a fact about the workspace.
     fn apply_unselected_agent_exits(&mut self, pruned: &[PrunedPty], reported: Option<&str>) {
         let key = self.bindings.label_for(Action::ReconnectAgent);
         let remedy = format!(
@@ -498,10 +488,8 @@ impl App {
         }
     }
 
-    /// A successful changed-files read for the worktree still watched is what
-    /// the engine just applied, so the lists now belong to the watched agent.
-    /// Recorded before the reaction runs, because that reaction is what
-    /// reconciles the expanded folders against those lists.
+    /// A changed-files read for the watched worktree is what the engine just
+    /// applied, so the lists belong to it; recorded before the reaction runs.
     fn note_changed_files_owner(&mut self, metadata: &DrainedEventMetadata) {
         let Some(answer) = &metadata.changed_files_answer else {
             return;
@@ -528,22 +516,16 @@ impl App {
         }
     }
 
-    /// Apply one reaper pass: dispatch the worktree removals that were waiting
-    /// on a dead process, and deliver the outcomes of completed detach requests
-    /// to the status line.
+    /// Apply one reaper pass: dispatch worktree removals waiting on a dead
+    /// process, and deliver completed detach outcomes to the status line.
     pub(crate) fn apply_reaped_terminations(&mut self) {
         let reaped = self.engine.reap_terminating_ptys();
         for removal in reaped.removals {
             self.mark_frame_dirty();
             let _busy = self.engine.dispatch_deferred_worktree_removal(removal);
         }
-        // A detach request's spinner is retired by what actually happened to the
-        // child, not by a timer: the reaper is the only place that knows whether
-        // the agent went on its own or had to be forced.
-        //
-        // A detach a BROWSER started lands on this line too, by design: while
-        // this process is serving, one agent stopping is a fact about the shared
-        // workspace, not about the tab that asked for it.
+        // A detach request's spinner is retired by what happened to the child, not
+        // by a timer; the reaper is the only place that knows how it ended.
         for outcome in reaped.detach_finals {
             self.mark_frame_dirty();
             let routing = self.companion_routing();
@@ -552,8 +534,7 @@ impl App {
             self.apply_routed_reaction(reaction, &routing);
         }
         // Tabs a recreate stopped start again once the pass above has seen the
-        // last of them go, through the same launch path a resume fallback
-        // takes, and the recreate's spinner is answered by its final.
+        // last of them go, through the same launch path a resume fallback takes.
         if self.engine.pending_tab_restarts.is_empty() {
             return;
         }
@@ -629,9 +610,8 @@ impl App {
         }
     }
 
-    /// A clone this form started has answered: keep its draft for the next
-    /// open when it was refused or failed, and drop it otherwise, since the
-    /// clone is on disk and the same request would only be refused.
+    /// A clone this form started has answered: keep its draft for the next open
+    /// when it was refused or failed, and drop it otherwise; the clone is on disk.
     fn settle_clone_draft(&mut self, op_id: &str, ending: CloneEnding) {
         let Some(draft) = self.clone_draft.as_mut() else {
             return;
@@ -686,13 +666,8 @@ impl App {
         }
     }
 
-    /// Apply a reaction this surface minted itself, or one nothing else has had a
-    /// chance to fan out yet.
-    ///
-    /// Routes against the LIVE pending-op maps, which is the right answer for
-    /// every caller outside the drain: a reaction built here and applied here
-    /// cannot have had its op consumed in between. The drain takes its verdict
-    /// first and calls [`Self::apply_routed_reaction`] instead.
+    /// Apply a reaction this surface minted itself, or one nothing else has fanned
+    /// out yet. Routes against the LIVE pending-op maps, unlike the drain.
     pub(super) fn apply_reaction(&mut self, reaction: EventReaction) {
         let routing = self.companion_routing();
         self.apply_routed_reaction(reaction, &routing);
@@ -707,31 +682,19 @@ impl App {
         reaction: EventReaction,
         routing: &CompanionRouting,
     ) {
-        // Origin routing: while the background web server is on, both surfaces
-        // see the same worker events, and a reaction's follow-up (a git job, an
-        // added project, an agent create) belongs to whichever surface asked for
-        // it, which the engine is the one to know (see
-        // `dux_core::engine::owner_of_reaction`). Checked here rather than per
-        // arm so a `Multi` routes leaf by leaf, carrying the same verdict source
-        // down: a leaf must not be judged against a map the fanout has emptied.
+        // Origin routing: a reaction's follow-up belongs to whichever surface asked
+        // for it (see `owner_of_reaction`); a `Multi` routes every leaf here.
         if routing.companion_owns(&reaction) {
-            // The web's follow-up for this ran during the fanout and can have
-            // mutated the workspace (the inline project add writes
-            // `engine.projects` from in there), so this surface has to re-derive
-            // its view even though it did no work itself. `service_companion`
-            // folds this into its own post-mutation refresh at the end of the
-            // iteration.
+            // The web's follow-up ran during the fanout and can have mutated the
+            // workspace (`engine.projects`), so re-derive this surface's view.
             self.notes.companion_followup_ran = true;
             return;
         }
         match reaction {
             // A changed setting is news for the browsers; this surface reads it live.
             EventReaction::Nothing | EventReaction::SettingsChanged => {}
-            // The terminal UI reads `Engine::gh_status` live every time it gates
-            // a pull-request command, so the flip is already visible here and
-            // the accompanying keyed status carries the explanation. The one
-            // thing held rather than read live is an open clone form's
-            // suggested destination, which follows the GitHub hosts.
+            // The terminal UI reads `Engine::gh_status` live when it gates a
+            // pull-request command; only a clone form's destination is held.
             EventReaction::GhAvailabilityChanged { .. } | EventReaction::GithubFactsChanged => {
                 self.refresh_clone_destination_suggestion();
             }
@@ -743,9 +706,8 @@ impl App {
             }
 
             EventReaction::Multi(reactions) => {
-                // The SAME verdict source for every leaf: a `Multi` routes leaf by
-                // leaf, and re-deriving it here would read maps the companion's
-                // fanout may already have emptied.
+                // The same verdict source for every leaf: re-deriving it here
+                // would read maps the companion's fanout may already have emptied.
                 for r in reactions {
                     self.apply_routed_reaction(r, routing);
                 }
@@ -868,8 +830,7 @@ impl App {
 
             EventReaction::AddProjectAfterClone(done) => {
                 // The engine adds the project and dispatches the agent; this
-                // surface shows what it says, and, as for a create dispatched
-                // here, the agent it starts is this surface's.
+                // surface shows what it says and owns the agent it starts.
                 let create = dux_core::engine::InFlightKey::CreateAgent;
                 let was_in_flight = self.engine.is_in_flight(&create);
                 let finished = self.engine.finish_clone(&done);
@@ -987,18 +948,13 @@ impl App {
         {
             self.engine.attachments.finish_key(key);
         }
-        // A clone or add this surface started that stopped short of the
-        // agent for want of that agreement leaves its project behind. The
-        // name prompt for it opens with the question, and the sentence
-        // still goes on the status line below.
+        // A clone or add this surface started that stopped short of the agent for
+        // want of the review-copy agreement leaves its project behind.
         if let Some(dux_core::status_text::StatusAsk::ReviewCopy(question)) = &ask {
             self.reopen_pull_request_after_clone(question);
         }
-        // A refused create that asks for agreement to a review copy is
-        // answered in the name prompt, not on the status line, and the
-        // create's spinner is retired by it. One this surface did not
-        // dispatch has no request to reopen, and shows its sentence
-        // like any other refusal.
+        // A refused create that asks for a review copy is answered in the name
+        // prompt and retires its spinner; one not dispatched here still reports.
         if let Some(dux_core::status_text::StatusAsk::ReviewCopy(question)) = ask
             && let Some(key) = &key
             && self
@@ -1011,15 +967,11 @@ impl App {
             self.reopen_name_prompt_for_review_copy(request, question.warned, question.warning);
             return;
         }
-        // Only an INFO may be withheld: a warning, an error and a
-        // spinner all report something the screen cannot be standing in
-        // for, whatever the site asked for.
+        // Only an INFO may be withheld: a warning, an error and a spinner all
+        // report something the screen cannot be standing in for.
         if quiet_on.tui && tone == StatusTone::Info {
-            // A keyed final still has a spinner to take down: the
-            // sentence goes, the busy must not be stranded behind it.
-            // A sticky busy refuses to go, and there the sentence is
-            // shown instead, because a spinner nothing retires is worse
-            // than a line nobody needed.
+            // A keyed final still takes its spinner down: the sentence goes, and a
+            // sticky busy that refuses to go leaves the sentence shown instead.
             let stranded = match &key {
                 Some(key) => !self.status.clear(key, None),
                 None => false,
@@ -1041,11 +993,8 @@ impl App {
             }
             self.pending_commit = None;
         }
-        // When a `StatusUpdate` carries a key (keyed operation), write it
-        // into the named slot so `most_recent_tui` can pick it up.
-        // Unkeyed updates (`key == None`) write the anonymous slot.
-        // Info entries auto-clear after `clear_after`; Busy persists until
-        // replaced; Warning/Error persist until the next status.
+        // Info entries auto-clear; Busy persists until replaced; warnings and
+        // errors persist until the next status.
         self.status.set(Instant::now(), key, tone, message);
     }
 
@@ -1097,15 +1046,8 @@ impl App {
         }
     }
 
-    /// Save the branch the inspection found for `project`, then carry on with
-    /// the create. The session database is written on a worker, since another
-    /// writer can hold it for seconds; the create continues once it is saved,
-    /// as it did when the save ran here.
-    /// Save the branch the inspection found for `project`, then carry on with
-    /// the create. Only that project's base is written, and on a worker, since
-    /// another writer can hold the session database for seconds; a project
-    /// removed meanwhile is left alone. The create continues once the base is
-    /// saved, as it did when the save ran here.
+    /// Save the branch the inspection found for `project` on a worker, then
+    /// carry on with the create; a project removed meanwhile is left alone.
     fn apply_continue_create_agent_after_inspection(
         &mut self,
         project: Project,
@@ -1222,11 +1164,7 @@ impl App {
         let outcome = match self.apply_reloaded_config(config) {
             Err(error) => {
                 // The view could not take the new config, but the engine still
-                // adopts it, so memory, the writer's base and the file agree
-                // and nothing old is saved over the new file. Everything a
-                // swap owes then runs against it, as after a successful
-                // apply, so no setting is claimed that is not in force; the
-                // failure is said last, so it holds the line.
+                // adopts it; a swap's effects run and the failure is said last.
                 self.engine.keep_reloaded_config(fallback);
                 self.run_config_swap_effects(&before, github_was_enabled);
                 self.note_config_adopted(&before);
@@ -1257,13 +1195,8 @@ impl App {
         self.engine.finish_config_reload_operations(&told);
     }
 
-    /// The engine adopted a reloaded config its own apply could not finish
-    /// (see `EventReaction::ConfigAdopted`): the view takes it, everything a
-    /// reload's swap owes runs against `before`, the config it replaced, and
-    /// the reload answers as an apply that failed, the same answer the
-    /// terminal UI's own failed apply gives. `github` is the
-    /// engine's own state before the reload; its apply asked `gh` for
-    /// nothing, so this surface asks where a reload owes it.
+    /// The engine adopted a reloaded config its own apply could not finish: the view
+    /// takes it, a reload's swap runs against `before`, and it answers as failed.
     fn apply_config_adopted(
         &mut self,
         before: &Config,
@@ -1320,15 +1253,8 @@ impl App {
         Some(warning)
     }
 
-    /// Answer the reload on the worker lane, so the browsers that were told to
-    /// refetch learn whether the config actually took.
-    ///
-    /// The web announces the reload pre-consume and cannot know this: its
-    /// sentence is true about the read and silent about the apply. The lane is
-    /// what carries one keyed final to both surfaces, on the key that premature
-    /// sentence was raised under, so a failure replaces it there and reads the
-    /// same words here. A validation failure never reached a browser at all, so
-    /// it keeps the op's own error line and posts nothing.
+    /// Answer the reload on the worker lane, so browsers told to refetch learn
+    /// whether the config took; a validation failure never reached one.
     fn post_config_reload_outcome(&mut self, outcome: &TuiConfigReloadOutcome) {
         let status = match outcome {
             TuiConfigReloadOutcome::Applied => dux_core::config_reload_status::applied(),
@@ -1519,8 +1445,7 @@ impl App {
                 let op = self.build_delete_status_op(&session_id, busy_message.to_string());
                 let cleanup = self.finish_delete_session(&session_id, removal, DeleteReport::Quiet);
                 // The worktree removal is running either way, so its busy is
-                // shown and its op kept: when it lands, the final says how the
-                // delete really ended, a later successful cleanup included.
+                // shown and its op kept: the final will say how the delete ended.
                 let pending = self.engine.begin_status_op(&op);
                 self.apply_reaction(EventReaction::Status(pending));
                 self.pending_delete_ops.insert(session_id, op);
@@ -1704,9 +1629,8 @@ impl App {
             number: pr.number,
             title: pr.title.clone(),
             state: pr.state.clone(),
-            // The head branch keeps its exact bytes; the seed is what the
-            // prompt shows and the user edits, so it drops the bidi controls
-            // that would redraw the dialog around it.
+            // The head branch keeps its exact bytes; the seed drops the bidi
+            // controls that would redraw the dialog around it.
             head_branch: pr.head_ref_name.clone(),
             custom_name: Some(dux_core::bidi::strip_bidi_controls(&pr.head_ref_name)),
             use_existing_branch: false,
@@ -1742,12 +1666,8 @@ impl App {
         }
     }
 
-    /// Resolve a project-persistence [`HandlerStatusOp`] (stashed at dispatch by
-    /// its opaque id) against the handler-computed [`PersistFinalOutcome`] and
-    /// apply the resulting keyed final. Returns `true` when an op was found and
-    /// resolved; `false` when there was no id or no matching op (the Add inline
-    /// path and the web path don't drive a handler-resolved op), so the caller
-    /// can fall back to its legacy `set_info`/`set_error`.
+    /// Resolve a stashed project-persistence [`HandlerStatusOp`] against
+    /// [`PersistFinalOutcome`]; `false` when no op matches, so the caller falls back.
     fn resolve_persist_op(
         &mut self,
         status_op_id: Option<&str>,
@@ -1992,13 +1912,8 @@ impl App {
     /// Whether this surface started the launch that just became ready, spending
     /// the marks that said so, and claiming the pty it produced when it did.
     fn note_launch_origin(&mut self, outcome: &AgentLaunchReadyOutcome) -> bool {
-        // This arm runs on both surfaces (see `owner_of_reaction`), so a child
-        // this surface started has to be recognised rather than assumed: an id
-        // armed at dispatch for every ordinary launch, and the create flag for a
-        // create, whose session id is minted in the worker and so cannot be armed
-        // by id at all. Both are spent whether or not the claim happens, and only
-        // a launch that really produced a child is claimed: a claim against an id
-        // no pty answers to is a driver nobody can see or take over.
+        // This arm runs on both surfaces, so a child this surface started is
+        // recognised by an id or the create flag, and only a real child is claimed.
         let armed = self.tui_launched_ptys.remove(&outcome.tab_id);
         let created_here = matches!(
             &outcome.view,
@@ -2025,10 +1940,8 @@ impl App {
         } else {
             self.tui_fallback_tabs.remove(&outcome.tab_id);
         }
-        // A launch a browser started moves nothing here: the cursor stays on the
-        // row it was on (the rebuild finds that row by id), because drawing the
-        // browser's agent here would be an attachment that refuses that
-        // browser's own delete in this surface's name.
+        // A launch a browser started moves nothing here: the cursor stays on its
+        // row, because drawing the browser's agent would refuse its own delete.
         if started_here
             && self
                 .engine
@@ -2050,8 +1963,7 @@ impl App {
             LaunchView::Minimized
         };
         // The engine's `detach_conflicting_worktree_session` already cleared every
-        // runtime map (incl. pty_activity/pty_input) for the detached agent's
-        // tabs, so no follow-up clear is needed here.
+        // runtime map for the detached agent's tabs; no follow-up clear is needed.
         match outcome.view {
             AgentLaunchReadyView::CreateCommitted { .. } if !started_here => {
                 self.rebuild_left_items();
@@ -2068,23 +1980,15 @@ impl App {
                     .unwrap_or(0);
                 self.reload_changed_files();
                 self.show_agent_surface();
-                // A launched agent lands focused-but-minimized
-                // (Center focused, typeable); only a fullscreen-seeking launch
-                // lands fullscreen. A create is never fullscreen-seeking, but
-                // the shared landing helper keeps the rule in one place.
+                // A launched agent lands focused-but-minimized (Center focused,
+                // typeable); only a fullscreen-seeking launch lands fullscreen.
                 self.land_completed_launch(view);
-                // The create success / startup-error keyed final is resolved
-                // ENGINE-SIDE and arrives as a sibling `Status` in the same
-                // `Multi`; this arm keeps only the non-status view work.
+                // The create's keyed final is resolved engine-side and arrives as
+                // a sibling `Status` in the same `Multi`; this arm keeps the rest.
             }
             AgentLaunchReadyView::SessionMissing => {
-                // The session vanished between dispatch and launch. Resolve any
-                // open reconnect busy so its spinner does not linger (a create
-                // launch commits unconditionally and never reaches
-                // SessionMissing), then take down whatever launch spinner is
-                // still on the line. An empty unkeyed message cannot do that job:
-                // the line is a queue, so it retires an unkeyed entry and leaves
-                // a keyed spinner up until the busy timeout calls it timed out.
+                // The session vanished between dispatch and launch. Resolve any open
+                // reconnect busy, then retire the launch spinner still on the line.
                 if let Some(op) = self.pending_reconnect_ops.remove(&outcome.session.id) {
                     self.apply_reaction(
                         op.resolve(&dux_core::engine::LaunchOutcome::Missing)
@@ -2105,11 +2009,8 @@ impl App {
                 } else {
                     status_message.to_string()
                 };
-                // Resolve the keyed reconnect op so its success replaces exactly
-                // the "Launching…"/"Starting fresh…" busy. Keyed by tab id, which
-                // the slot pointer names; an extra-tab launch has no op under its
-                // tab id and falls back to an anonymous info rather than
-                // resolving the slot tab's op with the wrong message.
+                // Resolve the keyed reconnect op so its success replaces exactly its
+                // busy; an extra-tab launch has no op and falls back to info.
                 self.resolve_reconnect_op_or(
                     &outcome.tab_id,
                     &dux_core::engine::LaunchOutcome::Ready {
@@ -2118,9 +2019,7 @@ impl App {
                     },
                 );
                 // The engine flipped the session Active while launching it, so the
-                // flat list must re-partition: a just-reconnected agent leaves the
-                // Inactive tail and rejoins the active section. A launch started
-                // here puts the cursor on the agent it launched.
+                // flat list re-partitions and the agent leaves the Inactive tail.
                 self.rebuild_left_items();
                 if started_here {
                     self.reselect_left_session(&outcome.session.id);
@@ -2130,19 +2029,14 @@ impl App {
                 session_id,
                 status_message,
             } => {
-                // Lands only where this surface started the launch AND that very
-                // tab's pane is the one on screen: not an agent row remembered
-                // behind a terminal or a diff, and not another tab of the agent.
+                // Lands only where this surface started the launch and that tab is
+                // the pane on screen: not a diff, not another tab of the agent.
                 let landed_here =
                     started_here && self.shows_agent_tab(&session_id, &outcome.tab_id);
                 let status_message = if landed_here {
                     self.show_agent_surface();
-                    // The fallback relaunch is engine-initiated
-                    // and never fullscreen-seeking, so it lands minimized (see
-                    // CreateCommitted above). The landing note is appended only
-                    // when the landing actually happened: a fallback for an
-                    // unselected agent moves no focus, so promising a typeable
-                    // pane there would be a lie.
+                    // The fallback relaunch is engine-initiated, so it lands minimized;
+                    // the note is appended only when the landing happened.
                     self.land_completed_launch(view);
                     self.launch_completion_message(&status_message.to_string(), view)
                 } else {
@@ -2159,8 +2053,7 @@ impl App {
                 self.rebuild_left_items();
             }
             // The create op's keyed error final is resolved ENGINE-SIDE and
-            // arrives alongside this View as a sibling `Status` in the same
-            // `Multi`, so there is no status to set here.
+            // arrives as a sibling `Status` in the same `Multi`.
             AgentLaunchReadyView::CreatePersistFailed { .. }
             | AgentLaunchReadyView::StartupAutoReopen => {}
         }
@@ -2179,8 +2072,7 @@ impl App {
     }
 
     /// Drop the claims on fallbacks that can no longer come: a tab whose resume
-    /// is no longer eligible and that has no fallback launch in flight (it
-    /// ended normally, failed, was pruned, or its agent was deleted).
+    /// is no longer eligible and that has no fallback launch in flight.
     fn retire_spent_fallback_claims(&mut self) {
         let engine = &self.engine;
         self.tui_fallback_tabs.retain(|tab_id| {
@@ -2200,9 +2092,8 @@ impl App {
                 agent_label,
                 message,
             } => {
-                // Resolve the keyed reconnect op so its error replaces exactly the
-                // "Launching…" busy; fall back to an anonymous error when no op is
-                // stashed (the message is byte-identical either way).
+                // Resolve the keyed reconnect op so its error replaces exactly its
+                // busy; with no op stashed, fall back to an anonymous error.
                 self.resolve_reconnect_op_or(
                     &session_id,
                     &dux_core::engine::LaunchOutcome::ReconnectFailed {
@@ -2239,15 +2130,13 @@ impl App {
                 ..
             } => {
                 // A tab launch failed (fresh create or dormant relaunch): surface
-                // the real error so the user knows why nothing came up. The Engine
-                // has already removed a failed fresh-create's row.
+                // the real error. The engine already removed a failed create's row.
                 self.set_warning(format!(
                     "Tab launch failed for \"{agent_label}\": {message}"
                 ));
             }
             // The create op's keyed error final is resolved ENGINE-SIDE and
-            // arrives as a sibling `Status` in the same `Multi`, so a failed
-            // create has no status to set here.
+            // arrives as a sibling `Status` in the same `Multi`.
             AgentLaunchFailedOutcome::Create { .. }
             // The engine logged it and marked the agent Detached; nothing for the
             // view.
@@ -2258,12 +2147,8 @@ impl App {
         }
     }
 
-    /// Resolve a stashed reconnect/fresh-restart [`HandlerStatusOp`] (keyed by
-    /// session id) against `outcome`, replacing exactly its keyed busy. When no op
-    /// is stashed (a launch ready/failed not driven through the reconnect dispatch
-    /// sites), fall back to applying the SAME final anonymously via the shared
-    /// [`dux_core::engine::launch_outcome_final`] mapping, so the wording is byte-identical to the
-    /// pre-op behavior.
+    /// Resolve a stashed reconnect [`HandlerStatusOp`] against `outcome`, replacing
+    /// its keyed busy; with no op, `launch_outcome_final` supplies the same final.
     fn resolve_reconnect_op_or(
         &mut self,
         session_id: &str,
@@ -2273,22 +2158,19 @@ impl App {
             self.apply_reaction(op.resolve(outcome).into_reaction());
             return;
         }
-        // No op stashed: apply the SAME final anonymously (no key), preserving the
-        // pre-op behavior. `reconnect_final` is the single wording source.
+        // No op stashed: apply the same final anonymously, from the single
+        // wording source, `launch_outcome_final`.
         match dux_core::engine::launch_outcome_final(outcome) {
-            // An extra tab has no op under its id, so this is the only path its
-            // final takes; it honours the surface flag or a quieted launch would
-            // still print here.
+            // An extra tab has no op under its id, so its final takes this path;
+            // it honours the surface flag or a quieted launch would still print.
             dux_core::engine::Final::Message { quiet_on, .. } if quiet_on.tui => {
                 self.status.retire_newest_busy();
             }
             dux_core::engine::Final::Message { tone, text, .. } => {
                 self.status.set(std::time::Instant::now(), None, tone, text);
             }
-            // Nothing to say, so the only job left is taking the spinner down.
-            // The line is a queue, so this must retire the busy that is actually
-            // on it: an empty unkeyed message would leave a KEYED spinner up
-            // until the busy timeout mislabelled it as timed out.
+            // Nothing to say, so the only job is taking the spinner down: an empty
+            // unkeyed message would leave a keyed spinner up until the timeout.
             dux_core::engine::Final::Clear => {
                 self.status.retire_newest_busy();
             }
@@ -2330,11 +2212,8 @@ fn session_owner_id(pty: &PrunedPty) -> Option<&str> {
     }
 }
 
-/// Whether a pruned PTY is the agent-level exit of `session_id`: the tab
-/// holding the slot, or the tab that held it before this sweep and took the
-/// agent's last live process with it. A clean exit hands the slot to a sibling
-/// before this is read, so the pointer alone would lose the notice for exactly
-/// the exit that ended the agent.
+/// Whether a pruned PTY is the agent-level exit of `session_id`: the tab holding
+/// the slot, or the tab that held it before this sweep and took the last process.
 fn is_agent_exit_prune(
     engine: &Engine,
     pty: &PrunedPty,
@@ -2385,17 +2264,8 @@ fn initial_commit_project_status(display_name: &str, repo: RepoSetup) -> String 
     }
 }
 
-/// The status line for one pruned agent PTY, whichever kind of ending it had.
-///
-/// A REFUSED RESUME is its own sentence, built in `dux_core` so the terminal and
-/// the browser quote the provider in the same words; only the closing remedy is
-/// this surface's own, because it is the half that differs.
-///
-/// The remedy names both ways out, and it is deliberately not "press the
-/// relaunch key to start fresh": that key resumes again whenever the provider is
-/// eligible, which after a refusal is exactly what just failed. The fresh run is
-/// the palette's `force-reconnect-agent`, which is palette-only and has no key of
-/// its own to name.
+/// The status line for one pruned agent PTY. A refused resume is its own sentence
+/// from `dux_core`; the remedy adds a fresh start, since the relaunch key resumes.
 fn pruned_agent_exit_message(pty: &PrunedPty, reconnect_key: &str) -> String {
     let remedy = format!(
         "Press \"{reconnect_key}\" to try again, or run force-reconnect-agent from the palette \
@@ -2428,13 +2298,8 @@ enum ExitScreen {
     Full,
 }
 
-/// The ordinary exit status line for an agent PTY that has been pruned.
-///
-/// `read_error` is the one fact no other field carries. After a read error there
-/// is almost never an exit status, so without it the message is identical to the
-/// one a child that was merely slow to be reaped gets, and the user is told the
-/// agent exited when what actually happened is that dux stopped being able to
-/// read the terminal and killed a process that may have been perfectly healthy.
+/// The ordinary exit status line for a pruned agent PTY. `read_error` is the one
+/// fact no other field carries, and without it dux's kill reads as an exit.
 fn agent_exit_status_message(
     exit_success: Option<bool>,
     screen: ExitScreen,
@@ -2575,8 +2440,7 @@ pub(crate) enum BaseSaved {
 }
 
 /// Write `base` as the base of project `project_id`, and nothing else, so a
-/// removal or reorder made meanwhile is not undone. Blocking: run it on a
-/// worker.
+/// removal or reorder made meanwhile is not undone. Blocking: run it on a worker.
 fn save_project_base(
     db_path: &std::path::Path,
     project_id: &str,
@@ -3949,7 +3813,6 @@ mod tests {
             app.status.message(),
             "Fresh restart failed for agent \"feat\": boom"
         );
-        // No keyed entry was created for the anonymous fallback.
         assert!(
             app.status.snapshot().iter().all(|s| s.key.is_none()
                 || s.tone.as_str() != "error"

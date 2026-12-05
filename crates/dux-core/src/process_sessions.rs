@@ -1,50 +1,26 @@
-//! The processes dux started for an agent, followed by the SESSION each of them
-//! was started in, and taken down as a whole before that agent's worktree is
-//! removed.
+//! The processes dux started for an agent, the session each was started in, and
+//! their end before that agent's worktree is removed.
 //!
-//! Every PTY dux spawns is a session leader (portable-pty calls `setsid` in the
-//! child), and so is a startup command. A session outlives its leader: a
-//! background job, a `nohup`ed or disowned command, or a dev server a CLI left
-//! running keeps the session id of the PTY it was started in after the shell or
-//! the CLI has exited. None of the PTY's process-group signals reach a job in a
-//! process group of its own, and a process that called `setsid` itself is in
-//! no group or session of the PTY's at all, so only its parentage ties it to
-//! the agent, and only while its parent is alive. This module answers "which of
-//! those are still running" and, when a worktree is about to be removed, ends
-//! them: SIGTERM and SIGHUP, then SIGKILL after the grace, then a bounded wait
-//! for the kill to land.
-//!
-//! What it cannot see is said out loud by the caller instead: a daemon that
-//! left both the session and the process tree before it was looked for.
+//! A session outlives its leader: a background job or a dev server keeps the
+//! PTY's session id, so membership follows the session and the parent chain.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// How long a purge waits for a SIGKILL to land once it has been sent, on top
-/// of the configured grace. A `SIGKILLed` process is gone as soon as the kernel
-/// schedules it, so this only bounds the pathological case (a process stuck in
-/// uninterruptible I/O) rather than an ordinary shutdown. Not a user setting:
-/// the user's knob is the grace, and this is the floor under the step after it.
+/// How long a purge waits for a SIGKILL to land, on top of the configured grace;
+/// it bounds a process stuck in uninterruptible I/O, not an ordinary shutdown.
 pub(crate) const KILL_SETTLE: Duration = Duration::from_secs(3);
 
 /// How often a purge looks at the process table while it waits.
 const PURGE_POLL: Duration = Duration::from_millis(50);
 
-/// Slack allowed between the start time dux recorded for a session's leader
-/// and the kernel's own, in nanoseconds since boot. dux reads the kernel's
-/// own number whenever the leader can still be asked, so the two normally
-/// agree exactly; the slack only covers the fallback, the moment of the spawn
-/// on the same clock, when the leader was already gone.
+/// Slack between the start time dux recorded for a session's leader and the
+/// kernel's own; the two normally agree, and this covers the spawn-time fallback.
 const START_TIME_SLACK: u64 = 2_000_000_000;
 
-/// The sessions whose leader dux spawned and has not reaped yet. dux is the
-/// parent of every PTY's child and of every startup command, so until dux
-/// itself reaps the leader its pid stays allocated (a zombie at worst) and the
-/// session number cannot have been handed to anybody else: such a session is
-/// led, whatever the process table says. That matters where the table cannot
-/// show a zombie at all (macOS, where `sysinfo` leaves zombies out). The
-/// table's own view of a live or zombie leader is the second source.
+/// The sessions whose leader dux spawned and has not reaped: the pid stays
+/// allocated, so the session is led even where the table hides a zombie.
 static UNREAPED: std::sync::LazyLock<Mutex<HashSet<ProcessSession>>> =
     std::sync::LazyLock::new(|| Mutex::new(HashSet::new()));
 
@@ -78,19 +54,13 @@ enum CwdVerdict<'a> {
     Clear,
     /// This process stands in the folder, its own working directory read.
     Inside(&'a ProcRow),
-    /// Where this process stands could not be read, and it is possibly in
-    /// the folder: the nearest readable process above it in its session
-    /// stands there, or, none readable, its session was started there.
+    /// Where this process stands could not be read and it may be in the folder:
+    /// the nearest readable process above it, or else its session, is there.
     Unknown(&'a ProcRow),
 }
 
-/// Whether any of `running` (one session's live processes) stands in
-/// `folder` (a path key). A process whose current folder cannot be read (a
-/// `sudo` child, another user's process) is judged by its nearest readable
-/// ancestor in the same session: the shell that ran it. Only when no such
-/// ancestor is readable does it fail closed, and then only when the session
-/// itself was started in or under the folder, so one unreadable process
-/// somewhere else never blocks a removal here. Pure: the reads are handed in.
+/// Whether any of `running` stands in the folder. An unreadable process is judged
+/// by its nearest readable ancestor in its session, failing closed only there.
 fn judge_cwds<'a>(
     inside: &dyn Fn(&std::path::Path) -> bool,
     running: &'a [ProcRow],
@@ -125,10 +95,8 @@ fn judge_cwds<'a>(
             }
             parent = ancestor.ppid.and_then(|ppid| by_pid.get(&ppid).copied());
         }
-        // Its own folder is never known: at most POSSIBLY in the folder,
-        // when the nearest readable process above it stands there, or (none
-        // readable) its session was started there. Never `Inside`, which a
-        // factory reset acts on by signalling the process.
+        // Its own folder is never known: at most possibly in the folder, never
+        // `Inside`, which a factory reset acts on by signalling the process.
         let possibly = match stand_in {
             Some(cwd) => inside(cwd),
             None => inside(session_folder),
@@ -140,9 +108,8 @@ fn judge_cwds<'a>(
     unknown.map_or(CwdVerdict::Clear, CwdVerdict::Unknown)
 }
 
-/// The running processes of one recorded session that `touches` concerns,
-/// each judged by the same rule a removal's last look uses
-/// ([`AgentProcessRegistry::cwd_occupant`]), one process at a time.
+/// The running processes of one recorded session that `touches` concerns, each
+/// judged by the rule a removal's last look uses, one process at a time.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProcessesWhere {
     /// Working in a place `touches` accepts, by its working directory read
@@ -185,11 +152,8 @@ pub fn session_processes_where(
     found
 }
 
-/// End exactly these processes, and nothing else of their sessions: SIGTERM
-/// and SIGHUP, SIGKILL whatever is left once `grace` has passed, then wait up
-/// to [`KILL_SETTLE`] more. Answers the ones still running after that. The
-/// process table comes from `read_table`, as [`read_process_table_strict`]
-/// reads it. Blocking: a worker thread's call.
+/// End exactly `rows`, and nothing else of their sessions, then wait up to
+/// [`KILL_SETTLE`] past the grace; answers the ones still running.
 ///
 /// # Errors
 ///
@@ -279,14 +243,8 @@ pub(crate) fn member_state(pid: u32) -> Option<MemberState> {
     }
 }
 
-/// Whether process group `group` is still reserved by a member dux recorded:
-/// one of `recorded` is alive, still the same process (its start time
-/// checked) and still in that group. While one is, the group id cannot be
-/// handed to anybody else, so signalling the group reaches only dux's own.
-/// With none, the group may be empty and its id reused, so nothing may be
-/// signalled at it. A recorded member whose start time was never known
-/// cannot be checked and does not count. Pure: `look` answers what a pid is
-/// now.
+/// Whether process group `group` still holds a member dux recorded, alive with
+/// the same start time; with none, the id may be reused and must not be signalled.
 pub(crate) fn group_reserved_by(
     group: u32,
     recorded: &[ProcessIdentity],
@@ -301,10 +259,8 @@ pub(crate) fn group_reserved_by(
     })
 }
 
-/// A start time the platform would not give (another user's process on
-/// macOS). Every membership rule fails closed on it: such a process is a
-/// member when its session or its parent chain says so, because a start time
-/// that cannot be read cannot rule it out.
+/// A start time the platform would not give (another user's process on macOS);
+/// membership then fails closed to the session and parent chain.
 pub(crate) const UNKNOWN_START: u64 = 0;
 
 /// A session dux created: a PTY's child or a startup command, both started
@@ -313,15 +269,11 @@ pub(crate) const UNKNOWN_START: u64 = 0;
 pub struct ProcessSession {
     /// The session id, which is the leader's pid.
     pub sid: u32,
-    /// When the leader started, in nanoseconds since the machine booted (see
-    /// [`process_start`]): a clock no wall-clock step can move, so a session
-    /// is told apart from a later one that reused the same pid the same way
-    /// whatever the clock on the wall did. Nothing that started before it can
-    /// belong to it.
+    /// When the leader started, in nanoseconds since boot (see [`process_start`]):
+    /// a clock no wall-clock step can move. Nothing earlier can belong to it.
     pub(crate) started_at: u64,
-    /// The machine boot the session was recorded in ([`current_boot`]). A
-    /// session recorded in an earlier boot is void: every pid has been handed
-    /// out afresh since, so its number names nothing of dux's.
+    /// The machine boot the session was recorded in ([`current_boot`]); a session
+    /// from an earlier boot is void, since every pid has been handed out afresh.
     pub boot: u64,
 }
 
@@ -341,12 +293,8 @@ impl ProcessSession {
     }
 }
 
-/// An identity for the running boot of this machine: a hash of
-/// `/proc/sys/kernel/random/boot_id` on Linux and of the `kern.bootsessionuuid`
-/// sysctl on macOS, both of which change at every boot and at nothing else.
-/// (`kern.boottime` is not used: it is derived from the wall clock and moves
-/// when the clock is stepped, without a reboot.) Only when neither can be
-/// read does it fall back to the boot time. Read once per process.
+/// An identity for the running boot: a hash of the platform's boot id, which
+/// changes at every boot and nothing else; read once per process.
 pub(crate) fn current_boot() -> u64 {
     static BOOT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *BOOT.get_or_init(|| {
@@ -392,10 +340,8 @@ fn platform_boot_id() -> Option<String> {
         .map(|text| text.trim().to_string())
 }
 
-/// Now, in nanoseconds since the machine booted, on the clock process start
-/// times are read in: `CLOCK_BOOTTIME` on Linux (what `/proc/<pid>/stat`'s
-/// start time counts), the Mach absolute clock on macOS (what the kernel
-/// stamps a process's start with). Neither is stepped when the wall clock is.
+/// Now, in nanoseconds since boot on the clock process start times are read in;
+/// neither `CLOCK_BOOTTIME` nor the Mach clock steps with the wall clock.
 pub(crate) fn boot_nanos_now() -> u64 {
     #[cfg(target_os = "linux")]
     {
@@ -416,9 +362,8 @@ pub(crate) fn boot_nanos_now() -> u64 {
     }
 }
 
-/// When process `pid` started, in nanoseconds since boot (see
-/// [`boot_nanos_now`]), or `None` when it cannot be asked (gone, or not
-/// ours to ask on macOS).
+/// When process `pid` started, in nanoseconds since boot (see [`boot_nanos_now`]),
+/// or `None` when it is gone or not ours to ask.
 pub(crate) fn process_start(pid: u32) -> Option<u64> {
     #[cfg(target_os = "linux")]
     {
@@ -442,9 +387,8 @@ fn clock_ticks_per_second() -> u64 {
     })
 }
 
-/// One `/proc/<pid>/stat` line as a row. The command name sits in
-/// parentheses and may itself contain spaces and parentheses, so the fields
-/// after it are read from after the LAST closing parenthesis.
+/// One `/proc/<pid>/stat` line as a row, read from after the last closing
+/// parenthesis because the command name may itself contain spaces and parentheses.
 #[cfg(any(target_os = "linux", test))]
 #[expect(
     clippy::similar_names,
@@ -481,22 +425,8 @@ fn parse_linux_stat(pid: u32, stat: &str) -> Option<ProcRow> {
     parse_linux_stat_with(pid, stat, clock_ticks_per_second())
 }
 
-/// One process's row from what reading its `/proc/<pid>/stat` gave, for the
-/// strict table read. `None` for a process this read cannot see: one that
-/// exited mid-read, or one `/proc` hides from this user (mounted `hidepid`),
-/// which is somebody else's and so never dux's. The command name is decoded
-/// lossily, since it is only a label.
-///
-/// A read that does not parse is read again through `reread` before it
-/// counts, because an empty or torn read is what a process exiting under the
-/// read leaves: gone by then, it is gone; whole by then, it is the row. One
-/// that still does not parse is left out with a warning rather than failing
-/// the table. The kernel writes this file in a fixed format, so a live row
-/// that keeps failing is this parser's fault, not a process dux can know
-/// anything about either way, and failing the whole table on it would make
-/// every removal on the machine refuse until that process ended. Only a read
-/// the kernel refused for a reason other than the process being gone or
-/// hidden fails the table.
+/// One process's row from a `/proc/<pid>/stat` read; `None` for a process this
+/// read cannot see. A read that does not parse is tried once more, then left out.
 #[cfg(target_os = "linux")]
 fn linux_stat_row(
     pid: u32,
@@ -588,11 +518,8 @@ pub struct ProcessIdentity {
     pub pid: u32,
     /// When it started, in nanoseconds since boot; 0 when the platform would not say.
     pub start_time: u64,
-    /// The machine boot it was recorded in ([`current_boot`]). An identity
-    /// from another boot is void, exactly like a session: every pid and
-    /// every boot-relative start time has been handed out afresh since, so
-    /// it names nothing of dux's however well it matches. An identity read
-    /// back without one (recorded before this field existed) is void too.
+    /// The machine boot it was recorded in ([`current_boot`]); an identity from
+    /// another boot is void, however well its pid and start time match.
     #[serde(default)]
     pub boot: u64,
 }
@@ -626,19 +553,8 @@ impl ProcRow {
     }
 }
 
-/// Every live process that belongs to one of `sessions`, or was `known` from
-/// an earlier look, together with all of their live descendants.
-///
-/// Pure, so the rules are pinned by tests against hand-built tables:
-///
-/// - A session is skipped when its id has been REUSED: a live process with
-///   that pid leads a session of its own and started well after dux spawned the
-///   original. Its members belong to somebody else. (Linux never hands out a
-///   pid that still names a live session or group, so a session with members
-///   and no leader is still the original one.)
-/// - Descendants are followed through the parent links, which is what reaches
-///   a child that called `setsid` while its parent is still around.
-/// - Exited (zombie) processes are left out, and so is `self_pid`, dux itself.
+/// Every live process that belongs to one of `sessions`, or was `known` from an
+/// earlier look, together with all of their live descendants.
 pub fn members(
     table: &[ProcRow],
     sessions: &[ProcessSession],
@@ -646,22 +562,14 @@ pub fn members(
     self_pid: u32,
 ) -> Vec<ProcRow> {
     let by_pid: HashMap<u32, &ProcRow> = table.iter().map(|row| (row.pid, row)).collect();
-    // THE membership rule, the same in this run and at the next start. A
-    // session counts by its number only while its recorded leader is alive
-    // with the recorded identity (its pid, and a start time matching when dux
-    // spawned it). Once the leader has gone the number proves nothing (an
-    // unrelated program may hold it by now), so only the processes recorded
-    // by identity count: the members dux saw still running the moment it saw
-    // the leader exit, or the moment a delete looked. A session from another
-    // boot is void altogether.
+    // A session counts by its number only while its recorded leader is alive with
+    // the recorded identity; after that only processes recorded by identity count.
     let led: HashMap<u32, u64> = sessions
         .iter()
         .filter(|session| session.is_this_boot())
         .filter(|session| {
-            // A zombie leader still counts: its pid stays allocated until it
-            // is reaped, so its session number cannot have been handed out
-            // again. A start time the platform would not give (another
-            // user's process on macOS) fails closed: it counts.
+            // A zombie leader still counts: its pid stays allocated until reaped,
+            // so the session number cannot be handed out again.
             leader_unreaped(session)
                 || by_pid.get(&session.sid).is_some_and(|leader| {
                     leader.sid == Some(leader.pid)
@@ -709,10 +617,8 @@ pub fn members(
         if eligible(row) {
             found.push(row.clone());
         }
-        // Descendants by parent chain, each started no earlier than its
-        // parent: a pid reused under a reparented child would have started
-        // before nothing of ours. A zombie's children are still followed:
-        // until they are reparented the link is the only one there is.
+        // Descendants by parent chain, each started no earlier than its parent, so
+        // a reused pid is not taken for ours; a zombie's children are still followed.
         if let Some(kids) = children.get(&row.pid) {
             queue.extend(
                 kids.iter().copied().filter(|kid| {
@@ -725,11 +631,8 @@ pub fn members(
     found
 }
 
-/// The processes still running in `session` the moment its leader was seen
-/// to exit, by number (the leader being gone, nothing else can be in the
-/// session yet: Linux and macOS never hand out a number that still names a
-/// live session), each started no earlier than the session. Recorded as the
-/// session's evidence from then on. Blocking: a worker thread's call.
+/// The processes still running in `session` when its leader was seen to exit,
+/// recorded as the session's evidence from then on. Blocking: a worker's call.
 pub(crate) fn survivors_at_leader_exit(session: ProcessSession) -> Vec<ProcessIdentity> {
     if !session.is_this_boot() {
         return Vec::new();
@@ -747,11 +650,8 @@ pub(crate) fn survivors_at_leader_exit(session: ProcessSession) -> Vec<ProcessId
         .collect()
 }
 
-/// The process table, read off the platform: `/proc` itself on Linux (the
-/// only place the start time is given in boot-relative ticks), and libproc on
-/// macOS (through `sysinfo`, with each start read off the Mach clock).
-/// Blocking file and syscall work: call it from a worker thread, never the UI
-/// thread.
+/// The process table, read off the platform. Blocking file and syscall work:
+/// call it from a worker thread, never the UI thread.
 pub fn read_process_table() -> Vec<ProcRow> {
     crate::engine::destructive_guard::assert_off_engine_thread("reading the process table");
     #[cfg(target_os = "linux")]
@@ -974,9 +874,8 @@ fn process_uid(pid: u32) -> Result<Option<u32>, String> {
     }
 }
 
-/// The live members of `sessions` (and their descendants) right now, as
-/// identities, so a later look can still find a member whose parent link has
-/// since been cut. Blocking: a worker thread's call.
+/// The live members of `sessions` and their descendants right now, as identities,
+/// so a later look finds one whose parent link has since been cut. Blocking.
 pub fn snapshot(sessions: &[ProcessSession]) -> Vec<ProcessIdentity> {
     members(&read_process_table(), sessions, &[], std::process::id())
         .iter()
@@ -1011,9 +910,8 @@ impl ProcessOps for SystemProcesses {
 
     fn signal(&mut self, pid: u32, signal: rustix::process::Signal) {
         if let Some(pid) = rustix::process::Pid::from_raw(pid.cast_signed()) {
-            // ESRCH (already gone) is the ordinary race with a process exiting
-            // on its own; nothing else is actionable here either, because the
-            // next look at the table says whether it went.
+            // ESRCH (already gone) is the ordinary race with a process exiting;
+            // the next look at the table says whether it went.
             let _ = rustix::process::kill_process(pid, signal);
         }
     }
@@ -1042,12 +940,9 @@ pub enum PurgeOutcome {
     Unreadable(String),
 }
 
-/// End every process in `sessions` (and in `known`, and below either): ask
-/// them with SIGTERM and SIGHUP, SIGKILL whatever is left once `grace` has
-/// passed, and wait up to [`KILL_SETTLE`] more for the kill to land.
-///
-/// Bounded by `grace + KILL_SETTLE` whatever the processes do. Blocking: a
-/// worker thread's call.
+/// End every process in `sessions`, `known`, and below either: SIGTERM and
+/// SIGHUP, SIGKILL whatever is left after `grace`, then wait up to
+/// [`KILL_SETTLE`] more. Bounded by `grace + KILL_SETTLE`. Blocking.
 pub fn purge(
     ops: &mut dyn ProcessOps,
     sessions: &[ProcessSession],
@@ -1108,13 +1003,10 @@ enum SessionStarter {
     NotAStandaloneAgent,
 }
 
-/// The sessions every agent has started, kept for as long as the agent exists,
-/// so a worktree removal can end what an earlier run of a tab, a terminal that
-/// was already closed, or a startup command left behind. Shared, because the
-/// startup command registers from its own worker thread.
+/// The sessions every agent has started, kept while the agent exists, so a
+/// worktree removal can end what a closed tab or startup command left behind.
 ///
-/// Runtime only: a session is meaningless after dux restarts, since nothing
-/// guarantees the pid still names it.
+/// Runtime only: after a restart nothing guarantees the pid still names a session.
 #[derive(Clone, Default)]
 pub struct AgentProcessRegistry {
     inner: Arc<Mutex<RegistryInner>>,
@@ -1155,10 +1047,8 @@ impl Drop for SpawnTicket {
     }
 }
 
-/// What a spawn asks before it starts a process in a folder: it announces
-/// itself to the process registry first ([`AgentProcessRegistry::begin_spawn`])
-/// and only then checks that no removal has claimed the folder. Every PTY and
-/// startup command dux starts goes through one.
+/// What a spawn asks before starting a process in a folder: it announces itself
+/// to the registry and only then checks that no removal has claimed the folder.
 #[derive(Clone, Default, Debug)]
 pub struct SpawnGate {
     registry: AgentProcessRegistry,
@@ -1171,14 +1061,12 @@ impl SpawnGate {
         Self { registry, ops }
     }
 
-    /// The ticket for a spawn in `folder`, or the refusal when a removal of it
-    /// (or of a folder containing it) is under way. Keep the ticket until the
-    /// new session is registered.
+    /// The ticket for a spawn in `folder`, kept until the session is registered,
+    /// or the refusal when a removal of it or of a folder containing it is under way.
     ///
     /// # Errors
     ///
-    /// Fails with the refusal when a removal of `folder`, or of a folder containing it, is under
-    /// way.
+    /// Fails with that refusal.
     pub fn enter(
         &self,
         folder: &std::path::Path,
@@ -1191,10 +1079,8 @@ impl SpawnGate {
     }
 }
 
-/// What a PTY's client runs once its child is gone (see
-/// [`AgentProcessRegistry::leader_exit_hook`]), and, when it records into a
-/// registry, which registry and session, so the client can tell whether the
-/// record has landed.
+/// What a PTY's client runs once its child is gone, and when it records into a
+/// registry, which registry and session.
 pub(crate) struct LeaderExitHook {
     run: Box<dyn FnOnce() + Send>,
     recording: Option<(AgentProcessRegistry, ProcessSession)>,
@@ -1225,9 +1111,8 @@ impl<F: ?Sized + FnOnce() + Send + 'static> From<Box<F>> for LeaderExitHook {
 /// left running to be written. Writing one is a look at the process table.
 pub(crate) const RECORDING_WAIT: Duration = Duration::from_secs(10);
 
-/// How long a removal or a destructive operation waits for a spawn in its
-/// folder to register its session. A spawn takes milliseconds; one still
-/// unregistered after this is treated as something running there.
+/// How long a removal waits for a spawn in its folder to register its session; a
+/// spawn takes milliseconds, and one still unregistered after this counts as running.
 pub(crate) const SPAWN_WAIT: Duration = Duration::from_secs(10);
 
 /// One write for the registry's writer thread, numbered in the order the
@@ -1260,12 +1145,8 @@ struct WriterProgress {
     advanced: std::sync::Condvar,
 }
 
-/// The registry's database writer: one thread with one long-lived
-/// connection. Changes are handed to it and never waited for on the thread
-/// that made them (the engine's), so a database another process or thread
-/// has locked can slow the writes down but never the UI. Consecutive
-/// whole-registry writes coalesce, the latest winning; pending-row merges are
-/// written in order.
+/// The registry's database writer: one thread with one long-lived connection, so a
+/// locked database can slow writes but never the engine's thread.
 struct RegistryWriter {
     tx: std::sync::mpsc::Sender<WriteJob>,
     progress: Arc<WriterProgress>,
@@ -1294,10 +1175,8 @@ impl RegistryWriter {
         progress: &WriterProgress,
     ) {
         let mut store: Option<crate::storage::SessionStore> = None;
-        // What is waiting to be written: the latest whole registry, and every
-        // pending-row merge in order. A write that fails stays here and is
-        // tried again, with a growing pause, so nothing is counted as saved
-        // until it is in the database.
+        // What is waiting to be written: a failed write stays here and is retried
+        // with a growing pause, so nothing counts as saved until it is in.
         let mut registry: Option<(u64, Vec<StoredSession>)> = None;
         let mut merges: std::collections::VecDeque<(u64, String, RegistrySnapshot)> =
             std::collections::VecDeque::new();
@@ -1418,28 +1297,24 @@ impl RegistryWriter {
 
 #[derive(Default)]
 struct RegistryInner {
-    /// Per session, the members dux saw still running when it saw the
-    /// session's leader exit (or when a delete looked). The only evidence a
-    /// leaderless session's members are dux's.
+    /// Per session, the members dux saw running when its leader exited; the only
+    /// evidence a leaderless session's members are dux's.
     survivors: HashMap<ProcessSession, Vec<ProcessIdentity>>,
     /// Each owner's sessions, with the folder each was started in.
     sessions: HashMap<String, Vec<(ProcessSession, std::path::PathBuf)>>,
-    /// Sessions of agents already deleted, kept (bounded) so a removal of the
-    /// folder they ran in still ends what they left behind: a "keep the
-    /// worktree" delete forgets the agent while its CLI is still stopping.
+    /// Sessions of agents already deleted, kept (bounded) so a removal of their
+    /// folder still ends what they left behind.
     retired: std::collections::VecDeque<(ProcessSession, std::path::PathBuf)>,
     /// Agents whose startup command is running right now, and whether the
     /// agent has been deleted under it.
     startup_runs: HashMap<String, bool>,
-    /// Owners that are standalone agents. Their sessions keep that kind for
-    /// life: no removal ever ends them, and while they run they occupy the
-    /// folder they are in.
+    /// Owners that are standalone agents: no removal ends their sessions, and
+    /// while they run they occupy the folder they are in.
     standalone_owners: HashSet<String>,
     /// Retired sessions whose owner was a standalone agent.
     retired_standalone: HashSet<ProcessSession>,
-    /// The session database: the whole registry is written into its own
-    /// table there on every change and read back at the next start, and
-    /// pending removals are kept current in it.
+    /// The session database: the registry is written there on every change and
+    /// read back at the next start.
     pending_store: Option<std::path::PathBuf>,
     /// The writer thread, once a database is attached.
     writer: Option<RegistryWriter>,
@@ -1448,22 +1323,15 @@ struct RegistryInner {
     /// Leader-exit recordings started and not yet written, by session: a
     /// removal reading what was recorded for a session waits for these first.
     recording: HashMap<ProcessSession, usize>,
-    /// Spawns under way, each with the folder it starts in: from just before
-    /// the process is created until its session is registered (or the spawn
-    /// is abandoned). A removal waits for those in its folder before it looks,
-    /// so a session is never running there without being known.
+    /// Spawns under way, each with the folder it starts in, so a removal can wait
+    /// for one before it looks and never miss a session running there.
     spawning: Vec<(u64, std::path::PathBuf)>,
     spawn_seq: u64,
-    /// The pending removals being kept current, by row id, with the folder
-    /// each removes. Every change to the registry in or under one of these
-    /// folders is written into its row at the moment it happens (see
-    /// [`AgentProcessRegistry::sync_pending`]), so a later start ends exactly
-    /// the set the live run would have.
+    /// The pending removals being kept current, by row id, with the folder each
+    /// removes; a later start then ends exactly the set the live run would have.
     pending_folders: HashMap<String, std::path::PathBuf>,
-    /// What to call each session's processes in a sentence ("project
-    /// terminal Terminal 2", "agent X's startup command"), for the ones dux
-    /// can name. Runtime only: a session read back from an earlier run is
-    /// "a process dux started".
+    /// What to call each session's processes in a sentence, for the ones dux can
+    /// name; a session read back from an earlier run has none.
     labels: HashMap<ProcessSession, String>,
     /// A prune of ended sessions is running because a list went past its cap.
     cap_prune_running: bool,
@@ -1481,9 +1349,8 @@ struct RegistryInner {
 /// not stop.
 type StartupStopNotice = Arc<dyn Fn(String) + Send + Sync>;
 
-/// One registered session, as a pending removal's row records it: the
-/// session, the folder it was started in, and its owner's kind (a standalone
-/// agent's sessions are never ended, live or retired, in this run or the next).
+/// One registered session as a pending removal's row records it: the session, its
+/// folder, and whether a standalone agent owns it.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RegistryEntry {
     /// The session.
@@ -1513,9 +1380,8 @@ pub struct StoredSession {
     pub label: Option<String>,
 }
 
-/// The part of the registry a removal of one folder depends on, written into
-/// its pending row and rebuilt into a registry of the same type at the next
-/// start, so the resumed removal asks exactly the questions the live run would.
+/// The part of the registry a removal of one folder depends on, rebuilt at the
+/// next start so the resumed removal asks the same questions.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RegistrySnapshot {
     /// The registered sessions the removal depends on.
@@ -1562,21 +1428,16 @@ impl RegistrySnapshot {
     }
 }
 
-/// The registry key for a PTY that belongs to no agent (a project or a
-/// standalone terminal). It is never purged; it is registered so a deleted
-/// agent's old session number, reused for one of these, is recognised as
-/// somebody else's.
+/// The registry key for a PTY that belongs to no agent: never purged, registered
+/// so a deleted agent's reused session number is recognised as somebody else's.
 pub const UNOWNED_PTYS: &str = "\u{0}unowned";
 
 /// How many sessions of deleted agents are remembered before the ones
 /// confirmed ended are dropped. A soft cap: see [`SESSIONS_PER_AGENT`].
 const RETIRED_SESSIONS: usize = 1024;
 
-/// How many sessions are remembered per agent before the ones confirmed ended
-/// are dropped. A soft cap: a session with anything still running in it is
-/// never forgotten (a removal of its folder only ends what is listed), so a
-/// list whose every session is still live grows past it, and that is logged
-/// once.
+/// How many sessions are remembered per agent before ended ones are dropped; a
+/// soft cap, since a session with anything running is never forgotten.
 const SESSIONS_PER_AGENT: usize = 256;
 
 impl AgentProcessRegistry {
@@ -1628,10 +1489,8 @@ impl AgentProcessRegistry {
                 .any(|list| list.len() > SESSIONS_PER_AGENT)
     }
 
-    /// Past a cap, drop the sessions confirmed ended, off the calling thread
-    /// (it is a look at the process table). Nothing with a live process is
-    /// ever dropped; if the lists are still past their caps afterwards, that
-    /// is logged once.
+    /// Past a cap, drop the sessions confirmed ended, off the calling thread;
+    /// nothing with a live process is dropped, and a standing overrun is logged once.
     fn enforce_caps(&self) {
         {
             let mut inner = self.lock();
@@ -1662,9 +1521,7 @@ impl AgentProcessRegistry {
         }
     }
 
-    /// Forget `sessions` everywhere, now that nothing runs in them any more
-    /// (a failed create's startup command, ended before its worktree was
-    /// rolled back).
+    /// Forget `sessions` everywhere, now that nothing runs in them any more.
     pub fn unregister(&self, sessions: &[ProcessSession]) {
         let folders: Vec<std::path::PathBuf> = {
             let mut inner = self.lock();
@@ -1698,12 +1555,8 @@ impl AgentProcessRegistry {
         }
     }
 
-    /// The first process dux started that stands in `folder` or under it as
-    /// its working directory, among every session dux follows except
-    /// `except` (the ones the caller is about to end itself): a terminal whose
-    /// shell was `cd`'d there, a server a closed tab left running there. The
-    /// answer is a phrase naming it, for a refusal. Blocking: reads the
-    /// process table and each member's working directory.
+    /// The first process dux started that stands in `folder` or under it, except
+    /// those in `except`; answers a phrase naming it, for a refusal. Blocking.
     pub(crate) fn cwd_occupant(
         &self,
         folder: &std::path::Path,
@@ -1715,9 +1568,8 @@ impl AgentProcessRegistry {
         )
     }
 
-    /// [`Self::cwd_occupant`] for any place `touches` picks: the first process
-    /// dux started whose current folder `touches` accepts (or, unreadable,
-    /// whose session was started in a folder it accepts).
+    /// [`Self::cwd_occupant`] for any place `touches` picks, including a session
+    /// started in an accepted folder when the process's own folder is unreadable.
     pub(crate) fn cwd_occupant_where(
         &self,
         touches: &dyn Fn(&std::path::Path) -> bool,
@@ -1892,10 +1744,8 @@ impl AgentProcessRegistry {
         }
     }
 
-    /// THE write path into the database: every registry change lands here,
-    /// at the moment it happens, as a job for the writer thread. The whole
-    /// registry goes into its own table, and what is known in or under a
-    /// folder with a pending removal into that removal's row. Never waits.
+    /// The write path into the database: every registry change lands here as a job
+    /// for the writer thread, which never waits.
     fn sync_pending(&self, changed: &std::path::Path) {
         let mut inner = self.lock();
         if inner.writer.is_none() {
@@ -1944,11 +1794,8 @@ impl AgentProcessRegistry {
             .collect()
     }
 
-    /// Wait, at most `timeout`, until every change made so far is in the
-    /// database. `true` once it is (at once when no database is attached).
-    /// A removal asks this before git runs, so the record a later start
-    /// recovers from is never behind a deletion that already happened.
-    /// Blocking: a worker thread's call.
+    /// Wait, at most `timeout`, until every change so far is in the database;
+    /// `true` once it is, or at once with no database attached. Blocking.
     pub fn flush(&self, timeout: Duration) -> bool {
         let (target, progress) = {
             let inner = self.lock();
@@ -1976,14 +1823,10 @@ impl AgentProcessRegistry {
         true
     }
 
-    /// Attach the session database: read back what an earlier run of dux
-    /// started in this boot (a session from another boot is void, every pid
-    /// having been handed out afresh since), write every change from now on,
-    /// and drop, off the calling thread, every session nothing of which is
-    /// still running. Answers that prune's thread, for a caller that must
-    /// know it has finished (a test registering sessions nothing runs in,
-    /// which the prune would otherwise drop if it read the process table after
-    /// they were registered); dux itself never waits for it.
+    /// Attach the session database: read back what an earlier run started in this
+    /// boot, write every change from now on, and prune dead sessions off-thread.
+    ///
+    /// Answers that prune's thread, for a test that must know it has finished.
     pub(crate) fn attach_store(
         &self,
         db_path: &std::path::Path,
@@ -2034,19 +1877,16 @@ impl AgentProcessRegistry {
             .ok()
     }
 
-    /// Drop every session nothing of which is still running, under the one
-    /// membership rule, and save the result. Blocking: a worker thread's call.
-    /// A table that cannot be read prunes nothing, because every session would
-    /// read as ended.
+    /// Drop every session nothing of which is still running, and save the result;
+    /// a table that cannot be read prunes nothing. Blocking.
     pub(crate) fn prune_gone(&self) {
         self.prune_gone_with(read_process_table_strict);
     }
 
     /// [`Self::prune_gone`] against the table `read` returns.
     fn prune_gone_with(&self, read: impl FnOnce() -> Result<Vec<ProcRow>, String>) {
-        // Only what was registered BEFORE the table is read can be judged by
-        // it: a session registered after the read is missing from that table
-        // because it did not exist yet, not because it ended.
+        // Only what was registered before the table is read can be judged by it:
+        // a later session is missing because it did not exist yet, not because it ended.
         let candidates: HashSet<ProcessSession> = {
             let inner = self.lock();
             inner
@@ -2112,9 +1952,8 @@ impl AgentProcessRegistry {
         }
     }
 
-    /// Wait, bounded, until every leader-exit recording started for one of
-    /// `sessions` has been written, so a removal never reads what was recorded
-    /// for a session before the recording of its leader's exit has landed.
+    /// Wait, bounded, until every leader-exit recording for `sessions` has been
+    /// written, so a removal never reads a record before it lands.
     pub(crate) fn wait_for_recordings(&self, sessions: &[ProcessSession], timeout: Duration) {
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
@@ -2131,11 +1970,8 @@ impl AgentProcessRegistry {
         }
     }
 
-    /// Announce a spawn in `folder`. Take it BEFORE checking that nothing
-    /// forbids starting there (the folder being removed, the agent being
-    /// deleted), and keep it until the new session is registered: a removal
-    /// that claims the folder and then waits ([`Self::wait_for_spawns`]) either
-    /// came first, and the check refuses the spawn, or sees the session.
+    /// Announce a spawn in `folder`, taken before the check that nothing forbids
+    /// starting there and kept until the session is registered.
     pub(crate) fn begin_spawn(&self, folder: &std::path::Path) -> SpawnTicket {
         let mut inner = self.lock();
         inner.spawn_seq += 1;
@@ -2149,9 +1985,8 @@ impl AgentProcessRegistry {
         }
     }
 
-    /// Wait until no spawn announced in `folder` or under it is still between
-    /// its process starting and its session being registered. `false` when
-    /// `timeout` passed first. Blocking: a worker thread's call.
+    /// Wait until no spawn in `folder` or under it is still unregistered; `false`
+    /// when `timeout` passed first. Blocking.
     pub(crate) fn wait_for_spawns(&self, folder: &std::path::Path, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
         loop {
@@ -2170,12 +2005,7 @@ impl AgentProcessRegistry {
     }
 
     /// Wait, bounded by [`RECORDING_WAIT`], for every record of what an exited
-    /// leader left running that is still being written. Every occupancy look
-    /// goes through this first: a leader is reaped right after its record
-    /// starts, and in between its session number proves nothing, so a look
-    /// taken before the record lands misses a job the leader left behind.
-    /// `Err` (a sentence) when it did not settle in time: the look must fail
-    /// closed rather than call the place clear.
+    /// leader left running; `Err` when one did not settle, so the look fails closed.
     pub(crate) fn recordings_settled(&self) -> Result<(), String> {
         self.recordings_settled_within(RECORDING_WAIT)
     }
@@ -2193,10 +2023,8 @@ impl AgentProcessRegistry {
         }
     }
 
-    /// The running members of `sessions` (and of `known`), once every record
-    /// in flight has landed ([`Self::recordings_settled`]), with what was
-    /// recorded for each session included. The one way an occupancy look asks
-    /// what runs in a set of sessions. Blocking: reads the process table.
+    /// The running members of `sessions` and of `known`, once every record in
+    /// flight has landed. Blocking: reads the process table.
     pub(crate) fn running_members(
         &self,
         sessions: &[ProcessSession],
@@ -2222,9 +2050,8 @@ impl AgentProcessRegistry {
         }
     }
 
-    /// Everything the registry knows in `folder` or under it: every session
-    /// (live or retired, any owner) with its owner's kind, and the members
-    /// recorded for each.
+    /// Everything the registry knows in `folder` or under it: every session, live
+    /// or retired, with its owner's kind and recorded members.
     pub fn snapshot_in(&self, folder: &std::path::Path) -> RegistrySnapshot {
         let inner = self.lock();
         Self::snapshot_in_locked(&inner, folder)
@@ -2277,9 +2104,8 @@ impl AgentProcessRegistry {
         registry
     }
 
-    /// Record `identities` as members of `session` (see
-    /// [`survivors_at_leader_exit`]), and into any pending removal of the
-    /// folder the session runs in.
+    /// Record `identities` as members of `session`, and into any pending removal
+    /// of the folder the session runs in.
     pub(crate) fn record_survivors(&self, session: ProcessSession, identities: &[ProcessIdentity]) {
         if identities.is_empty() {
             return;
@@ -2316,9 +2142,8 @@ impl AgentProcessRegistry {
             .collect()
     }
 
-    /// A callback for a PTY's client to run once its child is gone: it records
-    /// what is still running in the session, on a thread of its own because
-    /// that is a walk over the process table.
+    /// A callback for a PTY's client to run once its child is gone; it records
+    /// what is still running in the session, on a thread of its own.
     pub(crate) fn leader_exit_hook(&self, session: ProcessSession) -> LeaderExitHook {
         let registry = self.clone();
         let mut hook = LeaderExitHook::from(Box::new(move || {
@@ -2360,11 +2185,7 @@ impl AgentProcessRegistry {
     }
 
     /// Every session started in `folder` or anywhere inside it, whoever started
-    /// it (compared on [`crate::worktree_ops::path_key`] keys by components): a live agent, a
-    /// sibling agent sharing the folder, an agent already deleted whose
-    /// processes may still be stopping, a terminal, a startup command. A
-    /// removal of the folder ends all of them, and its last look before git
-    /// runs asks this again to see whether anything new arrived.
+    /// it and whatever its owner; a removal of the folder ends all of them.
     pub(crate) fn sessions_in(&self, folder: &std::path::Path) -> Vec<ProcessSession> {
         self.sessions_in_of_kind(folder, SessionStarter::NotAStandaloneAgent)
     }
@@ -2435,25 +2256,17 @@ impl AgentProcessRegistry {
         found
     }
 
-    /// Forget an agent that has been deleted, handing back what it had, and
-    /// flag a startup command still running for it, so that run neither
-    /// recreates the agent's log folder nor reports a failure about an agent
-    /// that is gone.
+    /// Forget a deleted agent, handing back what it had and flagging a startup
+    /// command still running for it, so that run stops quietly.
     ///
-    /// A session whose id was handed out again LATER, to a session registered
-    /// under any other key, is left out: once the agent's own session emptied,
-    /// the kernel was free to reuse the number, and the newer session is
-    /// somebody else's.
+    /// A session whose id was handed out again afterwards is left out.
     pub(crate) fn forget_agent(&self, agent_id: &str) -> Vec<ProcessSession> {
         let mut inner = self.lock();
         if let Some(deleted) = inner.startup_runs.get_mut(agent_id) {
             *deleted = true;
         }
-        // The agent's startup command, if one is running, is a process dux
-        // started for it: it goes with the agent, whichever way it is
-        // deleted. A run that registers its session only after this mark ends
-        // it itself (see `StartupRunGuard::register_session`).
-        // A stop that could not be started is said once the lock is released.
+        // A running startup command goes with the agent; a run that registers its
+        // session after this mark ends it itself.
         let mut unstopped = None;
         if let Some(startup) = inner.startup_sessions.get(agent_id).copied() {
             let stop = inner.startup_stop.clone();
@@ -2564,9 +2377,7 @@ impl AgentProcessRegistry {
     }
 }
 
-/// The claim on an agent's one startup-command run. Registers the run's
-/// session for the agent, says whether the agent was deleted while it ran, and
-/// releases the claim when dropped.
+/// The claim on an agent's one startup-command run, released when dropped.
 #[derive(Debug)]
 pub struct StartupRunGuard {
     registry: AgentProcessRegistry,
@@ -2574,10 +2385,8 @@ pub struct StartupRunGuard {
 }
 
 impl StartupRunGuard {
-    /// Register the run's session. When the agent was deleted before this
-    /// point (the mark is checked under the same lock the delete sets it
-    /// under), the session is ended at once instead, and `true` says so.
-    /// Blocking in that case: the run's own worker thread.
+    /// Register the run's session, or end it at once and answer `true` when the
+    /// agent was deleted first. Blocking in that case.
     pub(crate) fn register_session(
         &self,
         session: ProcessSession,
@@ -2604,9 +2413,8 @@ impl StartupRunGuard {
         deleted
     }
 
-    /// Announce the run's spawn in `folder` (see
-    /// [`AgentProcessRegistry::begin_spawn`]): `None` when the agent was
-    /// deleted before it, and nothing may start.
+    /// Announce the run's spawn in `folder`; `None` when the agent was deleted
+    /// first, and nothing may start.
     pub(crate) fn begin_spawn(&self, folder: &std::path::Path) -> Option<SpawnTicket> {
         let ticket = self.registry.begin_spawn(folder);
         (!self.agent_deleted()).then_some(ticket)
@@ -2624,10 +2432,8 @@ impl StartupRunGuard {
         self.registry.record_survivors(session, &found);
     }
 
-    /// Run `prepare` (creating the run's log folder) unless the agent has
-    /// been deleted, under the same lock the delete marks it under, so a
-    /// delete either comes first and nothing is created, or comes after and
-    /// its own log removal takes what was created. `None` when deleted.
+    /// Run `prepare` (creating the run's log folder) unless the agent has been
+    /// deleted, under the same lock the delete marks it under; `None` when deleted.
     pub(crate) fn unless_deleted<T>(&self, prepare: impl FnOnce() -> T) -> Option<T> {
         let inner = self.registry.lock();
         if inner

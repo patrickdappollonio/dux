@@ -1,45 +1,35 @@
 //! The content of the first-run welcome screen, so the TUI and the web UI say
-//! identical words.
-//!
-//! This is prose, not layout: each surface decides how to frame, wrap and style
-//! it. Never add a surface-local copy of any of this text.
-//!
-//! Distinct from [`crate::welcome`], which holds the rotating idle-pane tips.
+//! identical words. This is prose, not layout: each surface decides how to
+//! frame, wrap and style it; it is distinct from [`crate::welcome`], which
+//! holds the rotating idle-pane tips.
 
 use std::path::Path;
 
-/// One numbered getting-started step.
-///
-/// Numbered because it genuinely is a sequence: you cannot create an agent
-/// without a project, or launch one without an agent.
+/// One getting-started step. The steps are a real sequence (a project, an agent,
+/// a launch), which is why each carries its own number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WelcomeStep {
-    /// 1-based position, so a surface never has to derive it from an index.
+    /// 1-based position.
     pub number: u8,
-    /// The step's title.
+    /// A short label for the step.
     pub title: &'static str,
-    /// What the step asks the user to do.
+    /// One sentence telling the user what to do.
     pub detail: &'static str,
 }
 
-/// Everything the welcome screen renders.
+/// Everything the first-run welcome screen renders.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WelcomeScreen {
     /// One bold line: what dux is.
     pub tagline: &'static str,
-    /// Intro prose, one entry per paragraph. Owned because the last paragraph
-    /// interpolates this machine's config path.
+    /// Intro prose, one entry per paragraph; owned because one interpolates the
+    /// config path.
     pub paragraphs: Vec<String>,
-    /// The numbered sequence. Deliberately repeats the prose so a reader who
-    /// skips the paragraphs can still act.
+    /// The numbered sequence, repeating the prose for a reader who skips it.
     pub steps: &'static [WelcomeStep],
 }
 
-/// The one bold line at the top of the screen.
-///
-/// It names both front ends on purpose: this screen is the first thing a brand
-/// new install shows, and a headline mentioning only a terminal would teach the
-/// user that dux is a terminal-only product with no later prompt to unlearn it.
+/// The one bold line at the top of the screen, naming both front ends.
 pub(crate) const TAGLINE: &str =
     "One git worktree per coding agent, watched from your terminal or your browser.";
 
@@ -62,10 +52,8 @@ pub(crate) const STEPS: &[WelcomeStep] = &[
     },
 ];
 
-/// The welcome content for THIS machine.
-///
-/// `config_path` is passed in rather than resolved here so the function stays
-/// pure and testable; callers hand it `DuxPaths::config_path`.
+/// The welcome content for this machine, with `config_path` shown in the last
+/// paragraph.
 pub fn welcome_screen(config_path: &Path) -> WelcomeScreen {
     WelcomeScreen {
         tagline: TAGLINE,
@@ -77,15 +65,9 @@ pub fn welcome_screen(config_path: &Path) -> WelcomeScreen {
             "Each agent runs whatever AI CLI you point it at. There is no protocol layer \
              and no adapter to write: if a tool runs in a terminal, it can be a provider."
                 .to_string(),
-            // Worded from neither surface's point of view (no "this terminal",
-            // no "this page"): the same `WelcomeScreen` is projected into the web
-            // UI's bootstrap, so a sentence assuming a terminal reader would be
-            // false in a browser.
-            //
-            // The "or flip a running terminal UI over to it" clause is load
-            // bearing: one dux process owns the config directory (see
-            // `crate::lockfile`), so a reader who took `dux server` as the only
-            // route would hit the lock in a second shell.
+            // Read in both surfaces, so it names neither; the flip clause is there
+            // because a second `dux server` on one config directory meets the lock
+            // (`crate::lockfile`).
             "dux has two front ends over one workspace: a terminal UI and a web UI. Both are \
              first class, and they share the same projects, the same agents, the same \
              worktrees and the same config file, so an agent you start in one is the same \
@@ -93,9 +75,8 @@ pub fn welcome_screen(config_path: &Path) -> WelcomeScreen {
              terminal UI over to it; either way the agents you left working carry on, now \
              reachable from your laptop or your phone."
                 .to_string(),
-            // `display()` is lossy for non-UTF-8 paths, which is the right
-            // tradeoff for a sentence a human reads: the alternative is showing
-            // nothing at all.
+            // `display()` rather than a UTF-8 check: a lossy path beats showing
+            // nothing.
             format!(
                 "Your config file lives at {}. It was written fully commented, every \
                  option explained where you change it. That file is the documentation.",
@@ -140,14 +121,12 @@ mod tests {
         }
     }
 
-    /// The screen a brand new install sees must teach that dux has TWO front
-    /// ends, because it is seen before the website is and there is no second
-    /// chance to correct a terminal-only first impression.
+    /// The first screen a brand new install sees names both front ends, before
+    /// the website gets a chance to correct a terminal-only impression.
     ///
-    /// Pinned as a PROPERTY (both surfaces named, plus the command that starts
-    /// the web one) rather than as an exact sentence: the wording is expected to
-    /// be reworked, and a literal-string assertion would fail on a rewrite that
-    /// still says the right thing.
+    /// Pinned as a property (both surfaces named, plus the command that starts
+    /// the web one), not an exact sentence: the wording is expected to change,
+    /// and a literal match would fail a rewrite that still says the right thing.
     #[test]
     fn the_screen_teaches_that_dux_has_two_front_ends_over_one_engine() {
         let s = screen();

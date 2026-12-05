@@ -1,8 +1,5 @@
-//! The headless `Engine`: the single owner of dux's domain state AND of the
-//! domain operations and background workers that move it. Both surfaces drive
-//! the same engine, so neither owns a rule the other has to re-derive: the TUI
-//! embeds it and calls it directly, and the web server reaches it through its
-//! engine actor.
+//! The headless `Engine`: the single owner of dux's domain state and of the
+//! operations and background workers that move it. Both surfaces drive the same engine.
 
 mod admission;
 mod attachment_guard;
@@ -168,24 +165,12 @@ use crate::worker::{
     WorkerEvent,
 };
 
-/// Engine-side state of the `gh` host probe.
-///
-/// It lives on the engine and is passed EXPLICITLY to the things that need it,
-/// rather than being a process-global any code can reach into, which is how the
-/// name-based heuristic it replaces ended up duplicated.
+/// Engine-side state of the `gh` host probe. It lives on the engine and is
+/// passed explicitly to the things that need it, never reached through a process global.
 #[derive(Clone, Debug)]
 pub struct GhProbeState {
-    /// Which hosts dux may name when it calls `gh`. Starts denying everything:
-    /// before any probe completes no host qualifies and the GitHub features are
-    /// off. Replaced atomically on a decisive result, so it is last-known-good
-    /// rather than immutable for the process lifetime.
-    ///
-    /// Shared, because the pull-request poller is long-lived and outlives any
-    /// number of probes: it snapshots this once per cycle so a re-probe reaches
-    /// it, rather than being handed a copy at spawn time that could only ever
-    /// be as good as the answer dux held when the poller started. Read through
-    /// [`Engine::github_host_policy`]; the lock is never held across a `gh`
-    /// call.
+    /// Which hosts dux may name when it calls `gh`; empty until a probe qualifies
+    /// one. Shared with the long-lived pull-request poller, which snapshots it each cycle.
     pub policy: Arc<Mutex<crate::gh::GithubHostPolicy>>,
     /// Each qualifying host's git protocol, kept beside the policy and adopted
     /// and cleared with it. Read through [`Engine::github_git_protocols`].
@@ -196,16 +181,11 @@ pub struct GhProbeState {
     /// The program the probe runs. `gh` in production; a test points it at a
     /// stand-in so the wiring can be exercised without a network call.
     pub program: std::ffi::OsString,
-    /// When the most recent probe was SPAWNED, which is what the periodic
-    /// re-check counts from. Stamped at spawn rather than at completion so a
-    /// probe that is still running cannot be joined by a second one every tick,
-    /// and it is wall-clock elapsed time.
-    /// `None` until the first probe, which the surfaces spawn at startup.
+    /// When the most recent probe was spawned, which the periodic re-check counts
+    /// from; `None` until the first probe. Stamped at spawn so a running probe is not joined by another.
     pub(crate) last_probe_at: Option<Instant>,
-    /// Set when the probe now in flight was asked for BY THE USER, so its
-    /// outcome is reported even when nothing changed. A scheduled re-check that
-    /// answers the same as last time says nothing; a re-check somebody pressed
-    /// a button for has to answer.
+    /// Set when the probe in flight was asked for by the user, so its outcome is
+    /// reported even when nothing changed.
     pub announce_outcome: bool,
 }
 
@@ -222,50 +202,27 @@ impl Default for GhProbeState {
     }
 }
 
-/// What ONE live tab's process launched with, as far as a dropped file's path
-/// is concerned. Held per tab in [`Engine::launched_drop_paste`] and projected
-/// into [`crate::viewmodel::AgentTabView::drop_paste`].
-///
-/// The two fields travel together and are resolved together, because they answer
-/// to the same question (which CLI is on the other end of this paste) and each is
-/// wrong when taken from a different source: reading the form off a live process
-/// while reading the length limit off current config would describe a CLI that is
-/// not running.
+/// What one live tab's process launched with for a dropped file's path: the two
+/// fields are resolved together, so they describe the CLI that is actually running.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchedDropPaste {
-    /// The provider NAME the tab launched as. Diagnostic only and deliberately
-    /// NOT published: the browser already knows which tab a pane is showing, and
-    /// the name would only invite folding these entries back onto a provider key,
-    /// which is the collapse this map exists to avoid.
+    /// The provider name the tab launched as; diagnostic only and deliberately not
+    /// published, so entries cannot be folded back onto a provider key.
     pub provider: String,
     /// The form the path takes when pasted.
     pub form: crate::config::WebDragDropPaste,
-    /// The FILE NAME of the command that was spawned, which is the only thing
-    /// that identifies WHICH CLI is receiving the paste (see
-    /// [`crate::config::ProviderCommandConfig::command_file_name`]). The
-    /// provider's block name does not: it is free text.
+    /// The file name of the spawned command, which identifies the CLI receiving the
+    /// paste; the provider's block name is free text and does not.
     pub command_name: String,
 }
 
-/// The coalescing queue behind [`Engine::spawn_changed_files_refresh`].
-///
-/// One changed-files read is a full git sweep over a worktree, and a surface
-/// asks for one on every selection move. Without coalescing, holding a movement
-/// key down spawns a thread and a sweep per keypress and drops every answer but
-/// the last as stale on arrival.
-///
-/// The queue therefore keeps at most one worker alive and at most one queued
-/// request, and a new request replaces the queued one, because the newest
-/// worktree is the one the user is looking at. The pending slot and the running
-/// flag live under the same lock, which closes the gap between a worker deciding
-/// it has nothing left to do and a requester seeing it still marked running.
+/// The coalescing queue behind [`Engine::spawn_changed_files_refresh`]: at most one
+/// worker and one queued request, the newest replacing the older, so a held movement key does not spawn a sweep per keypress.
 #[derive(Debug, Default)]
 pub struct ChangedFilesRefreshQueue {
     pending: Option<PathBuf>,
     running: bool,
-    /// The number the next read gets as it starts. The refresh worker and the
-    /// poller read on threads of their own, so their answers can land in
-    /// either order; a read that started later saw the newer tree.
+    /// The number the next read gets as it starts; a read that started later saw the newer tree.
     next_read: u64,
     /// The newest read whose lists were applied.
     newest_applied: Option<u64>,
@@ -300,9 +257,8 @@ impl ChangedFilesRefreshQueue {
         true
     }
 
-    /// The next worktree to read. `None` means nothing is queued, and clears
-    /// the running flag so the reader can exit and the next requester spawns a
-    /// fresh one.
+    /// The next worktree to read; `None` clears the running flag so the reader can
+    /// exit and the next requester spawns a fresh one.
     pub(crate) fn next_request(&mut self) -> Option<PathBuf> {
         let next = self.pending.take();
         if next.is_none() {
@@ -319,14 +275,12 @@ impl ChangedFilesRefreshQueue {
     }
 }
 
-/// The longest the changed-files poller will wait between sweeps, whatever the
-/// previous sweep cost. One pathological read must not park the panel for
-/// minutes.
+/// The longest the changed-files poller waits between sweeps, so one pathological
+/// read cannot park the panel for minutes.
 pub(crate) const CHANGED_FILES_POLL_MAX_DELAY: Duration = Duration::from_secs(60);
 
-/// How long the changed-files poller waits before its next sweep: the plain
-/// interval on any repository that answers faster than that, and otherwise the
-/// length of the sweep just finished, capped.
+/// How long the changed-files poller waits before its next sweep: the configured
+/// interval, or the last sweep's length, capped.
 pub(crate) fn changed_files_poll_delay(interval: Duration, last_sweep: Duration) -> Duration {
     interval.max(last_sweep.min(CHANGED_FILES_POLL_MAX_DELAY))
 }
@@ -350,10 +304,8 @@ fn dropped_input_status(pty_id: &str, what: &str, name: &str) -> StatusUpdate {
     )
 }
 
-/// Take the changed-files queue lock, recovering from poisoning. A panic while
-/// the lock is held would otherwise stop every future refresh for the life of
-/// the process, and the guarded state is two plain fields that no panic can
-/// leave half-written.
+/// Take the changed-files queue lock, recovering from poisoning: the guarded state
+/// is two plain fields that no panic can leave half-written.
 fn lock_changed_files_queue(
     queue: &Mutex<ChangedFilesRefreshQueue>,
 ) -> std::sync::MutexGuard<'_, ChangedFilesRefreshQueue> {
@@ -362,10 +314,8 @@ fn lock_changed_files_queue(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// The worktree a changed-files watch is on, recovering from poisoning: the
-/// guarded value is one plain path a panic cannot leave half-written, and
-/// reading a poisoned watch as "nothing watched" would drop every answer about
-/// the worktree that is in fact still on screen.
+/// The worktree a changed-files watch is on, recovering from poisoning: a poisoned
+/// watch read as "nothing watched" would drop answers about the worktree still on screen.
 fn watched_worktree_of(watch: &Mutex<Option<PathBuf>>) -> Option<PathBuf> {
     watch
         .lock()
@@ -373,9 +323,8 @@ fn watched_worktree_of(watch: &Mutex<Option<PathBuf>>) -> Option<PathBuf> {
         .clone()
 }
 
-/// A reload's project list: the one its worker built, and the engine's as it
-/// stood when the reload started, so a change that landed in between is never
-/// undone by adopting the worker's.
+/// A reload's project list: the worker's built list and the engine's list when the
+/// reload started, so a change that landed in between is not undone.
 #[derive(Debug)]
 pub struct ReloadProjects {
     /// The engine's projects when the reload started.
@@ -384,11 +333,8 @@ pub struct ReloadProjects {
     pub built: Option<Vec<Project>>,
 }
 
-/// Whether two project lists agree on everything a reload decides: which
-/// projects there are, in which order, and what each says that is saved (its
-/// name, path, provider, base, auto-reopen, startup command and environment).
-/// What dux learns about a checkout as it runs (its branch, its status,
-/// whether the folder is there) is not a reload's.
+/// Whether two project lists agree on everything a reload decides: which projects,
+/// in which order, and what each saves. Runtime facts such as branch and folder presence are not a reload's.
 fn same_reload_owned_projects(a: &[Project], b: &[Project]) -> bool {
     let owned = |p: &Project| {
         (
@@ -405,24 +351,18 @@ fn same_reload_owned_projects(a: &[Project], b: &[Project]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(a, b)| owned(a) == owned(b))
 }
 
-/// How long an exiting process waits for the focused-tab writes still
-/// queued: each is one small update, so this only matters when the session
-/// database is held by another writer.
+/// How long an exiting process waits for queued focused-tab writes; each is one
+/// small update, and the wait matters only when another writer holds the session database.
 pub const FOCUSED_TAB_FLUSH_BOUND: Duration = Duration::from_secs(2);
 
-/// The lane the focused-tab writes to `db_path` share, so they land in order.
-/// The path never exists, and no worktree records it, so it is its own key as
-/// given.
+/// The lane the focused-tab writes to `db_path` share, so they land in order. Its
+/// path never exists, so it is its own key as given.
 fn focused_tab_lane(db_path: &Path) -> PathBuf {
     db_path.with_extension("focused-tab")
 }
 
-/// The lane every project change the project-persistence worker saves to
-/// `db_path` waits in, so the changes land in the order they were asked for
-/// and their completions are drained in that same order: memory and
-/// `config.toml`, mirrored from the completions, can never end on an older
-/// change than the database holds. The path never exists, and no worktree
-/// records it, so it is its own key as given.
+/// The lane every project change saved by the project-persistence worker waits in,
+/// so changes, their completions and the mirrors they update never end on an older change than the database.
 pub(crate) fn project_persistence_lane(db_path: &Path) -> PathBuf {
     db_path.with_extension("project-persistence")
 }
@@ -462,9 +402,8 @@ enum MissingProviderTarget {
 pub struct PinnedProviderConfig {
     /// The provider's settings at launch.
     pub config: crate::config::ProviderCommandConfig,
-    /// Whether the provider the process runs has since been removed, so the
-    /// name it runs under no longer means it (a deletion, or another provider
-    /// renamed onto that name). Its next start follows the tab's own provider.
+    /// Whether the provider this process runs has since been removed or renamed onto
+    /// another, so its next start follows the tab's own provider.
     pub retired: bool,
 }
 
@@ -501,55 +440,38 @@ pub struct Engine {
     pub staged_files: Vec<ChangedFile>,
     /// The watched worktree's unstaged files.
     pub unstaged_files: Vec<ChangedFile>,
-    /// Moves every time new lists are assigned through
-    /// [`Engine::set_changed_files`], so a surface caching something derived
-    /// from them (the terminal UI's row layout) can tell a new read from the
-    /// one it built from without comparing the lists.
+    /// Moves every time new lists are assigned through [`Engine::set_changed_files`],
+    /// so a surface caching derived state can tell a new read without comparing the lists.
     pub changed_files_revision: u64,
-    /// How many terminals have been opened, which numbers the next one's id
-    /// (`term-N`) and its default drag order. The default NAME is numbered per
-    /// owner instead, by `Engine::default_terminal_label`.
+    /// How many terminals have been opened, numbering the next one's id (`term-N`)
+    /// and drag order; the default name is numbered per owner instead.
     pub terminal_counter: usize,
     /// Whether the GitHub integration is on.
     pub github_integration_enabled: bool,
     /// This process's hold on `dux.lock`, which also owns the control socket.
     pub single_instance_lock: SingleInstanceLock,
-    /// Which surface currently owns this engine. Decides how a `terminal_identity`
-    /// of `auto` resolves (mirror on the TUI, ghostty on the headless server). The
-    /// in-process TUI to server flip flips this to `WebHeadless` before serving so
-    /// agents launched under the server get the headless identity; PTYs already
-    /// running keep their spawn-time env until they are relaunched.
+    /// Which surface currently owns this engine, deciding how `terminal_identity = auto`
+    /// resolves (mirror on the TUI, ghostty on the headless server). A TUI-to-server flip sets `WebHeadless`; running PTYs keep their spawn-time env.
     pub surface_kind: crate::term_identity::SurfaceKind,
     /// Snapshot of the identity-relevant environment dux inherited, taken once at
     /// construction so [`Engine::resolved_identity`] stays a pure function of it.
     pub host_env: crate::term_identity::HostEnvProbe,
-    /// The resource monitor's sampler. It must outlive a single sample: sysinfo
-    /// derives per-process CPU from the delta between two refreshes, so a
-    /// collector rebuilt per sample reports 0% forever (see
-    /// [`crate::resource_stats`]). `spawn_resource_stats_worker` spawns a thread
-    /// per sample, hence the `Arc<Mutex<_>>`. The worker locks it for the walk,
-    /// and the in-flight guard already serialises those samples.
+    /// The resource monitor's sampler, kept across samples: sysinfo derives CPU from
+    /// the delta between refreshes, so a fresh collector reports 0% forever.
     pub resource_collector: Arc<Mutex<crate::resource_stats::ResourceCollector>>,
 
     /// Where workers send their events.
     pub worker_tx: Sender<WorkerEvent>,
     /// Where the engine reads worker events from.
     pub worker_rx: Receiver<WorkerEvent>,
-    /// The single ordered, off-thread, atomic config writer for this process.
-    /// Every config-mutating handler writes through this, so saves never block
-    /// the engine thread and never race each other. Its `Drop` sends an explicit
-    /// `Shutdown` that the writer obeys even while paused, so a `QuiesceGuard`
-    /// in `reload_guard` can outlive it without deadlocking.
+    /// The single ordered, off-thread config writer. Its `Drop` sends a `Shutdown`
+    /// the writer obeys even while paused, so a `QuiesceGuard` can outlive it without deadlocking.
     pub config_writer: ConfigWriteQueue,
-    /// Front-end-specific config concerns the Engine cannot own itself: reload
-    /// (validation + project-sync) and recover rendering. The TUI plugs in a
-    /// `RuntimeBindings`-aware impl; the web a plain one.
+    /// Front-end-specific config concerns the engine cannot own: reload (validation
+    /// and project sync) and recover rendering. The TUI plugs in a `RuntimeBindings`-aware impl; the web a plain one.
     pub surface: Box<dyn ConfigSurface>,
-    /// True while a `ReloadConfig` barrier is open (between `ReloadConfig`
-    /// dispatch and the `ConfigReloadReady` it produces). While set, incoming
-    /// config-mutating commands are deferred (see `deferred_commands`) so they
-    /// re-apply against the reloaded config instead of racing it. Constructed as
-    /// `false`; only the engine's reload handlers mutate it.
+    /// True between `ReloadConfig` dispatch and the `ConfigReloadReady` it produces;
+    /// while set, config-mutating commands are deferred so they re-apply against the reloaded config.
     pub reloading: bool,
     /// Config-mutating commands that arrived while `reloading` was set. Drained
     /// (re-applied) when the reload completes. Constructed empty.
@@ -560,171 +482,97 @@ pub struct Engine {
     /// Who asked for each of `deferred_commands`, so the attachment guard judges
     /// a deferred change as theirs when it runs.
     pub deferred_policies: Vec<Option<crate::attachments::Policy>>,
-    /// How many commands [`Engine::apply`] has taken since the engine was built.
-    ///
-    /// Read, never interpreted: the only consumer compares it against the value
-    /// it saw last time to answer "did this surface change anything?". That
-    /// question exists because the web layer's spine gate is driven by mutations
-    /// IT can see, and the terminal UI applies commands straight to the engine
-    /// through channels the web layer never observes. Counting centrally here is
-    /// what lets a single call site answer for all of the TUI's apply sites at
-    /// once, instead of each of them remembering to announce itself.
-    ///
-    /// Wraps rather than saturating, because a difference is all anyone asks for.
+    /// How many commands [`Engine::apply`] has taken, read only as a difference
+    /// against the value a surface saw last time to tell whether it changed anything.
     pub command_applies: u64,
-    /// Holds the config-writer quiesce barrier open for the lifetime of a
-    /// reload. Dropped (resuming the writer) when `ConfigReloadReady` lands.
-    /// Constructed as `None`.
+    /// Holds the config-writer quiesce barrier open for the lifetime of a reload;
+    /// dropped when `ConfigReloadReady` lands.
     pub reload_guard: Option<QuiesceGuard>,
     /// Who asked for the reloads running and deferred, so one dux asked for
     /// after its own write is not announced.
     pub reload_origin: ReloadOrigin,
-    /// The project list a reload's worker built off the engine thread, with
-    /// the list as it stood when that reload started, until the apply of its
-    /// config takes it.
+    /// The project list a reload's worker built, with the list as it stood when the
+    /// reload started, until the apply takes it.
     pub reloaded_projects: Option<ReloadProjects>,
     /// Each live agent tab's provider terminal, by tab id.
     pub providers: HashMap<TabId, PtyClient>,
-    /// When a provider swap happens while the agent's PTY is still running,
-    /// the currently-spawned provider is pinned here so UI labels keep
-    /// showing what's actually running until the user exits and relaunches
-    /// the agent. Cleared whenever the PTY is torn down.
+    /// The provider still running on an agent's PTY after a swap, so UI labels show
+    /// what actually runs until relaunch. Cleared when the PTY is torn down.
     pub running_provider_pins: HashMap<TabId, ProviderKind>,
-    /// The provider settings each live tab's process was started with, so an
-    /// edit, rename or deletion of its provider reaches it only at its next
-    /// start. Retired with the process, through `clear_tab_runtime`.
+    /// The provider settings each live tab's process started with, so an edit, rename
+    /// or deletion reaches it only at its next start. Retired with the process.
     pub pinned_provider_configs: HashMap<TabId, PinnedProviderConfig>,
     /// Already-warned missing-provider references, keyed by target and
     /// `(missing, fallback)` pair so reloads speak only when something changes.
     pub missing_provider_warnings: MissingProviderWarnings,
-    /// What each LIVE tab's process launched with, as far as a dropped file's
-    /// path is concerned: the paste FORM and the COMMAND that identifies the CLI
-    /// receiving it. Keyed by tab id.
-    ///
-    /// Keyed by tab, not by provider name, because a provider name cannot carry
-    /// the answer: launch a tab, edit that provider's `web_dragdrop_paste`,
-    /// launch another, and both live processes report the same name while each
-    /// needs the form it started with. Published per tab in
-    /// [`crate::viewmodel::AgentTabView::drop_paste`] and resolved from the
-    /// pane's own tab, so the launched profile wins for a live tab and a config
-    /// edit takes effect on that tab's next launch.
-    ///
-    /// It also covers a `[providers.<name>]` block renamed or deleted while a
-    /// tab still runs that provider. The tab keeps reporting the name it
-    /// launched as, so looking that name up in the configured map would find
-    /// nothing and fall back to `bare`, changing how a dropped path is quoted
-    /// under a running agent that never changed. The profile retires with the
-    /// process, through `clear_tab_runtime`.
-    ///
-    /// Refusing the rename instead is not an option: `config.toml` is a file the
-    /// user edits in their own editor and dux reloads, so there is no point at
-    /// which a refusal could be delivered.
+    /// What each live tab's process launched with for a dropped file's path: the
+    /// paste form and the command that identifies the CLI, keyed by tab so a config edit does not change a running tab.
     pub launched_drop_paste: HashMap<TabId, LaunchedDropPaste>,
     /// Every open terminal, by terminal id.
     pub companion_terminals: HashMap<String, CompanionTerminal>,
     /// The rows of the agents list that project and standalone terminals make,
     /// each holding its terminals as tabs.
     pub terminal_rows: crate::model::TerminalRows,
-    /// Persisted **extra tabs** (secondary provider tabs), keyed by tab id with
-    /// the owning `session_id` carried in the value (mirrors `companion_terminals`
-    /// so ownership resolves O(1) with no side index). The session-slot tab has no entry:
-    /// it is reached through the session's stored pointer (see `AgentSession::slot_tab_id`). Seeded
-    /// from `session_store.load_extra_agent_tabs()` at construction.
+    /// Persisted extra tabs (secondary provider tabs), keyed by tab id with the
+    /// owning session in the value; the session-slot tab has no entry. Seeded at construction.
     pub agent_tabs: HashMap<TabId, AgentTab>,
-    /// Each agent's slot tab position, by session id. The slot tab has no entry
-    /// in `agent_tabs`, so its place in the strip is kept here beside the
-    /// extras'. An agent with no entry has its slot tab first, which is where a
-    /// new agent's strip starts. Seeded from
-    /// `session_store.load_slot_tab_positions()` at construction.
+    /// Each agent's slot tab position, by session id; absent means the slot tab is
+    /// first, where a new agent's strip starts. Seeded at construction.
     pub slot_tab_positions: HashMap<String, i64>,
-    /// When each agent's slot tab was created (milliseconds since the epoch), by
-    /// session id, where that differs from the agent's own creation: a tab
-    /// promoted into the slot keeps the age it had. Absent means the agent's own
-    /// `created_at`. Seeded from `session_store.load_slot_tab_created_ms()`.
+    /// When each agent's slot tab was created (epoch milliseconds), where that
+    /// differs from the agent's own creation; absent means the agent's `created_at`.
     pub slot_tab_created_ms: HashMap<String, i64>,
-    /// Agent/terminal PTYs that have been `SIGTERMed` on an individual delete or
-    /// close and are being given a grace period to exit before they are
-    /// force-killed (SIGKILL): the non-blocking, per-PTY analogue of
-    /// `shutdown_ptys`. They live here (not dropped from their maps) because
-    /// `PtyClient::drop` hard-kills; `reap_terminating_ptys`, called each engine
-    /// tick on both surfaces, drops them once they exit or their deadline passes.
+    /// Agent and terminal PTYs `SIGTERMed` on an individual delete or close, waiting
+    /// out a grace period before SIGKILL; they stay in their maps because `PtyClient::drop` hard-kills.
     pub terminating_ptys: Vec<TerminatingPty>,
-    /// Every process session started for each agent (tab and terminal PTYs,
-    /// startup commands), so a worktree removal can end what they left
-    /// running. See [`crate::process_sessions::AgentProcessRegistry`].
+    /// Every process session started for each agent, so a worktree removal can end
+    /// what they left running.
     pub process_registry: crate::process_sessions::AgentProcessRegistry,
-    /// The worktree-removal workers dispatched so far, so a quit can wait for
-    /// the ones still running instead of exiting under them. Finished handles
-    /// are dropped at each dispatch.
+    /// The worktree-removal workers dispatched so far, so a quit can wait for the
+    /// running ones. Finished handles are dropped at each dispatch.
     pub removal_workers: Vec<std::thread::JoinHandle<()>>,
-    /// Deferred worktree removals from multi-tab deletes, each waiting for a
-    /// whole session's tab PTYs to reap before firing (see
-    /// [`GroupWorktreeRemoval`]). `reap_terminating_ptys` drains these as their
-    /// members reap.
+    /// Deferred worktree removals from multi-tab deletes, each waiting for a whole
+    /// session's tab PTYs to reap; `reap_terminating_ptys` drains them.
     pub pending_group_removals: Vec<lifecycle::GroupWorktreeRemoval>,
     /// Folders dux created for deleted standalone agents, each waiting for the
-    /// agent's processes to reap before it is deleted (see
-    /// [`folder_removal::GroupFolderRemoval`]).
+    /// agent's processes to reap.
     pub pending_folder_removals: Vec<folder_removal::GroupFolderRemoval>,
-    /// In-flight detach requests, each waiting for every tab of one agent to
-    /// reap before its one outcome sentence is emitted (see
-    /// [`PendingDetach`]). `reap_terminating_ptys` drains these as their members
-    /// reap, the same way it drains `pending_group_removals`.
+    /// In-flight detach requests, each waiting for every tab of one agent to reap
+    /// before its one outcome sentence is emitted; drained by `reap_terminating_ptys`.
     pub pending_detachments: Vec<lifecycle::PendingDetach>,
-    /// Tabs a recreate is restarting, each set waiting for every one of its old
-    /// processes to reap before any starts again (see [`PendingTabRestart`]).
-    /// `reap_terminating_ptys` drains the waits; `sweep_recreate_restarts`
-    /// starts the tabs.
+    /// Tabs a recreate is restarting, each set waiting for its old processes to
+    /// reap; `sweep_recreate_restarts` then starts them.
     pub pending_tab_restarts: Vec<lifecycle::PendingTabRestart>,
     /// Project changes handed to the project-persistence worker whose
     /// completion has not been applied yet.
     pub project_writes_in_flight: usize,
-    /// Agents whose branch drifted onto a branch dux could not save, by
-    /// session id, with that branch: the drift is reported once until it saves
-    /// or moves again, rather than on every branch check.
+    /// Agents whose branch drifted onto a branch dux could not save, with that
+    /// branch; the drift is reported once until it saves or moves again.
     pub unsaved_branch_drifts: HashMap<String, String>,
     /// Whether `gh` is usable, as the last probe found.
     pub gh_status: GhStatus,
-    /// Test-only injection point for the rare synchronous worker-spawn failure
-    /// (PID/RLIMIT exhaustion in production). Consumed by the next
-    /// `spawn_background_worker` call, which then behaves exactly as the real
-    /// failure does: it logs, clears any in-flight key, and returns
-    /// `BackgroundSpawn::SpawnFailed` without starting a thread. There is no way
-    /// to provoke that failure honestly from a test without exhausting the
-    /// machine's process table, which this project does not do.
+    /// Test-only injection point for a synchronous worker-spawn failure, consumed by
+    /// the next `spawn_background_worker` call, which then behaves as the real failure does.
     #[cfg(test)]
     pub(crate) force_worker_spawn_failure: bool,
-    /// The same injection point for LOOP workers, which spawn through
-    /// `spawn_loop_worker` and take `&self`, hence the atomic rather than a
-    /// plain bool. Consumed (reset to false) by the next loop-worker spawn,
-    /// which then returns `false` without starting a thread, exactly as a real
-    /// `thread::Builder::spawn` failure does. It exists because a loop worker's
-    /// caller may be holding a single-instance slot that only it can release.
+    /// The same injection point for loop workers, which take `&self`; consumed by
+    /// the next spawn, which then returns `false` without starting a thread.
     #[cfg(test)]
     pub(crate) force_loop_worker_spawn_failure: AtomicBool,
     /// State owned by the `gh` host probe: which hosts qualify, the generation
     /// stamp that keeps overlapping probes ordered, and the program to run.
     pub gh_probe: GhProbeState,
-    /// Every pull request each agent has, found or attached, by session id:
-    /// the in-memory mirror of `session_pull_requests`. What an agent shows
-    /// is [`Engine::shown_pr`].
+    /// Every pull request each agent has, found or attached, by session id: the
+    /// in-memory mirror of `session_pull_requests`. What an agent shows is [`Engine::shown_pr`].
     pub agent_prs: HashMap<String, Vec<crate::model::AgentPr>>,
-    /// Each agent's pull-request preferences, by session id: the in-memory
-    /// mirror of `session_pr_prefs`. An agent with none has the defaults.
-    /// An agent whose `hide_created_before` is set had detection switched
-    /// off before pull requests were kept per row; one the sync finds that
-    /// GitHub opened before then is recorded out of sight.
+    /// Each agent's pull-request preferences, by session id; an agent with none has
+    /// the defaults.
     pub pr_prefs: HashMap<String, crate::model::PrPrefs>,
-    /// The agents whose last pull-request change holds in memory because its
-    /// save failed. A re-read of the store leaves their rows and preferences
-    /// alone, since the store still has what that change replaced; the next
-    /// change that saves takes them off.
+    /// The agents whose last pull-request change holds in memory because its save
+    /// failed; a re-read of the store leaves their rows alone until the next save succeeds.
     pub pr_unsaved: std::collections::HashSet<String>,
-    /// `Some` while the preferences behind `pr_prefs` could not be read,
-    /// holding when to try the read again. Until a read succeeds the sync adds
-    /// no pull request to any agent, since whether a new one belongs out of
-    /// sight is in those preferences; the ones agents already have still
-    /// refresh.
+    /// `Some` while the preferences behind `pr_prefs` could not be read, holding
+    /// when to retry; until a read succeeds the sync adds no pull request to any agent.
     pub pr_prefs_retry_at: Option<Instant>,
     /// Every branch each agent's worktree has been on, by session id, kept
     /// current wherever the branch list is written.
@@ -736,436 +584,184 @@ pub struct Engine {
     pub branch_sync_sessions: Arc<Mutex<Vec<BranchSyncEntry>>>,
     /// The agents the pull-request poller asks about, shared with it.
     pub pr_sync_sessions: Arc<Mutex<Vec<PrSyncEntry>>>,
-    /// Arm state and single-instance guard for pull-request background work.
-    /// See [`PrSyncControl`]: a bare `AtomicBool` could not keep the poller
-    /// single-instance across a fast off-then-on.
+    /// Arm state and single-instance guard for pull-request background work; see
+    /// [`PrSyncControl`].
     pub pr_sync: Arc<PrSyncControl>,
-    /// Seconds between blind PR-sync safety polls, shared with the loop thread so
-    /// a config reload can retune it live. `0` disables the blind poll (updates
-    /// then come only from one-shot checks and foreground focus). Seeded from
-    /// `config.ui.pr_poll_interval_seconds` at spawn and in `apply_reloaded_config`.
+    /// Seconds between blind PR-sync safety polls, shared with the loop so a reload
+    /// can retune it; `0` disables the poll. Seeded from config.
     pub pr_poll_interval_secs: Arc<AtomicU64>,
-    /// Seconds between blind PR-sync polls for the agents in the list's Inactive
-    /// tail, shared with the loop thread so a config reload can retune it live.
-    /// `0` stops polling them at all. Seeded from
-    /// `config.ui.pr_poll_inactive_interval_seconds` at spawn and in
-    /// [`Engine::retune_after_config_swap`].
+    /// Seconds between blind PR-sync polls for agents in the list's Inactive tail,
+    /// shared with the loop; `0` stops polling them. Seeded from config.
     pub pr_poll_inactive_interval_secs: Arc<AtomicU64>,
-    /// When the blind poll last swept the Inactive tail, shared with the poller
-    /// thread so the twelve-hour clock survives a poller respawn. The poller is
-    /// torn down and started again on every GitHub-availability flip and on
-    /// several config paths; a sweep instant living in the loop closure would
-    /// reset to zero each time, which on a flapping `gh` means the slow clock
-    /// never elapses. `None` is "never swept": the first iteration starts the
-    /// clock rather than sweeping at once, because boot's own one-shot refresh
-    /// has already covered every entry.
+    /// When the blind poll last swept the Inactive tail, shared so the slow clock
+    /// survives a poller respawn; `None` means never swept.
     pub pr_inactive_sweep_at: Arc<Mutex<Option<Instant>>>,
-    /// The session ids that were in the Inactive tail the last time the PR-sync
-    /// plan was derived. An id that leaves this set has just come back to life,
-    /// and gets one immediate check rather than waiting out the slow clock it
-    /// was on.
+    /// The session ids in the Inactive tail when the PR-sync plan was last derived;
+    /// one that leaves gets an immediate check rather than waiting out the slow clock.
     pub pr_inactive_sessions: std::collections::HashSet<String>,
-    /// Sessions that left the Inactive tail and whose one immediate
-    /// pull-request check was refused (GitHub unavailable, a check already in
-    /// flight, the debounce). The next plan rebuild retries each of them once
-    /// and then lets it go: the agent is active now, so the ordinary poll is
-    /// looking after it, and a set that retried forever would be a queue nobody
-    /// drains.
+    /// Sessions that left the Inactive tail and whose immediate check was refused;
+    /// the next plan rebuild retries each once, then lets it go.
     pub pr_return_checks_owed: std::collections::HashSet<String>,
-    /// What the pull-request sync last learned about each of an agent's
-    /// branches, by session id and then branch name: what puts the earlier
-    /// branches in turn and tells a gone ref to be looked up by head name.
-    /// Runtime only: after a restart the turns simply start over.
+    /// What the pull-request sync last learned about each of an agent's branches:
+    /// what puts the earlier branches in turn and tells a gone ref to be looked up by name. Runtime only.
     pub pr_branch_asks: HashMap<String, HashMap<String, crate::worker::BranchAskRecord>>,
-    /// Each agent's own repository, by session id: the one its worktree's
-    /// remote names, as the pull-request sync or an attach lookup last read
-    /// it. A pull request there is named `#418`, one anywhere else
-    /// `acme/infra#77`. Runtime only: until a worker has read it, no pull
-    /// request counts as the agent's own.
+    /// Each agent's own repository, by session id, as the pull-request sync or an
+    /// attach lookup last read it; a pull request there is named `#418`. Runtime only.
     pub pr_own_repos: HashMap<String, crate::git::GitHubRemote>,
-    /// The repository each agent's checkout names as its `origin`, by session
-    /// id, read from git with no GitHub access and on any host. Only the agent
-    /// list's search reads it, through [`Self::search_repository`]; naming a
-    /// pull request reads `pr_own_repos` alone. Runtime only, read when dux
-    /// starts and when an agent gains a checkout.
+    /// The repository each agent's checkout names as its `origin`, by session id, read
+    /// from git with no GitHub access; only the agent list's search reads it, through [`Self::search_repository`].
     pub checkout_repos: HashMap<String, crate::git::GitHubRemote>,
-    /// Agents whose branch moved while their pull-request check could not run
-    /// (one for the old branch was still in flight, or inside its debounce).
-    /// Each is owed exactly one check for the branch it is on, dispatched when
-    /// the running check finishes or the debounce window passes.
+    /// Agents whose branch moved while their pull-request check could not run; each
+    /// is owed exactly one check for the branch it is on.
     pub pr_branch_checks_owed: std::collections::HashSet<String>,
-    /// Seconds between branch-sync sweeps, shared with the loop thread so a
-    /// config reload can retune it live. `0` reaching the loop means "nap and
-    /// look again", never "exit": the thread stays live so
-    /// `branch_sync_worker_started` keeps meaning "a thread is live". Seeded
-    /// from `config.ui.branch_sync_interval` at spawn and in
-    /// [`Engine::retune_after_config_swap`].
+    /// Seconds between branch-sync sweeps, shared with the loop so a reload can
+    /// retune it; `0` means nap and look again, never exit. Seeded from config.
     pub branch_sync_interval_secs: Arc<AtomicU64>,
     /// Observation points on the branch-sync wait, shared with the loop thread.
     pub branch_sync_wait: Arc<BranchSyncWait>,
-    /// Active PR-check backoff windows, keyed by GitHub host (`host -> until`).
-    /// A host present with a future instant means every PR-check path (the
-    /// batched safety poll AND the event-driven one-shot checks) skips that host
-    /// until then, because its GraphQL quota ran low or `gh` is hard-failing.
-    /// Per-host so one unreachable GitHub Enterprise host doesn't pause checks
-    /// for a healthy github.com. Shared so both the loop and the one-shot checks
-    /// read and update it.
+    /// Active PR-check backoff windows by GitHub host (`host -> until`); every
+    /// PR-check path skips a host until then. Per host so one bad Enterprise host does not pause github.com.
     pub pr_backoff: Arc<Mutex<crate::gh::BackoffSnapshot>>,
-    /// Session IDs spawned with resume args and the wall-clock time the resume
-    /// attempt began. Used for one-shot fallbacks when resume exits quickly or
-    /// hangs without rendering visible output.
+    /// Session ids spawned with resume args, with the wall-clock time the resume
+    /// began, for one-shot fallbacks when it exits quickly or hangs without output.
     pub resume_fallback_candidates: HashMap<TabId, Instant>,
-    /// Tabs whose CURRENT run was launched with the provider's resume flag.
-    ///
-    /// Distinct from `resume_fallback_candidates`, which the fallback sweep
-    /// retires the moment it decides a resume needs no retry: a resume that the
-    /// provider REFUSED with real output is exactly the case that sweep drops,
-    /// and the exit path still has to know the run was a resume so it can say
-    /// so. Seeded with the candidate and cleared with the rest of the tab's
-    /// runtime, so it never outlives the run it describes.
+    /// Tabs whose current run was launched with the provider's resume flag, kept
+    /// apart from `resume_fallback_candidates` so an exit path can still tell a refused resume.
     pub resumed_tab_runs: HashSet<TabId>,
-    /// Session IDs whose worktree is currently being removed by a background
-    /// worker. Prevents duplicate delete requests from spawning a second
-    /// worker while the first is still running; also drives the dimmed
-    /// visual cue on the left pane row so the user can see the in-flight
-    /// state.
+    /// Session ids whose worktree is currently being removed by a background worker;
+    /// prevents a duplicate delete from spawning a second worker and drives the dimmed row.
     pub pending_deletions: HashSet<String>,
-    /// The live repository verdict for each STANDALONE agent's folder, keyed by
-    /// session id. A managed agent never has an entry: its worktree is a
-    /// repository by construction.
-    ///
-    /// The verdict is decided on the engine rather than re-derived per surface,
-    /// because it shells out to git and two surfaces asking at different moments
-    /// would disagree. Filled by a background probe, never on the engine thread,
-    /// at load and creation, refreshed when the changes panel opens, and carried
-    /// on the wire so a browser renders the answer the server acted on.
-    ///
-    /// An absent entry means "not probed yet", which every reader must treat as
-    /// [`crate::git::FolderRepoStatus::Indeterminate`]: quiet, honest, and no
-    /// mutations. Read it through [`Engine::folder_repo_status`], never
-    /// directly, so that default can never be forgotten.
+    /// The live repository verdict for each standalone agent's folder, by session id; absent
+    /// means "not probed yet". Read it through [`Engine::folder_repo_status`], never directly.
     pub folder_repo_statuses: HashMap<String, crate::git::FolderRepoStatus>,
-    /// Agents whose worktree branch sync last found with no branch checked out
-    /// (a detached checkout, a rebase or a bisect in progress). Runtime only:
-    /// it is a fact about the worktree right now, reported by branch sync when
-    /// it changes. Read it through [`Engine::no_branch_checked_out`].
+    /// Agents whose worktree branch sync last found with no branch checked out (a
+    /// detached checkout, rebase or bisect). Runtime only; read through [`Engine::no_branch_checked_out`].
     pub no_branch_checked_out: HashSet<String>,
-    /// The changed-files failure streaks, shared by BOTH pollers.
-    ///
-    /// One tracker so the terminal UI and the web say the same thing about the
-    /// same failing repository. Fed through
-    /// [`Engine::note_changed_files_outcome`], never directly.
+    /// The changed-files failure streaks, shared by both pollers so both surfaces say
+    /// the same thing. Fed through [`Engine::note_changed_files_outcome`], never directly.
     pub changed_files_failures: crate::changes_status::ChangedFilesFailures,
-    /// Session IDs whose worktree-removing delete has committed to tearing down
-    /// but whose worktree has not yet been removed (the whole grace window from
-    /// `begin_delete_session` through `WorktreeRemoveCompleted`). Unlike
-    /// `pending_deletions`, which is only set once the async removal worker is
-    /// actually dispatched (after the PTYs reap), this is set synchronously the
-    /// moment teardown begins, so `create_tab`/`launch_agent` can refuse to spawn a
-    /// fresh provider into a worktree that is about to be removed.
+    /// Session ids whose worktree-removing delete has committed to teardown but whose
+    /// worktree is not yet removed, so no fresh provider is spawned into it.
     pub closing_sessions: HashSet<String>,
-    /// Maps session IDs to the exact Busy message set by
-    /// `begin_delete_session`. Used by the worker event handler to decide
-    /// whether the current status-line content was set by this deletion (and
-    /// should be cleared) or by an unrelated operation (and should be left
-    /// alone). Cleared per-session when the worker event arrives.
+    /// The exact Busy message `begin_delete_session` set per session, so the worker
+    /// event handler can tell whether the status line belongs to this deletion.
     pub deletion_busy_messages: HashMap<String, StatusText>,
     /// The worktree the changed-files poller watches, shared with it.
     pub watched_worktree: Arc<Mutex<Option<PathBuf>>>,
     /// Coalescing state for [`Engine::spawn_changed_files_refresh`]: at most one
-    /// reader thread and at most one queued worktree, newest wins. Shared by
-    /// handle with the reader so the worker and the requesters agree about
-    /// whether a read is in flight.
+    /// reader thread and one queued worktree, newest wins. Shared with the reader.
     pub changed_files_refresh: Arc<Mutex<ChangedFilesRefreshQueue>>,
-    /// The session id whose worktree is currently watched for changed files.
-    /// Runtime state only (never config/persisted): paired with
-    /// `watched_worktree` so the `ViewModel` can tell a client which session the
-    /// global `staged_files`/`unstaged_files` belong to. A web client viewing a
-    /// DIFFERENT session than this global watch shows a loading state rather than
-    /// the wrong session's files (cross-tab safety). Written exclusively by
-    /// [`Engine::set_watched_session`].
+    /// The session id whose worktree is currently watched for changed files, so a
+    /// client can tell which session the global lists belong to and show a loading state for another.
     pub watched_session_id: Option<String>,
     /// Whether any provider or terminal is running, shared with the web's
     /// changed-files poller to pick its cadence.
     pub has_active_processes: Arc<AtomicBool>,
-    /// What a web serve keeps for the life of this engine, which is the life
-    /// of this dux process, rather than for one serve: the web layer's address
-    /// admission (bans held in memory, failure counts, waits). Every serve this
-    /// process starts (`dux server`, the flip, the background server turned off
-    /// and on) shares it, so a ban said to hold "until dux restarts" does.
-    /// Opaque here; the web layer owns its type.
+    /// What a web serve keeps for the life of this engine rather than one serve: the
+    /// web layer's address admission. Every serve shares it, so a ban "until dux restarts" holds.
     pub serve_memory: ServeMemory,
-    /// The audience for statuses minted while processing the CURRENT command.
-    /// Transient, never persisted: the single-threaded engine actor sets it to
-    /// the originating connection's [`StatusScope`] before processing a web
-    /// `ApplyWire` and resets it to [`StatusScope::All`] afterwards. The command
-    /// mint sites (the synchronous outcome, `op.pending_status()`, `spawn_status_op`,
-    /// and `spawn_command_worker`'s busy) stamp `scope = current_origin` so a web
-    /// operation's toasts reach only that connection. Defaults to `All`, which is
-    /// the TUI's permanent value (it never sets an origin), so TUI behaviour is
-    /// unchanged.
+    /// The audience for statuses minted while processing the current command: the
+    /// originating connection's [`StatusScope`] during a web `ApplyWire`, [`StatusScope::All`] otherwise.
     pub current_origin: crate::statusline::StatusScope,
-    /// Set of currently-running operations. See `InFlightKey` for the
-    /// allowed variants. Inserted by `mark_in_flight` before spawning a
-    /// worker; cleared by `clear_in_flight` when the worker's completion
-    /// event arrives.
+    /// Set of currently-running operations. Inserted by `mark_in_flight` before
+    /// spawning a worker and cleared when its completion event arrives.
     pub in_flight: InFlightSet,
-    /// Expected branch names for in-flight intentional renames, keyed by
-    /// session id. Set alongside `InFlightKey::BranchRename` at dispatch and
-    /// cleared in `BranchRenameCompleted`. `BranchSyncReady` consults it so it
-    /// only silently skips a mid-rename session when the observed branch is the
-    /// still-pending old name or the expected new name; an *unexpected* value
-    /// while a rename is in flight is logged rather than silently swallowed.
+    /// Expected branch names for in-flight intentional renames, by session id, so
+    /// `BranchSyncReady` skips a mid-rename session only for the old or expected new name.
     pub rename_expected: HashMap<String, RenameExpectation>,
-    /// Last-checked timestamps for the one-shot PR-check rate-limiter.
-    /// Keyed by `session_id`; written by `process_worker_event`'s
-    /// `PrStatusReady` arm and read by `spawn_pr_check_for_session` to
-    /// skip checks made within the last 10 seconds.
+    /// Last-checked timestamps for the one-shot PR-check rate limiter, written when a
+    /// check finishes and read to skip a check inside the interval.
     pub pr_last_checked: HashMap<String, Instant>,
-    /// Guard so the long-lived `changed-files` poller is spawned at most once
-    /// for the engine's life. Both `App::run` and the web engine-actor spawn
-    /// the global workers, and the in-process TUI↔server flip hands the same
-    /// engine (with its workers already running) to the other surface, which
-    /// re-calls the spawn helpers. Without this guard a flip would start a
-    /// second concurrent poller. `AtomicBool` so the `&self` spawn helper can
-    /// flip it; never shared across threads (`Engine` is `!Send`).
+    /// Guard so the long-lived `changed-files` poller is spawned at most once, because
+    /// a TUI-to-server flip re-calls the spawn helpers on the same engine.
     pub changed_files_poller_started: AtomicBool,
     /// Guard so the long-lived `branch-sync` poller is spawned at most once.
     /// Same rationale as `changed_files_poller_started`.
     pub branch_sync_worker_started: AtomicBool,
-    /// Tracks when each agent's PTY last received data. A single poller
-    /// ([`Engine::poll_pty_activity`]) consumes each provider's
-    /// `take_received_data` flag once per tick and stamps `now` here; the
-    /// streaming/"working" predicate ([`Engine::is_agent_streaming`]) reads it.
-    /// Owned by the engine (not a surface) so both the TUI and the web actor
-    /// project the same activity state, and because `take_received_data` is a
-    /// consuming read that may have exactly one poller. The TUI and web actor
-    /// never run simultaneously by construction, so single ownership is safe,
-    /// and the in-process flip carries this map across automatically with the
-    /// engine.
+    /// When each agent's PTY last received data, stamped once per tick by
+    /// [`Engine::poll_pty_activity`]. Engine-owned so both surfaces project the same activity.
     pub pty_activity: HashMap<String, Instant>,
-    /// The wall-clock time beside each companion terminal's `pty_activity`
-    /// stamp, taken at the same poll. A terminal's projected `updated_at` reads
-    /// it, because a monotonic `Instant` does not advance while the machine
-    /// sleeps and so cannot be mapped back onto the wall clock.
+    /// The wall-clock time beside each companion terminal's `pty_activity` stamp, taken
+    /// at the same poll: a monotonic `Instant` does not advance while the machine sleeps.
     pub terminal_activity_at: HashMap<String, chrono::DateTime<Utc>>,
-    /// When the user last forwarded keystrokes to each agent's PTY. The terminal
-    /// echoes typing back as PTY output, which would otherwise read as the agent
-    /// streaming ([`Engine::is_agent_streaming`]) and falsely light the working
-    /// indicator, so the predicate voids streaming while an entry is fresh.
-    /// Stamped through [`Engine::note_pty_input`] when forwarding interactive
-    /// input to an agent, never for a companion terminal, whose output does not
-    /// feed an agent's working state. Engine-owned for the same reason as
-    /// `pty_activity`: every surface must project identical working state.
-    ///
-    /// Invariant: cleared wherever `pty_activity` is cleared, so the two never
-    /// drift; a new teardown path must drop both entries.
+    /// When the user last forwarded keystrokes to each agent's PTY, so the terminal's
+    /// echoed typing does not read as the agent streaming. Stamped through [`Engine::note_pty_input`].
     pub pty_input: HashMap<String, Instant>,
-    /// When a pointer report (a wheel notch or a click) was last forwarded to
-    /// each PTY, and for how long it suppresses. Separate from `pty_input`
-    /// because the two answer opposite questions about the same byte: a
-    /// forwarded wheel must never read as the user typing, but it does make the
-    /// child repaint, and a repaint the user asked for is not the agent working.
-    /// While an entry here is fresh, [`Engine::is_agent_streaming`] stops
-    /// inferring working from output text and defers to the agent's own
-    /// `OSC 9;4` report. The window is per entry rather than one constant,
-    /// because a scroll and a click suppress for very different lengths (see
-    /// [`pointer_suppression_window`]). Stamped through
-    /// [`Engine::note_pty_write`].
-    ///
-    /// Invariant, as for `pty_input`: cleared wherever `pty_activity` is
-    /// cleared, so the maps never drift.
+    /// When a pointer report was last forwarded to each PTY and for how long it suppresses,
+    /// so a repaint the user asked for does not read as the agent working.
     pub pty_pointer: HashMap<String, PointerStamp>,
-    /// PTYs somebody sent input to during the run now in flight: a keystroke,
-    /// a paste, a macro, a click or a wheel notch, from either surface. Answers
-    /// "did anybody use this run", which exempts a brief run from the rapid-exit
-    /// failure (see [`RAPID_EXIT_WINDOW`]).
-    /// Separate from `pty_input`, which answers "is somebody typing right now"
-    /// for the Typing cue, echo suppression and attention, so marking a write
-    /// here never changes any of those. Traffic nobody caused is never marked: a
-    /// focus report is classified out by [`Engine::note_pty_used`], and the
-    /// emulator's own query replies never pass through a surface's write path.
-    ///
-    /// Invariant, as for `pty_input`: cleared wherever `pty_activity` is
-    /// cleared, so an entry can only belong to the run in flight.
+    /// PTYs somebody sent input to during the run in flight, from either surface; it
+    /// exempts a brief run from the rapid-exit failure. Marked through [`Engine::note_pty_used`].
     pub pty_used: HashSet<String>,
-    /// Tabs (keyed by tab id) that have raised a "needs attention" signal that
-    /// has not yet been looked at. Memory-only runtime state, never persisted.
-    /// Like `working`/`has_output`, it does not survive a restart.
-    /// Populated by [`Engine::poll_agent_signals`] (which suppresses a signal on
-    /// a tab the user is engaged with) and cleared when the user looks at or
-    /// tears down the tab. The sidebar rolls this up across an agent's tabs.
+    /// Tabs that raised a "needs attention" signal not yet looked at; populated by
+    /// [`Engine::poll_agent_signals`] and cleared when the user looks at or tears down the tab.
     pub needs_attention: HashSet<TabId>,
-    /// Tabs, keyed by tab id, whose last run ended badly: a launch that failed
-    /// outright, or a process that exited non-zero. The value is the verdict
-    /// (see [`crate::tab_verdict::TabRunVerdict`]): how the run ended, when, and
-    /// the last lines it had on screen, captured once as it ended. The card it
-    /// exists for is a diagnosis surface, so it carries the diagnosis rather
-    /// than a boolean's "something went wrong". Published per tab as
-    /// [`crate::viewmodel::AgentTabView::last_run_failed`], whose truth is that
-    /// an entry exists, and
-    /// [`crate::viewmodel::AgentTabView::last_run_verdict`]. It is what stops a
-    /// surface from launching a dormant tab on selection alone, so a tab that
-    /// keeps failing does not relaunch every time the user looks at it.
-    ///
-    /// Unlike every other tab-keyed map this one is not about a live process; it
-    /// exists to outlive the process it describes. Cleared when a launch is
-    /// dispatched for the tab, since any launch is somebody asking for one, and
-    /// forgotten when the tab's row goes. [`Engine::clear_tab_runtime`] clears
-    /// it too, because every deliberate end funnels there; the exit prune is the
-    /// one caller that must not lose the verdict, and it records it after
-    /// calling that teardown.
-    ///
-    /// Memory-only, like `needs_attention`, so every tab comes back dormant with
-    /// a clean slate and a restart is a way out of a tab that was failing.
+    /// Tabs whose last run ended badly, with its verdict (how it ended, when, the
+    /// last lines on screen). It stops a surface from relaunching a dormant tab on selection alone.
     pub failed_tab_runs: HashMap<TabId, crate::tab_verdict::TabRunVerdict>,
-    /// The most recent `OSC 9;4` progress report per tab (keyed by tab id), with
-    /// the moment the engine observed it. [`Engine::is_agent_streaming`] treats a
-    /// fresh report as authoritative for the "working" indicator, overriding the
-    /// output-activity heuristic; a stale report (older than
-    /// [`PROGRESS_AUTHORITY_WINDOW`]) is ignored and the heuristic resumes.
-    /// Memory-only; dropped on tab teardown so a crashed agent can never leave a
-    /// spinner stuck on.
+    /// The most recent `OSC 9;4` progress report per tab; a fresh one is authoritative
+    /// for "working" and a stale one is ignored. Dropped on tab teardown.
     pub pty_progress: HashMap<TabId, ProgressReport>,
-    /// Wall-clock timestamp of when the user was last actively looking at each
-    /// tab (keyed by tab id): the TUI stamps the focused-interactive agent tab
-    /// each tick; the web stamps a tab on PTY subscribe (opening its live view).
-    /// A fresh entry (within [`ATTENTION_ENGAGED_WINDOW`]) both suppresses a new
-    /// attention signal and clears an existing one, so an agent you are already
-    /// looking at never nags you. Typing is handled separately via `pty_input`.
+    /// Wall-clock time the user last looked at each tab; a fresh entry suppresses a
+    /// new attention signal and clears an existing one. Typing is tracked separately.
     pub agent_viewed: HashMap<TabId, Instant>,
-    /// Wall-clock timestamp of the last companion-terminal foreground refresh.
-    /// [`Engine::refresh_terminal_foregrounds`] throttles itself against this so
-    /// callers can invoke it every tick while the actual `tcgetpgrp` probe runs
-    /// at most once per [`FOREGROUND_REFRESH_INTERVAL`]. `None` until the first
-    /// refresh runs. Wall-clock, not tick counts.
+    /// Wall-clock time of the last companion-terminal foreground refresh, throttling
+    /// the per-tick call to one `tcgetpgrp` probe per interval; `None` until the first refresh.
     pub last_foreground_refresh: Option<Instant>,
 
-    /// Web-side `HandlerStatusOp`s awaiting completion, keyed by the op's opaque
-    /// id. These three ops run entirely server-side (the web actor drives them);
-    /// the busy is emitted from `apply_wire` carrying the op's id, and the final
-    /// is resolved when the operation's worker chain completes. The TUI drives the
-    /// same worker chains with `status_op_id == None`, so these registries stay
-    /// empty for it. The op is popped (consumed) exactly once at resolution.
-    ///
-    /// Checkout-default-branch: resolved in `process_worker_event`'s
-    /// `NonDefaultBranchCheckoutCompleted` handler (both Ok and Err finals are
-    /// produced there).
+    /// Web-side `HandlerStatusOp`s awaiting completion, keyed by the op's opaque id.
+    /// The web actor drives them; the TUI drives the same chains with no op, so these stay empty for it.
     pub pending_web_checkout_ops: HashMap<String, HandlerStatusOp<WebCheckoutOutcome>>,
-    /// "Change base branch" ops, keyed by the op's opaque id. Unlike the three
-    /// web registries around it this one serves BOTH surfaces: every change,
-    /// whichever surface asked, runs through
-    /// [`Engine::change_project_base_branch`], which registers its op here, and
-    /// `process_worker_event`'s `ProjectBaseBranchChanged` handler consumes it
-    /// once with the final.
+    /// "Change base branch" ops by opaque id; this one serves both surfaces, since
+    /// every change runs through [`Engine::change_project_base_branch`], which registers its op.
     pub pending_change_base_ops: HashMap<String, HandlerStatusOp<ChangeBaseOutcome>>,
-    /// Add-project "Check Out & Add": SUCCESS is resolved in
-    /// `drive_add_project_followup` (after the inline add); the switch FAILURE is
-    /// resolved in `process_worker_event`'s `NonDefaultBranchCheckoutCompleted`
-    /// Err handler. Mutually exclusive, so the op is consumed once.
+    /// Add-project "Check Out & Add" ops: success is resolved after the inline add,
+    /// the switch failure in the worker event handler.
     pub pending_web_add_project_ops: HashMap<String, HandlerStatusOp<WebAddProjectOutcome>>,
-    /// New-agent-from-PR lookup: the SUCCESS handoff (the lookup resolved, the
-    /// create dispatch's busy, keyed by the shared create op's opaque id, takes
-    /// over) is resolved in `drive_pr_lookup_followup` as a `Final::Clear`; the
-    /// lookup FAILURE is resolved in `process_worker_event`'s `PullRequestResolved`
-    /// Err handler.
+    /// New-agent-from-PR lookup ops: success hands off to the create dispatch's busy,
+    /// the failure resolves in the worker event handler.
     pub pending_web_pr_lookup_ops: HashMap<String, HandlerStatusOp<WebPrLookupOutcome>>,
-    /// Project settings a browser asked for, by the id their
-    /// `ProjectPersistenceCompleted` carries: added by
-    /// [`Engine::dispatch_project_setting`] and removed by the web layer when
-    /// it answers the browser. Routing reads it, so the web is the one surface
-    /// that mirrors such a save into `config.toml` and reports it.
+    /// Project settings a browser asked for, by the id their completion carries; the
+    /// web layer removes them when it answers, and routing reads them.
     pub pending_web_project_saves: HashSet<String>,
-    /// Repository clones, for either surface: each one's op waiting on its
-    /// worker, and the git processes quitting dux stops. A clone that stops
-    /// short of a project resolves its op in `process_worker_event`; one ready
-    /// to add hands off to its agent create in [`Engine::finish_clone`].
+    /// Repository clones for either surface: each one's op waiting on its worker,
+    /// and the git processes quitting dux stops.
     pub clones: crate::clone_project::Clones,
-    /// Manual PR-attach ops (the "Resolving PR to attach…" busy). SHARED by
-    /// both surfaces, because the whole resolve→attach flow completes
-    /// engine-side: the busy is minted in
-    /// [`Engine::dispatch_attach_pull_request`] and the final (attached, or the
-    /// failure) is resolved in `process_worker_event`'s `PullRequestResolved`
-    /// attach arm. One keyed op spans resolve→attach; the `AttachPullRequest`
-    /// wire command itself mints no second busy.
+    /// Manual PR-attach ops, shared by both surfaces: one keyed op spans resolve and
+    /// attach, minted in [`Engine::dispatch_attach_pull_request`] and resolved in the worker event handler.
     pub pending_pr_attach_ops: HashMap<String, HandlerStatusOp<PrAttachOutcome>>,
-    /// Recreate-working-copy ops (the "Recreating the working copy for agent …"
-    /// busy), SHARED by both surfaces because the whole flow completes
-    /// engine-side. Keyed by **session id**, which is what the completion
-    /// `WorkingCopyRecreated` event carries, and consumed exactly once by
-    /// `process_working_copy_recreated`, which resolves it against a
-    /// [`RecreateOutcome`] it can only assemble there, or handed on to a
-    /// [`PendingTabRestart`] when the confirmation asked for the tabs that
-    /// cannot follow the folder to be restarted.
+    /// Recreate-working-copy ops, shared by both surfaces and keyed by session id;
+    /// the completion resolves it, or hands it to a pending tab restart.
     pub pending_recreate_ops: HashMap<String, PendingRecreate>,
-    /// Web-side async worktree-deletion ops (the "Removing worktree for agent …"
-    /// busy). Keyed by **session id** (the completion `WorktreeRemoveCompleted`
-    /// event carries `session_id`, so it is the natural correlation handle), not
-    /// the op's opaque id. The busy is emitted from `drive_delete_followup`'s
-    /// `AsyncStarted` branch carrying the op's id; the final is resolved in the
-    /// same followup's `WorktreeRemoveSucceeded` / `WorktreeRemoveFailed` branches
-    /// against a [`WebDeleteOutcome`]. The TUI drives the same worker chain but
-    /// keeps its own op in the App layer, so this registry stays empty for it.
+    /// Web-side async worktree-deletion ops, keyed by session id; the delete followup
+    /// mints the busy and resolves the final. The TUI keeps its op in the App layer.
     pub pending_delete_ops_web: HashMap<String, HandlerStatusOp<WebDeleteOutcome>>,
-    /// Snapshot of the agent a deferred WEB delete is about, because the web vanishes the
-    /// record at dispatch: inserted there, consumed by the completion either way, unread by
-    /// the TUI path, which still holds the record when its own completion lands.
+    /// Snapshot of the agent a deferred web delete is about, since the web vanishes
+    /// the record at dispatch; consumed by the completion either way.
     pub pending_delete_reports_web: HashMap<String, crate::wire::DeleteReportFacts>,
 
-    /// Create-agent ops: the create busy and its progress re-emits, shared by
-    /// every surface because the busy is emitted engine-side and its final
-    /// wording is identical everywhere. Keyed by the op's opaque id, which
-    /// threads from the `DispatchCreateAgentRequest` dispatch through
-    /// `AgentLaunchKind::Create.status_op_id` so it survives the worktree
-    /// creation and PTY launch and is still present at completion. Resolved
-    /// engine-side against a [`CreateLaunchOutcome`], producing a keyed `Status`
-    /// reaction returned alongside the View as a `Multi`. Progress re-emits
-    /// through `op.progress(message)` without consuming the op.
+    /// Create-agent ops, keyed by the opaque id that threads from the request dispatch
+    /// to completion; resolved engine-side, with progress re-emitted without consuming the op.
     pub pending_create_ops: HashMap<String, HandlerStatusOp<CreateLaunchOutcome>>,
 
-    /// Web-side reconnect / force-restart launch ops (the "Launching agent…" /
-    /// "Starting fresh agent…" busy). The web counterpart to the TUI's
-    /// `App.pending_reconnect_ops`: the TUI and web both resolve these from the
-    /// `AgentLaunchReady`/`AgentLaunchFailed` View, but each on its OWN surface so
-    /// the engine does not double-emit. Keyed by **session id** (the launch
-    /// completion carries the session, the natural correlation handle). The busy
-    /// is minted in `reconnect_session`; the final is resolved in
-    /// `drive_web_launch_followup` against a [`LaunchOutcome`]. Empty for the
-    /// TUI, which keeps its own op in the App layer.
+    /// Web-side reconnect and force-restart launch ops, keyed by session id; the web
+    /// resolves them from the launch view on its own surface. Empty for the TUI, which keeps its own op.
     pub pending_web_launch_ops: HashMap<String, HandlerStatusOp<LaunchOutcome>>,
 
-    /// The status keys of operations that are still running, shared by handle
-    /// with whichever surface's [`crate::statusline::KeyedStatusController`] is
-    /// rendering them.
-    ///
-    /// The whole answer to whether a spinner has been abandoned or the work is
-    /// merely slow: the engine registers a key when it starts the operation
-    /// behind it, and the controller retires the key when a final lands on it.
-    /// It does not enumerate the op registries above, which are not the only
-    /// things that emit a keyed busy, and an enumeration is a list a future
-    /// registry gets left off. See [`crate::statusline::LiveStatusKeys`] for how
-    /// each half fails safely.
+    /// The status keys of operations still running, registered when an operation
+    /// starts and retired when a final lands. Liveness is read from here, never by enumerating the op registries.
     pub live_status_keys: crate::statusline::LiveStatusKeys,
 
-    /// The opaque create-op id minted by the MOST RECENT synchronous
-    /// `DispatchCreateAgentRequest` dispatch within the current `apply_wire`
-    /// call, surfaced to the caller as [`crate::wire::WireCommandOutcome::created_op_id`].
-    /// `apply_wire` clears this to `None` before dispatching and reads (takes) it
-    /// after, so the value reflects exactly this command's create. The engine
-    /// actor is single-threaded, so there is no cross-command race. It lets a REST
-    /// create handler correlate ITS exact new session via
-    /// [`Engine::created_session_for_op`] instead of a racy "first id not in the
-    /// pre-snapshot" set-difference (which could return a concurrent create's
-    /// session). `None` for every non-create command and for the from-PR create
-    /// (whose create op is minted later, inside the PR-lookup followup).
+    /// The opaque create-op id minted by the most recent synchronous
+    /// `DispatchCreateAgentRequest` in this `apply_wire` call; `None` for every other command.
     pub last_created_op_id: Option<String>,
 
     /// What a client that asked for a change can learn about how it ended. See
     /// [`crate::operations`] for the ids and the completion points.
     pub operations: crate::operations::Operations,
 
-    /// The record of the change [`Engine::apply_wire_operation`] is dispatching
-    /// right now, for facts learned before the change has a key of its own.
+    /// The record of the change [`Engine::apply_wire_operation`] is dispatching right
+    /// now, for facts learned before the change has a key of its own.
     pub operation_in_dispatch: Option<String>,
 
     /// Who is attached to which agent tab and terminal, asked by every change
@@ -1176,23 +772,17 @@ pub struct Engine {
     /// layer around each request, and `None` means the terminal UI asked.
     pub dispatch_policy: Option<crate::attachments::Policy>,
 
-    /// Maps a create op's opaque id to the session it produced (and when), filled
-    /// in the launch-ready Create branch once the worker-minted session lands. A
-    /// REST create handler holding the op id (from `WireCommandOutcome.created_op_id`)
-    /// resolves its exact session here. Bounded: pruned on every insert of entries
-    /// past [`CREATED_SESSION_TTL`] or whose session no longer exists, so a
-    /// long-running server cannot accumulate stale entries.
+    /// Maps a create op's opaque id to the session it produced and when, pruned once
+    /// entries pass [`CREATED_SESSION_TTL`] or their session is gone.
     pub created_session_by_op: HashMap<String, (String, Instant)>,
 
-    /// Removal coordination: the per-worktree registry of operations in flight,
-    /// the removals announced on it, and the project-delete cascades waiting
-    /// on them. See [`removal`].
+    /// Removal coordination: the per-worktree registry of operations in flight, the
+    /// removals announced on it, and the project-delete cascades waiting on them.
     pub removal_coordination: RemovalCoordination,
 }
 
-/// Shows what the engine is managing (its paths, projects, agents and tabs);
-/// the runtime machinery around them (process handles, workers, caches) is
-/// left out.
+/// Shows what the engine is managing (paths, projects, agents, tabs); the runtime
+/// machinery around them is left out.
 impl std::fmt::Debug for Engine {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Engine")
@@ -1205,10 +795,7 @@ impl std::fmt::Debug for Engine {
 }
 
 /// Handler-computed outcome for a create-agent op (see
-/// [`Engine::pending_create_ops`]). The create launch resolves to one of these in
-/// the engine's launch-ready / launch-failed handlers; the resolver (declared at
-/// the `DispatchCreateAgentRequest` dispatch site) maps it to the final user
-/// message, byte-identical to the pre-op wording on both surfaces.
+/// [`Engine::pending_create_ops`]), mapped to the final user message by its resolver.
 #[derive(Debug)]
 pub enum CreateLaunchOutcome {
     /// The session was committed and the agent surface is ready. `status_message`
@@ -1216,18 +803,15 @@ pub enum CreateLaunchOutcome {
     Committed {
         /// The create's success line.
         status_message: StatusText,
-        /// Which surfaces withhold that line. A create whose pane launches and
-        /// streams confirms nothing; one whose sentence carries a fact the
-        /// screen does not show still does.
+        /// Which surfaces withhold that line: a create whose pane launches and
+        /// streams confirms nothing, one carrying a fact the screen does not show still does.
         quiet_on: crate::statusline::QuietSurfaces,
         /// The line is a warning rather than an info: it carries something the
         /// user must act on, so it stays on screen longer.
         warns: bool,
     },
     /// The session committed but its startup command failed; `branch_name` and
-    /// `error` build the startup-failure line, and `notes` (what the create's
-    /// notes said, such as that the agent is a fresh copy of a pull request)
-    /// follow it when there were any.
+    /// `error` build the line, with `notes` following when there were any.
     StartupFailed {
         /// The agent's name.
         branch_name: String,
@@ -1250,8 +834,7 @@ pub enum CreateLaunchOutcome {
         left_branch: Option<String>,
     },
     /// The launch (or the create worker) failed; `message` is the already-formatted
-    /// error line. `attempted_name` is the name the create had settled on, when
-    /// it had.
+    /// error line.
     Failed {
         /// The failure line.
         message: StatusText,
@@ -1260,20 +843,16 @@ pub enum CreateLaunchOutcome {
     },
 }
 
-/// Handler-computed outcome for a reconnect / force-restart launch op, shared by
-/// BOTH surfaces (the web's [`Engine::pending_web_launch_ops`] and the TUI's
-/// `App::pending_reconnect_ops`). The resolver maps it to the final user message
-/// via [`launch_outcome_final`], the ONE mapper both surfaces call so the wording
-/// cannot drift.
+/// Handler-computed outcome for a reconnect or force-restart launch op, shared by
+/// both surfaces and mapped by [`launch_outcome_final`] so the wording cannot drift.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchOutcome {
     /// Reconnect / force-reconnect succeeded; `status_message` is the success line.
     Ready {
         /// The success line.
         status_message: StatusText,
-        /// Which surfaces withhold that line. A resumed pane relaunches and
-        /// paints its prior conversation, so it confirms nothing; a pane that
-        /// comes up empty still has to say why.
+        /// Which surfaces withhold that line: a resumed pane paints its prior
+        /// conversation and confirms nothing; a pane that comes up empty still says why.
         quiet_on: crate::statusline::QuietSurfaces,
     },
     /// Reconnect failed; `branch_name`/`message` build the reconnect-failure line.
@@ -1324,13 +903,7 @@ pub fn launch_outcome_final(o: &LaunchOutcome) -> Final {
 }
 
 /// Handler-computed outcome for a recreate of a working copy (see
-/// [`Engine::pending_recreate_ops`]).
-///
-/// The checkout's own answer travels with what the agent was RUNNING when it
-/// landed, which is why this op resolves in the handler at all: the tab the
-/// confirmation warned about may have been stopped while the checkout ran, and a
-/// final telling the user to stop a process that already ended is a lie the
-/// dispatch could not have avoided.
+/// [`Engine::pending_recreate_ops`]), carrying what the agent was running when the checkout landed.
 #[derive(Debug)]
 pub struct RecreateOutcome {
     /// The branch arm the checkout took, or the sentence explaining what stopped
@@ -1343,34 +916,22 @@ pub struct RecreateOutcome {
     pub restart: Option<crate::working_copy::TabRestartReport>,
 }
 
-/// A recreate waiting for its checkout: the status op its outcome resolves,
-/// and, when the confirmation asked for the tabs that cannot follow the folder
-/// to be restarted once the checkout lands, which tabs those were when it
-/// asked.
+/// A recreate waiting for its checkout: the status op its outcome resolves, and the
+/// tabs that cannot follow the folder, to restart once the checkout lands.
 #[derive(Debug)]
 pub struct PendingRecreate {
     pub(crate) op: HandlerStatusOp<RecreateOutcome>,
-    /// The tabs to restart, captured with the request: exactly the set the
-    /// attachment guard reserved, so a tab that comes up during the checkout,
-    /// which nothing reserved and somebody may have attached to since, is
-    /// never stopped. `None` when no restart was asked for.
+    /// The tabs to restart, exactly the set the attachment guard reserved; `None`
+    /// when no restart was asked for.
     pub(crate) restart_targets: Option<Vec<(TabId, crate::model::ProviderKind)>>,
 }
 
 /// Handler-computed outcome for a web async worktree-deletion op (see
-/// [`Engine::pending_delete_ops_web`]). The completion event knows whether the
-/// git removal succeeded; the followup additionally observes whether the session
-/// record is still present (driving the `FinishDeleteSession` cascade vs the
-/// already-gone fallback). The resolver (declared at dispatch) maps this to the
-/// final user message, byte-identical to the pre-op web wording.
+/// [`Engine::pending_delete_ops_web`]), mapped to the final user message by its resolver.
 #[derive(Debug)]
 pub enum WebDeleteOutcome {
-    /// Git removal succeeded and a report could be authored for it: either the
-    /// session was still present and the `FinishDeleteSession` cascade produced
-    /// this message, or the web's deferred delete had vanished it and the
-    /// message came from the snapshot it left behind. `refused` is true when git
-    /// would not delete one of the branches, which leaves the user something to
-    /// clean up and is the difference between an info and a warning.
+    /// Git removal succeeded and a report could be authored for it; `refused` is
+    /// true when git would not delete one of the branches.
     Succeeded {
         /// The report.
         message: StatusText,
@@ -1394,12 +955,8 @@ pub enum WebDeleteOutcome {
     },
 }
 
-/// Handler-computed outcome for the web checkout-project-default-branch op. The
-/// final message is built by the op's resolver from this plus the project name
-/// captured at dispatch. Covers every terminal path of the two-worker chain: the
-/// inspection (worker 1) can short-circuit with already-leading / heuristic /
-/// inspect-failed before any switch runs, and the switch (worker 2) finishes
-/// with success / failure.
+/// Handler-computed outcome for the web checkout-project-default-branch op, covering
+/// every terminal path of the two-worker chain.
 #[derive(Debug)]
 pub enum WebCheckoutOutcome {
     /// The `git switch` (worker 2) succeeded onto `target_branch`; `base` says
@@ -1437,9 +994,8 @@ pub enum WebCheckoutOutcome {
     },
 }
 
-/// What a finished "check out the default branch" did to the project's base,
-/// the branch new worktrees start from. The base moves only once SQLite has
-/// saved it, so memory and disk always agree on it.
+/// What a finished "check out the default branch" did to the project's base. The
+/// base moves only once SQLite has saved it, so memory and disk always agree.
 #[derive(Debug)]
 pub enum ProjectBaseAdoption {
     /// It already was the checked-out branch.
@@ -1528,9 +1084,8 @@ impl ProjectBaseAdoption {
     }
 }
 
-/// What a finished "Change base branch" came to, computed where its worker's
-/// answer lands so the base can be saved first. Resolved into the one final
-/// both surfaces show by [`change_base_final`].
+/// What a finished "Change base branch" came to; resolved into the one final both
+/// surfaces show by [`change_base_final`].
 #[derive(Debug)]
 pub enum ChangeBaseOutcome {
     /// The folder is on `branch` (switched just now, or already there) and the
@@ -1569,12 +1124,8 @@ fn push_quoted_list(text: &mut StatusText, names: &[String]) {
     }
 }
 
-/// The final for a "Change base branch", for both surfaces.
-///
-/// A failed switch and a failed save are STICKY: the folder or the database
-/// needs fixing outside the toast before the action can run again. The other
-/// refusals are plain errors, because picking again from a fresh list is the
-/// whole fix.
+/// The final for a "Change base branch", for both surfaces. A failed switch or save
+/// is sticky; the other refusals are plain errors, because picking again is the whole fix.
 pub(crate) fn change_base_final(project_name: &str, outcome: &ChangeBaseOutcome) -> Final {
     match outcome {
         ChangeBaseOutcome::Changed {
@@ -1628,11 +1179,7 @@ fn change_base_refusal_final(
             ": no local branch or branch on origin has that name any more. Open the \
          branch list again and pick from what is there now."
         ]),
-        // Every way out offered here frees the branch AND keeps it: the
-        // user wants that branch as the base, and both delete dialogs tick
-        // their branch box by default for a branch dux made. Each holder
-        // gets the one way out that works for it, through dux's own
-        // confirmed dialogs, never a worktree removed by hand.
+        // Every way out frees the branch AND keeps it: the user wants it as the base.
         BaseBranchChangeFailure::Held { holder, by } => {
             branch_held_final(project_name, branch, holder, by)
         }
@@ -1749,9 +1296,8 @@ fn branch_held_final(
     }
 }
 
-/// The confirmation for a finished "Change base branch". Both surfaces print
-/// exactly this: the checkout sentence, the base's move said out loud when it
-/// moved, and a sentence of its own when nothing needed to change at all.
+/// The confirmation for a finished "Change base branch": the checkout sentence, the
+/// base's move when it moved, and a sentence when nothing needed to change.
 pub(crate) fn change_base_branch_message(
     project_name: &str,
     branch: &str,
@@ -1779,9 +1325,8 @@ pub(crate) enum FolderOnBranch {
     CheckedOut,
 }
 
-/// The refusal for a "Change base branch" on a project whose folder is gone,
-/// from the engine and from the web's branch listing alike (which relay its
-/// plain spelling, [`StatusText::message`], as an error body).
+/// The refusal for a "Change base branch" on a project whose folder is gone, for
+/// the engine and the web's branch listing alike.
 pub fn change_base_branch_path_missing_message(project_name: &str) -> StatusText {
     status_text![
         "Cannot change base branch: path not found for ",
@@ -1800,9 +1345,8 @@ pub(crate) fn change_base_branch_busy_message(project_name: &str, branch: &str) 
     ]
 }
 
-/// The confirmation for a finished "check out the default branch" on an
-/// existing project. Both surfaces print exactly this. The base only lives in
-/// the project info, so a move is said out loud rather than left to be noticed.
+/// The confirmation for a finished "check out the default branch" on an existing
+/// project; a base move is said out loud rather than left to be noticed.
 pub fn checkout_default_branch_message(
     project_name: &str,
     target_branch: &str,
@@ -1835,10 +1379,8 @@ pub(crate) fn already_on_default_branch_message(
     ]
 }
 
-/// The body of the "check out the default branch?" confirmation both surfaces
-/// show before anything runs. `stored_base` is the branch new worktrees start
-/// from today; the default itself is only known once dux looks, so it is named
-/// generically. The browser prints the same words (`lib/checkoutDefaultBranch.ts`).
+/// The body of the "check out the default branch?" confirmation both surfaces show;
+/// `stored_base` is the branch new worktrees start from today.
 pub fn checkout_default_branch_confirm_body(
     project_name: &str,
     stored_base: Option<&str>,
@@ -1846,9 +1388,8 @@ pub fn checkout_default_branch_confirm_body(
     checkout_default_branch_confirm_prose(project_name, stored_base).plain()
 }
 
-/// [`checkout_default_branch_confirm_body`] as prose, the project and its base
-/// marked so each surface draws them as chips. Pinned against the browser's
-/// `checkoutDefaultBranchProse` by `tests/fixtures/prose_cross_language.json`.
+/// [`checkout_default_branch_confirm_body`] as prose, the project and its base marked
+/// as chips; pinned against the browser's `checkoutDefaultBranchProse`.
 pub fn checkout_default_branch_confirm_prose(
     project_name: &str,
     stored_base: Option<&str>,
@@ -1866,12 +1407,8 @@ pub fn checkout_default_branch_confirm_prose(
     }
 }
 
-/// The body of the "change base branch?" confirmation both surfaces show
-/// before anything runs: the folder switches to `to`, and new worktrees branch
-/// from `to` afterwards instead of `from`, the base recorded today (`None`,
-/// or empty, when the project has none yet). The project and both branches are chips.
-/// Pinned against the browser's `changeBaseBranchProse`
-/// (`lib/changeBaseBranch.ts`) by `tests/fixtures/prose_cross_language.json`.
+/// The body of the "change base branch?" confirmation both surfaces show: the folder
+/// switches to `to`, and new worktrees branch from `to` afterwards instead of `from`.
 pub fn change_base_branch_confirm_prose(
     project_name: &str,
     from: Option<&str>,
@@ -1905,9 +1442,8 @@ pub fn change_base_branch_confirm_prose(
     }
 }
 
-/// The refusal when an operation that switches the project folder's branch is
-/// already running there (see [`ProjectFolderAction`]), naming the running one:
-/// an ordinary warning, because waiting is all it asks. Both surfaces print it.
+/// The refusal when an operation that switches the project folder's branch is already
+/// running there, naming it; an ordinary warning, because waiting is all it asks.
 pub(crate) fn project_folder_busy_message(
     project_name: &str,
     running: ProjectFolderAction,
@@ -1993,9 +1529,8 @@ pub enum WebAddProjectOutcome {
 /// Handler-computed outcome for the web new-agent-from-PR lookup op.
 #[derive(Debug)]
 pub enum WebPrLookupOutcome {
-    /// The lookup resolved and the create dispatch took over (its busy, keyed by
-    /// the shared create op's opaque id, now owns the spinner), so this op's busy
-    /// is cleared with no message.
+    /// The lookup resolved and the create dispatch took over, so this op's busy is
+    /// cleared with no message.
     HandedOff,
     /// The lookup failed; `message` is the already-formatted error line.
     Failed {
@@ -2019,16 +1554,13 @@ pub enum PrAttachOutcome {
         /// The error line.
         message: StatusText,
     },
-    /// The agent the lookup was for is gone by the time the answer landed.
-    /// There is nothing to attach it to and nothing on either surface the
-    /// sentence could be about, so the operation ends with its spinner retired
-    /// and no message at all.
+    /// The agent the lookup was for is gone, so the operation ends with its spinner
+    /// retired and no message.
     AgentGone,
 }
 
-/// The one mapping from a manual PR-attach outcome to the status the surfaces
-/// show. Shared by the dispatch site and the tests so a fourth outcome cannot
-/// be given a different ending in one of them.
+/// The one mapping from a manual PR-attach outcome to the status the surfaces show,
+/// shared so an outcome cannot end differently in two places.
 pub(crate) fn pr_attach_final(outcome: &PrAttachOutcome) -> Final {
     match outcome {
         PrAttachOutcome::Attached { message } => Final::info(message.clone()),
@@ -2037,68 +1569,24 @@ pub(crate) fn pr_attach_final(outcome: &PrAttachOutcome) -> Final {
     }
 }
 
-/// How recently an agent must have emitted PTY output to count as actively
-/// streaming ("working"). Shared by the TUI spinner and the web `ViewModel` so
-/// both surfaces use an identical window.
-///
-/// This is a *hysteresis* window, not a precise timestamp exposure: the
-/// `working` boolean stays stable while an agent streams steadily, so the
-/// change-only `ViewModel` watch channel only pushes on transitions (idle→working
-/// and working→idle), never on every byte. See [`crate::viewmodel::SessionView`].
+/// How recently an agent must have emitted PTY output to count as streaming
+/// ("working"), shared so both surfaces use an identical window.
 pub const AGENT_STREAMING_WINDOW: Duration = Duration::from_secs(1);
 
-/// How long after the user forwards keystrokes to an agent's PTY the
-/// streaming/"working" indicator stays suppressed. The terminal echoes the
-/// user's own typing straight back as PTY output, so without this the act of
-/// typing reads as the agent producing output (see [`AGENT_STREAMING_WINDOW`]).
-/// The window is slightly longer than the output hysteresis so the trailing
-/// echo of the last keystroke fully ages out before the indicator can return;
-/// genuine agent output continuing past it re-lights the indicator on the next
-/// tick. Shared by the TUI spinner and the web `ViewModel` through
-/// [`Engine::is_agent_streaming`].
+/// How long after keystrokes reach an agent's PTY the "working" indicator stays
+/// suppressed, so the terminal's echo of the typing does not read as agent output.
 pub(crate) const AGENT_INPUT_SUPPRESSION_WINDOW: Duration = Duration::from_millis(1250);
 
-/// How long after a WHEEL notch is forwarded to a PTY the output-activity
-/// heuristic stays suppressed for it. A child with mouse reporting on repaints
-/// its whole grid in response, and that repaint is output the USER caused, not
-/// work the agent started, so reading it as "working" lights the indicator for
-/// the entire time somebody scrolls. While this window is open the working
-/// decision defers to the agent's own `OSC 9;4` progress report instead (see
-/// [`Engine::is_agent_streaming`]).
-///
-/// Only some providers can answer that deferral; the ones that do not leave a
-/// genuinely busy agent reading idle for the length of this window, which is the
-/// price of not lighting the indicator every time somebody scrolls an idle one.
-///
-/// Same length as [`AGENT_INPUT_SUPPRESSION_WINDOW`] and for the same reason: it
-/// must comfortably outlast the trailing repaint of the last notch, while a
-/// scroll that has stopped hands the heuristic back promptly.
+/// How long after a wheel notch reaches a PTY the output heuristic stays suppressed,
+/// since the child's repaint is output the user caused, not work the agent started.
 pub(crate) const POINTER_REPAINT_WINDOW: Duration = Duration::from_millis(1250);
 
-/// The same suppression after a BUTTON press or release (a click, a phone tap,
-/// the start or end of a selection drag), and deliberately much shorter than
-/// [`POINTER_REPAINT_WINDOW`].
-///
-/// A scroll is continuous: notches keep arriving and the child keeps repainting,
-/// so its window has to outlast the gap between notches. A click is one
-/// discrete act that causes one repaint and is over. It is also the gesture
-/// most likely to START work (clicking a menu entry, confirming a prompt), and
-/// a user who clicks and then watches for the Working cue should see it appear
-/// promptly rather than after more than a second of a blank row. Half a second
-/// covers the repaint a click provokes with room to spare while keeping that
-/// wait short. Wall-clock.
+/// The same suppression after a button press or release, shorter than the wheel
+/// window: a click is one discrete act and often starts work the user waits to see.
 pub(crate) const POINTER_CLICK_REPAINT_WINDOW: Duration = Duration::from_millis(500);
 
-/// How long a forwarded pointer report suppresses the output-activity
-/// heuristic, or `None` if it suppresses nothing at all.
-///
-/// MOTION suppresses nothing: a move is not a discrete user action, an app
-/// using any-event tracking (DECSET 1003) emits one for every cell the pointer
-/// crosses, and arming a window on each of them would keep a genuinely busy
-/// agent reading idle for as long as somebody drifted the mouse across its
-/// pane. It is easy to reverse if it proves wrong.
-///
-/// Pure, so both surfaces and the tests agree without an engine.
+/// How long a forwarded pointer report suppresses the output-activity heuristic, or
+/// `None` if it suppresses nothing: motion is not a discrete user action.
 pub fn pointer_suppression_window(report: crate::pty::PointerReport) -> Option<Duration> {
     match report {
         crate::pty::PointerReport::Wheel => Some(POINTER_REPAINT_WINDOW),
@@ -2107,10 +1595,8 @@ pub fn pointer_suppression_window(report: crate::pty::PointerReport) -> Option<D
     }
 }
 
-/// A forwarded pointer report: when it reached the PTY, and for how long it
-/// suppresses the working inference. The window travels with the stamp because
-/// a wheel notch and a click suppress for different lengths of time and the
-/// map holds both kinds (see [`pointer_suppression_window`]).
+/// A forwarded pointer report: when it reached the PTY, and for how long it suppresses the
+/// working inference. The window travels with the stamp because wheel and click differ.
 #[derive(Debug, Clone, Copy)]
 pub struct PointerStamp {
     /// When the report was forwarded.
@@ -2126,28 +1612,16 @@ impl PointerStamp {
     }
 }
 
-/// How long an `OSC 9;4` progress report stays authoritative for the "working"
-/// indicator before [`Engine::is_agent_streaming`] falls back to the
-/// output-activity heuristic. Agents that emit progress (e.g. Claude Code)
-/// stream it many times a second while busy, so any real gap this long means the
-/// report channel has gone quiet and the heuristic should take over. This also
-/// bounds how long a crashed agent's last "working" report can linger before the
-/// spinner settles. Wall-clock.
+/// How long an `OSC 9;4` progress report stays authoritative for "working" before
+/// the output heuristic takes over, which also bounds how long a crashed agent's report lingers.
 pub(crate) const PROGRESS_AUTHORITY_WINDOW: Duration = Duration::from_secs(10);
 
-/// How long after the user last looked at a tab (TUI focus, web PTY subscribe)
-/// an attention signal on that tab stays suppressed/cleared. Must comfortably
-/// exceed a surface's tick cadence so continuously viewing a tab keeps its
-/// attention flag from ever rising. Typing suppression is separate
-/// ([`AGENT_INPUT_SUPPRESSION_WINDOW`]). Wall-clock.
+/// How long after the user last looked at a tab an attention signal on it stays
+/// suppressed; comfortably longer than a surface's tick cadence.
 pub(crate) const ATTENTION_ENGAGED_WINDOW: Duration = Duration::from_secs(3);
 
-/// Whether the user is currently "engaged" with a tab and so should not be
-/// nagged about it: they either looked at it within [`ATTENTION_ENGAGED_WINDOW`]
-/// (`viewed`) or typed into it within [`AGENT_INPUT_SUPPRESSION_WINDOW`]
-/// (`typed`). A free function so [`Engine::poll_agent_signals`] can call it while
-/// holding a disjoint mutable borrow of `needs_attention`, and so the windowing
-/// is unit-testable without a live PTY.
+/// Whether the user is currently engaged with a tab, having looked at it or typed
+/// into it within the respective window; a free function so the thresholds are unit-testable.
 fn attention_engaged(
     viewed: &HashMap<TabId, Instant>,
     // `pty_input` spans the whole PTY keyspace (tabs AND companion terminals),
@@ -2164,17 +1638,8 @@ fn attention_engaged(
             .is_some_and(|t| now.duration_since(*t) < AGENT_INPUT_SUPPRESSION_WINDOW)
 }
 
-/// The pure per-tick attention decision behind [`Engine::poll_agent_signals`].
-/// Given the tabs whose attention signal fired this tick (`fired`, already gated by the
-/// `attention_on_bell` preference at drain time), whether the feature is enabled,
-/// and an `engaged` predicate, it updates `needs_attention` in place:
-///
-/// - Feature off: clear everything (never accumulate; drop anything left over
-///   from before a runtime toggle).
-/// - Otherwise: clear the flag on any tab the user is now engaged with, then set
-///   it for each freshly-fired tab the user is NOT engaged with. Each outcome is
-///   logged at debug level so the whole pipeline is diagnosable from `dux.log`
-///   without adding default-level noise.
+/// The pure per-tick attention decision behind [`Engine::poll_agent_signals`]: it
+/// clears the flag on tabs the user is engaged with, then sets it for freshly fired tabs they are not.
 fn apply_attention_decision(
     needs_attention: &mut HashSet<TabId>,
     fired: &[TabId],
@@ -2185,9 +1650,7 @@ fn apply_attention_decision(
         needs_attention.clear();
         return;
     }
-    // Looking at (or typing into) a tab clears its flag.
     needs_attention.retain(|tab| !engaged(tab));
-    // A newly-fired signal sets the flag unless the user is engaged with it.
     for tab in fired {
         if engaged(tab) {
             crate::logger::debug(&format!(
@@ -2236,29 +1699,20 @@ enum GhReprobe {
     LeftToSurface,
 }
 
-/// How often [`Engine::refresh_terminal_foregrounds`] actually probes companion
-/// terminals for their foreground command. Calls more frequent than this are
-/// no-ops, so every surface can invoke the refresh once per (sub-second) tick
-/// and still get the same ~2s cadence. Wall-clock, not tick counts.
+/// How often companion terminals are actually probed for their foreground command;
+/// more frequent calls are no-ops. Wall-clock, not tick counts.
 pub(crate) const FOREGROUND_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 
-/// How long an entry in [`Engine::created_session_by_op`] stays addressable by a
-/// REST create handler before it is pruned. Comfortably longer than the longest
-/// create-await window (the from-PR path waits up to 60s) so a slow create still
-/// resolves, but short enough that the map self-trims on a long-running server.
+/// How long an entry in [`Engine::created_session_by_op`] stays addressable before
+/// pruning: longer than the slowest create-await, short enough to self-trim.
 pub(crate) const CREATED_SESSION_TTL: Duration = Duration::from_secs(120);
 
-/// The distinctive phrase every "an attach is already resolving for this
-/// agent" refusal carries. The engine is the authority on the refusal; the
-/// surfaces match on this phrase to classify it (the web REST routes turn it
-/// into a `409 CONFLICT`, the way they classify "unknown session" as a `404`),
-/// so it lives here rather than being retyped per surface.
+/// The phrase every "an attach is already resolving for this agent" refusal carries,
+/// which the surfaces match on to classify it; the engine is its authority.
 pub const PR_ATTACH_IN_FLIGHT_MARKER: &str = "already being attached";
 
-/// The refusal a session's pull-request operations give while a manual attach
-/// is still resolving for it. Actionable on purpose: the wait is bounded,
-/// because every attach ends in a success or a failure that unblocks the
-/// agent.
+/// The refusal a session's pull-request operations give while a manual attach is
+/// resolving for it; actionable because every attach ends in a success or a failure.
 pub(crate) fn pr_attach_in_flight_message(agent_name: &str) -> String {
     format!(
         "A pull request is {PR_ATTACH_IN_FLIGHT_MARKER} to agent \"{agent_name}\". Wait for \
@@ -2266,14 +1720,8 @@ pub(crate) fn pr_attach_in_flight_message(agent_name: &str) -> String {
     )
 }
 
-/// What git dux may do for one agent, resolved in a single engine round trip so
-/// a route cannot ask half the question and act on the other half.
-///
-/// The three-way split IS the design: the branch-identity features (push, pull,
-/// fork, pull requests, branch rename, provenance, the worktree manager) are
-/// AGENT driven and never exist for a standalone agent whatever its folder
-/// contains, while the changes panel is FOLDER driven and works whenever the
-/// folder is itself a repository.
+/// What git dux may do for one agent, resolved in one engine round trip. Branch-identity
+/// features are agent driven and never exist for a standalone agent; the changes panel is folder driven.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SessionGitAccess {
     /// A managed working copy: the whole git surface, as always.
@@ -2281,10 +1729,8 @@ pub enum SessionGitAccess {
         /// The working copy.
         worktree: PathBuf,
     },
-    /// A managed working copy whose directory is gone from disk. Its own answer
-    /// rather than an error every poll cycle: there is no directory to run git
-    /// in, so the panel is quiet and says so, and the way out is to recreate the
-    /// working copy at the same path.
+    /// A managed working copy whose directory is gone: the panel is quiet and says
+    /// so, and the way out is to recreate it at the same path.
     WorkingCopyMissing {
         /// Where the working copy was, and where it is recreated.
         worktree: PathBuf,
@@ -2295,9 +1741,8 @@ pub enum SessionGitAccess {
         /// The agent's folder.
         directory: PathBuf,
     },
-    /// A standalone agent with no repository to work in: no branch features and
-    /// a quiet changes region. `quiet_reason` says why, in the user's terms,
-    /// and never "the repository is busy".
+    /// A standalone agent with no repository to work in: no branch features and a
+    /// quiet changes region, with `quiet_reason` saying why in the user's terms.
     NoRepository {
         /// The agent's folder.
         directory: PathBuf,
@@ -2323,10 +1768,8 @@ impl SessionGitAccess {
         }
     }
 
-    /// Whether staging, unstaging, discarding and committing are allowed.
-    /// Identical to [`Self::changes_panel_works`] today and kept as its own
-    /// question because they are different ones: a future read-only repository
-    /// view would show files it must not let you stage.
+    /// Whether staging, unstaging, discarding and committing are allowed; its own
+    /// question because a future read-only view would show files it must not let you stage.
     pub fn mutations_allowed(&self) -> bool {
         match self {
             Self::Full { .. } | Self::ChangesOnly { .. } => true,
@@ -2338,10 +1781,8 @@ impl SessionGitAccess {
     pub fn supports_branch_git(&self) -> bool {
         match self {
             Self::Full { .. }
-            // A managed agent keeps its branch identity when the directory
-            // goes: the branch is still in the repository, which is exactly what
-            // makes recreating the working copy possible. What the FEATURES do
-            // about a missing directory is their own refusal, not this gate's.
+            // A managed agent keeps its branch identity when the directory goes:
+            // the branch is still in the repository. A missing directory is the feature's own refusal.
             | Self::WorkingCopyMissing { .. } => true,
             Self::ChangesOnly { .. } | Self::NoRepository { .. } => false,
         }
@@ -2365,14 +1806,8 @@ impl SessionGitAccess {
     }
 }
 
-/// The refusal every branch-identity git feature gives for a standalone agent.
-///
-/// Purposeful, not accidental: hiding a button is not an answer when the same
-/// action is an HTTP route and a palette command, so the refusal has to be a
-/// sentence that explains the shape of the thing rather than a git error about
-/// a repository nobody named. `feature` names the action in the user's terms
-/// ("push", "attach a pull request", "fork"), and `remedy` says what to do
-/// instead, because "no" with no way forward is where a user gets stuck.
+/// The refusal every branch-identity git feature gives for a standalone agent: a
+/// sentence in the user's terms, with `feature` and `remedy` filled in.
 pub(crate) fn standalone_agent_refusal(agent_name: &str, feature: &str, remedy: &str) -> String {
     format!(
         "Agent \"{agent_name}\" is a standalone agent: it runs in a folder you chose and has \
@@ -2380,40 +1815,33 @@ pub(crate) fn standalone_agent_refusal(agent_name: &str, feature: &str, remedy: 
     )
 }
 
-/// The remedy sentence shared by the branch-identity refusals: adding the
-/// folder as a project is the shape dux is built for, and it brings the branch
-/// features (and tabs) along.
+/// The remedy sentence shared by the branch-identity refusals: adding the folder as
+/// a project is the shape dux is built for, and it brings the branch features along.
 pub const STANDALONE_ADD_AS_PROJECT_REMEDY: &str =
     "Add its folder as a project if you want dux to manage branches and worktrees for it.";
 
-/// Minimum spacing between per-session PR checks for the background triggers
-/// (agent create, agent exit, a branch rename or drift). Guards against a burst of triggers spawning
-/// concurrent `gh` calls for the same session.
+/// Minimum spacing between per-session PR checks for the background triggers, so a
+/// burst does not spawn concurrent `gh` calls for one session.
 pub const PR_CHECK_MIN_INTERVAL: Duration = Duration::from_secs(10);
 
-/// How long after a failed read of the stored pull-request preferences (hidden
-/// pull requests and their order) dux reads them again. Until a read succeeds
-/// no pull request is added to an agent, so a hidden one cannot reappear.
+/// How long after a failed read of the stored pull-request preferences dux reads
+/// them again, so a hidden one cannot reappear in the meantime.
 const PR_PREFS_RETRY: Duration = Duration::from_secs(60);
 
-/// Tighter debounce for foreground-focus PR checks (switching to / activating an
-/// agent in the TUI, opening its PTY on the web) so a freshly-focused agent shows
-/// current data even if no other trigger checked it recently, without letting
-/// focus-thrash hammer `gh`.
+/// Tighter debounce for foreground-focus PR checks, so a freshly focused agent shows
+/// current data without letting focus-thrash hammer `gh`.
 pub(crate) const PR_FOREGROUND_DEBOUNCE: Duration = Duration::from_secs(3);
 
 /// Correlation key for the "GitHub API quota low / recovered" status so the
 /// warning and its eventual recovery/clear replace the same entry.
 const PR_QUOTA_STATUS_KEY: &str = "pr-quota";
 
-/// How long to pause a host's PR checks after a hard `gh` failure (spawn error,
-/// timeout, or an unparseable response), the case the quota-number backoff can't
-/// see. Short, since a transient network/`gh` error usually clears quickly.
+/// How long to pause a host's PR checks after a hard `gh` failure, which the quota
+/// backoff cannot see; short, since a transient error usually clears quickly.
 const PR_HARD_FAILURE_BACKOFF_SECS: u64 = 60;
 
-/// How long to pause a host's PR checks when GitHub is rate-limiting us but we
-/// have no `resetAt` to time it precisely. Longer than a transient error, since a
-/// (secondary) rate limit takes a while to clear and re-hitting it just extends it.
+/// How long to pause a host's PR checks when GitHub rate-limits us with no `resetAt`
+/// to time it precisely; longer than a transient error, since a limit takes a while to clear.
 const PR_RATE_LIMIT_BACKOFF_SECS: u64 = 300;
 
 /// One per-host pull-request pause notice: how long the host is left alone, and
@@ -2425,15 +1853,8 @@ pub(crate) struct PrPauseNotice {
     pub message: StatusText,
 }
 
-/// Decide whether a host's sync signal pauses its pull-request checks, and how
-/// to say so. Priority: approaching the GraphQL points limit (the reset time is
-/// known) is an info, because dux is budgeting rather than failing; GitHub
-/// rate-limiting us (a 403 or secondary limit, checked on its own so a healthy
-/// host cannot mask it) and a plain network or gh failure are warnings, because
-/// pull-request state has stopped updating; a healthy host pauses nothing.
-/// Every tone self-dismisses on both surfaces, so a warning here never sits on
-/// screen once the pause is over. Messages carry no markup: a toast and the
-/// status line both show them verbatim.
+/// Decide whether a host's sync signal pauses its pull-request checks, and how to say
+/// so: approaching the quota limit is info, a rate limit or `gh` failure a warning.
 pub(crate) fn pr_pause_notice(
     sig: &crate::gh::HostSignal,
     now: chrono::DateTime<Utc>,
@@ -2495,22 +1916,16 @@ pub(crate) fn pr_pause_notice(
     None
 }
 
-/// The PR-sync loop sleeps in slices of this length so a disable or an interval
-/// change is observed within a few seconds rather than after a full (up to
-/// multi-hour) interval elapses.
+/// The PR-sync loop sleeps in slices this long, so a disable or interval change is
+/// seen within seconds rather than after a full interval.
 const PR_SYNC_SLICE_SECS: u64 = 3;
 
 /// Default sleep granularity of the branch-sync wait, for the same reason as
-/// [`PR_SYNC_SLICE_SECS`]: a retuned or disabled interval must be observed in a
-/// few seconds, not after a full one.
+/// [`PR_SYNC_SLICE_SECS`].
 pub(crate) const BRANCH_SYNC_SLICE_MS: u64 = 3_000;
 
-/// The branch-sync wait's tunable granularity and its progress counter.
-///
-/// `slice_ms` is the sleep granularity; `waits_started` counts waits the loop
-/// has begun. Both exist so a test can shrink the slice and then retune only
-/// once the loop is provably waiting on the old interval, which is the whole
-/// claim: a running loop adopts a new interval mid-wait.
+/// The branch-sync wait's tunable granularity and progress counter, so a test can retune
+/// only once the loop is provably waiting: a running loop adopts a new interval mid-wait.
 #[derive(Debug)]
 pub struct BranchSyncWait {
     pub(crate) slice_ms: AtomicU64,
@@ -2548,12 +1963,8 @@ fn branch_sync_should_poll(interval_secs: u64) -> bool {
     interval_secs != 0
 }
 
-/// Rewrite an absolute path under the user's home directory to the portable
-/// `$HOME/...` form so config.toml stays machine-independent (project
-/// config is portable desired state). Paths outside `$HOME`, or when
-/// the home directory cannot be resolved, are returned unchanged. `expand_path`
-/// is the inverse applied on load. Mirrors the TUI's `portable_project_path` so
-/// both surfaces write identical config regardless of which one added the project.
+/// Rewrite an absolute path under the user's home to `$HOME/...` so config.toml stays
+/// machine-independent, mirroring the TUI's path helper so both surfaces write identical config.
 pub(crate) fn portable_project_path(path: &str) -> String {
     let Some(home) = home::home_dir() else {
         return path.to_string();
@@ -2630,11 +2041,8 @@ fn write_project_action(
     Ok(())
 }
 
-/// Map a runtime [`Project`] to a portable [`ProjectConfig`] for config.toml.
-/// Uses the same field mapping as the persistence worker's `Add` arm so the
-/// on-disk shape stays consistent regardless of which path wrote it. The path is
-/// stored in the portable `$HOME/...` form (via [`portable_project_path`]) so the
-/// config does not pin an absolute, machine-specific path.
+/// Map a runtime [`Project`] to a portable [`ProjectConfig`], storing the path in
+/// `$HOME/...` form so the config does not pin a machine-specific path.
 fn project_to_project_config(p: &Project) -> ProjectConfig {
     ProjectConfig {
         id: p.id.clone(),
@@ -2652,10 +2060,8 @@ fn project_to_project_config(p: &Project) -> ProjectConfig {
 }
 
 impl Engine {
-    /// Mark an operation as in-flight. Returns `true` if it was newly
-    /// inserted, `false` if it was already present, or if another operation
-    /// that writes a repository into a folder holds the same folder (see
-    /// [`InFlightKey::folder_written`]).
+    /// Mark an operation as in-flight, returning `true` if newly inserted and `false`
+    /// if already present or if another operation writing the same folder holds it.
     pub fn mark_in_flight(&mut self, key: InFlightKey) -> bool {
         if let Some(folder) = key.folder_written()
             && self
@@ -2668,9 +2074,8 @@ impl Engine {
         self.in_flight.insert(key)
     }
 
-    /// Stop every repository clone running, and any that starts from now on:
-    /// dux is quitting. Each one runs in a session of its own, so nothing else
-    /// would.
+    /// Stop every repository clone running, and any that starts from now on: dux is
+    /// quitting. Each runs in a session of its own, so nothing else would.
     pub fn stop_clones(&self) {
         self.clones.processes.stop_all();
     }
@@ -2688,13 +2093,8 @@ impl Engine {
             .release_owner(&crate::worktree_ops::HoldOwner::InFlight(key.clone()));
     }
 
-    /// Record that the create op `op_id` produced session `session_id` (stamped
-    /// now), so a REST create handler holding the op id (returned in
-    /// `WireCommandOutcome.created_op_id`) can resolve ITS exact session via
-    /// [`Engine::created_session_for_op`] rather than a racy set-difference.
-    /// Prunes on insert: entries past [`CREATED_SESSION_TTL`] or whose session no
-    /// longer exists are dropped, so the map stays bounded on a long-running
-    /// server.
+    /// Record that create op `op_id` produced session `session_id`, pruning entries
+    /// past [`CREATED_SESSION_TTL`] or whose session no longer exists.
     pub(crate) fn record_created_session(&mut self, op_id: String, session_id: String) {
         let now = Instant::now();
         // Bind disjoint field borrows so the retain closure can read `sessions`
@@ -2724,8 +2124,7 @@ impl Engine {
     }
 
     /// The session id produced by create op `op_id`, if it has landed and is still
-    /// within [`CREATED_SESSION_TTL`]. `None` while the create is still in flight
-    /// or after the entry has expired.
+    /// within [`CREATED_SESSION_TTL`].
     pub fn created_session_for_op(&self, op_id: &str) -> Option<String> {
         let now = Instant::now();
         self.created_session_by_op.get(op_id).and_then(|(sid, at)| {
@@ -2734,17 +2133,7 @@ impl Engine {
     }
 
     /// Whether `cmd`'s handler must be deferred while a `ReloadConfig` barrier is
-    /// open, so it re-applies against the freshly-reloaded config rather than
-    /// racing it.
-    ///
-    /// `PersistGlobalEnv` and `UpdateMacros` write `config.toml` through the
-    /// engine's config writer. `PersistProject` and `RemoveProject` write SQLite
-    /// first and mirror into `config.toml` afterwards, and deferring them is
-    /// still correct so that mirror runs against the reloaded project set.
-    /// `ReloadConfig` and `RecoverConfig` drive the barrier themselves and are
-    /// excluded. Surface-side saves that write `config.toml` without going
-    /// through `Engine::config_writer` are covered by neither this deferral nor
-    /// the writer's quiesce, so a save from one during a reload is unguarded.
+    /// open, so it re-applies against the freshly reloaded config instead of racing it.
     fn is_config_mutating(cmd: &Command) -> bool {
         matches!(
             cmd,
@@ -2759,28 +2148,20 @@ impl Engine {
     }
 
     /// Poll each PTY provider for recent data and update the per-agent activity
-    /// timestamp used by the streaming/"working" indicator. `take_received_data`
-    /// is a consuming read (and suppresses the post-resize redraw burst), so
-    /// this must be the only poll site: both the TUI run loop and the web
-    /// engine actor call this exactly once per tick, and they never run at the
-    /// same time.
+    /// timestamp; `take_received_data` is a consuming read, so this must be the only poll site.
     pub fn poll_pty_activity(&mut self) {
         self.prune_operations();
         let now = Instant::now();
         let now_wall = Utc::now();
-        // `providers` (and therefore `pty_activity`) is keyed by TAB id, not
-        // session id. An agent's own key is whatever `AgentSession::slot_tab_id`
-        // points at, never the session id read off the record.
+        // `providers` (and so `pty_activity`) is keyed by tab id; an agent's own
+        // key is its slot tab, never its session id.
         for (tab_id, provider) in &self.providers {
             if provider.take_received_data() {
                 self.pty_activity.insert(tab_id.as_str().to_string(), now);
             }
         }
-        // Companion terminals share the same activity map, keyed by their
-        // terminal id (`term-N`), which is disjoint from tab ids. Their PtyClient
-        // sets `received_data` on visible grid change exactly like an agent's, so
-        // the same consuming read drives a terminal's "working" indicator through
-        // `is_agent_streaming`.
+        // Companion terminals share the activity map under their `term-N` id; their
+        // client sets `received_data` on a visible grid change, so the same read drives their Working cue.
         for (terminal_id, terminal) in &self.companion_terminals {
             if terminal.client.take_received_data() {
                 self.pty_activity.insert(terminal_id.clone(), now);
@@ -2791,10 +2172,8 @@ impl Engine {
         self.report_dropped_pty_input();
     }
 
-    /// Say, on both surfaces, that input to a pty was dropped because its
-    /// program stopped reading and its write queue filled. A later drop is said
-    /// again once the earlier warning has had its time on screen; with
-    /// auto-clear off it never leaves by itself, so it is not said again.
+    /// Say, on both surfaces, that input to a pty was dropped because its program
+    /// stopped reading; a later drop is said again once the earlier warning has had its time.
     fn report_dropped_pty_input(&self) {
         let repeat_after = (self.config.ui.status_clear_seconds > 0).then(|| {
             Duration::from_secs(u64::from(self.config.ui.status_clear_seconds))
@@ -2820,20 +2199,8 @@ impl Engine {
         }
     }
 
-    /// Refresh the `foreground_cmd` of every companion terminal by probing its
-    /// PTY for the currently-running foreground process (`tcgetpgrp` vs the
-    /// shell PID, see [`crate::pty::PtyClient::foreground_process_name`]).
-    /// Throttled internally by wall-clock: the probe runs at most once per
-    /// [`FOREGROUND_REFRESH_INTERVAL`], so callers may invoke this every tick
-    /// and any extra calls within the interval are cheap no-ops. Both the TUI
-    /// run loop and the web engine actor call this once per tick; they never run
-    /// at the same time.
-    ///
-    /// Returns `true` only when this call actually probed AND a terminal's
-    /// `foreground_cmd` changed (the spine's `foreground_cmd` therefore moved).
-    /// A throttled no-op, or a probe that found every foreground unchanged,
-    /// returns `false`. The web engine actor uses this to bump its spine-change
-    /// version only on a real change; the TUI ignores the result.
+    /// Refresh every companion terminal's `foreground_cmd` by probing its PTY, throttled to
+    /// [`FOREGROUND_REFRESH_INTERVAL`]; true only when a terminal's foreground changed.
     pub fn refresh_terminal_foregrounds(&mut self) -> bool {
         let now = Instant::now();
         if let Some(last) = self.last_foreground_refresh
@@ -2853,26 +2220,14 @@ impl Engine {
         changed
     }
 
-    /// Record that the user just forwarded interactive keystrokes to the given
-    /// agent's PTY. [`Engine::is_agent_streaming`] treats such input as voiding
-    /// the streaming indicator for [`AGENT_INPUT_SUPPRESSION_WINDOW`] so the
-    /// terminal echo of the user's own typing isn't mistaken for the agent
-    /// working. This window also drives the Typing cue and attention
-    /// engagement, so it is about somebody typing NOW; whether a run was used
-    /// at all, macros included, is the separate [`Engine::note_pty_used`] mark,
-    /// and the rapid-exit rule asks either.
+    /// Record that the user forwarded interactive keystrokes to this PTY, which voids
+    /// the streaming indicator for [`AGENT_INPUT_SUPPRESSION_WINDOW`] and drives the Typing cue.
     pub fn note_pty_input(&mut self, tab_id: &str) {
         self.pty_input.insert(tab_id.to_string(), Instant::now());
     }
 
-    /// Mark that a write reached this PTY on somebody's behalf during the run
-    /// now in flight, which exempts the run from the rapid-exit failure. Every
-    /// write a surface forwards counts (keys, pastes, macros, pointer reports)
-    /// except one nobody caused: an empty write, a focus report, or a mouse
-    /// report too malformed to read, all of which [`classify_pty_write`]
-    /// calls `Ignored`.
-    ///
-    /// [`classify_pty_write`]: crate::pty::classify_pty_write
+    /// Mark that a write reached this PTY on somebody's behalf during the run in
+    /// flight, exempting the run from the rapid-exit failure; traffic nobody caused is `Ignored`.
     pub fn note_pty_used(&mut self, id: &str, bytes: &[u8]) {
         self.note_pty_used_kind(id, crate::pty::classify_pty_write(bytes));
     }
@@ -2884,29 +2239,21 @@ impl Engine {
     }
 
     /// Whether this run of the PTY was typed into or written to by anybody,
-    /// which is what separates a person quitting a CLI from a provider that
-    /// never came up. See [`RAPID_EXIT_WINDOW`].
+    /// separating a person quitting a CLI from a provider that never came up.
     pub fn pty_run_was_used(&self, id: &str) -> bool {
         self.pty_input.contains_key(id) || self.pty_used.contains(id)
     }
 
-    /// Record that a forwarded POINTER report just reached this PTY. This is
-    /// deliberately NOT `note_pty_input`: a pointer report must never light the
-    /// Typing state, but it does make the child repaint, and that repaint must
-    /// not be mistaken for the agent working. See [`Engine::is_agent_streaming`].
-    ///
-    /// How long it suppresses depends on the gesture, and motion suppresses
-    /// nothing, so a `Motion` report stamps no entry at all (see
-    /// [`pointer_suppression_window`]).
+    /// Record that a forwarded pointer report reached this PTY, which is not typing
+    /// but does make the child repaint; motion suppresses nothing and stamps no entry.
     pub fn note_pty_pointer(&mut self, id: &str, report: crate::pty::PointerReport) {
         if let Some(window) = pointer_suppression_window(report) {
             self.note_pty_pointer_window(id, window);
         }
     }
 
-    /// Stamp the pointer window directly, for a caller that already resolved
-    /// the window (the TUI folds several reports from one input drain into the
-    /// longest of their windows before stamping once).
+    /// Stamp the pointer window directly, for a caller that already resolved it (the
+    /// TUI folds several reports from one input drain into the longest before stamping once).
     pub fn note_pty_pointer_window(&mut self, id: &str, window: Duration) {
         self.pty_pointer.insert(
             id.to_string(),
@@ -2917,10 +2264,8 @@ impl Engine {
         );
     }
 
-    /// Classify a batch of bytes a surface just wrote to a PTY and stamp the
-    /// window it belongs to, if any. The single entry point both surfaces use,
-    /// so the TUI and the web can never disagree about what a wheel report is.
-    /// Returns the classification for callers that want to log or assert on it.
+    /// Classify a batch of bytes a surface wrote to a PTY and stamp the window it
+    /// belongs to; the single entry point both surfaces use, returning the classification.
     pub fn note_pty_write(&mut self, id: &str, bytes: &[u8]) -> crate::pty::PtyWriteKind {
         let kind = crate::pty::classify_pty_write(bytes);
         match kind {
@@ -2932,41 +2277,17 @@ impl Engine {
         kind
     }
 
-    /// Whether a pointer report was forwarded to this PTY recently enough that
-    /// any output it provoked is a REPAINT the user asked for, not the agent
-    /// producing work. While this is true the working decision stops inferring
-    /// anything from output text and defers to the agent's own progress report.
-    ///
-    /// "Recently enough" is per stamp, not one constant: a wheel notch holds
-    /// this true for [`POINTER_REPAINT_WINDOW`] and a click for the much
-    /// shorter [`POINTER_CLICK_REPAINT_WINDOW`].
+    /// Whether a pointer report was forwarded to this PTY recently enough that its
+    /// output is a repaint the user asked for; the window is per stamp.
     pub fn recent_pointer_input(&self, id: &str) -> bool {
         self.pty_pointer.get(id).is_some_and(PointerStamp::is_fresh)
     }
 
-    /// Returns whether the tab's agent should read as "working". Priority: real
-    /// PTY OUTPUT wins over everything, then the agent's own OSC 9;4 progress
-    /// report, then idle.
-    ///
-    /// - Rendered output within [`AGENT_STREAMING_WINDOW`] means working.
-    ///   `pty_activity` is stamped only on real content changes in the
-    ///   terminal's active area, so this is genuine agent output rather than an
-    ///   OSC status sequence, and it overrides the OSC report everywhere: an
-    ///   agent that misreports idle while still printing reads as working. The
-    ///   two exceptions are both output the user caused: keystroke echo within
-    ///   [`AGENT_INPUT_SUPPRESSION_WINDOW`], and the repaint a child answers a
-    ///   forwarded pointer report with, whose length depends on the gesture (see
-    ///   [`pointer_suppression_window`]).
-    /// - No fresh, non-echo output falls back to a fresh OSC 9;4 progress
-    ///   report. A report older than [`PROGRESS_AUTHORITY_WINDOW`] grants no
-    ///   authority, so a crashed agent that stopped reporting cannot stick it on.
-    /// - Otherwise idle.
-    ///
-    /// Keyed by tab id, never session id.
+    /// Whether the tab's agent should read as "working": real PTY output wins over
+    /// the agent's own `OSC 9;4` progress report, then idle. Keyed by tab id, never session id.
     pub fn is_agent_streaming(&self, tab_id: &str) -> bool {
-        // TEXT WINS: a visible content change is the ground truth that the agent is
-        // producing work, and it overrides the agent's own OSC progress claims.
-        // Discount only output that is the terminal echoing recent keystrokes.
+        // TEXT WINS: a visible content change is ground truth that the agent is
+        // working, and it overrides the agent's own OSC claims; only keystroke echo is discounted.
         let streaming = self
             .pty_activity
             .get(tab_id)
@@ -2975,9 +2296,8 @@ impl Engine {
             .pty_input
             .get(tab_id)
             .is_some_and(|t| t.elapsed() < AGENT_INPUT_SUPPRESSION_WINDOW);
-        // A forwarded pointer report makes the child repaint on demand, so while
-        // one is fresh the output text says nothing about whether the agent is
-        // working and the decision defers to the agent's own report below.
+        // A forwarded pointer report makes the child repaint on demand, so while one
+        // is fresh the decision defers to the agent's own report below.
         let pointer = self.recent_pointer_input(tab_id);
         if streaming && !typing && !pointer {
             return true;
@@ -2993,33 +2313,16 @@ impl Engine {
         false
     }
 
-    /// Whether the user has forwarded keystrokes to this PTY within
-    /// [`AGENT_INPUT_SUPPRESSION_WINDOW`], i.e. it is currently "typing". This is
-    /// the sole source of the Typing state and works for both tab ids and
-    /// terminal ids (both stamp `pty_input` via [`Engine::note_pty_input`]).
-    /// A forwarded pointer report is NOT typing and never reaches this map; it
-    /// stamps `pty_pointer` instead (see [`Engine::note_pty_write`]).
-    /// It is exactly the suppression predicate `is_agent_streaming` uses to void
-    /// streaming, surfaced so the `ViewModel` can render a distinct Typing cue.
+    /// Whether the user forwarded keystrokes to this PTY within
+    /// [`AGENT_INPUT_SUPPRESSION_WINDOW`], the sole source of the Typing state; a pointer report never reaches this map.
     pub fn is_typing(&self, id: &str) -> bool {
         self.pty_input
             .get(id)
             .is_some_and(|t| t.elapsed() < AGENT_INPUT_SUPPRESSION_WINDOW)
     }
 
-    /// Whether a companion terminal is busy, its Working cue. Unlike an agent it
-    /// is busy in two cases: streaming output now (`is_agent_streaming`), or a
-    /// foreground app running in it even while quiet, which a set
-    /// `foreground_cmd` reports. Typing takes precedence, matching how
-    /// `is_agent_streaming` voids streaming during input. False for an unknown
-    /// id.
-    ///
-    /// Scrolling suppresses only the first case. The output half is an inference
-    /// from repaint text, and a repaint the user's own wheel provoked is no
-    /// evidence, so `is_agent_streaming` discounts it (see
-    /// [`POINTER_REPAINT_WINDOW`]). The foreground-app half is a fact read off
-    /// the kernel: a `vim` that repaints because somebody scrolled it is still
-    /// `vim` running, so scrolling must not hide it.
+    /// Whether a companion terminal is busy: streaming output now, or a foreground
+    /// app running in it, with typing taking precedence. Scrolling suppresses only the output half.
     pub fn terminal_is_working(&self, terminal_id: &str) -> bool {
         if self.is_typing(terminal_id) {
             return false;
@@ -3033,9 +2336,8 @@ impl Engine {
             .is_some_and(|cmd| !cmd.is_empty())
     }
 
-    /// The terminal identity dux should apply when launching an agent, resolved
-    /// from the configured mode, the owning surface, and the inherited-env probe.
-    /// Companion terminals reuse it too so a plain shell sees the same identity.
+    /// The terminal identity dux applies when launching an agent, resolved from the
+    /// configured mode, the owning surface and the inherited-env probe.
     pub(crate) fn resolved_identity(&self) -> crate::term_identity::TerminalIdentity {
         let mode = crate::config_effective::effective_terminal_identity(
             &self.config.capabilities.terminal_identity,
@@ -3043,17 +2345,8 @@ impl Engine {
         crate::term_identity::resolve_identity(mode, self.surface_kind, &self.host_env)
     }
 
-    /// Poll every provider for attention and progress signals once per tick,
-    /// mirroring [`Engine::poll_pty_activity`]. This is the single drain site for
-    /// the consuming per-tab attention flag (both the TUI run loop and the web
-    /// engine actor call it exactly once per tick, and never at the same time).
-    ///
-    /// - Progress reports are captured unconditionally (they feed the working
-    ///   indicator regardless of the attention preference).
-    /// - Attention signals are drained every call so a suppressed one never
-    ///   lingers, but only set the flag when `attention_indicator` is on AND the
-    ///   user is not currently engaged with that tab (looking at it or typing
-    ///   into it). Looking at or typing into a tab also clears an existing flag.
+    /// Poll every provider for attention and progress signals once per tick, the single
+    /// drain site for the per-tab flag. Attention is set only while the feature is on.
     pub fn poll_agent_signals(&mut self) {
         let now = Instant::now();
         let enabled = self.config.ui.attention_indicator;
@@ -3096,19 +2389,8 @@ impl Engine {
         apply_attention_decision(&mut self.needs_attention, &fired, indicator, engaged);
     }
 
-    /// Drain every provider's captured passthrough ring and return the bytes to
-    /// forward to the host terminal, honoring the capability gates. Called once per
-    /// tick by the TUI (the web bridges these client-side instead).
-    ///
-    /// Every ring is drained on every call regardless of the gates ("always drain,
-    /// discard when gated") so toggling a switch never replays a stale backlog and
-    /// the rings stay bounded. Gating: the `passthrough` master switch drops
-    /// everything when off; a `ClipboardSet` is additionally gated by
-    /// `clipboard_passthrough` (`focused` forwards only the tab the user is viewing,
-    /// `always` forwards any, `off` never); notifications and progress forward from
-    /// every tab so a background agent can still raise a desktop notification. When
-    /// `wrap_for_tmux` the canonical bytes are re-wrapped in a tmux passthrough
-    /// envelope so they survive the tmux dux itself runs under.
+    /// Drain every provider's passthrough ring and return the bytes to forward, honoring
+    /// the capability gates. Every ring is drained even when gated, so a toggle never replays a backlog.
     pub fn take_host_passthrough(
         &mut self,
         focused_tab: Option<&str>,
@@ -3151,46 +2433,29 @@ impl Engine {
         out
     }
 
-    /// Drain and discard every provider's captured passthrough ring without
-    /// forwarding anything. Called on a surface flip (TUI to serve, or serve back
-    /// to TUI) so the newly-active surface starts from a clean slate: capture stays
-    /// always-on across the flip (so nothing is missed mid-flip), but the backlog
-    /// that accumulated while the other surface owned the host is dropped rather
-    /// than replayed to a terminal that never saw the original context.
+    /// Drain and discard every provider's passthrough ring, so a surface flip starts
+    /// clean rather than replaying a backlog to a terminal that never saw the original context.
     pub fn discard_passthrough_backlog(&mut self) {
         for provider in self.providers.values() {
             let _ = provider.take_passthrough();
         }
     }
 
-    /// Whether the dux process is running under tmux, per the single host-env
-    /// probe. This is the one tmux predicate: both the terminal-identity resolver
-    /// (see through tmux to the outer terminal) and the TUI's passthrough wrap
-    /// decision read it, so they can never disagree. `TMUX` set-but-empty does not
-    /// count; an inherited `TERM_PROGRAM=tmux` does.
+    /// Whether the dux process runs under tmux, per the single host-env probe; the one
+    /// tmux predicate both the identity resolver and the TUI read.
     pub fn host_under_tmux(&self) -> bool {
         self.host_env.under_tmux()
     }
 
-    /// Record that the user is actively looking at the given tab's live view
-    /// (TUI: the focused, interactive agent tab; web: a PTY subscribe). This both
-    /// clears an existing attention flag immediately and suppresses a new one for
-    /// [`ATTENTION_ENGAGED_WINDOW`] so an agent you are watching never nags you.
-    ///
-    /// Takes a plain `&str`: this is a transport-facing entry point and the id
-    /// arrives unclassified from a client. It is named as a tab id here, at the
-    /// door, which is where an unknown-kind id is supposed to be classified.
+    /// Record that the user is actively looking at this tab, clearing an existing
+    /// attention flag and suppressing a new one for [`ATTENTION_ENGAGED_WINDOW`]. The id arrives unclassified from a client.
     pub fn note_agent_viewed(&mut self, tab_id: &str) {
         self.agent_viewed.insert(TabId::new(tab_id), Instant::now());
         self.needs_attention.remove(TabIdRef::new(tab_id));
     }
 
-    /// Like [`Engine::note_agent_viewed`], but only when `tab_id` resolves to a
-    /// real agent tab. This is the entry point for surface transports that take an
-    /// unvalidated id from a client (the web PTY-subscribe and viewed-ping paths):
-    /// gating here, in core, keeps `agent_viewed` from accumulating entries for
-    /// stale deep links, retries, or bogus ids, and keeps the check in one place
-    /// rather than reimplemented per surface.
+    /// [`Engine::note_agent_viewed`], but only when `tab_id` resolves to a real agent
+    /// tab, so stale deep links and bogus ids do not accumulate entries.
     pub fn note_agent_viewed_if_known(&mut self, tab_id: &str) {
         if self.owning_session_for_tab(tab_id).is_some() {
             self.note_agent_viewed(tab_id);
@@ -3209,17 +2474,14 @@ impl Engine {
         self.failed_tab_runs.contains_key(TabIdRef::new(tab_id))
     }
 
-    /// This tab's recorded verdict, when its last run ended badly. The card is a
-    /// diagnosis surface, so the surfaces read the whole record rather than the
-    /// existence of one.
+    /// This tab's recorded verdict, when its last run ended badly; the card is a
+    /// diagnosis surface, so it reads the whole record.
     pub fn tab_run_verdict(&self, tab_id: &str) -> Option<&crate::tab_verdict::TabRunVerdict> {
         self.failed_tab_runs.get(TabIdRef::new(tab_id))
     }
 
-    /// Record that this tab's last run ended badly, and HOW. Called wherever a
-    /// bad ending is observed: the launch-failed event and the non-zero-exit
-    /// prune. The excerpt is captured by the caller at the one moment the dying
-    /// client can still be read; nothing tops it up afterwards.
+    /// Record that this tab's last run ended badly, and how; the excerpt is captured
+    /// by the caller while the dying client can still be read.
     pub fn mark_tab_run_failed(
         &mut self,
         tab_id: &TabIdRef,
@@ -3238,11 +2500,8 @@ impl Engine {
         self.failed_tab_runs.remove(tab_id);
     }
 
-    /// Whether `pred` holds for ANY tab of the session, the session-slot tab
-    /// included. The one any-tab rollup shape every per-agent liveness question
-    /// is asked through: the slot tab is resolved through the session's pointer
-    /// (never inferred from an id that looks like a session id) and the extras
-    /// are the stored rows that name this session.
+    /// Whether `pred` holds for any tab of the session, the session-slot tab included;
+    /// the rollup shape every per-agent liveness question is asked through.
     fn any_tab(&self, session_id: &str, pred: impl Fn(&str) -> bool) -> bool {
         if pred(self.slot_tab_id_of(SessionIdRef::new(session_id)).as_str()) {
             return true;
@@ -3252,10 +2511,8 @@ impl Engine {
             .any(|t| t.session_id == session_id && pred(&t.id))
     }
 
-    /// Whether ANY tab of the session (session-slot or extra) currently needs
-    /// attention. The any-tab rollup the sidebar row uses, mirroring how
-    /// `working` rolls up. Cheap: `needs_attention` is usually empty, so this
-    /// short-circuits without scanning tabs.
+    /// Whether any tab of the session currently needs attention, the rollup the
+    /// sidebar row uses, mirroring how `working` rolls up.
     pub fn session_needs_attention(&self, session_id: &str) -> bool {
         if self.needs_attention.is_empty() {
             return false;
@@ -3263,18 +2520,14 @@ impl Engine {
         self.any_tab(session_id, |tab_id| self.tab_needs_attention(tab_id))
     }
 
-    /// Whether ANY tab of the session (session-slot or extra) is currently
-    /// streaming output. The any-tab rollup the sidebar row's "working" spinner
-    /// uses, mirroring `session_needs_attention` and the viewmodel's `working`
-    /// field, so an agent whose non-slot tab is streaming still reads as working.
+    /// Whether any tab of the session is currently streaming output, so an agent
+    /// whose non-slot tab streams still reads as working.
     pub fn session_is_streaming(&self, session_id: &str) -> bool {
         self.any_tab(session_id, |tab_id| self.is_agent_streaming(tab_id))
     }
 
-    /// Whether ANY tab of the session (session-slot or extra) is currently being
-    /// typed into. The any-tab rollup mirroring `session_is_streaming`, so the
-    /// sidebar row can show a Typing cue whenever the user is typing into any of
-    /// the agent's tabs.
+    /// Whether any tab of the session is currently typed into, so the sidebar row
+    /// shows a Typing cue for any of the agent's tabs.
     pub fn session_is_typing(&self, session_id: &str) -> bool {
         self.any_tab(session_id, |tab_id| self.is_typing(tab_id))
     }
@@ -3339,21 +2592,13 @@ impl Engine {
         }
     }
 
-    /// Validate a raw path string before registering it as a project. Checks
-    /// that the path exists, is a git repository root (not a folder inside
-    /// one, and not git's internal directory), and is not already registered.
-    /// Returns the canonicalized path on success or a user-facing error
-    /// string on failure.
-    ///
-    /// This gate stops new interactive adds only. Already-registered projects
-    /// and config/SQLite-sourced entries load through `load_projects`, whose
-    /// looser `is_git_repo` probe is deliberately untouched so existing
-    /// subfolder projects keep working.
+    /// Validate a raw path before registering it as a project. Only new interactive
+    /// adds pass this gate; already-registered projects load through `load_projects`.
     ///
     /// # Errors
     ///
-    /// Returns the user-facing sentence when the path is not a git repository,
-    /// sits inside one or inside its git directory, or is already a project.
+    /// Returns the sentence when the path is not a git repository, sits inside one
+    /// or inside its git directory, or is already a project.
     pub fn validate_project_add_path(
         &self,
         raw_path: &str,
@@ -3370,17 +2615,13 @@ impl Engine {
             .collect()
     }
 
-    /// Validate a raw path string before initializing it as a brand-new git
-    /// repository and registering it as a project. The folder must exist, must
-    /// not already be (or sit inside) a git repository, and must not already
-    /// be registered. Unlike the add gate, `Indeterminate` fails closed here:
-    /// this validation front-runs a mutation (`git init`).
+    /// Validate a raw path before initializing it as a brand-new git repository.
+    /// Unlike the add gate, an unclassifiable path fails closed here because a `git init` follows.
     ///
     /// # Errors
     ///
-    /// Returns the user-facing sentence when the path is not an existing folder,
-    /// is or sits inside a git repository (or its git directory), cannot be
-    /// classified, or is already a project.
+    /// Returns the sentence when the path is not an existing folder, is or sits inside
+    /// a git repository, cannot be classified, or is already a project.
     pub fn validate_project_init_path(
         &self,
         raw_path: &str,
@@ -3388,11 +2629,8 @@ impl Engine {
         crate::project_browser::validate_init_path(raw_path, &self.project_paths())
     }
 
-    /// Rebuild config.toml's `[[projects]]` from the current runtime projects and
-    /// persist via the shared writer. Surfaces (web) call this after a project
-    /// persistence so the portable config stays in sync with SQLite. (The TUI has
-    /// its own config-sync path.) Eager synchronous write via the queue; blocks
-    /// until the writer confirms or times out.
+    /// Rebuild config.toml's `[[projects]]` from the runtime projects and persist
+    /// through the shared writer, blocking until it confirms or times out.
     ///
     /// # Errors
     ///
@@ -3408,36 +2646,27 @@ impl Engine {
             .map_err(|e| anyhow::anyhow!(e))
     }
 
-    /// Apply a freshly-reloaded config to the running engine (headless subset of
-    /// the TUI's apply): refresh GitHub-integration flag, re-merge projects from
-    /// the store under the new config, swap the config, and refresh derived
-    /// project/branch-sync state. View concerns (theme, keybindings, panes) are
-    /// the surface's responsibility and are not touched here.
+    /// Apply a freshly reloaded config to the running engine: refresh the GitHub flag,
+    /// re-merge projects from the store, swap the config and refresh derived state.
+    /// View concerns are the surface's.
     ///
     /// # Errors
     ///
-    /// Returns an error when the session database cannot load the projects to
-    /// merge; the new config is still adopted.
+    /// Returns an error when the session database cannot load the projects to merge;
+    /// the new config is still adopted.
     pub fn apply_reloaded_config(&mut self, config: Config) -> anyhow::Result<()> {
         self.apply_reloaded_config_probing(config, GhReprobe::Now)
     }
 
-    /// The project list the reload that just finished built on its worker,
-    /// for the apply of its config to adopt. `None` when it built none, or
-    /// when the projects changed after the reload started (a base change
-    /// landing, say): the worker's list could be older than that change, so
-    /// the apply builds the list again rather than restore stale state.
-    /// Only what a reload decides is compared (see
-    /// [`same_reload_owned_projects`]): a branch-status poll landing meanwhile
-    /// does not count, and its answer is kept over the worker's.
+    /// The project list the reload just finished built, for the apply to adopt;
+    /// `None` when the projects changed after the reload started, so a stale list is never restored.
     pub fn take_reloaded_projects(&mut self) -> Option<Vec<Project>> {
         let reload = self.reloaded_projects.take()?;
         if !same_reload_owned_projects(&reload.at_start, &self.projects) {
             return None;
         }
-        // The worker read each checkout during the reload, so its answer
-        // stands unless the workspace learned something since the reload
-        // started (a branch-status poll landed): that is newer.
+        // The worker read each checkout during the reload, so its answer stands
+        // unless the workspace learned something newer since.
         let mut built = reload.built?;
         for project in &mut built {
             let Some(live) = self.projects.iter().find(|live| live.id == project.id) else {
@@ -3454,10 +2683,8 @@ impl Engine {
         Some(built)
     }
 
-    /// [`Self::apply_reloaded_config`] that leaves the `gh` probe a reload
-    /// owes to whoever applies the config next: a coalesced reload applies it
-    /// only to drain the deferred commands, then hands it back to the surface,
-    /// whose own apply asks once.
+    /// [`Self::apply_reloaded_config`] that leaves the `gh` probe to the surface's
+    /// own apply, for a coalesced reload that only drains deferred commands.
     pub(crate) fn apply_reloaded_config_for_drain(&mut self, config: Config) -> anyhow::Result<()> {
         self.apply_reloaded_config_probing(config, GhReprobe::LeftToSurface)
     }
@@ -3475,16 +2702,8 @@ impl Engine {
         result
     }
 
-    /// Ask `gh` for a fresh answer when a reload owes one:
-    /// `github_was_enabled` is whether the integration was on before it.
-    ///
-    /// Off-to-on through a config reload is the same transition as the
-    /// toggle, and needs the same fresh answer from `gh`. A reload while the
-    /// integration was already on re-probes too, but only when `gh` is not
-    /// currently usable: reloading the config is a deliberate act and one of
-    /// the reasons to perform it is having just fixed `gh`, so waiting out the
-    /// timer would be needless. A reload with everything working stays a
-    /// no-op, because there is nothing to recover and a probe costs a process.
+    /// Ask `gh` for a fresh answer when a reload owes one: on an off-to-on change,
+    /// or while `gh` is unusable; a healthy reload stays a no-op.
     pub fn probe_gh_after_reload(&mut self, before: GithubIntegration) {
         if self.github_integration_enabled
             && (before == GithubIntegration::Disabled
@@ -3504,17 +2723,8 @@ impl Engine {
         }
     }
 
-    /// A surface could not finish applying a reloaded config (the error is
-    /// its own to report). The engine still adopts the new config, so memory,
-    /// the writer's base and the file agree: nothing old can be saved over the
-    /// new file, and a deferred change already saved to it stays in memory
-    /// too. Every surface's failed apply calls this.
-    ///
-    /// What the engine derives from the config is re-derived from the kept
-    /// one. When the session database cannot be read (often the very reason
-    /// the apply failed), the engine's projects are derived from the kept
-    /// config's own projects alone, so memory, the writer's base and the
-    /// file still agree.
+    /// Adopt a reloaded config a surface could not finish applying, re-deriving what
+    /// the engine owns, so memory, the writer's base and the file still agree.
     pub fn keep_reloaded_config(&mut self, config: Config) {
         self.github_integration_enabled = config.ui.github_integration;
         let derived = self
@@ -3529,12 +2739,8 @@ impl Engine {
                 self.retune_after_config_swap();
             }
             Err(error) => {
-                // The kept config's own projects stay (a project deleted from
-                // the reloaded file by hand stays deleted), and the engine's
-                // projects are derived from them alone, so memory, base and
-                // file agree and a later save of the projects writes what the
-                // file already has. The session database is reconciled on the
-                // next sync that can read it.
+                // The kept config's own projects stay, derived from them alone so memory,
+                // base and file agree; the store is reconciled on the next sync that can read it.
                 crate::logger::warn(&format!(
                     "the reloaded config's projects could not be matched with the session \
                      database ({error:#}); using the config file's projects until it can be read"
@@ -3553,13 +2759,8 @@ impl Engine {
         self.update_branch_sync_sessions();
     }
 
-    /// Pull-request sync after a reload swapped in a config:
-    /// `github_was_enabled` is whether the integration was on before it.
-    /// Turned off, the sync stops and its statuses go. Already on with a
-    /// settled answer from `gh`, the sync set is re-derived and refreshed,
-    /// re-seeded first so a manually attached PR's badge survives the reload
-    /// without waiting for a cycle. Turned on, the `gh` probe the reload asked
-    /// for decides, so nothing is armed here. Every surface's reload runs it.
+    /// Pull-request sync after a reload: turned off, it stops and its statuses go;
+    /// still on with a settled `gh` answer, the set is re-seeded and refreshed.
     pub fn retune_pr_sync_after_reload(&mut self, before: GithubIntegration) {
         if !self.github_integration_enabled {
             self.clear_agent_prs();
@@ -3600,17 +2801,12 @@ impl Engine {
         Ok(())
     }
 
-    /// Re-point the live machinery at `self.config` after a reload swapped it
-    /// in: the log level, and both poll loops. The loops re-read their shared
-    /// interval on every wait and the branch-sync spawn is idempotent, so this
-    /// also covers a reload that turns branch sync on from `0`. Each surface
-    /// applies a reload its own way, so both call this rather than relying on
-    /// the other's path.
+    /// Re-point the live machinery at `self.config` after a reload: the log level and
+    /// both poll loops. Each surface calls it rather than relying on the other's path.
     pub fn retune_after_config_swap(&mut self) {
         self.reconcile_missing_providers();
-        // The config just adopted is what the file holds now, so it is the
-        // base the writer's three-way saves patch against: a key someone else
-        // sets on disk afterwards is never undone by a save from memory.
+        // The adopted config is what the file holds now, so it is the base the
+        // writer's three-way saves patch against.
         self.config_writer.set_base(self.config.clone());
         crate::logger::set_level(&self.config.logging.level);
         crate::logger::set_rotation(&self.config.logging);
@@ -3759,9 +2955,8 @@ impl Engine {
         findings
     }
 
-    /// Fall back to the default provider (or `claude`) for any unconfigured
-    /// provider on defaults, projects, agents, or tabs, and bring the one
-    /// missing-provider warning up to date.
+    /// Fall back to the default provider (or `claude`) for any unconfigured provider on
+    /// defaults, projects, agents or tabs, and update the one warning.
     pub fn reconcile_missing_providers(&mut self) {
         if self.config.missing_default_provider.as_deref().is_none()
             && !self
@@ -3778,9 +2973,8 @@ impl Engine {
         self.sync_missing_provider_warning();
     }
 
-    /// Keep the one keyed missing-provider warning equal to what is missing a
-    /// provider now: raised or replaced when that set changes, withdrawn when
-    /// it empties, and left alone when it is unchanged.
+    /// Keep the one keyed missing-provider warning equal to what is missing now: raised
+    /// or replaced when the set changes, withdrawn when it empties.
     pub fn sync_missing_provider_warning(&mut self) {
         let findings = self.collect_missing_providers();
         let current: HashSet<(MissingProviderTarget, String, String)> = findings
@@ -3825,10 +3019,8 @@ impl Engine {
         if configured == 0 {
             return; // disabled by config
         }
-        // Idempotent: a long-lived poller must never be duplicated. The flip
-        // hands a live engine to the other surface, which re-calls this; a
-        // second call is a no-op. `swap` is the atomic test-and-set, placed
-        // after the disabled check so the flag means "a poller thread is live".
+        // Idempotent: a long-lived poller must never be duplicated; a flip re-calls
+        // this, and `swap` makes a second call a no-op.
         if self
             .branch_sync_worker_started
             .swap(true, Ordering::Relaxed)
@@ -3838,19 +3030,16 @@ impl Engine {
         let interval_secs = Arc::clone(&self.branch_sync_interval_secs);
         let wait = Arc::clone(&self.branch_sync_wait);
         let sessions = Arc::clone(&self.branch_sync_sessions);
-        // Per-worktree consecutive failures, owned by the loop because only the
-        // loop knows what "consecutive" means here: one pass of the snapshot is
-        // one cycle, and a worktree that answers again clears its own count.
+        // Per-worktree consecutive failures, owned by the loop because only it knows
+        // what "consecutive" means: one snapshot pass is one cycle.
         let mut streaks = crate::poller_status::FailureStreaks::default();
         // Where each worktree's HEAD reflog was last read up to.
         let mut cursors: HashMap<String, crate::branch_history::ReflogCursor> = HashMap::new();
         // Agents whose birth branch git cannot prove, not asked about again
         // until their branch changes or dux restarts.
         let mut unprovable: HashSet<String> = HashSet::new();
-        // Agents this loop last found with no branch checked out, so the engine
-        // hears about a change rather than every pass. Kept for an agent that
-        // leaves the plan (a working copy that went missing), so when it comes
-        // back on a branch the engine hears that the notice is over.
+        // Agents this loop last found with no branch checked out, so the engine hears
+        // about a change rather than every pass, including when one comes back on a branch.
         let mut no_branch: HashSet<String> = HashSet::new();
         self.spawn_loop_worker(
             LoopWorkerSpec {
@@ -3914,15 +3103,8 @@ impl Engine {
     }
 }
 
-/// Read the branch one agent's worktree is on, for one branch-sync pass, and
-/// say what that answer owes the surfaces. `None` when no branch is checked out
-/// there or git could not answer, either way leaving nothing to sync.
-///
-/// A worktree with no branch checked out (a detached checkout, a rebase or a
-/// bisect in progress) is an answer, not a failure: it counts toward no
-/// streak, and the engine hears about it when it changes, not every pass. A
-/// real failure is logged every time and warned about only after a streak, and
-/// any answer from git takes down a warning that was standing, quietly.
+/// Read the branch one agent's worktree is on for one branch-sync pass; `None` when
+/// no branch is checked out or git could not answer, leaving nothing to sync.
 fn branch_sync_read(
     entry: &BranchSyncEntry,
     tx: &std::sync::mpsc::Sender<WorkerEvent>,
@@ -3977,18 +3159,8 @@ fn branch_sync_read(
     read
 }
 
-/// One branch-sync pass over one agent whose branch was read as `actual`: the
-/// switch, when there was one, and every branch its HEAD reflog shows it on
-/// since the pass before (read from the cursor on, or again from the agent's
-/// creation when the engine asked for a rescan), each with its identity.
-///
-/// It also captures the identity of a birth branch dux has none for, when git
-/// can prove which ref it is: the worktree is on it, or its own creation entry
-/// is from the moment the agent was created. A birth branch git cannot prove
-/// is remembered in `unprovable` and not asked about again until the agent's
-/// branch changes or dux restarts. `None` when the pass learned nothing. A
-/// reflog git cannot read leaves the cursor where it was, so the next pass
-/// tries again.
+/// One branch-sync pass over one agent whose branch was read as `actual`: the switch, every
+/// branch its HEAD reflog shows since the pass before, and the birth branch when git can prove it.
 fn branch_sync_update(
     entry: &BranchSyncEntry,
     actual: &str,
@@ -4074,15 +3246,8 @@ fn branch_sync_update(
     })
 }
 
-/// Tell the engine a poller found an agent's directory gone.
-///
-/// A background poller's own git failure is the earliest anyone learns a
-/// working copy has been deleted for an agent nobody is watching: the verdict
-/// that would take it out of every enumerator is otherwise only refreshed at
-/// startup, at creation and when the agent is on screen. Sent only for the one
-/// error that means the directory is not there, so a mount that is down neither
-/// wipes the agent's git surface nor offers to recreate a working copy that is
-/// sitting safely where it always was.
+/// Tell the engine a poller found an agent's directory gone, for the one git error
+/// that means it is missing rather than a mount being down.
 fn report_missing_directory(
     tx: &std::sync::mpsc::Sender<WorkerEvent>,
     session_id: &str,
@@ -4097,9 +3262,8 @@ fn report_missing_directory(
     });
 }
 
-/// Why a reconnect cannot start: the agent's directory is gone. A managed
-/// working copy can be recreated; a standalone agent's folder is the user's,
-/// so dux cannot.
+/// Why a reconnect cannot start: the agent's directory is gone. A managed working
+/// copy can be recreated; a standalone agent's folder is the user's, so dux cannot.
 fn reconnect_directory_missing_message(session: &AgentSession) -> StatusText {
     match &session.workspace {
         crate::model::AgentWorkspace::Managed(managed) => crate::status_text![
@@ -4124,9 +3288,8 @@ fn reconnect_directory_missing_message(session: &AgentSession) -> StatusText {
     }
 }
 
-/// Report, once each, the pull-request sync entries whose working copy has
-/// gone, so their agents drop out of the plan on its next rebuild. The lock is
-/// let go before anything is sent.
+/// Report, once each, the pull-request sync entries whose working copy is gone, so
+/// their agents drop out of the plan on its next rebuild.
 fn report_missing_pr_sync_worktrees(
     sessions: &Mutex<Vec<PrSyncEntry>>,
     tx: &std::sync::mpsc::Sender<WorkerEvent>,
@@ -4152,9 +3315,8 @@ fn report_missing_pr_sync_worktrees(
     }
 }
 
-/// Which agents this pull-request sync cycle covers: everything once the
-/// inactive tail's slower clock is due, the active half otherwise. An unset
-/// clock starts now rather than sweeping at once.
+/// Which agents this pull-request sync cycle covers: everything once the inactive
+/// tail's slower clock is due, the active half otherwise.
 fn pr_sync_scope(
     last_inactive_sweep: &Mutex<Option<Instant>>,
     inactive_interval_secs: u64,
@@ -4177,22 +3339,15 @@ fn pr_sync_scope(
 }
 
 impl Engine {
-    /// Whether the new-agent-from-PR flow is available: GitHub integration is
-    /// enabled in config AND the `gh` CLI is installed and authenticated. Mirrors
-    /// the TUI's `github_pr_agent_command_available`. Surfaced on the `ViewModel`
-    /// (`gh_available`) so the web dialog can hide/disable the PR mode rather
-    /// than letting the user submit a command that the server will reject.
+    /// Whether the new-agent-from-PR flow is available: the integration is on and
+    /// `gh` is installed and authenticated, surfaced as `gh_available`.
     pub fn pr_agent_command_available(&self) -> bool {
         self.github_integration_enabled
             && matches!(self.gh_status, crate::model::GhStatus::Available)
     }
 
-    /// The configured `gh` re-check interval, clamped.
-    ///
-    /// The tick calls this, so the clamp is deliberately silent: an out-of-range
-    /// value is warned about and corrected once, where the config was taken in
-    /// (see [`crate::config::correct_github_probe_interval`]), which leaves
-    /// nothing for this to say however often it is asked.
+    /// The configured `gh` re-check interval, clamped. The clamp is silent because
+    /// the config load already warned about and corrected an out-of-range value.
     pub(crate) fn github_probe_interval(&self) -> Duration {
         Duration::from_secs(
             crate::config::normalized_github_probe_interval(
@@ -4202,13 +3357,8 @@ impl Engine {
         )
     }
 
-    /// Re-ask `gh` when the periodic re-check is due. Called once per tick by
-    /// whichever surface is driving the engine (the terminal UI's run loop, or
-    /// the web's maintenance sweep), the same way the PTY activity poll is.
-    ///
-    /// The decision is [`crate::gh::gh_reprobe_is_due`]; this only supplies the
-    /// clock and spawns the worker, so nothing about `gh` is ever run on a UI
-    /// thread and a wedged `gh` is bounded by the probe's own timeout.
+    /// Re-ask `gh` when the periodic re-check is due, once per tick; this only supplies
+    /// the clock and spawns the worker, so `gh` never runs on a UI thread.
     pub fn poll_gh_probe_schedule(&mut self) {
         self.retry_unread_pr_prefs();
         if !crate::gh::gh_reprobe_is_due(
@@ -4232,14 +3382,8 @@ impl Engine {
         self.spawn_gh_status_check();
     }
 
-    /// Re-ask `gh` right now because the user said so, from the TUI palette or
-    /// the web app menu.
-    ///
-    /// Returns the sentence to show. Restarting dux is often not an option (it
-    /// would take every running agent with it), so this is the way out of a
-    /// paused integration that does not involve waiting for the timer. It is
-    /// gated on the integration being enabled and NOT on the current status: a
-    /// gesture that vanishes exactly when it would help is not a way back.
+    /// Re-ask `gh` right now because the user said so, returning the sentence to show;
+    /// gated on the integration being enabled, not on its current status.
     pub fn request_gh_recheck(&mut self) -> StatusUpdate {
         if !self.github_integration_enabled {
             return StatusUpdate::warning(
@@ -4257,19 +3401,11 @@ impl Engine {
         .with_key(crate::engine::events::GH_AVAILABILITY_STATUS_KEY)
     }
 
-    /// Ask `gh` which hosts it can serve, on a worker.
-    ///
-    /// This is the same call the surfaces already make at startup to decide
-    /// whether the GitHub features are available at all, so the startup case
-    /// costs no extra process; it now keeps the parsed hosts instead of reducing
-    /// the answer to a yes or a no. It is RE-RUN on every off-to-on transition of
-    /// the GitHub integration (both toggles, both config reload paths), because
-    /// an enterprise user who enables the integration after starting dux would
-    /// otherwise be stuck with whatever the value was at boot.
+    /// Ask `gh` which hosts it can serve, on a worker; re-run on every off-to-on
+    /// transition of the integration so enabling it after boot is picked up.
     pub fn spawn_gh_status_check(&mut self) {
-        // Not guarded against re-spawn: this is a one-shot job, and a fresh check
-        // picks up any `gh login` the user did in the meantime. Overlapping runs
-        // are made safe by the generation stamp rather than by a guard.
+        // Not guarded against re-spawn: a fresh check picks up any `gh login` the user
+        // did meanwhile; overlapping runs are made safe by the generation stamp.
         if !self.github_integration_enabled {
             return;
         }
@@ -4283,18 +3419,12 @@ impl Engine {
             BackgroundWorkerSpec {
                 label: "gh-status-check".into(),
                 in_flight_key: None,
-                // The primitive logs a panic at error level before this event is
-                // built, so an obsolete probe that panics still writes an error
-                // line even though the generation guard discards its result.
-                // That is deliberate: a panic is a defect in dux's own code and
-                // it really happened, and the generation stamp governs which
-                // answer wins, not which events were true. The handler logs the
-                // discard at debug level so the pair reads correctly.
+                // The primitive logs a panic, though the generation guard discards its result:
+                // a panic is a real defect, and the stamp decides which answer wins, not which events were true.
                 panic_event: Some(Box::new(move |reason| WorkerEvent::GhStatusChecked {
                     generation,
-                    // A panic decided nothing, so it is reported as transient:
-                    // the last known good host set stands, and a first probe
-                    // that panics still moves the status off Unknown.
+                    // A panic decided nothing, so it is reported as transient: the last good
+                    // host set stands, and a first probe still moves the status off Unknown.
                     outcome: crate::gh::GhProbe::Transient(format!(
                         "gh host probe panicked: {reason}"
                     )),
@@ -4308,14 +3438,8 @@ impl Engine {
             },
         );
         if spawn != BackgroundSpawn::Spawned {
-            // The primitive documents that a spawn it did not make produces NO
-            // completion event and needs the caller to recover. Without this the
-            // generation above is burned (so any older queued answer is
-            // discarded) with nothing arriving to replace it, and a FIRST probe
-            // would leave the status stuck on Unknown, which the interface
-            // renders as neither available nor unavailable. Reported as
-            // transient, through the normal channel, so it passes the same
-            // generation guard as any other way this probe can finish.
+            // A spawn the primitive did not make produces no completion event, so answer for
+            // it: otherwise the burned generation leaves a first probe stuck on Unknown.
             let _ = self.worker_tx.send(WorkerEvent::GhStatusChecked {
                 generation,
                 outcome: crate::gh::GhProbe::Transient(
@@ -4332,43 +3456,20 @@ impl Engine {
         watched_worktree_of(&self.watched_worktree)
     }
 
-    /// Point the changed-files watch at a session's worktree, or clear it. The
-    /// cheap half, running no git: it resolves the session, sets
-    /// `watched_worktree` and `watched_session_id`, and always empties the
-    /// staged and unstaged lists so the pane never shows the previous watch's
-    /// files between this call and the compute landing.
-    ///
-    /// The changed-files compute itself must not run on the calling thread: it
-    /// shells out to several git subprocesses and would freeze every client on a
-    /// slow repository or a git-lock stall. Every caller must follow this with
-    /// `spawn_changed_files_refresh`; there is no inline exception.
-    ///
-    /// - `None`, or an unknown id, clears the watch and the lists and returns
-    ///   `None`.
-    /// - `Some(id)` for a known session watches its worktree, records the id,
-    ///   empties the lists and returns `Some(worktree)`.
-    ///
-    /// For a standalone agent the watch is folder-driven: enrolled only while
-    /// the folder is itself a repository, so nothing ever polls a plain folder,
-    /// which would answer with an error every cycle. Opening the panel also
-    /// refreshes the folder verdict, so a folder that has become a repository
-    /// since the last look starts working here.
+    /// Point the changed-files watch at a session's worktree, or clear it, running no git:
+    /// it records the watch and empties both lists so the pane never shows the previous watch's files.
     #[must_use]
     pub fn set_watched_session(&mut self, session_id: Option<&str>) -> Option<PathBuf> {
-        // Refresh first: the probe is off-thread, so this call still uses the
-        // previous verdict and `FolderRepoStatusReady` re-enrols the watch when
-        // the answer changes. That is the whole "noticed when the panel opens"
-        // behavior, without a git subprocess on the engine thread.
+        // Refresh first: the probe is off-thread, so this call uses the previous
+        // verdict and `FolderRepoStatusReady` re-enrols when it changes.
         if let Some(id) = session_id {
             self.spawn_folder_repo_probe(id);
         }
         let resolved = session_id.and_then(|id| {
             let session = self.sessions.iter().find(|s| s.id == id)?;
             match &session.workspace {
-                // Both kinds ask the same verdict: a managed working copy that
-                // is gone is no more pollable than a folder with no repository,
-                // and polling it would report "git is busy" every cycle about a
-                // directory that is not there.
+                // Both kinds ask the same verdict: a managed working copy that is gone
+                // is no more pollable than a folder with no repository.
                 crate::model::AgentWorkspace::Managed(managed) => self
                     .folder_repo_status(id)
                     .changes_panel_works()
@@ -4385,11 +3486,8 @@ impl Engine {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone_from(&worktree);
-        // The WATCHED SESSION is whichever session the panel is showing, even
-        // when there is no repository to poll in it. Dropping the id here
-        // instead would leave the previous session's id in place and let its
-        // files render under a standalone agent's panel, which is the exact
-        // cross-tab confusion this field exists to prevent.
+        // The watched session is whichever session the panel shows, even with no
+        // repository, so another session's files never render under it.
         self.watched_session_id = session_id
             .filter(|id| self.sessions.iter().any(|s| &s.id == id))
             .map(str::to_string);
@@ -4407,33 +3505,15 @@ impl Engine {
         self.changed_files_revision = self.changed_files_revision.wrapping_add(1);
     }
 
-    /// Whether the agent's worktree has no branch checked out right now (a
-    /// detached checkout, a rebase or a bisect in progress), as branch sync
-    /// last found it. False for a working copy that is gone, whose changes
-    /// region says that instead.
+    /// Whether the agent's worktree has no branch checked out right now, as branch
+    /// sync last found it; false for a gone working copy, whose changes region says that instead.
     pub fn no_branch_checked_out(&self, session_id: &str) -> bool {
         self.no_branch_checked_out.contains(session_id)
             && self.folder_repo_status(session_id) != crate::git::FolderRepoStatus::Missing
     }
 
-    /// The live repository verdict for the directory an agent lives in.
-    ///
-    /// A MANAGED agent answers [`crate::git::FolderRepoStatus::WorkingRepo`]
-    /// until a probe says its working copy is gone: the worktree is a repository
-    /// by construction, but the directory can still be deleted out from under
-    /// dux (a CLI that merges its own branch takes the worktree with it). An
-    /// unprobed managed agent therefore answers `WorkingRepo` rather than
-    /// `Unprobed`: the ordinary case is that the directory is there, and
-    /// starting every managed agent at a verdict that fails closed would refuse
-    /// mutations for a moment on every restart.
-    ///
-    /// An unprobed standalone folder answers
-    /// [`crate::git::FolderRepoStatus::Unprobed`] rather than "no repository":
-    /// dux has not looked yet, and anything more definite would let a mutation
-    /// through on a guess. It gates exactly as `Indeterminate` does but reads as
-    /// a wait rather than a fault, which matters because a freshly created agent
-    /// in a healthy repository spends a moment there. An unknown id keeps
-    /// `Indeterminate`, having no folder to still be looking at.
+    /// The live repository verdict for the directory an agent lives in: a managed agent
+    /// answers `WorkingRepo` until its working copy is gone, an unprobed folder `Unprobed`, an unknown id `Indeterminate`.
     pub fn folder_repo_status(&self, session_id: &str) -> crate::git::FolderRepoStatus {
         let Some(session) = self.sessions.iter().find(|s| s.id == session_id) else {
             return crate::git::FolderRepoStatus::Indeterminate;
@@ -4448,14 +3528,8 @@ impl Engine {
             .unwrap_or(default)
     }
 
-    /// Record what a changed-files read answered for one agent, and hand back
-    /// the warning it owes, or the withdrawal of one, if any.
-    ///
-    /// The ONE place either poller escalates. It returns rather than emits
-    /// because its two callers reach their surfaces differently: the terminal
-    /// UI's poller turns this into an [`EventReaction`], while the web's changes
-    /// service posts it onto the engine's worker lane so whichever surface is
-    /// draining shows it. Both end up saying the same sentence on the same key.
+    /// Record what a changed-files read answered for one agent and hand back the
+    /// warning it owes, or the withdrawal; the one place either poller escalates.
     pub fn note_changed_files_outcome(
         &mut self,
         session_id: &str,
@@ -4471,15 +3545,8 @@ impl Engine {
         }
     }
 
-    /// Record a changed-files outcome for a poller that is not the one draining
-    /// worker events, and queue the warning it owes, or its withdrawal, on the
-    /// engine's own worker lane.
-    ///
-    /// The web's changes service runs on the tokio side and cannot produce an
-    /// [`EventReaction`]; going out through its own emitter instead would reach
-    /// browsers only, and the terminal UI would never learn that the same
-    /// repository is failing. The worker lane is the one road both surfaces
-    /// already drain.
+    /// Record a changed-files outcome for a poller that is not draining worker events,
+    /// and queue the notice on the engine's worker lane, the one road both surfaces drain.
     pub fn post_changed_files_outcome(
         &mut self,
         session_id: &str,
@@ -4491,20 +3558,13 @@ impl Engine {
     }
 
     /// Queue a status on the engine's own worker lane, so whichever surface is
-    /// draining shows it.
-    ///
-    /// The one road to both surfaces. A status raised inside a view handler
-    /// reaches only the surface that ran the handler, and one emitted through the
-    /// web's own emitter reaches only browsers; a worker or a poller answers to
-    /// the user rather than to a surface, so its outcome goes here and is drained
-    /// as an [`EventReaction::Status`] exactly once.
+    /// draining shows it; the one road to both surfaces.
     pub fn post_status(&self, status: StatusUpdate) {
         let _ = self.worker_tx.send(WorkerEvent::PollerStatus(status));
     }
 
-    /// Ask, through `ask`, for the reload dux owes after writing
-    /// `config.toml` itself, so that reload is told apart from one somebody
-    /// asked for and is not announced.
+    /// Ask, through `ask`, for the reload dux owes after writing `config.toml` itself,
+    /// so it is not announced as somebody's request.
     pub fn reload_after_own_config_write<R>(&mut self, ask: impl FnOnce(&mut Self) -> R) -> R {
         self.reload_origin.begin_asking_after_own_write();
         let answer = ask(self);
@@ -4512,15 +3572,8 @@ impl Engine {
         answer
     }
 
-    /// The sentence a surface owes before it touches an agent's directory, or
-    /// `None` when the directory is there.
-    ///
-    /// One question for every door onto that directory: the editor's file tree,
-    /// a file drop, a companion terminal's spawn, the changes panel. Each of
-    /// them would otherwise open its own hole and answer with whatever the
-    /// filesystem said, which is an ENOENT with no path in it and no way back.
-    /// Both kinds of agent answer, because the remedy differs and neither is
-    /// "try again".
+    /// The sentence a surface owes before it touches an agent's directory, or `None`
+    /// when it is there; one question for every door onto that directory.
     pub fn missing_directory_reason(&self, session_id: &str) -> Option<String> {
         let session = self.sessions.iter().find(|s| s.id == session_id)?;
         let status = self.folder_repo_status(session_id);
@@ -4534,12 +3587,8 @@ impl Engine {
         )
     }
 
-    /// Whether a MANAGED agent's working copy is gone from disk.
-    ///
-    /// Its own question because it has its own answer: a directory that is not
-    /// there is never "git is busy", and the agent cannot restart or resume
-    /// until it is back. Always false for a standalone agent, whose folder is
-    /// the user's and whose missing-folder sentence names a different remedy.
+    /// Whether a managed agent's working copy is gone from disk; always false for a
+    /// standalone agent, whose missing-folder sentence names a different remedy.
     pub fn working_copy_missing(&self, session_id: &str) -> bool {
         self.sessions
             .iter()
@@ -4606,21 +3655,8 @@ impl Engine {
         true
     }
 
-    /// Ask, OFF the engine thread, what is at the directory an agent lives in,
-    /// and post the answer back as [`WorkerEvent::FolderRepoStatusReady`].
-    ///
-    /// Two questions behind one door, because both surfaces read one verdict: a
-    /// standalone folder is classified with `git::folder_repo_status` (several
-    /// git subprocesses, which is why this must never run inline; a folder on a
-    /// stalled network mount would otherwise freeze every client), while a
-    /// managed working copy is a repository by construction and only has to be
-    /// checked for existence. A no-op for an unknown id.
-    ///
-    /// Also a no-op while a probe for the same agent is already running. Every
-    /// question about the folder asks for a refresh, the changed-files poll
-    /// included, so without the guard an open changes panel is an unbounded
-    /// loop of threads and git subprocesses. One probe in flight is enough: its
-    /// answer is what the next question reads.
+    /// Ask, off the engine thread, what is at the directory an agent lives in, and post the
+    /// answer as [`WorkerEvent::FolderRepoStatusReady`]; a no-op for an unknown id or one already probing.
     pub fn spawn_folder_repo_probe(&mut self, session_id: &str) {
         let Some(session) = self.sessions.iter().find(|s| s.id == session_id) else {
             return;
@@ -4644,9 +3680,8 @@ impl Engine {
                 remedy: crate::poller_status::REMEDY_NEXT_LOOK_AT_AGENT.into(),
             },
             move |tx| {
-                // Every question about the agent's directory starts here, on a
-                // worker, so this is where its spelling joins the lane of the
-                // directory it resolves to.
+                // Every question about the agent's directory starts here on a worker,
+                // so this is where its spelling joins the directory's lane.
                 crate::changes_lane::record_worktree(&folder);
                 let status = if managed {
                     crate::git::managed_worktree_status(&folder)
@@ -4667,15 +3702,8 @@ impl Engine {
         }
     }
 
-    /// Give the probe's single-instance slot back after a spawn that never
-    /// started.
-    ///
-    /// [`Self::spawn_loop_worker`] does not clear in-flight keys itself, and
-    /// this key is otherwise cleared only by the `FolderRepoStatusReady`
-    /// handler, which a thread that never ran can never post. One failed spawn
-    /// would pin the key for the rest of the run, leaving the folder answering
-    /// `Unprobed`, every mutation refused and only a restart to heal it.
-    /// Releasing the key re-arms the probe, so the next ask tries again.
+    /// Give the probe's single-instance slot back after a spawn that never started, so
+    /// one failed spawn does not pin the folder as `Unprobed` for the run.
     fn release_folder_repo_probe(&mut self, session_id: &str) {
         self.clear_in_flight(&InFlightKey::FolderRepoProbe(session_id.to_string()));
         crate::logger::warn(&format!(
@@ -4684,42 +3712,21 @@ impl Engine {
         ));
     }
 
-    /// How many runtime PTYs are alive: one per launched provider tab plus one
-    /// per companion terminal. This is the definition of "something is running"
-    /// for the whole app, and it lives here so both surfaces answer it the same
-    /// way instead of each re-deriving the expression.
+    /// How many runtime PTYs are alive: one per launched provider tab plus one per
+    /// companion terminal, the definition of "something is running" for both surfaces.
     pub(crate) fn running_process_count(&self) -> usize {
         self.providers.len() + self.companion_terminals.len()
     }
 
-    /// Keep [`Self::has_active_processes`] in step with the live PTY count.
-    ///
-    /// That flag is what [`Self::spawn_changed_files_poller`] reads to pick its
-    /// cadence (2s while something runs, 10s while nothing does), so whichever
-    /// surface owns the loop has to call this once per iteration, AFTER the work
-    /// that starts and ends processes. Without it `dux server` would poll on
-    /// the idle cadence with every agent in the workspace running.
+    /// Keep [`Self::has_active_processes`] in step with the live PTY count, which the
+    /// changed-files poller reads to pick its cadence. Call it after work that starts or ends processes.
     pub fn sync_has_active_processes(&self) {
         self.has_active_processes
             .store(self.running_process_count() > 0, Ordering::Relaxed);
     }
 
-    /// Compute the changed files for `worktree` off the engine actor thread and
-    /// post them back as a `ChangedFilesReady` event. The event carries the
-    /// `worktree` it was computed for, so the drain in `process_worker_event`
-    /// drops a result whose watch has since moved.
-    ///
-    /// A `git::changed_files` error rides along as `Err` and the drain leaves
-    /// the lists untouched rather than emptying them, so a locked or unreadable
-    /// repository never renders as a clean worktree and a surface waiting on
-    /// this refresh can report the failure as a failure. Every caller runs this
-    /// right after `set_watched_session`.
-    ///
-    /// Requests coalesce through [`ChangedFilesRefreshQueue`]: one worker at a
-    /// time, one queued request, newest wins. A surface that asks on every
-    /// selection move would otherwise spawn a thread and a git sweep per
-    /// keypress while a key is held, and every answer but the last is dropped as
-    /// stale on arrival anyway.
+    /// Compute the changed files for `worktree` off the engine thread and post them back; the
+    /// event carries the worktree so a result whose watch moved is dropped. Requests coalesce.
     pub fn spawn_changed_files_refresh(&self, worktree: PathBuf) {
         let queue = Arc::clone(&self.changed_files_refresh);
         let worktree_if_unspawned = worktree.clone();
@@ -4740,17 +3747,14 @@ impl Engine {
                 let (path, read) = {
                     let mut queue = lock_changed_files_queue(&queue_for_worker);
                     let Some(path) = queue.next_request() else {
-                        // Nothing queued: the flag is cleared under the same
-                        // lock the next requester takes, so the worker can exit
-                        // without a request slipping through the gap.
+                        // Nothing queued: the flag is cleared under the same lock the next
+                        // requester takes, so no request slips through the gap.
                         return LoopControl::Break;
                     };
                     (path, queue.start_read())
                 };
-                // The failure's text reaches the status line and the browsers,
-                // so it is redacted of the worktree's path in both the form it
-                // was given and the one git may resolve it to, resolved here on
-                // the worker. The unredacted chain still goes to dux.log.
+                // The failure's text reaches the status line and browsers, so it is
+                // redacted of both path spellings; the unredacted chain still goes to dux.log.
                 let outcome = crate::changes_lane::request_changed_files(&path).map_err(|e| {
                     crate::logger::error(&format!(
                         "changed-files refresh failed for {}: {e:#}",
@@ -4779,9 +3783,8 @@ impl Engine {
             },
         );
         if !spawned {
-            // The thread never started, so nothing will ever clear the flag.
-            // Release it or every later refresh silently waits on a worker that
-            // does not exist.
+            // The thread never started, so nothing will clear the flag; release it or
+            // every later refresh waits on a worker that does not exist.
             lock_changed_files_queue(&queue).abandon();
             // And answer for it, so a refresh the surface is waiting on (and
             // showing a busy for) gets its outcome.
@@ -4795,21 +3798,11 @@ impl Engine {
         }
     }
 
-    /// The poller polls a WORKTREE, and dux does not get to decide how long
-    /// reading one takes. On a fast repository the answer is the plain
-    /// interval, unchanged. On a repository where a sweep takes longer than the
-    /// interval, waiting only the interval means git runs almost continuously,
-    /// and a poller is not supposed to be a load generator: so the wait is at
-    /// least as long as the sweep that preceded it, which holds git to at most
-    /// half the time whatever the repository does.
-    ///
-    /// The wait is capped so one pathological sweep (an NFS stall, a repository
-    /// mid-`gc`) cannot park the panel for as long as it took: past the cap the
-    /// backpressure has made its point.
+    /// The changed-files poller waits at least as long as the sweep before it, so a slow
+    /// repository is never polled continuously; the wait is capped so one pathological sweep cannot park the panel.
     pub fn spawn_changed_files_poller(&self) {
-        // Idempotent: a long-lived poller must never be duplicated. The flip
-        // hands a live engine to the other surface, which re-calls this; a
-        // second call is a no-op. `swap` is the atomic test-and-set.
+        // Idempotent: a long-lived poller must never be duplicated; a flip re-calls
+        // this, and `swap` makes a second call a no-op.
         if self
             .changed_files_poller_started
             .swap(true, Ordering::Relaxed)
@@ -4819,9 +3812,8 @@ impl Engine {
         let watched = Arc::clone(&self.watched_worktree);
         let has_agent = Arc::clone(&self.has_active_processes);
         let reads = Arc::clone(&self.changed_files_refresh);
-        // How long the last sweep took, so the next wait can be paced against
-        // it. Zero until one has run, which leaves the first wait at the plain
-        // interval.
+        // How long the last sweep took, so the next wait can be paced against it;
+        // zero until one has run.
         let mut last_sweep = Duration::ZERO;
         self.spawn_loop_worker(
             LoopWorkerSpec {
@@ -4840,9 +3832,8 @@ impl Engine {
                 let path = watched_worktree_of(&watched);
                 let started = Instant::now();
                 let read = lock_changed_files_queue(&reads).start_read();
-                // A poll reads only when nothing else holds the worktree's lane;
-                // a busy lane is skipped like a failed read, sending nothing,
-                // and the next tick asks again.
+                // A poll reads only when nothing else holds the worktree's lane; a busy
+                // lane is skipped like a failed read, and the next tick asks again.
                 let swept = path.as_ref().and_then(|worktree_path| {
                     crate::changes_lane::poll_changed_files(worktree_path)
                 });
@@ -4855,13 +3846,11 @@ impl Engine {
                     && let Some(Ok((staged, unstaged))) = swept
                     && tx
                         .send(WorkerEvent::ChangedFilesReady {
-                            // The poller only sends what it managed to read: a
-                            // transient failure is skipped entirely (the `let
-                            // Ok` above), so it never reports one.
+                            // The poller sends only what it managed to read: a transient
+                            // failure is skipped entirely, never reported.
                             outcome: Ok((staged, unstaged)),
-                            // Tag the event with the worktree it was computed for so a
-                            // poll that finished after the watch moved gets dropped
-                            // instead of clobbering the current session's files.
+                            // Tag the event with its worktree so a poll finishing after the
+                            // watch moved is dropped rather than clobbering the current session's files.
                             worktree: worktree_path.clone(),
                             read,
                         })
@@ -4884,9 +3873,8 @@ impl Engine {
             BackgroundWorkerSpec {
                 label: format!("browser-entries:{}", dir.display()),
                 in_flight_key: None,
-                // The browser leaves its loading state and says why it has
-                // nothing to show, rather than spinning forever or showing an
-                // empty folder.
+                // The browser leaves its loading state and says why it has nothing to
+                // show, rather than spinning forever or showing an empty folder.
                 panic_event: Some(Box::new(move |reason| WorkerEvent::BrowserEntriesReady {
                     entries: Err(format!(
                         "dux could not list {}: the worker listing it stopped \
@@ -4973,13 +3961,8 @@ impl Engine {
         }
     }
 
-    /// List the worktrees the MANAGER may act on for a project (managed, not
-    /// the project checkout, dirtiness included).
-    ///
-    /// Separate from [`Self::spawn_project_worktrees_worker`], which feeds the
-    /// adopt picker: that one wants the whole classification (external
-    /// worktrees and the project checkout included) and does not pay for a
-    /// `git status` per worktree.
+    /// List the worktrees the manager may act on for a project (managed, not the project
+    /// checkout, dirtiness included); the adopt picker wants a different classification.
     pub fn spawn_manageable_worktrees_worker(
         &mut self,
         project: Project,
@@ -5039,14 +4022,8 @@ impl Engine {
     /// Read each project checkout's branch off the engine thread, for the
     /// sidebar.
     pub fn spawn_project_branch_status_checks(&mut self) {
-        // Not guarded against re-spawn: each project's check is a one-shot
-        // background job (post per-branch events, exit). Re-running on a
-        // flip-back is harmless and desirable: a fresh check reflects branch
-        // movement that happened while the other surface was active.
-        //
-        // Snapshot the project list before iterating: `spawn_background_worker`
-        // takes `&mut self`, so we cannot hold a borrow of `self.projects`
-        // across the per-project spawn calls.
+        // Not guarded against re-spawn: each project's check is a one-shot job, and a fresh
+        // one reflects branch movement. The list is snapshotted because spawning borrows `&mut self`.
         let projects: Vec<Project> = self
             .projects
             .iter()
@@ -5059,9 +4036,8 @@ impl Engine {
                 BackgroundWorkerSpec {
                     label,
                     in_flight_key: None,
-                    // `run_project_branch_status_job` posts per-branch events
-                    // internally and has no single completion event we could
-                    // synthesise on panic. Log-only is the right policy.
+                    // `run_project_branch_status_job` posts per-branch events and has no
+                    // single completion event to synthesise on panic, so log-only.
                     panic_event: None,
                 },
                 move |tx| {
@@ -5073,21 +4049,15 @@ impl Engine {
 
     // -- GitHub PR integration workers --
 
-    /// Arm pull-request work and start its poller, at most once.
-    ///
-    /// The poller is EXPLICITLY single-instance: [`PrSyncControl::arm`] claims a
-    /// slot and this returns without spawning when one is already live. Without
-    /// that, every off-to-on transition created another permanent poller, because
-    /// the old one reads its kill switch only once per [`PR_SYNC_SLICE_SECS`] and
-    /// a fast off-then-on lands inside that window.
+    /// Arm pull-request work and start its poller, at most once: an off-to-on
+    /// transition never creates a second permanent poller.
     pub(crate) fn spawn_pr_sync_worker(&self) {
         let sessions = Arc::clone(&self.pr_sync_sessions);
         let control = Arc::clone(&self.pr_sync);
         let interval_secs = Arc::clone(&self.pr_poll_interval_secs);
         let inactive_interval_secs = Arc::clone(&self.pr_poll_inactive_interval_secs);
-        // Seed the shared intervals from config so the first iteration honors
-        // them, and arm BEFORE spawning so the kill switch observes the live
-        // state on the first iteration.
+        // Seed the shared intervals from config so the first iteration honors them,
+        // and arm before spawning so the kill switch sees the live state.
         interval_secs.store(
             u64::from(crate::config::effective_pr_poll_interval_seconds(
                 self.config.ui.pr_poll_interval_seconds,
@@ -5106,14 +4076,11 @@ impl Engine {
         }
         let control_for_loop = Arc::clone(&control);
         let backoff = Arc::clone(&self.pr_backoff);
-        // The SHARED policy, not a snapshot: this loop outlives any number of
-        // probes, so it must see a re-probe's answer rather than the one dux
-        // held when it started.
+        // The shared policy, not a snapshot: this loop outlives any number of probes
+        // and must see a re-probe's answer.
         let policy = Arc::clone(&self.gh_probe.policy);
-        // Shared with the engine so a poller respawn (a GitHub-availability
-        // flip, a config path that re-arms) does not restart the twelve-hour
-        // clock from zero. Boot's own one-shot refresh has already covered every
-        // entry, so an unset clock starts here rather than sweeping at once.
+        // Shared with the engine so a poller respawn does not restart the twelve-hour
+        // clock; an unset clock starts here rather than sweeping at once.
         let last_inactive_sweep = Arc::clone(&self.pr_inactive_sweep_at);
         let spawned = self.spawn_loop_worker(
             LoopWorkerSpec {
@@ -5125,10 +4092,8 @@ impl Engine {
             },
             move |tx| {
                 let secs = interval_secs.load(Ordering::Relaxed);
-                // Sleep in short slices so a disable (`enabled=false`) or a
-                // retuned interval is observed within a few seconds rather than
-                // after a full (up to multi-hour) interval elapses. `0` = the
-                // blind poll is disabled; we still nap (events drive updates).
+                // Sleep in short slices so a disable or a retuned interval is seen within
+                // seconds; `0` disables the blind poll but still naps, since events drive updates.
                 let nap = if secs == 0 { 60 } else { secs };
                 let mut slept = 0u64;
                 while slept < nap {
@@ -5136,9 +4101,8 @@ impl Engine {
                     thread::sleep(Duration::from_secs(slice));
                     slept += slice;
                     if !control_for_loop.poller_should_continue() {
-                        // Releases the slot in the same critical section, so a
-                        // later enable gets a replacement and a simultaneous
-                        // one keeps this loop alive instead.
+                        // Releases the slot in the same critical section, so a later enable
+                        // gets a replacement and a simultaneous one keeps this loop.
                         return LoopControl::Break;
                     }
                     if interval_secs.load(Ordering::Relaxed) != secs {
@@ -5149,15 +4113,11 @@ impl Engine {
                 if secs == 0 {
                     return LoopControl::Continue;
                 }
-                // A working copy that went away since the plan was built is
-                // reported once and its agent drops out of the plan on the next
-                // rebuild. Without this, every question the sync asks runs git
-                // in a directory that is not there, once per cycle, for as long
-                // as nobody happens to look at the agent.
+                // A working copy that went away is reported once and its agent drops out of
+                // the plan, so the sync never runs git in a missing directory every cycle.
                 report_missing_pr_sync_worktrees(&sessions, tx);
-                // Backed-off hosts are skipped inside run_pr_sync via this
-                // snapshot (their sessions keep last-known PRs), so no global
-                // pause is needed here.
+                // Backed-off hosts are skipped inside run_pr_sync through this snapshot,
+                // so no global pause is needed here.
                 let snapshot = backoff
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -5166,17 +4126,14 @@ impl Engine {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .clone();
-                // An agent in the Inactive tail is on its own, much slower
-                // clock: nobody is working in it, nothing on screen is waiting
-                // on the answer, and its pull request moves rarely. Most cycles
-                // therefore cover the active half alone.
+                // An agent in the Inactive tail is on its own slower clock, so most
+                // cycles cover the active half alone.
                 let scope = pr_sync_scope(
                     &last_inactive_sweep,
                     inactive_interval_secs.load(Ordering::Relaxed),
                 );
-                // The blind poll: nobody asked, so a dormant agent whose pull
-                // request is already closed is left alone until a one-shot
-                // trigger looks at it.
+                // The blind poll: nobody asked, so a dormant agent whose pull request is
+                // already closed waits for a one-shot trigger.
                 let (results, signals) = crate::gh::run_pr_sync_scoped(
                     &sessions,
                     &snapshot,
@@ -5201,12 +4158,8 @@ impl Engine {
         }
     }
 
-    /// Update the shared per-host PR-check backoff from a sync's per-host signals
-    /// and surface a keyed, per-host status. The wording and the tone of each
-    /// notice come from [`pr_pause_notice`]; a healthy signal clears the host's
-    /// pause silently. The notice fires once per pause window (`already_active`).
-    /// Only queried hosts appear in `signals`, so a skipped/backed-off host is
-    /// never spuriously touched.
+    /// Update the shared per-host PR-check backoff from a sync's signals and surface a
+    /// keyed per-host notice once per pause window; a healthy host clears silently.
     fn apply_pr_backoff(
         shared: &Arc<Mutex<crate::gh::BackoffSnapshot>>,
         signals: &[crate::gh::HostSignal],
@@ -5224,10 +4177,8 @@ impl Engine {
                     map.insert(sig.host.clone(), until);
                     already
                 };
-                // Emitted once per pause window (the `already_active` gate),
-                // keyed per host. Every tone here self-dismisses on both
-                // surfaces, so a pause that resolves on its own never sits on
-                // screen as a stuck notice.
+                // Emitted once per pause window, keyed per host; every tone self-dismisses,
+                // so a pause that resolves never leaves a stuck notice.
                 if !already_active {
                     let _ = tx.send(WorkerEvent::CommandWorkerStarted(StatusUpdate::keyed(
                         key,
@@ -5236,9 +4187,8 @@ impl Engine {
                     )));
                 }
             } else {
-                // Host is healthy again: clear its backoff so it is queried
-                // normally. No "resumed" message: the pause notice already
-                // auto-cleared, so a fresh toast now would be stale.
+                // Host is healthy again: clear its backoff. No "resumed" message, since
+                // the pause notice already auto-cleared.
                 let mut map = shared
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -5247,13 +4197,8 @@ impl Engine {
         }
     }
 
-    /// A snapshot of which hosts dux may name when it calls `gh`.
-    ///
-    /// Handed EXPLICITLY to each of the three places a host can enter (a
-    /// project's configured address, a pull-request reference the user types,
-    /// and a host remembered from a previous pull request) rather than reached
-    /// for as a process-global, which is how the name-based heuristic it
-    /// replaces ended up duplicated in the first place.
+    /// A snapshot of which hosts dux may name when it calls `gh`, handed explicitly to
+    /// each place a host can enter rather than reached for as a process global.
     pub fn github_host_policy(&self) -> crate::gh::GithubHostPolicy {
         self.gh_probe
             .policy
@@ -5283,10 +4228,8 @@ impl Engine {
             .clone()
     }
 
-    /// The hosts a typed clone address is read as GitHub's on, for the clone
-    /// and for the folder it suggests: `github.com` always, and the hosts the
-    /// policy allows only while the GitHub integration is on, so turning it off
-    /// takes them away at once rather than at the next probe.
+    /// The hosts a typed clone address is read as GitHub's on: `github.com` always,
+    /// and the allowed hosts only while the GitHub integration is on.
     pub fn clone_github_hosts(&self) -> crate::gh::GithubHosts {
         if self.github_integration_enabled {
             crate::gh::GithubHosts::from_policy(&self.github_host_policy())
@@ -5319,11 +4262,8 @@ impl Engine {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = protocols;
     }
 
-    /// Stop pull-request background work: clear the arm flag so the live poller
-    /// ends its loop on its next slice. Called on an explicit disable and on a
-    /// DECISIVE `gh` answer that no host works, so work armed from an older,
-    /// better answer cannot keep running while the interface says GitHub is
-    /// unavailable.
+    /// Stop pull-request background work: the live poller ends its loop on its next
+    /// slice. Called on an explicit disable and on a decisive `gh` answer that no host works.
     pub fn disarm_pr_sync(&self) {
         self.pr_sync.disarm();
     }
@@ -5337,9 +4277,8 @@ impl Engine {
             BackgroundWorkerSpec {
                 label: "initial-pr-refresh".into(),
                 in_flight_key: None,
-                // A panic here has no completion event to synthesize; the next
-                // poll cycle re-attempts regardless. `apply_pr_backoff` below
-                // already surfaces call failures as a keyed warning. Log-only.
+                // A panic here has no completion event to synthesise and the next poll
+                // retries; call failures are already surfaced by `apply_pr_backoff`. Log-only.
                 panic_event: None,
             },
             move |tx| {
@@ -5347,9 +4286,8 @@ impl Engine {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .clone();
-                // Boot is a one-shot: a pull request closed before the last
-                // shutdown may have been reopened since, and this is the pass
-                // that notices.
+                // Boot is a one-shot: a pull request closed before the last shutdown may
+                // have been reopened since, and this pass notices.
                 let (results, signals) = crate::gh::run_pr_sync(
                     &sessions,
                     &snapshot,
@@ -5364,15 +4302,8 @@ impl Engine {
         );
     }
 
-    /// Gather the process trees the resource monitor should report on: every
-    /// live agent tab and companion terminal. The worker aggregates the full
-    /// process tree under each root pid.
-    ///
-    /// Each target carries the spine id it was resolved from (a tab id, or a
-    /// terminal id) so a surface can join a sampled row back to the row it
-    /// renders. `label` is for display only and must never be parsed back into
-    /// its parts: a title containing `): ` would break the parse, and two agents
-    /// may share a title.
+    /// Gather the process trees the resource monitor should report on: every live agent tab
+    /// and companion terminal. `label` is display only and must never be parsed back into parts.
     pub fn resource_monitor_targets(&self) -> Vec<ResourceTarget> {
         let mut targets = Vec::new();
         // `providers` is keyed by tab id. Iterate it so every live tab's process
@@ -5434,10 +4365,8 @@ impl Engine {
     /// Sample the resource monitor's process trees off the engine thread,
     /// unless a sample is already running.
     pub fn spawn_resource_stats_worker(&mut self) {
-        // The resource monitor refreshes itself periodically; an
-        // already-in-flight refresh is a silent skip rather than a
-        // user-visible warning, so we short-circuit before invoking the
-        // primitive's already-running path.
+        // The monitor refreshes periodically, so an already-in-flight sample is
+        // skipped silently before the primitive's own running path.
         if self.is_in_flight(&InFlightKey::ResourceStats) {
             return;
         }
@@ -5452,17 +4381,14 @@ impl Engine {
                 busy_status: None,
                 already_running_status: None,
                 panic_event: Some(Box::new(|_reason| {
-                    // No error variant exists for resource stats; an empty
-                    // refresh is the most defensible signal: the in-flight
-                    // key clears and the next refresh runs normally.
+                    // No error variant exists for resource stats; an empty refresh clears
+                    // the in-flight key and the next refresh runs normally.
                     WorkerEvent::ResourceStatsReady(Vec::new(), false)
                 })),
             },
             move |tx| {
-                // Poison-tolerant: the collector is a plain sampler whose only
-                // state is sysinfo's process snapshot, re-established by the very
-                // next refresh, so recovering the guard beats propagating a panic
-                // into every later sample.
+                // Poison-tolerant: the collector's only state is sysinfo's snapshot,
+                // re-established by the next refresh, so recovering beats propagating a panic.
                 let mut collector = collector
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -5470,11 +4396,8 @@ impl Engine {
                 let _ = tx.send(WorkerEvent::ResourceStatsReady(rows, was_baseline));
             },
         );
-        // Historical signature is `&mut self` → `()`. The primitive returns
-        // `EventReaction::Nothing` on the happy path. Forward the rare
-        // synchronous spawn failure through the worker channel so the
-        // status line still surfaces it via the existing
-        // `CommandWorkerStarted` handler.
+        // The primitive takes `&mut self` and returns `()`; forward the rare synchronous
+        // spawn failure through the worker channel so the status line surfaces it.
         if let EventReaction::Status(status) = reaction {
             let _ = self
                 .worker_tx
@@ -5482,15 +4405,8 @@ impl Engine {
         }
     }
 
-    /// Trigger a foreground PR check (agent brought to the foreground): the same
-    /// single-session check as [`Self::spawn_pr_check_for_session`] but with the
-    /// tighter [`PR_FOREGROUND_DEBOUNCE`] window, so focusing an agent shows
-    /// fresh data.
-    ///
-    /// It carries the FOCUS trigger, which is what keeps tabbing down a sidebar
-    /// of finished agents from spawning a `gh` process per agent passed: a
-    /// terminal pull request on an exited agent is answered from SQLite here and
-    /// re-queried on the deliberate triggers instead.
+    /// Trigger a foreground PR check, the same single-session check with the tighter
+    /// [`PR_FOREGROUND_DEBOUNCE`]; its focus trigger avoids spawning a `gh` per agent tabbed past.
     pub fn spawn_foreground_pr_check(&mut self, session_id: &str) -> bool {
         self.spawn_pr_check_for_session_with(
             session_id,
@@ -5499,10 +4415,8 @@ impl Engine {
         )
     }
 
-    /// Read the pull-request preferences into `pr_prefs`. On failure the
-    /// preferences already in memory stand, the sync adds no pull request
-    /// until they read, and a retry is scheduled. Answers whether the read
-    /// succeeded.
+    /// Read the pull-request preferences into memory; on failure the ones in memory
+    /// stand, the sync adds nothing, and a retry is scheduled. Returns whether it read.
     fn read_pr_prefs(&mut self) -> bool {
         match self.session_store.load_pr_prefs() {
             Ok(mut prefs) => {
@@ -5533,9 +4447,8 @@ impl Engine {
         }
     }
 
-    /// The pull request an agent shows: the first in its order, the one the
-    /// banner, the badge and the command line all name. `None` when it shows
-    /// none.
+    /// The pull request an agent shows: the first in its order, named by the banner,
+    /// the badge and the command line. `None` when it shows none.
     pub fn shown_pr(&self, session_id: &str) -> Option<&crate::model::AgentPr> {
         crate::pr_list::shown(
             self.agent_prs.get(session_id)?,
@@ -5565,11 +4478,8 @@ impl Engine {
             .find(|row| row.attached)
     }
 
-    /// Make an agent's pull requests `rows` in memory, moving its revision
-    /// when they differ. An empty list keeps the agent's entry, because an
-    /// entry is what says memory holds the agent: a change that took away
-    /// its last pull request and could not be saved must not be read back
-    /// from the session database by the next change.
+    /// Make an agent's pull requests `rows` in memory, moving its revision when they
+    /// differ. An empty list keeps the agent's entry, because an entry says memory holds the agent.
     pub(crate) fn set_agent_prs(&mut self, session_id: &str, rows: Vec<crate::model::AgentPr>) {
         let current = self
             .agent_prs
@@ -5592,9 +4502,8 @@ impl Engine {
         *self.pr_revision.entry(session_id.to_string()).or_default() += 1;
     }
 
-    /// Forget every agent's pull requests and own repository in memory, as
-    /// switching the GitHub integration off does. The rows stay in the session
-    /// database; the next pull-request sync reads each repository again.
+    /// Forget every agent's pull requests and own repository in memory, as switching
+    /// the integration off does; the rows stay in the session database.
     pub fn clear_agent_prs(&mut self) {
         // What memory held is gone with it, so the store is the truth again.
         self.pr_unsaved.clear();
@@ -5608,9 +4517,8 @@ impl Engine {
         }
     }
 
-    /// The repository the agent list's search finds `session_id` by: the one
-    /// the pull-request sync last read when there is one, else the one read
-    /// from the checkout's `origin`.
+    /// The repository the agent list's search finds `session_id` by: the one the
+    /// sync last read, else the checkout's `origin`.
     #[must_use]
     pub fn search_repository(&self, session_id: &str) -> Option<&crate::git::GitHubRemote> {
         self.pr_own_repos
@@ -5618,9 +4526,8 @@ impl Engine {
             .or_else(|| self.checkout_repos.get(session_id))
     }
 
-    /// Every pull request `session_id` has, as the agent list's search reads
-    /// them: the shown ones in the agent's order, then the hidden ones, each
-    /// named the way the browser's view names it.
+    /// Every pull request `session_id` has, as the agent list's search reads them:
+    /// the shown ones in order, then the hidden ones, named as the browser does.
     #[must_use]
     pub fn search_pull_requests(
         &self,
@@ -5649,9 +4556,8 @@ impl Engine {
             .collect()
     }
 
-    /// Read, on a worker, the repository `session_id`'s checkout names as its
-    /// `origin`, for the agent list's search. Asks nothing of GitHub. A
-    /// standalone agent's folder is not read.
+    /// Read, on a worker, the repository `session_id`'s checkout names as its `origin`,
+    /// for the agent list's search; asks nothing of GitHub.
     pub(crate) fn spawn_checkout_repository_read(&mut self, session_id: &str) {
         let Ok(managed) = self.branch_git_workspace(
             session_id,
@@ -5708,9 +4614,8 @@ impl Engine {
         }
     }
 
-    /// Read the pull-request preferences again when a failed read's retry is
-    /// due, and on success rebuild the sync plan they held back. Called once
-    /// per tick with the `gh` re-probe schedule.
+    /// Read the pull-request preferences again when a failed read's retry is due, and
+    /// on success rebuild the sync plan they held back.
     fn retry_unread_pr_prefs(&mut self) {
         if self.pr_prefs_retry_at.is_none_or(|at| Instant::now() < at) {
             return;
@@ -5721,10 +4626,8 @@ impl Engine {
         }
     }
 
-    /// Load every agent's branch list, and, with the GitHub integration on,
-    /// its pull requests and their preferences, so a startup shows
-    /// pull-request badges immediately, before the first network poll and
-    /// even when `gh` is unavailable.
+    /// Load every agent's branch list and, with the integration on, its pull requests
+    /// and preferences, so startup shows badges before the first network poll.
     pub fn seed_pull_requests_from_store(&mut self) {
         match self.session_store.load_all_branch_histories() {
             Ok(histories) => {
@@ -5742,9 +4645,8 @@ impl Engine {
         if !self.github_integration_enabled {
             return;
         }
-        // An unreadable preferences table holds detection off (see
-        // `pr_prefs_retry_at`) but not the badges: whether a pull request is
-        // out of sight is recorded on its own row.
+        // An unreadable preferences table holds detection off, but not the badges:
+        // whether a pull request is out of sight is recorded on its own row.
         self.read_pr_prefs();
         let mut stored = match self.session_store.load_agent_prs() {
             Ok(stored) => stored,
@@ -5780,13 +4682,8 @@ impl Engine {
         }
     }
 
-    /// Check an agent's pull request for the branch it is on now, because that
-    /// branch just changed (a rename or a drift). When a check that is still
-    /// running, or the debounce it started, refuses this one, the agent is owed
-    /// it: [`Self::retry_owed_branch_check`] dispatches it once the running
-    /// check finishes, and a timer when the debounce window passes. A refusal
-    /// for a lasting reason (GitHub unavailable, a standalone agent,
-    /// a missing working copy) owes nothing.
+    /// Check an agent's pull request for the branch it is on now, after a rename or drift. A
+    /// refusal because a check is running or debouncing is owed and retried; a lasting one owes nothing.
     pub(crate) fn request_branch_pr_check(&mut self, session_id: &str) {
         if self.spawn_pr_check_for_session(session_id, PR_CHECK_MIN_INTERVAL) {
             self.pr_branch_checks_owed.remove(session_id);
@@ -5843,20 +4740,8 @@ impl Engine {
             })
     }
 
-    /// Trigger a single-session pull-request check for a deliberate event (an
-    /// agent being created, its branch being renamed or drifting, an agent
-    /// exit, the user asking), unless it was checked more
-    /// recently than `min_interval` ago. Those pass [`PR_CHECK_MIN_INTERVAL`];
-    /// foreground focus goes through [`Self::spawn_foreground_pr_check`], which
-    /// carries the tighter [`PR_FOREGROUND_DEBOUNCE`] and its own sync trigger.
-    ///
-    /// The timestamp is recorded before the worker thread is spawned, so a burst
-    /// of triggers within one event-loop tick, before the first worker's
-    /// `PrStatusReady` has been processed, cannot bypass the rate limit and
-    /// spawn concurrent `gh` subprocesses.
-    ///
-    /// Reports whether a check was actually dispatched, so a caller that must
-    /// not silently lose one can retry.
+    /// Trigger a single-session pull-request check for a deliberate event unless it was checked
+    /// within `min_interval`, recording the stamp before the worker spawns so a burst cannot bypass it. Returns whether a check was dispatched.
     pub fn spawn_pr_check_for_session(&mut self, session_id: &str, min_interval: Duration) -> bool {
         self.spawn_pr_check_for_session_with(
             session_id,
@@ -5878,19 +4763,13 @@ impl Engine {
         {
             return false;
         }
-        // Don't stack concurrent gh subprocesses for the same session: a call can
-        // run up to GH_CALL_TIMEOUT, which exceeds the debounce, so guard on an
-        // in-flight check before the debounce stamp (a skipped call must not push
-        // the debounce forward). Backed-off hosts are skipped inside the sync
-        // itself (per-host), so no host check is needed here.
+        // Don't stack concurrent gh subprocesses for one session: a call can outlast
+        // the debounce, so guard before the debounce stamp (a skipped call must not push it forward).
         if self.is_in_flight(&InFlightKey::PrCheck(session_id.to_string())) {
             return false;
         }
-        // A standalone agent has no branch, so there is no pull request to
-        // check for. Refused HERE rather than only in the batched enumerator
-        // because several triggers route straight into this one-shot,
-        // and refused BEFORE the debounce stamp below so a skipped agent never
-        // records a check that did not happen.
+        // A standalone agent has no branch, so there is no pull request to check;
+        // refused here, before the debounce stamp, because several triggers route straight here.
         if !self
             .sessions
             .iter()
@@ -5930,8 +4809,7 @@ impl Engine {
                 label,
                 in_flight_key: Some(InFlightKey::PrCheck(entry.session_id.clone())),
                 // On panic, clear the in-flight key without wiping the badge (a
-                // synthesized `PrStatusReady(None)` would). The next trigger
-                // re-attempts.
+                // synthesised `PrStatusReady(None)` would); the next trigger re-attempts.
                 panic_event: Some(Box::new(move |_reason| {
                     WorkerEvent::PrCheckAborted(abort_sid.clone())
                 })),
@@ -5943,9 +4821,8 @@ impl Engine {
                     .clone();
                 let (result, signals) =
                     crate::gh::check_pr_for_entry(&entry, &snapshot, &policy, trigger);
-                // Event-driven checks feed the shared backoff too, so a sustained
-                // failure arms the pause (and clears it on recovery) even when the
-                // blind poll is disabled.
+                // Event-driven checks feed the shared backoff too, so a sustained failure
+                // arms the pause even while the blind poll is disabled.
                 Self::apply_pr_backoff(&backoff, &signals, &tx);
                 let _ = tx.send(WorkerEvent::PrStatusReady(vec![result]));
             },
@@ -5955,17 +4832,8 @@ impl Engine {
 }
 
 impl Engine {
-    /// Move a session's status, persist it, and report whether it actually
-    /// moved.
-    ///
-    /// A status move can take a session into or out of the Inactive tail, which
-    /// is what decides which clock its pull request is polled on, so a caller
-    /// that moves one owes the plan a rebuild. It is NOT done here: this is
-    /// called in loops over a whole workspace at boot and at shutdown, and a
-    /// rebuild per call would read the pull-request table once per agent.
-    /// Callers that move ONE session call [`Self::update_pr_sync_sessions`]
-    /// themselves; the loops call it once when they are done. The boolean is
-    /// what lets a loop skip the rebuild when nothing moved.
+    /// Move a session's status, persist it, and report whether it moved. A status move
+    /// can change the Inactive tail, so callers that move one rebuild the PR plan themselves.
     pub fn mark_session_status(&mut self, session_id: &str, status: SessionStatus) -> bool {
         let mut changed = false;
         if let Some(session) = self
@@ -6023,10 +4891,8 @@ impl Engine {
         }
     }
 
-    /// Record that `provider` has launched in this session's worktree. Takes the
-    /// launched provider explicitly (rather than reading `session.provider`) so a
-    /// extra tab that ran a *different* provider than the session default still
-    /// records directory-scoped resume state under the provider that actually ran.
+    /// Record that `provider` launched in this session's worktree; the provider is passed
+    /// explicitly so an extra tab running a different one records state under that provider.
     pub fn mark_session_provider_started(&mut self, session_id: &str, provider: &ProviderKind) {
         let Some(session) = self
             .sessions
@@ -6057,13 +4923,8 @@ impl Engine {
                 .branch_sync_sessions
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            // A standalone agent has no branch to keep in step with, and
-            // its folder may not be a repository at all, so it is never
-            // enrolled: `filter_map` over the branch identity is the gate and
-            // the projection in one, so there is no arm that could enrol one
-            // with an empty branch name. A managed agent whose working copy is
-            // gone is skipped for the same reason a plain folder is: there is
-            // no directory to run in.
+            // A standalone agent has no branch to keep in step with, and a managed agent
+            // whose working copy is gone has no directory to run in, so neither is enrolled.
             *guard = self
                 .sessions
                 .iter()
@@ -6101,17 +4962,8 @@ impl Engine {
         }
     }
 
-    /// The decision half of [`Engine::rename_agent`]: validate the requested
-    /// name, enforce the single-rename overlap guard, write the display title
-    /// optimistically (and persist it), then decide whether a git branch
-    /// rename is actually needed. When it is, stash the expected branches so
-    /// the branch-sync poller can tell the user's own in-progress rename from
-    /// unrelated external drift, and return the parameters the worker hands to
-    /// `git::rename_branch`. An empty name clears the custom title.
-    ///
-    /// The engine does not mark the rename in-flight here: that marker belongs
-    /// to the worker spawn, so the title-only and no-op paths, which never
-    /// dispatch, leave no dangling marker.
+    /// The decision half of [`Engine::rename_agent`]: validate the name, take the single-rename
+    /// guard, write the title optimistically, and answer whether a branch rename is needed.
     pub(crate) fn prepare_branch_rename(
         &mut self,
         session_id: &str,
@@ -6123,14 +4975,8 @@ impl Engine {
         if let Some(rejection) = self.branch_rename_rejection(session_id, &name, branch) {
             return BranchRenamePlan::Rejected(rejection);
         }
-        // A worktree being removed (or deleted or moved) takes no rename:
-        // nothing new may start in a folder that is about to go. A branch
-        // rename holds its worktree until its completion lands, so a removal
-        // that begins meanwhile waits for it and then deletes the branch by
-        // its new name; the hold is taken here, checked and held in one step
-        // under the registry's lock, before anything changes, and a refusal
-        // is said out loud. A title-only rename starts nothing in the folder
-        // and holds nothing.
+        // A worktree being removed takes no rename, and a branch rename holds its worktree
+        // until completion; a title-only rename starts nothing and holds nothing.
         let managed = self
             .sessions
             .iter()
@@ -6163,11 +5009,8 @@ impl Engine {
             .find(|s| s.id == session_id)
             .and_then(|s| s.title.clone());
 
-        // Always update the display title immediately (optimistic write). An
-        // empty name stores no custom title, so the label follows the branch
-        // (or folder) again, and so does the branch's own name, whichever way
-        // the box is: a title that only copies the branch name would stop
-        // following it the next time the branch moves.
+        // Always write the title immediately; an empty name stores no custom title,
+        // so the label follows the branch (or folder) again.
         if !self.sessions.iter().any(|s| s.id == session_id) {
             return BranchRenamePlan::Noop;
         }
@@ -6193,8 +5036,7 @@ impl Engine {
         }
 
         if !rename_branch {
-            // Title-only change: the branch stays, but branch-sync display
-            // should refresh (matches the pre-extraction `else` arm).
+            // Title-only change: the branch stays, but branch-sync display should refresh.
             return BranchRenamePlan::TitleWritten {
                 name,
                 sync_branches: true,
@@ -6206,9 +5048,8 @@ impl Engine {
             // optimistic write above also found nothing). Nothing to dispatch.
             return BranchRenamePlan::Noop;
         };
-        // A standalone agent has no branch, so renaming it is a title
-        // change and nothing more. The caller already wrote the title
-        // optimistically above, so there is simply nothing to dispatch.
+        // A standalone agent has no branch, so renaming it is a title change only;
+        // the title above is already written.
         let Some(managed) = session.workspace.as_managed() else {
             return BranchRenamePlan::TitleWritten {
                 name,
@@ -6217,9 +5058,8 @@ impl Engine {
         };
         let old_branch = managed.branch_name.clone();
         if names_the_branch {
-            // The branch already carries this name, so there is nothing to
-            // rename and nothing to sync; the write above left the label
-            // following the branch, exactly as a completed rename leaves it.
+            // The branch already carries this name, so there is nothing to rename or
+            // sync; the label already follows the branch, as a completed rename leaves it.
             return BranchRenamePlan::TitleWritten {
                 name,
                 sync_branches: false,
@@ -6228,11 +5068,8 @@ impl Engine {
         let worktree_path = managed.worktree_path.clone();
         // Held above, before the title was written.
 
-        // Stash the expected branches so `BranchSyncReady` can distinguish our
-        // own in-progress rename (silently skip) from an unrelated external
-        // change landing mid-rename (log it). Cleared alongside the in-flight
-        // marker in `BranchRenameCompleted`, or by `revert_optimistic_rename`
-        // on a spawn failure.
+        // Stash the expected branches so `BranchSyncReady` can tell our own rename from
+        // external drift; cleared with the in-flight marker or by `revert_optimistic_rename`.
         self.rename_expected.insert(
             session_id.to_string(),
             RenameExpectation {
@@ -6250,10 +5087,8 @@ impl Engine {
         })
     }
 
-    /// Why a rename may not start before anything is touched: the name is
-    /// empty while the branch is to be renamed too, the name is not a valid
-    /// agent name, or a rename of this agent is already running. `name` is
-    /// already trimmed.
+    /// Why a rename may not start before anything is touched: an empty name while the
+    /// branch is renamed too, an invalid name, or a rename already running. `name` is trimmed.
     fn branch_rename_rejection(
         &self,
         session_id: &str,
@@ -6266,10 +5101,8 @@ impl Engine {
             .find(|s| s.id == session_id)
             .is_none_or(crate::model::AgentSession::supports_branch_git);
         if name.is_empty() {
-            // An empty name resets the label to the branch (or, for a
-            // standalone agent, the folder) name. A branch cannot be renamed
-            // to nothing, so asking for both at once is refused rather than
-            // quietly doing only the reset.
+            // An empty name resets the label to the branch (or folder); a branch cannot be
+            // renamed to nothing, so asking for both is refused rather than doing only the reset.
             if branch == BranchRename::AlsoTheBranch && branch_named {
                 return Some(BranchRenameRejection::EmptyName);
             }
@@ -6278,18 +5111,16 @@ impl Engine {
             // rules as every other agent's, as it did when it was created.
             return Some(BranchRenameRejection::MalformedName);
         }
-        // Block overlapping renames: a second concurrent `git branch -m` on the
-        // same worktree would race the first (and could corrupt the in-flight
-        // drift-suppression bookkeeping). Mirror the CreateAgent busy-guard.
+        // Block overlapping renames: a second `git branch -m` on the same worktree
+        // would race the first and corrupt the drift-suppression bookkeeping.
         if self.is_in_flight(&InFlightKey::BranchRename(session_id.to_string())) {
             return Some(BranchRenameRejection::AlreadyInFlight);
         }
         None
     }
 
-    /// Set (or, with `None`, clear) a session's custom title and persist it.
-    /// A failed write is the caller's to answer: the memory already holds the
-    /// new title, and only the caller knows what to put back.
+    /// Set (or, with `None`, clear) a session's custom title and persist it. A failed
+    /// write is the caller's to answer: memory already holds the new title.
     pub(crate) fn write_session_title(
         &mut self,
         session_id: &str,
@@ -6305,16 +5136,8 @@ impl Engine {
         Ok(())
     }
 
-    /// Roll back the optimistic state that a rename call site set up before
-    /// dispatching the branch-rename worker, for the rare case where the
-    /// worker never started (a synchronous thread-spawn failure). Normally
-    /// `BranchRenameCompleted` clears this state and reverts the title on both
-    /// success and failure, but that event only fires if the worker actually
-    /// ran, so on a spawn failure the caller must unwind here or the Busy
-    /// hangs forever, `rename_expected` is orphaned, and the optimistic title
-    /// is never reverted (permanently deferring drift detection). Removes the
-    /// expected-branch stash, clears the in-flight marker, and restores
-    /// `previous_title`. Idempotent.
+    /// Roll back the optimistic state a rename set up before dispatching, for a worker that
+    /// never started: remove the expected-branch stash, clear the in-flight marker, restore the title.
     pub(crate) fn revert_optimistic_rename(
         &mut self,
         session_id: &str,
@@ -6333,38 +5156,23 @@ impl Engine {
         }
     }
 
-    /// Refreshes the shared session snapshot used by the PR-sync background
-    /// worker. Includes the latest known PR per session so the worker can use
-    /// `gh pr view` for sessions that already have a persisted PR association.
-    /// Rebuild the plan and give one immediate check to every agent that has
-    /// just left the Inactive tail.
-    ///
-    /// The slow clock is the whole reason this is owed: an agent coming back
-    /// from Inactive could otherwise sit for hours showing a pull-request badge
-    /// that was last refreshed before it was put away, and reconnecting to it is
-    /// exactly the moment its user starts reading that badge again.
+    /// Rebuild the PR-sync plan and give one immediate check to every agent that just
+    /// left the Inactive tail, so a returning agent does not show a badge stale for hours.
     pub(crate) fn update_pr_sync_sessions(&mut self) {
         let returned = self.rebuild_pr_sync_plan();
-        // Owed from a previous rebuild, whose check was refused. Retried once
-        // each and then let go whatever happens, so this can never become a
-        // queue nobody drains.
+        // Owed from a previous rebuild, whose check was refused; retried once each and
+        // then let go, so it never becomes a queue nobody drains.
         for session_id in std::mem::take(&mut self.pr_return_checks_owed) {
             if self.sessions.iter().any(|s| s.id == session_id) {
                 self.spawn_pr_check_for_session(&session_id, PR_CHECK_MIN_INTERVAL);
             }
         }
         for session_id in returned {
-            // The ordinary deliberate-event debounce rather than none, so a
-            // burst of status flips landing just after a batch's answers were
-            // applied does not re-ask about every agent that batch stamped. It
-            // is deliberately NOT a boot guard: the boot refresh is
-            // asynchronous and has stamped nothing by the time the auto-reopen
-            // sweep runs, so those returns all go through. A genuine return,
-            // minutes or hours later, always gets its check.
+            // The ordinary deliberate-event debounce rather than none, so a burst of
+            // status flips does not re-ask about every agent; a genuine return always gets its check.
             if !self.spawn_pr_check_for_session(&session_id, PR_CHECK_MIN_INTERVAL) {
-                // Refused, commonly because GitHub was unavailable at the
-                // moment the agent came back. Owe it one retry rather than
-                // leaving the badge as stale as the slow clock left it.
+                // Refused, commonly because GitHub was unavailable; owe one retry rather
+                // than leaving the badge as stale as the slow clock left it.
                 self.pr_return_checks_owed.insert(session_id);
             }
         }
@@ -6414,12 +5222,8 @@ impl Engine {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = plan;
     }
 
-    /// What the pull-request sync asks about `session`: the branch it is on
-    /// now, every other branch its worktree has been on except the project's
-    /// leading branch, and every pull request it has. `None` for a standalone
-    /// agent, which has no branch to open a pull request from.
-    /// `minted_rename` is the name an explicit rename gave the branch dux
-    /// minted for it, if one did.
+    /// What the pull-request sync asks about `session`: the branch it is on now, every other
+    /// branch it has been on except the leading branch, and every pull request it has.
     fn pr_sync_entry(
         &self,
         session: &crate::model::AgentSession,
@@ -6483,12 +5287,8 @@ impl Engine {
         })
     }
 
-    /// Apply a manual pull-request attachment: add the pull request to the
-    /// agent's list as attached, mirror it in memory and re-derive the sync
-    /// snapshot so the next cycle refreshes it. Attaching adds; the agent's
-    /// other pull requests stay. Shared by the `AttachPullRequest` wire command
-    /// and the `PullRequestResolved` attach handler, so both surfaces apply the
-    /// exact same mutation. Returns the user-facing confirmation.
+    /// Apply a manual pull-request attachment: add it to the agent's list as attached,
+    /// mirror it in memory and re-derive the sync snapshot. Returns the confirmation.
     #[expect(
         clippy::too_many_arguments,
         reason = "each argument is one field of the pull request being attached, passed straight from the wire command and the resolver"
@@ -6506,9 +5306,8 @@ impl Engine {
         let Some(session) = self.sessions.iter().find(|s| s.id == session_id) else {
             anyhow::bail!("unknown session: {session_id}");
         };
-        // The stored state column is constrained to the three values
-        // `reconstruct_pr_from_stored` understands; anything else would seed a
-        // row the zero-network reconstruction silently drops.
+        // The stored state column is constrained to the values
+        // `reconstruct_pr_from_stored` understands; anything else would seed a row it silently drops.
         if !matches!(state, "OPEN" | "MERGED" | "CLOSED") {
             anyhow::bail!(
                 "cannot attach PR #{number}: \"{state}\" is not a state dux can track \
@@ -6516,10 +5315,8 @@ impl Engine {
             );
         }
         let agent_name = session.display_label();
-        // Store the host exactly as the sync planner would derive it (empty
-        // means github.com, lowercased): a raw wire command can carry any
-        // spelling, and an unnormalized stored row would never match the
-        // planner's target, so it would never refresh.
+        // Store the host as the sync planner would derive it (empty means github.com,
+        // lowercased); an unnormalised row would never match and never refresh.
         let host = crate::gh::normalized_github_host(host);
         let url = if url.trim().is_empty() {
             crate::gh::pull_request_url(&host, owner_repo, number)
@@ -6574,13 +5371,8 @@ impl Engine {
 }
 
 impl Engine {
-    /// Dispatch the shared resolve→attach flow: validate synchronously, mint
-    /// the ONE keyed op that spans resolve→attach, and spawn the lookup worker.
-    /// Returns the op id and its pending (busy) status; the caller surfaces the
-    /// busy (the TUI applies it as a reaction, the web returns it plus the op
-    /// id in the `202` body). The final is resolved engine-side in
-    /// `process_worker_event`'s `PullRequestResolved` attach arm, so neither
-    /// surface can drift on the outcome handling.
+    /// Dispatch the shared resolve→attach flow: validate synchronously, mint the one
+    /// keyed op that spans both, and spawn the lookup worker. Returns the op id and its pending busy.
     ///
     /// # Errors
     ///
@@ -6604,21 +5396,15 @@ impl Engine {
             anyhow::bail!("unknown session: {session_id}");
         };
         let agent_name = session.display_label();
-        // A standalone agent has no branch, so it has no pull request and
-        // never can. Refused HERE, immediately after the existence check and
-        // BEFORE the one-attach-at-a-time mutual block below, so the answer is
-        // "this agent has no pull requests" rather than "wait for the attach
-        // to finish" about a feature it does not have.
+        // A standalone agent has no branch and never has a pull request; refused here,
+        // before the one-attach-at-a-time guard, so the answer is about the feature, not a wait.
         let _ = self.branch_git_workspace(
             session_id,
             pull_requests::PR_FEATURE,
             STANDALONE_ADD_AS_PROJECT_REMEDY,
         )?;
-        // One attach at a time per agent: a second one would resolve against
-        // the same session and the arrival order would decide which pin wins.
-        // After the existence check, so an unknown session still 404s. Only
-        // `PrAttach` blocks here; a running `PrCheck` is background work and
-        // must never stop the user attaching a pull request by hand.
+        // One attach at a time per agent, so arrival order cannot decide which pin wins.
+        // Only `PrAttach` blocks: a running check must never stop a manual attach.
         if self.is_in_flight(&InFlightKey::PrAttach(session_id.to_string())) {
             anyhow::bail!(pr_attach_in_flight_message(&agent_name));
         }
@@ -6636,10 +5422,8 @@ impl Engine {
             anyhow::bail!("Enter a GitHub PR URL, owner/repo#123, or a PR number.");
         }
 
-        // Validation is done and the worker is about to be spawned, so the
-        // agent's other pull-request operations are blocked from here until
-        // the resolution arrives (the `BranchRename` ordering: mark once the
-        // dispatch is certain, never before a refusal path).
+        // Validation is done and the worker is about to spawn, so mark the agent's other
+        // pull-request operations blocked from here, never on a refusal path.
         self.mark_in_flight(InFlightKey::PrAttach(session_id.to_string()));
 
         let op = status_op(crate::status_text![
@@ -6688,9 +5472,8 @@ impl Engine {
             }
         });
         if let Err(err) = spawned {
-            // The in-flight key and the op are already taken, so the attach
-            // ends through the failure the worker would have sent, behind the
-            // busy this returns.
+            // The in-flight key and op are already taken, so the attach ends through the
+            // failure the worker would have sent, behind the busy returned.
             crate::logger::error(&format!(
                 "Could not start the pr-attach lookup worker: {err}"
             ));
@@ -6741,18 +5524,13 @@ impl Engine {
             .map_or_else(|| "unknown".to_string(), |p| p.name.clone())
     }
 
-    /// Plan a standalone-agent create: validate the folder, resolve the title
-    /// and the provider, and hand back the request to dispatch.
-    ///
-    /// THE ONE PLACE the standalone create's refusals live, so the web endpoint
-    /// and the TUI's folder browser cannot answer the same question
-    /// differently. Also returns the Busy message, because a keyed busy and its
-    /// final have to name the same thing.
+    /// Plan a standalone-agent create: validate the folder, resolve the title and provider,
+    /// and hand back the request and its busy message. The one place its refusals live.
     ///
     /// # Errors
     ///
-    /// Returns the refusal for a relative folder, a folder another agent already
-    /// works in, an invalid agent name, or a provider that is not configured.
+    /// Returns the refusal for a relative folder, a folder another agent works in, an
+    /// invalid agent name, or an unconfigured provider.
     pub fn plan_standalone_agent(
         &self,
         folder: &str,
@@ -6768,30 +5546,8 @@ impl Engine {
                 folder.display()
             );
         }
-        // The occupied-directory refusal. Coding CLIs resume their conversation
-        // history per directory, so a second agent in one directory would
-        // silently pick up the first one's conversation.
-        //
-        // It compares against every agent, not only the standalone ones: a
-        // managed agent's worktree is a directory just the same, and aiming a
-        // standalone agent at one is worse than a shared conversation, because
-        // the launch detaches the agent already there and the survivor then
-        // blocks that worktree's deletion forever. Canonical paths, so a symlink
-        // is not a way around it.
-        //
-        // This canonicalizes on the engine thread, which the folder probe's own
-        // doc forbids for itself; the probe runs on a poll and would repeat that
-        // cost forever, while this runs once per create. The blast radius is
-        // wider than the folder just picked, because the loop canonicalizes
-        // every existing agent's directory too, so one hung mount stalls the
-        // engine actor for this whole call. That window is the accepted cost of
-        // not splitting the create in two and re-checking afterwards anyway.
-        //
-        // The refusal is a signpost, not a wall: adding the folder as a project
-        // is the multi-agent shape dux is built for.
-        //
-        // The standalone picker's project shortcuts ask this same function, so
-        // a shortcut is greyed out exactly when this would refuse it.
+        // Coding CLIs resume conversation history per directory, so a second agent in one would
+        // pick up the first one's. Canonical paths are compared against every agent, worktrees included.
         if let Some(existing) = crate::standalone_shortcuts::directory_occupant(
             &folder,
             self.sessions.iter().map(AgentSession::directory),
@@ -6808,10 +5564,8 @@ impl Engine {
                 crate::home_path::shorten_home(&folder)
             );
         }
-        // No branch is created here, but a standalone agent's name follows the
-        // same rules as every other agent's, and this is the check the command
-        // line cannot route around. An empty name is converted from the
-        // folder's, which is valid by construction.
+        // No branch is created here, but the name follows every agent's rules, and
+        // this is the check the command line cannot route around.
         let typed = name.trim();
         if !typed.is_empty() && !crate::git::is_valid_agent_name(typed) {
             anyhow::bail!("{}", crate::git::invalid_agent_name_refusal(typed));
@@ -6870,18 +5624,12 @@ impl Engine {
         }
     }
 
-    /// Plan a standalone-agent create in a new folder dux creates for it,
-    /// named after the agent, in [`Self::standalone_agents_root`].
-    ///
-    /// The name is required, because it names the folder, and follows the
-    /// agent-name rules every agent's does. Whether a folder of that name is
-    /// already there is answered by the create itself, which refuses one
-    /// atomically on its worker.
+    /// Plan a standalone-agent create in a new folder dux creates for it, named after the
+    /// agent; whether that folder exists is answered atomically by the create on its worker.
     ///
     /// # Errors
     ///
-    /// Returns the refusal for an empty or invalid name, or a provider that is
-    /// not configured.
+    /// Returns the refusal for an empty or invalid name, or an unconfigured provider.
     pub fn plan_standalone_agent_in_new_folder(
         &self,
         name: &str,
@@ -6939,21 +5687,14 @@ impl Engine {
         )
     }
 
-    /// The instant snapshot the standalone picker's project shortcuts are
-    /// built from. The rows themselves read the filesystem, so they are built
-    /// from this on a worker (`standalone_shortcuts::project_shortcuts`).
+    /// The instant snapshot the standalone picker's project shortcuts are built from;
+    /// the rows themselves read the filesystem on a worker.
     pub fn standalone_shortcut_inputs(&self) -> crate::standalone_shortcuts::ShortcutInputs {
         crate::standalone_shortcuts::ShortcutInputs::snapshot(&self.projects, &self.sessions)
     }
 
-    /// Resolve what git dux may do for one agent. `None` for an unknown id, so
-    /// a route can still answer 404 for one.
-    ///
-    /// The companion to [`Self::branch_git_workspace`]: that one answers the
-    /// branch-identity question with a refusal sentence, this one answers all
-    /// three parts at once for a caller that has to choose between them (the
-    /// changes routes, which work in a standalone agent's folder when it is a
-    /// repository, and refuse when it is not).
+    /// Resolve what git dux may do for one agent, or `None` for an unknown id (so a route can
+    /// answer 404); the companion to [`Self::branch_git_workspace`], answering all parts at once.
     pub fn session_git_access(&self, session_id: &str) -> Option<SessionGitAccess> {
         let session = self.sessions.iter().find(|s| s.id == session_id)?;
         let status = self.folder_repo_status(session_id);
@@ -6964,10 +5705,8 @@ impl Engine {
                     crate::git::FolderRepoStatus::Missing => {
                         SessionGitAccess::WorkingCopyMissing { worktree }
                     }
-                    // A stat dux could not get an answer to (an unreadable
-                    // parent, a mount that is down) fails closed onto the same
-                    // hedged sentence a standalone folder gets, rather than
-                    // claiming the working copy was deleted.
+                    // A stat dux could not answer (an unreadable parent, a down mount) fails
+                    // closed onto the same hedged sentence a standalone folder gets, not "deleted".
                     crate::git::FolderRepoStatus::Indeterminate => SessionGitAccess::NoRepository {
                         quiet_reason: crate::working_copy::unreachable_working_copy_reason(
                             &worktree,
@@ -6996,27 +5735,13 @@ impl Engine {
         })
     }
 
-    /// The chokepoint. Resolve a session id to the managed working copy a
-    /// branch-identity git feature may run in, or an error saying why it may
-    /// not.
-    ///
-    /// Every git action about the agent's branch goes through here: push, pull,
-    /// fork, the pull-request routes, branch rename, provenance, the worktree
-    /// manager. Hiding the buttons is not an answer, because each of those is
-    /// also an HTTP route and a palette command, so a standalone agent's id
-    /// could otherwise reach a real push in the user's folder.
-    ///
-    /// Deliberately not the question the changes panel asks, which is
-    /// folder-driven and answered live by repository detection; see
-    /// [`Self::folder_repo_status`].
-    ///
-    /// `feature` and `remedy` are the two halves of the refusal sentence; see
-    /// [`standalone_agent_refusal`].
+    /// The chokepoint: resolve a session id to the managed working copy a branch-identity git
+    /// feature may run in, or an error saying why. Every branch git action goes through here.
     ///
     /// # Errors
     ///
-    /// Returns an error for an unknown session, and the refusal sentence for an
-    /// agent with no managed working copy.
+    /// Returns an error for an unknown session, and the refusal sentence for an agent
+    /// with no managed working copy.
     pub fn branch_git_workspace(
         &self,
         session_id: &str,
@@ -7036,31 +5761,20 @@ impl Engine {
         }
     }
 
-    /// The resolved environment an agent's processes run with. A managed agent
-    /// gets the global environment merged with its project's; a standalone agent
-    /// gets the global environment with no project overlay, like a standalone
-    /// terminal, because there is no project to overlay it with. For the same
-    /// reason a standalone agent runs no startup command.
-    ///
-    /// A named, tested answer rather than an inherited code path: a site that
-    /// looked the project up and fell through `unwrap_or_default` would silently
-    /// hand a project-less agent an empty environment, which is a very different
-    /// thing from the global one.
+    /// The resolved environment an agent's processes run with: global plus its project's
+    /// for a managed agent, global alone for a standalone one, which also runs no startup command.
     pub(crate) fn session_env(&self, session: &AgentSession) -> Vec<(String, String)> {
         let project_env = match self.session_env_overlay(session) {
             EnvOverlay::Project { env, .. } => env.clone(),
             EnvOverlay::GlobalOnly => std::collections::BTreeMap::new(),
         };
-        // An environment that cannot be resolved never reaches a process: the
-        // launch chokepoint refuses it (see `launch_env_refusal`) and every
-        // terminal creator refuses it too.
+        // An environment that cannot be resolved never reaches a process: the launch
+        // and terminal chokepoints refuse it.
         crate::config::resolve_agent_env(&self.config.env, &project_env).unwrap_or_default()
     }
 
-    /// Whose variables an agent's processes run with: its project's overlaid on
-    /// the global ones for a managed agent whose project is known, the global
-    /// ones alone otherwise (a standalone agent, or a project record that is
-    /// gone).
+    /// Whose variables an agent's processes run with: its project's overlaid on the global
+    /// ones for a managed agent whose project is known, the global ones alone otherwise.
     pub(crate) fn session_env_overlay<'a>(&'a self, session: &AgentSession) -> EnvOverlay<'a> {
         let project = match &session.workspace {
             crate::model::AgentWorkspace::Managed(managed) => self
@@ -7090,9 +5804,8 @@ impl Engine {
         .map(|refusal| refusal.to_string())
     }
 
-    /// Where an agent lives, as a phrase a status line can drop into a
-    /// sentence: `project "web"` for a managed agent, `folder "~/notes"` for a
-    /// standalone one. Folder paths are shortened against the server's home.
+    /// Where an agent lives, as a phrase a status line can drop into a sentence:
+    /// `project "web"` for a managed agent, `folder "~/notes"` for a standalone one.
     pub(crate) fn session_location_phrase(&self, session: &AgentSession) -> StatusText {
         match &session.workspace {
             crate::model::AgentWorkspace::Managed(_) => {
@@ -7107,12 +5820,8 @@ impl Engine {
         }
     }
 
-    /// The status message shown when an existing agent's provider becomes ready
-    /// after a reconnect. Shared by the TUI and the web so both report the SAME
-    /// completion message (1:1) instead of a frontend echoing its own
-    /// "attaching…" placeholder back to the user. `resume` is the result of
-    /// [`should_resume_session`]. Callers may append extra context (e.g. a
-    /// detached-worktree note) to the returned string.
+    /// The status message shown when an existing agent's provider becomes ready after a
+    /// reconnect, shared so both surfaces report the same completion message.
     pub fn agent_reconnect_status_message(
         &self,
         session: &AgentSession,
@@ -7152,20 +5861,9 @@ impl Engine {
         }
     }
 
-    /// Build the plan for reconnecting (relaunching) an agent session, the
-    /// single source both surfaces call so the guards, the resume decision, and
-    /// the status message are computed once. `force` is the force-reconnect
-    /// (always-fresh) path. `pty_size` is the surface's launch size (the TUI's
-    /// last known size; `(24, 80)` for the web).
-    ///
-    /// A returned `Launch` has ALREADY applied the pre-dispatch mutations (the
-    /// force teardown via `clear_tab_runtime`, and detaching any agent holding
-    /// the same worktree's live PTY); the caller only dispatches the request.
-    /// The `AlreadyConnected`/`WorktreeMissing` variants apply no mutations.
-    ///
-    /// The resume decision uses `tab_resume_decision` (collision-aware) for both
-    /// the request and the announced `resume`, so a surface never announces a
-    /// resume that the dispatch downgrades to fresh.
+    /// Build the plan for reconnecting an agent, the single source both surfaces call so
+    /// the guards, the resume decision and the status message are computed once. A returned
+    /// `Launch` has already applied its pre-dispatch mutations; the other variants apply none.
     ///
     /// # Errors
     ///
@@ -7184,9 +5882,8 @@ impl Engine {
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("unknown session: {session_id}"))?;
 
-        // Check order mirrors the surfaces: normal reconnect refuses while a
-        // provider is live; force skips that (it kills the provider). Both then
-        // guard the worktree.
+        // Check order mirrors the surfaces: normal reconnect refuses while a provider
+        // is live, force skips that, and both then guard the worktree.
         if !force && self.providers.contains_key(session.slot_tab_id()) {
             return Ok(ReconnectPlan::AlreadyConnected {
                 message: crate::status_text![
@@ -7196,9 +5893,8 @@ impl Engine {
                 ],
             });
         }
-        // Both kinds have a directory to reconnect into, and both must
-        // exist; only the sentence differs, because a standalone agent's
-        // directory is the user's folder and dux cannot re-create it.
+        // Both kinds have a directory to reconnect into and both must exist; only the
+        // sentence differs, since dux cannot recreate a standalone agent's folder.
         if crate::git::directory_presence(std::path::Path::new(session.directory()))
             == crate::git::DirectoryPresence::Missing
         {
@@ -7208,9 +5904,8 @@ impl Engine {
         }
 
         if force {
-            // Kill the existing provider and clear ALL resume state (routed
-            // through the single-source `clear_tab_runtime`, so the in-flight
-            // `AgentLaunch` key goes too) so the relaunch is genuinely fresh.
+            // Kill the existing provider and clear all resume state through
+            // `clear_tab_runtime`, so the relaunch is genuinely fresh.
             self.clear_tab_runtime(session.slot_tab_id());
         }
         // Detach any other session holding the same worktree's live PTY.
@@ -7255,9 +5950,8 @@ impl Engine {
                 status_message: msg,
             }
         };
-        // A resumed agent's pane clears, relaunches and streams the CLI's own
-        // banner, so nothing is owed. A fresh one comes up empty and the
-        // sentence is the only thing that says why.
+        // A resumed pane clears, relaunches and streams the CLI's banner, so nothing is
+        // owed; a fresh pane comes up empty and the sentence says why.
         let request = self
             .build_agent_launch_request(session, resume, pty_size, kind)
             .quiet_status_on(if resume.is_resume() {
@@ -7315,9 +6009,8 @@ impl Engine {
         crate::config::provider_config(&self.config, provider)
     }
 
-    /// The provider a tab starts again with to continue what it runs: the one
-    /// running, unless that provider has been removed, in which case the
-    /// provider the tab's uses moved to (its own configured one).
+    /// The provider a tab starts again with to continue what it runs: the running one,
+    /// unless it was removed, in which case the tab's own configured provider.
     pub(crate) fn tab_relaunch_provider(
         &self,
         session: &AgentSession,
@@ -7354,18 +6047,16 @@ impl Engine {
         Ok(())
     }
 
-    /// Whether the process live in `tab_id` runs a provider that has since been
-    /// removed: the name it runs under is no longer that provider's, even when
-    /// a provider of that name exists again.
+    /// Whether the process live in `tab_id` runs a provider that has since been removed:
+    /// the name it runs under is no longer that provider's.
     pub(crate) fn tab_runs_a_removed_provider(&self, tab_id: &TabIdRef) -> bool {
         self.pinned_provider_configs
             .get(tab_id)
             .is_some_and(|pinned| pinned.retired)
     }
 
-    /// Mark live tabs whose running provider was removed as retired, keeping
-    /// the name they run under and the settings they started with (taken from
-    /// `before` for a process with no launch record).
+    /// Mark live tabs whose running provider was removed as retired, keeping the name
+    /// they run under and the settings they started with.
     pub fn pin_removed_provider_configs(
         &mut self,
         before: &Config,
@@ -7413,10 +6104,8 @@ impl Engine {
         self.agent_tabs.get(tab_id).map(|tab| tab.provider.clone())
     }
 
-    /// Provider currently driving the session's live PTY, if any. After an
-    /// in-place provider swap while the agent is still running, this returns
-    /// the *original* provider until the user exits and relaunches, so the
-    /// pane title doesn't lie about what's actually on screen.
+    /// The provider currently driving the session's live PTY: after an in-place swap it
+    /// stays the original until relaunch, so the pane title does not lie about what is on screen.
     pub fn running_provider_for(&self, session: &AgentSession) -> ProviderKind {
         // The pin map is keyed by TAB id, so the agent's own pane reads the pin
         // under its session-slot tab, which the session's pointer names.
@@ -7431,16 +6120,8 @@ impl Engine {
         self.should_resume_provider(session, &session.provider)
     }
 
-    /// The provider a new tab (added with no explicit provider arg) defaults to:
-    /// the owning project's `default_provider`, falling back to the global config
-    /// default only when the project is missing. The single-source rule both
-    /// Rust surfaces call (the web `create_agent_tab`, the TUI new-tab flow) so
-    /// the "+" quick-add and its picker's "default" marker cannot disagree with
-    /// what launches. (The web TS mirror `defaultProviderForSession` reads the
-    /// already-resolved `default_provider` off the spine's project.)
-    /// `project_id` is `None` for a STANDALONE agent, which has no project to
-    /// take a default from and so takes the global one, the same source the
-    /// config's own default uses.
+    /// The provider a new tab with no explicit provider defaults to: the owning project's,
+    /// falling back to the global default; a standalone agent takes the global one.
     pub fn default_provider_for_new_tab(&self, project_id: Option<&str>) -> ProviderKind {
         project_id
             .and_then(|project_id| self.projects.iter().find(|p| p.id == project_id))
@@ -7450,11 +6131,8 @@ impl Engine {
             )
     }
 
-    /// Whether a tab launching `session` with `provider` may resume that
-    /// provider's prior conversation in the worktree: the provider must support
-    /// resume and must have started here before. Resume history is per-provider
-    /// (each CLI keeps its own conversation in the directory), so eligibility is
-    /// judged against `provider`, not `session.provider`.
+    /// Whether a tab launching `session` with `provider` may resume: it must support resume and
+    /// have started here before, judged against `provider`, since each CLI keeps its own history.
     pub(crate) fn should_resume_provider(
         &self,
         session: &AgentSession,
@@ -7465,11 +6143,8 @@ impl Engine {
             && session.has_started_provider(&resolved.provider)
     }
 
-    /// The provider whose *live* conversation a tab currently owns, for
-    /// resume-collision purposes. A retarget-while-running tab keeps owning its
-    /// pinned (still-running) provider until it exits; otherwise it owns its
-    /// configured provider: the session-slot tab's is `session.provider`, an
-    /// extra tab's is its `agent_tabs` row provider.
+    /// The provider whose live conversation a tab currently owns, for resume collisions:
+    /// a retarget-while-running tab keeps its pinned provider until it exits.
     pub fn tab_running_provider(&self, session: &AgentSession, tab_id: &TabIdRef) -> ProviderKind {
         if let Some(pinned) = self.running_provider_pins.get(tab_id) {
             return pinned.clone();
@@ -7496,15 +6171,8 @@ impl Engine {
         crate::config::resolve_provider(&self.config, &running).provider
     }
 
-    /// The single source of truth for "does this tab launch resume?". Resume is
-    /// per-provider: it holds only when the caller requested it, the effective
-    /// `provider` is resume-eligible for this session, and no OTHER live or
-    /// launching tab of the agent currently owns that same provider's
-    /// conversation. A claude tab and an opencode tab of one agent can therefore
-    /// both resume; only two tabs of the SAME provider collide. The
-    /// single-threaded engine makes this atomic against concurrent launches: the
-    /// in-flight `AgentLaunch` key is marked synchronously at dispatch, so two
-    /// same-provider tabs can never both observe an empty slot and both resume.
+    /// The single source of truth for "does this tab launch resume?". Resume is per-provider:
+    /// it holds only when requested, eligible for this session, and no other tab owns that provider.
     pub fn tab_resume_decision(
         &self,
         session: &AgentSession,
@@ -7545,63 +6213,38 @@ impl Engine {
         self.sessions.iter().find(|s| s.id == session_id)
     }
 
-    /// Whether `tab_id` names `session`'s session-slot tab. The engine-side
-    /// spelling of [`AgentSession::is_slot_tab`]; no call site compares a tab id
-    /// against a session id inline.
+    /// Whether `tab_id` names `session`'s session-slot tab; the engine-side spelling
+    /// of the session's own check, so no call site compares a tab id inline.
     pub fn is_slot_tab(&self, session: &AgentSession, tab_id: &TabIdRef) -> bool {
         session.is_slot_tab(tab_id)
     }
 
-    /// Slot-ness when only ids are in hand (the wire, REST and socket layers,
-    /// which are handed two path segments and no records). An unknown
-    /// `session_id` answers `false`: it names no agent, so it has no slot tab.
-    ///
-    /// That is deliberately NOT the fallback [`Self::slot_tab_id_of`] takes for
-    /// the same unknown id. These two are asked for opposite purposes: this one
-    /// guards refusal paths, where the safe answer to "is this the slot tab of an
-    /// agent nobody has heard of" is no, while the other seeds enumerations,
-    /// where dropping the key entirely would lose a runtime entry.
+    /// Slot-ness when only ids are in hand (the wire, REST and socket layers): an unknown
+    /// `session_id` answers `false`, unlike [`Self::slot_tab_id_of`]'s fallback for the same id.
     pub fn is_slot_tab_of(&self, session_id: &SessionIdRef, tab_id: &TabIdRef) -> bool {
         self.session_by_id(session_id.as_str())
             .is_some_and(|session| session.is_slot_tab(tab_id))
     }
 
-    /// The slot tab id for a session id, falling back to `session_id` itself when
-    /// no such agent exists. The fallback keeps every enumeration seeded with a
-    /// key rather than silently dropping one for a session that has already been
-    /// removed from the map (the historical behavior of these paths).
-    ///
-    /// The asymmetry with [`Self::is_slot_tab_of`], which answers `false` for the
-    /// same unknown id, is deliberate: a fallback preserves those enumeration
-    /// seeds, while a `false` preserves the refusals that ask the question.
+    /// The slot tab id for a session id, falling back to `session_id` itself when no
+    /// such agent exists, so an enumeration keeps a placeholder key rather than dropping an entry.
     pub fn slot_tab_id_of<'a>(&'a self, session_id: &'a SessionIdRef) -> &'a TabIdRef {
         self.session_by_id(session_id.as_str())
-            // The fallback REINTERPRETS a session id as a tab id. Nothing
-            // makes that a real tab any more, and it is not meant to be one: it
-            // is a stable placeholder key for a session the map has already
-            // forgotten, so an enumeration keeps its seed instead of silently
-            // dropping an entry. Every live session answers from its pointer
-            // above and never reaches here.
+            // The fallback reinterprets a session id as a tab id: a stable placeholder
+            // key for a session the map forgot, never reached by a live session.
             .map_or(TabIdRef::new(session_id.as_str()), |session| {
                 session.slot_tab_id()
             })
     }
 
-    /// The agent whose session-slot tab is `tab_id`, or `None` when `tab_id` is
-    /// an extra tab or names nothing. The inverse of
-    /// [`AgentSession::slot_tab_id`], and the one place that resolves a bare tab
-    /// id back to the agent it is the first tab of.
+    /// The agent whose session-slot tab is `tab_id`, or `None` for an extra tab or an
+    /// unknown id. The place that resolves a bare tab id back to its agent.
     pub fn session_for_slot_tab(&self, tab_id: &TabIdRef) -> Option<&AgentSession> {
         self.sessions.iter().find(|s| s.is_slot_tab(tab_id))
     }
 
-    /// Every runtime-map key owned by a session: its session-slot tab plus every
-    /// extra tab id. The single source of truth for teardown fan-out: a
-    /// full-session teardown must clear all of these, not just the slot tab.
-    ///
-    /// The slot id comes from the session's stored pointer, and the extras from
-    /// the in-memory map, which holds exactly the tabs that are not in the slot
-    /// (see `SessionStore::load_extra_agent_tabs`).
+    /// Every runtime-map key owned by a session: its session-slot tab plus every extra
+    /// tab id, the single source for teardown fan-out.
     pub fn tab_ids_for_session(&self, session_id: &str) -> Vec<TabId> {
         let mut ids = vec![
             self.slot_tab_id_of(SessionIdRef::new(session_id))
@@ -7616,13 +6259,8 @@ impl Engine {
         ids
     }
 
-    /// Every tab id of a session in DISPLAY order: every tab by its position,
-    /// the slot tab wherever the user left it. The extras are ordered by
-    /// [`crate::model::tab_display_order`], the one comparator both surfaces'
-    /// strips use, and the slot tab is placed among them by its own position.
-    /// This method is the id form of that order, for the callers that hold no tab
-    /// rows; [`Self::tab_ids_for_session`] is the unordered form, for fan-out
-    /// over the whole set where order cannot matter.
+    /// Every tab id of a session in display order, the slot tab wherever the user left
+    /// it; [`Self::tab_ids_for_session`] is the unordered form for fan-out.
     pub fn ordered_tab_ids_for_session(&self, session_id: &SessionIdRef) -> Vec<TabId> {
         let mut extras: Vec<&AgentTab> = self
             .agent_tabs
@@ -7645,32 +6283,22 @@ impl Engine {
     }
 
     /// Whether one tab is running or coming up: it holds a provider PTY, or an
-    /// `AgentLaunch` for it is in flight. The one liveness predicate every
-    /// tab-level question reads, so no two of them can disagree about whether a
-    /// launching tab counts.
+    /// `AgentLaunch` for it is in flight. The one liveness predicate every tab question reads.
     pub fn tab_is_live(&self, tab_id: &TabIdRef) -> bool {
         self.providers.contains_key(tab_id)
             || self.is_in_flight(&InFlightKey::AgentLaunch(tab_id.to_owned()))
     }
 
-    /// True if ANY tab of the session currently has a live provider PTY or an
-    /// in-flight launch. Since no tab is privileged, this is what "the agent is
-    /// still running" means: the session-slot row stays Active until its LAST
-    /// tab is gone, and it drives resume liveness (whoever comes up alone
-    /// resumes; everyone launched alongside a live/launching sibling is fresh).
+    /// Whether any tab of the session has a live provider PTY or an in-flight launch,
+    /// which is what "the agent is still running" means.
     pub fn any_tab_active(&self, session_id: &str) -> bool {
         self.tab_ids_for_session(session_id)
             .into_iter()
             .any(|id| self.tab_is_live(id.as_ref_id()))
     }
 
-    /// The first LIVE tab of a session, in display order (the same order the
-    /// TUI's tab strip renders). A tab counts as live when it has a
-    /// provider PTY or an in-flight `AgentLaunch`. Returns `None` when every
-    /// tab is dormant, so callers know to fall back to the session-slot tab
-    /// rather than land on a dormant tab that would relaunch on the next
-    /// activation. Kept in core (not the TUI) because liveness is one predicate,
-    /// [`Self::tab_is_live`], and every tab question asks it there.
+    /// The first live tab of a session in display order, or `None` when every tab is
+    /// dormant, so callers fall back to the slot tab rather than land on one that would relaunch.
     pub fn first_live_tab(&self, session_id: &str) -> Option<String> {
         self.ordered_tab_ids_for_session(SessionIdRef::new(session_id))
             .into_iter()
@@ -7678,9 +6306,8 @@ impl Engine {
             .map(TabId::into_string)
     }
 
-    /// Resolve a tab id back to the session that owns it. An extra tab resolves
-    /// via its `agent_tabs` row; otherwise the id is looked up as some agent's
-    /// session-slot tab. Returns `None` for an unknown id.
+    /// Resolve a tab id back to the session that owns it, through its extra-tab row or
+    /// as some agent's session-slot tab. `None` for an unknown id.
     pub fn owning_session_for_tab(&self, tab_id: &str) -> Option<String> {
         // Transport-facing: the id arrives unclassified (a URL segment, a socket
         // frame). Named as a tab id here, at the door.
@@ -7692,10 +6319,8 @@ impl Engine {
             .map(|session| session.id.clone())
     }
 
-    /// The row of the agents list a pty belongs to, which is what a device
-    /// drives: its agent's for a tab or a terminal an agent owns, its terminal
-    /// row's for a project or standalone terminal, and its own for an id this
-    /// engine does not know.
+    /// The row of the agents list a pty belongs to, which is what a device drives: its
+    /// agent's, its terminal row's, or its own for an id this engine does not know.
     pub fn pty_row(&self, pty_id: &str) -> crate::pty_owners::RowKey {
         let agent = self.owning_session_for_tab(pty_id).or_else(|| {
             self.companion_terminals
@@ -7709,17 +6334,8 @@ impl Engine {
         crate::pty_owners::RowKey::of(pty_id, agent.as_deref(), self.terminal_row_id(pty_id))
     }
 
-    /// Swap which provider (CLI) an agent session uses on its NEXT launch.
-    ///
-    /// Does not kill or relaunch a running agent: it changes the persisted
-    /// provider so the next launch uses it, and pins the previously-running
-    /// provider while one is still on the session's PTY, so UI labels keep
-    /// telling the truth until the user exits and relaunches.
-    ///
-    /// Returns the data each surface needs to format its own status message, so
-    /// wording stays surface-side. An unknown session is an error; the caller
-    /// owns the no-op "already uses this provider" case, since only the surface
-    /// knows the session's display label for that copy.
+    /// Swap which provider an agent uses on its next launch, without killing or relaunching a
+    /// running one; the running provider is pinned so labels stay truthful. Returns the data for each surface's message.
     pub(crate) fn change_agent_provider(
         &mut self,
         session_id: &str,
@@ -7747,9 +6363,8 @@ impl Engine {
         session.updated_at = updated_at;
         let updated = session.clone();
 
-        // Pin the still-running provider so UI labels stay truthful until the
-        // user exits and relaunches the agent. Only set on the first
-        // swap-while-running: later swaps don't change what's spawned.
+        // Pin the still-running provider so UI labels stay truthful until relaunch;
+        // only the first swap-while-running sets it.
         if running {
             self.running_provider_pins
                 .entry(updated.slot_tab_id().to_owned())
@@ -7778,19 +6393,14 @@ impl Engine {
         crate::config::effective_agent_tabs_max(self.config.ui.agent_tabs_max)
     }
 
-    /// Create a new extra tab for `session_id` running `provider`, persist its
-    /// row, and dispatch a FRESH launch (extra tabs never resume). Returns the
-    /// new tab id synchronously; the spawn itself is asynchronous, so a spawn
-    /// failure lands in `process_agent_launch_failed`'s `Tab` arm, which removes
-    /// this just-created row (it is `is_fresh`). The per-agent cap is enforced
-    /// here, in one synchronous call (the single-threaded engine makes the
-    /// check-then-insert atomic); it counts the session-slot tab.
+    /// Create a new extra tab for `session_id` running `provider`, persist its row and
+    /// dispatch a fresh launch (extra tabs never resume). Returns the new tab id synchronously.
     ///
     /// # Errors
     ///
-    /// Returns an error for an unknown session, an agent being deleted, a
-    /// provider that is not configured, an agent already at its tab cap, a
-    /// session database failure, or a launch that cannot be dispatched.
+    /// Returns an error for an unknown session, an agent being deleted, an unconfigured
+    /// provider, an agent at its tab cap, a session database failure, or a launch that
+    /// cannot be dispatched.
     pub fn create_tab(
         &mut self,
         session_id: &str,
@@ -7804,9 +6414,8 @@ impl Engine {
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("unknown session: {session_id}"))?;
 
-        // Refuse if this agent is mid-deletion: its worktree is about to be
-        // removed, and spawning a fresh provider into it would race
-        // `git::remove_worktree` (cwd-deleted-under-fork / git-lock).
+        // Refuse if the agent is mid-deletion: its worktree is about to go, and a
+        // fresh provider would race `git::remove_worktree`.
         if self.closing_sessions.contains(session_id) {
             anyhow::bail!("this agent is being deleted; cannot start a new tab");
         }
@@ -7858,12 +6467,8 @@ impl Engine {
                 status_message: status_message.into(),
             },
         );
-        // The launch itself runs on a worker (ready/failed arrives later), but the
-        // dispatch is synchronous. If the worker thread fails to even start (e.g.
-        // near an OS thread limit), no `WorkerEvent` is ever posted, so
-        // `process_agent_launch_failed`'s `Tab` cleanup never runs, leaving this
-        // just-inserted row a permanent ghost. Detect that synchronous failure and
-        // clean up the fresh row here so the caller gets a real error instead.
+        // The launch runs on a worker but the dispatch is synchronous; if the thread
+        // never starts, no event posts, so clean up the just-inserted row here.
         let reaction = self.apply(Command::DispatchAgentLaunch {
             request: Box::new(request),
         });
@@ -7873,10 +6478,8 @@ impl Engine {
             Ok(_) => false,
         };
         if dispatch_failed {
-            // Persist-first: only drop the in-memory entry once the row is
-            // actually gone, so a failed DB delete leaves a visible/closeable tab
-            // rather than an invisible ghost that still consumes a cap slot
-            // (mirrors `close_tab` and `process_agent_launch_failed`'s Tab arm).
+            // Persist-first: drop the in-memory entry only once the row is gone, so a
+            // failed delete leaves a visible, closeable tab rather than a ghost that holds a cap slot.
             match self.session_store.delete_agent_tab(&tab_id) {
                 Ok(()) => {
                     self.agent_tabs.remove(TabIdRef::new(&tab_id));
@@ -7899,20 +6502,15 @@ impl Engine {
         Ok(tab_id)
     }
 
-    /// Remove an extra tab's row (memory + session store) for a tab whose PTY
-    /// is already gone, the clean-exit auto-close used by both surfaces' exit
-    /// paths (see `clean_exit_closes_tab_row`). Returns `true` when a row was
-    /// actually removed. A store failure is logged, not fatal: the in-memory
-    /// removal already happened and the stale row is re-reconciled on the next
-    /// restart at worst.
+    /// Remove an extra tab's row for a tab whose PTY is already gone, the clean-exit auto-close.
+    /// Returns whether a row was removed; a store failure is logged and re-reconciled on restart.
     pub(crate) fn remove_agent_tab_row(&mut self, tab_id: &str) -> bool {
         if self.agent_tabs.remove(TabIdRef::new(tab_id)).is_none() {
             return false;
         }
         self.sync_missing_provider_warning();
-        // The row is gone, so nothing will ever read this tab's recorded verdict
-        // again; keeping it would be one leaked entry per closed tab on a
-        // long-running server.
+        // The row is gone, so nothing will read this tab's verdict again; keeping it
+        // would leak an entry per closed tab.
         self.clear_tab_run_failure(TabIdRef::new(tab_id));
         if let Err(err) = self.session_store.delete_agent_tab(tab_id) {
             crate::logger::warn(&format!(
@@ -7935,15 +6533,8 @@ impl Engine {
         }
     }
 
-    /// Every tab of a session in strip order, paired with the label the strip
-    /// shows for it: the tab's EFFECTIVE provider (a retarget-while-running pin
-    /// wins over the row, exactly as the pill reads it) run through
-    /// [`crate::agent_tabs::tab_labels`], so a repeated provider carries the
-    /// same disambiguating suffix the pills carry.
-    ///
-    /// Every sentence that names a tab reads it here. A confirmation, a status
-    /// line and a pill that derive the name three different ways can disagree
-    /// about which tab they mean, and the user has only the name to go on.
+    /// Every tab of a session in strip order with the label the strip shows for it: its
+    /// effective provider through the shared labeller, so repeated providers carry the same suffix.
     pub(crate) fn tab_strip_labels(&self, session_id: &SessionIdRef) -> Vec<(TabId, String)> {
         let Some(session) = self.sessions.iter().find(|s| s.id == session_id.as_str()) else {
             return Vec::new();
@@ -7971,13 +6562,8 @@ impl Engine {
         ids.into_iter().zip(labels).collect()
     }
 
-    /// One tab's name as prose names it: its strip label, upper-cased on the
-    /// first character (see [`crate::agent_tabs::prose_tab_label`]). `None` for
-    /// a tab this session does not have.
-    ///
-    /// Read it BEFORE a close when the sentence is about a close: the strip the
-    /// user is looking at is the pre-close one, and that is the strip the
-    /// confirmation and the status line must both be talking about.
+    /// One tab's name as prose names it: its strip label with the first character upper-cased.
+    /// Read it before a close, so the sentence describes the strip the user is looking at.
     pub fn tab_prose_label(&self, session_id: &SessionIdRef, tab_id: &TabIdRef) -> Option<String> {
         self.tab_strip_labels(session_id)
             .into_iter()
@@ -7985,12 +6571,8 @@ impl Engine {
             .map(|(_, label)| crate::agent_tabs::prose_tab_label(&label))
     }
 
-    /// The tab that takes the slot when the tab currently in it is closed: the
-    /// LEFTMOST other tab in the strip, so the successor is the one the user sees
-    /// first. Live or dormant makes no difference; a tab is a tab.
-    ///
-    /// `None` when the agent has no other tab, which is the case that stays
-    /// "closing the last tab detaches the agent".
+    /// The tab that takes the slot when the current one closes: the leftmost other tab,
+    /// live or dormant. `None` when there is none, which is the case that detaches the agent.
     pub fn successor_slot_tab(&self, session_id: &SessionIdRef) -> Option<&AgentTab> {
         let slot = self.slot_tab_id_of(session_id);
         let successor = self
@@ -8000,18 +6582,8 @@ impl Engine {
         self.agent_tabs.get(successor.as_ref_id())
     }
 
-    /// Hand the session slot to `session_id`'s leftmost other tab and
-    /// return which tab took it, so the caller can tear the outgoing one down
-    /// like any other tab.
-    ///
-    /// Nothing is re-keyed: the promoted tab keeps its id, its row, its PTY, its
-    /// sockets, its attention flag and its resume state. Only its ROLE changes,
-    /// which is why a promotion cannot strand a browser connection or a
-    /// runtime-map entry.
-    ///
-    /// Persist-first, like every other tab mutation: the one transaction lands
-    /// before memory moves, so a storage failure leaves the agent exactly as it
-    /// was rather than pointing at a tab SQLite still calls an extra.
+    /// Hand the session slot to the leftmost other tab and return which took it. Nothing is
+    /// re-keyed: the promoted tab keeps its id, row, PTY and state; only its role changes.
     fn promote_next_tab_into_slot(
         &mut self,
         session_id: &SessionIdRef,
@@ -8029,10 +6601,8 @@ impl Engine {
             provider.as_str(),
             updated_at,
         )?;
-        // The in-memory `agent_tabs` map holds exactly the tabs that are NOT in
-        // the slot, so the promoted one leaves it: listed in both places it
-        // would be enumerated twice and counted twice. Its position moves to
-        // the slot's own entry, where the strip order still finds it.
+        // `agent_tabs` holds exactly the tabs NOT in the slot, so the promoted one
+        // leaves it or it would be enumerated and counted twice.
         if let Some(promoted) = self.agent_tabs.remove(&new_slot) {
             self.slot_tab_positions
                 .insert(session_id.as_str().to_string(), promoted.sort_order);
@@ -8047,14 +6617,12 @@ impl Engine {
             .find(|s| s.id == session_id.as_str())
         {
             session.slot_tab_id = new_slot.as_str().to_string();
-            // The session's provider is a mirror of whichever tab holds the
-            // slot, so it moves with the pointer (the storage half wrote the
-            // same value in the same transaction).
+            // The session's provider mirrors whichever tab holds the slot, so it moves with
+            // the pointer; storage wrote the same value in the transaction.
             session.provider = provider;
             session.updated_at = updated_at;
-            // The focus memory represents the slot tab as absence, so a memory
-            // naming either end of this promotion is retired. Persisted in the
-            // transaction above; this is the in-memory half of the same rule.
+            // The focus memory spells the slot as absence, so a memory naming either end
+            // of this promotion is retired; this is the in-memory half of the stored rule.
             let stale_memory = session
                 .last_focused_tab
                 .as_deref()
@@ -8066,20 +6634,13 @@ impl Engine {
         Ok(new_slot)
     }
 
-    /// Make `tab_id` the agent's first tab: the one that starts and resumes
-    /// the agent, whose provider is the agent's.
-    ///
-    /// Only the pointer moves, as in a promotion: every tab keeps its id, its
-    /// place in the strip, its process and its sockets, and nothing restarts.
-    /// The tab that held the pin becomes an extra tab running what it ran.
-    ///
-    /// Persist-first: the one transaction lands before memory moves, so a
-    /// storage failure leaves the agent exactly as it was.
+    /// Make `tab_id` the agent's first tab: the one that starts and resumes the agent, whose
+    /// provider is the agent's. Only the pointer moves; nothing restarts. Persist-first.
     ///
     /// # Errors
     ///
-    /// Returns an error when the agent is being deleted, the tab is not one of
-    /// the agent's, or the session database cannot store the move.
+    /// Returns an error when the agent is being deleted, the tab is not one of the agent's,
+    /// or the session database cannot store the move.
     pub fn make_tab_first(
         &mut self,
         session_id: &str,
@@ -8101,10 +6662,8 @@ impl Engine {
             _ => anyhow::bail!("{MAKE_FIRST_UNKNOWN_TAB}"),
         };
         let old_slot = self.slot_tab_id_of(sid).to_owned();
-        // The memory spells the first tab as absence, so the tab the user is
-        // on stays named: the old first tab gets its name, and the new one
-        // becomes absence. Worked out from memory, which is ahead of any
-        // focus switch still waiting to be saved.
+        // The memory spells the first tab as absence, so the tab the user is on stays
+        // named; worked out from memory, which is ahead of an unsaved focus switch.
         let last_focused_tab = match self
             .session_by_id(session_id)
             .and_then(|s| s.last_focused_tab.as_deref())
@@ -8155,24 +6714,13 @@ impl Engine {
         Ok(MakeTabFirstOutcome::Moved)
     }
 
-    /// Close one of an agent's tabs.
-    ///
-    /// Closing the tab in the session slot PROMOTES the leftmost other tab
-    /// into it and then tears the outgoing tab down exactly like any other: the
-    /// slot is a pointer, not an identity, so there is nothing special left to
-    /// protect. Closing the LAST remaining tab is still refused, because an
-    /// agent always has a slot; that close is the agent's detach, a different
-    /// action.
-    ///
-    /// Either way the row goes first (a persistence failure leaves in-memory
-    /// state untouched), then the PTY is torn down gracefully and every runtime
-    /// map the tab keyed is cleared.
+    /// Close one of an agent's tabs. Closing the slot tab promotes the leftmost other tab into it
+    /// and tears the outgoing one down; the last remaining tab is refused, since that is the detach.
     ///
     /// # Errors
     ///
-    /// Returns an error when the agent is being deleted (naming the delete when
-    /// one is followed), the tab is the agent's last, does not belong to the
-    /// session or is unknown, or the session database cannot delete its row.
+    /// Returns an error when the agent is being deleted, the tab is the agent's last, does
+    /// not belong to the session, is unknown, or its row cannot be deleted.
     pub fn close_tab(&mut self, session_id: &str, tab_id: &str) -> anyhow::Result<CloseTabOutcome> {
         // Mid-deletion every tab is already being torn down with the worktree;
         // closing one on its own would race that teardown.
@@ -8187,13 +6735,8 @@ impl Engine {
             }
             anyhow::bail!("this agent is being deleted, and its tabs go with it");
         }
-        // Transport-facing: two path segments arrive as bare strings, which is
-        // exactly the pair a caller can swap unnoticed. Named here, at the door.
-        //
-        // Whose this tab is and which provider it runs, read BEFORE a promotion
-        // moves the slot pointer and before the row goes: the terminating
-        // entry carries it, so a delete or a relaunch moments later still finds
-        // this process to wait for.
+        // Transport-facing: two path segments arrive as bare strings, a pair a caller
+        // can swap unnoticed. Owner and provider are read before the slot moves and the row goes.
         let owner = self.terminating_owner_for_tab(session_id, TabIdRef::new(tab_id));
         let promoted = if self.is_slot_tab_of(SessionIdRef::new(session_id), TabIdRef::new(tab_id))
         {
@@ -8214,15 +6757,12 @@ impl Engine {
             self.session_store.delete_agent_tab(tab_id)?;
             None
         };
-        // A tab a working-copy recreate waits to start again is closed, not
-        // restarted. Only once the close is past its refusals: a refused close
-        // leaves the tab, and its restart, where they were.
+        // A tab a recreate waits to restart is closed, not restarted; only once the
+        // close is past its refusals, which leave the tab and its restart in place.
         self.stop_tab_restart(TabIdRef::new(tab_id));
 
-        // Graceful PTY teardown (SIGTERM into the terminating set), then clear
-        // every runtime map this tab keyed via the shared `clear_tab_runtime`
-        // (begin_close_provider only drops `providers`, which clear_tab_runtime
-        // then finds already gone, a harmless no-op).
+        // Graceful PTY teardown, then clear every runtime map the tab keyed through
+        // `clear_tab_runtime`; `begin_close_provider` only drops `providers`.
         let label = self
             .sessions
             .iter()
@@ -8235,23 +6775,12 @@ impl Engine {
         self.clear_tab_runtime(TabIdRef::new(tab_id));
         self.agent_tabs.remove(TabIdRef::new(tab_id));
         self.sync_missing_provider_warning();
-        // Closing this tab may have removed the agent's last live process (its
-        // session-slot tab already dormant). No tab is privileged, so recompute:
-        // the agent detaches once nothing of it is live/launching. `any_tab_active`
-        // is IN-FLIGHT-AWARE, so a sibling mid-launch keeps the agent attached
-        // (the outcome both surfaces consume, instead of re-deriving it from
-        // `has_live_process` (a `providers` lookup that misses in-flight launches).
+        // Closing this tab may have removed the agent's last live process; recompute with
+        // the in-flight-aware `any_tab_active`, so a sibling mid-launch keeps it attached.
         let detached = !self.any_tab_active(session_id);
         if detached {
-            // Closing the tab in the SLOT is the deliberate "I am done with this
-            // agent" gesture (the same one a clean exit of the slot tab is, which
-            // clears the intent in `prune_exited_ptys`), so when it takes the
-            // agent's last live process the auto-reopen intent goes with it
-            // rather than resurrecting the agent at the next startup sweep. An
-            // extra tab's close is not that gesture and leaves the intent alone.
-            // The promotion transfers nothing else, but the intent belongs to the
-            // gesture rather than to the tab, and leaving it set would reopen an
-            // agent the user just closed.
+            // Closing the slot tab is the deliberate "I am done with this agent" gesture, so
+            // when it takes the last live process the auto-reopen intent goes with it.
             if promoted.is_some() {
                 self.mark_session_desired_running(
                     session_id,
@@ -8266,14 +6795,12 @@ impl Engine {
     }
 
     /// Retarget a tab's provider (effective on its next launch). For the session-slot tab
-    /// this delegates to the untouched
-    /// [`Engine::change_agent_provider`]; for an extra tab it updates only that
-    /// tab's row, pinning the previously-running provider if it is live.
+    /// this delegates to [`Engine::change_agent_provider`]; an extra tab updates only its
+    /// own row and pins the running provider.
     ///
     /// # Errors
     ///
-    /// Returns an error for an unknown session or tab, a provider that is not
-    /// configured, or a session database write that fails.
+    /// Returns an error for an unknown session or tab, an unconfigured provider, or a failed write.
     pub fn change_tab_provider(
         &mut self,
         session_id: &str,
@@ -8288,10 +6815,8 @@ impl Engine {
         self.require_configured_provider(provider)?;
 
         let running = self.providers.contains_key(tab_id_ref);
-        // Persist first: read the previous value read-only and verify ownership,
-        // write the DB, and only mutate the in-memory row after the write
-        // succeeds, so a persistence failure leaves memory and SQLite in sync
-        // (mirroring `create_tab`/`close_tab`).
+        // Persist first: verify ownership and read the previous value, write the database,
+        // and only then mutate the in-memory row.
         let previous = self
             .agent_tabs
             .get(tab_id_ref)
@@ -8311,13 +6836,8 @@ impl Engine {
         }
         self.sync_missing_provider_warning();
 
-        // Resume eligibility for an extra tab retarget follows the same rule
-        // as an actual launch: the newly-selected provider must be
-        // resume-eligible for this session AND no other live/launching tab of
-        // the session currently owns that provider's conversation. Compute it
-        // with `tab_resume_decision` (requested=true) rather than hardcoding
-        // false, so a retarget to a previously-started, not-live-elsewhere
-        // provider correctly reports that it will resume on next launch.
+        // Resume eligibility for a retarget follows the launch rule: the selected provider
+        // must be resume-eligible and no other live or launching tab may own it.
         let resume_available = self
             .sessions
             .iter()
@@ -8339,14 +6859,8 @@ impl Engine {
         })
     }
 
-    /// Remember (or clear) the tab the user last focused on `session_id`.
-    /// Normalizes `tab_id` to `None` when it is absent, equal to `session_id`
-    /// (the session-slot tab, represented as absence), or does not name a live
-    /// extra tab belonging to this session, so a stale/foreign id can never be
-    /// persisted. The choice is in force in memory at once and saved on a
-    /// worker, in the order the switches happened; a save that fails is
-    /// logged rather than reported, since nothing the user sees depends on it
-    /// until the next start.
+    /// Remember (or clear) the tab the user last focused on `session_id`; a tab that is absent,
+    /// the slot tab, or not a live extra tab normalizes to `None`, so a stale id is never persisted.
     ///
     /// # Errors
     ///
@@ -8359,9 +6873,8 @@ impl Engine {
         if !self.sessions.iter().any(|s| s.id == session_id) {
             anyhow::bail!("unknown session: {session_id}");
         }
-        // The slot tab is represented as absence. That question goes to the
-        // resolver, never to an inline `id != session_id`: the slot is a stored
-        // pointer, so it is not answerable by comparing against the session id.
+        // The slot tab is absence. That question goes to the resolver, never to an inline
+        // `id != session_id`, since the slot is a stored pointer.
         let normalized = match tab_id {
             Some(id)
                 if !self.is_slot_tab_of(SessionIdRef::new(session_id), TabIdRef::new(id))
@@ -8381,11 +6894,8 @@ impl Engine {
         Ok(())
     }
 
-    /// Save a session's remembered tab on a worker: a tab switch is a key
-    /// press, and the database can be held by another writer for seconds.
-    /// The writes go through one lane in the order the switches happened, so
-    /// the last switch is the one the database keeps; a write that fails is
-    /// logged, since the in-memory choice is already in force.
+    /// Save a session's remembered tab on a worker, through one lane in switch order so
+    /// the last switch wins; a failed write is logged, since memory already holds the choice.
     fn persist_last_focused_tab(&self, session_id: &str, tab_id: Option<String>) {
         let db_path = self.paths.sessions_db_path.clone();
         let ticket = crate::changes_lane::ticket(&focused_tab_lane(&db_path));
@@ -8418,9 +6928,8 @@ impl Engine {
         drop(crate::changes_lane::ticket(&focused_tab_lane(&self.paths.sessions_db_path)).wait());
     }
 
-    /// Give the focused-tab writes still queued up to `bound` to finish, for
-    /// a process about to exit; answers whether they did. One left behind is
-    /// a remembered tab lost, which is logged.
+    /// Give the focused-tab writes still queued up to `bound` to finish for a process
+    /// about to exit, answering whether they did; one left behind is a remembered tab lost.
     pub fn flush_focused_tab_writes(&self, bound: Duration) -> bool {
         let flushed = crate::changes_lane::ticket(&focused_tab_lane(&self.paths.sessions_db_path))
             .wait_at_most(bound)
@@ -8434,12 +6943,8 @@ impl Engine {
     }
 }
 
-/// The outcome of [`Engine::reconnect_plan`]: everything a surface needs to
-/// relaunch (or refuse to relaunch) an agent. Core computes the resume decision
-/// and status once for both the TUI and web surfaces.
-///
-/// A `Launch` plan has already applied the pre-dispatch mutations (force teardown
-/// and any conflicting-worktree detach); the caller only dispatches `request`.
+/// The outcome of [`Engine::reconnect_plan`]: everything a surface needs to relaunch (or
+/// refuse to relaunch) an agent. A `Launch` has already applied its pre-dispatch mutations.
 pub enum ReconnectPlan {
     /// Normal reconnect refused: a provider is already live. The caller shows
     /// `message` and does nothing else.
@@ -8453,10 +6958,8 @@ pub enum ReconnectPlan {
         /// The error to show.
         message: StatusText,
     },
-    /// Relaunch: dispatch `request` and surface `busy_message` as the pending
-    /// status. `resume` is the collision-aware decision the request carries, so a
-    /// surface can announce it truthfully. `detached_label` names any conflicting
-    /// same-worktree agent that was detached to make room (already applied).
+    /// Relaunch: dispatch `request` and surface `busy_message`. `resume` is the collision-aware
+    /// decision the request carries; `detached_label` names any agent detached to make room.
     Launch {
         /// The launch to dispatch.
         request: Box<crate::worker::AgentLaunchRequest>,
@@ -8511,15 +7014,11 @@ pub enum MakeTabFirstOutcome {
 /// Result of [`Engine::close_tab`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CloseTabOutcome {
-    /// Whether closing the tab DETACHED the agent (it was the agent's last live
-    /// tab). Computed with the in-flight-aware `any_tab_active`, so both
-    /// surfaces consume this authoritative value instead of re-deriving
-    /// detachment from a `providers`-only liveness check that misses a
-    /// sibling's in-flight launch.
+    /// Whether closing the tab detached the agent, computed with the in-flight-aware
+    /// `any_tab_active` so both surfaces consume one authoritative value.
     pub detached: bool,
-    /// The tab that took the session slot, when the closed tab was the one in
-    /// it. `None` for an ordinary extra tab's close. Surfaces use it to say
-    /// which tab is the agent's first pill now, and to land the user on it.
+    /// The tab that took the session slot when the closed tab was in it; `None` for an
+    /// ordinary extra tab's close.
     pub promoted: Option<TabId>,
 }
 
@@ -8552,9 +7051,8 @@ pub enum EnvOverlay<'a> {
     },
 }
 
-/// A start dux refused because its environment could not be resolved. Its
-/// text is a whole sentence, so a surface shows it as it is rather than behind
-/// a prefix of its own.
+/// A start dux refused because its environment could not be resolved. Its text is a
+/// whole sentence, so a surface shows it as it is rather than behind a prefix of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvRefusal(String);
 
@@ -8579,12 +7077,8 @@ fn env_variable_fault(name: &str, value: &str) -> Option<&'static str> {
     }
 }
 
-/// The environment a process dux starts runs with, or a refusal rather than a
-/// start with no variables: the environment `overlay` resolves to, or an [`EnvRefusal`]
-/// saying that dux did not `act`, which variable could not be resolved, why,
-/// and where to fix it. A value is never named, and neither is a name that is
-/// not a variable name, which may be a token pasted where a name goes. The
-/// refusal is also written to dux.log.
+/// The environment a process dux starts runs with, or a refusal rather than a start with no
+/// variables: a sentence saying what dux did not `act`, which variable failed, why, and where to fix it.
 ///
 /// # Errors
 ///

@@ -1,11 +1,5 @@
-//! Surface-agnostic theme identity: the default theme's name, and which
-//! themes dux can load.
-//!
-//! The full theme model (the ratatui `Theme` struct, opaline-backed color
-//! loading, and `Style`/`Span` helpers) is rendering-specific and lives in the
-//! TUI surface (its loaders also depend on config/logger). The listing is here
-//! because the terminal UI's picker, `dux themes ls` and the web API's theme
-//! route must name the same themes in the same order.
+//! Surface-agnostic theme identity: the default theme's name and the themes dux
+//! can load, named in the same order by the TUI picker, `dux themes ls` and the web API.
 
 use crate::config::DuxPaths;
 

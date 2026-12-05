@@ -3,23 +3,13 @@
 //! `{dux_root}/startup-command-logs/{project_id}/{session_id}/`; these GETs list
 //! those files and return a chosen file's contents.
 //!
-//! Both scopes of `dux_core::startup::StartupCommandLogScope` are served:
-//!
-//! - `GET /api/v1/sessions/:id/startup-logs` lists the agent's files newest first,
-//!   with the newest one's contents pre-loaded as `selected` so the viewer renders
-//!   without a second round trip. 404 for an unknown session id.
-//! - `GET /api/v1/sessions/:id/startup-logs/content?name=` returns one file. `name`
-//!   must be one of the listed files, which is the traversal guard; an empty or
-//!   absent `name` returns the newest. 404 for an unknown session or log name.
-//! - The `/api/v1/projects/:id/...` pair is the same two reads in PROJECT scope,
-//!   spanning every session of the project.
-//!
-//! The scope is never re-derived here: both handlers hand a
-//! `StartupCommandLogScope` to `dux_core::startup::list_logs_for_scope`, the one
-//! place that says what each scope's directories are.
-//!
-//! Listings and reads run off the async reactor; resolving a session or project to
-//! its paths is an instant clone off the engine thread.
+//! Both scopes of `dux_core::startup::StartupCommandLogScope` are served: the
+//! agent scope at `/api/v1/sessions/:id/startup-logs` and its `/content`, and
+//! the project scope at `/api/v1/projects/:id/startup-logs` and its `/content`,
+//! spanning every session. `name` must be one of the listed files (the traversal
+//! guard); an empty or absent one returns the newest. Both handlers hand the
+//! scope to `dux_core::startup::list_logs_for_scope`, which owns the directories,
+//! and run the listing and read off the async reactor.
 
 use axum::{
     Json, Router,
@@ -36,7 +26,6 @@ use dux_core::startup::StartupCommandLogScope;
 use crate::rest_common::{id_within_bound, unknown_session};
 use crate::server::AppState;
 
-/// The startup-command-log read routes.
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/sessions/{id}/startup-logs", get(list_startup_logs))
@@ -54,8 +43,7 @@ pub fn routes() -> Router<AppState> {
         )
 }
 
-/// 404 for an unknown or over-length project id, matching the body text the
-/// other project-scoped reads use ([`crate::project_reads`]).
+/// 404 for an unknown or over-length project id.
 fn unknown_project() -> Response {
     (StatusCode::NOT_FOUND, "unknown project").into_response()
 }
@@ -74,9 +62,8 @@ struct StartupLogContentView {
     content: String,
 }
 
-/// The list response: every log file (newest first) plus the newest file's
-/// contents pre-loaded so the viewer can render immediately. `selected` is `None`
-/// only when the agent has no startup-command logs yet.
+/// The list response: every log file newest first, with the newest one's contents
+/// pre-loaded; `selected` is `None` only when there are no logs.
 #[derive(Serialize)]
 struct StartupLogsReply {
     entries: Vec<StartupLogEntryView>,
@@ -202,14 +189,9 @@ async fn read_project_startup_log(
     }
 }
 
-/// The failures these reads can hit, worded for the client and stripped of the
-/// server's own filesystem layout. Every error arriving here is annotated by
-/// `dux_core::startup` with an absolute path under the dux config root, which
-/// contains the user's home directory and is not the browser's business.
-///
-/// So only `root_cause()` is kept, the OS error that tells the user something, with
-/// a prefix naming what dux was trying to do. The full chain still reaches
-/// `dux.log` from the code that logs these failures.
+/// The client-facing failure: only `root_cause()` and a prefix, so no absolute path
+/// under the dux root reaches the browser. The full chain still reaches `dux.log`
+/// from the code that logs these failures.
 fn listing_failed(e: &anyhow::Error) -> String {
     format!(
         "Could not list this project's startup command logs: {}",
@@ -222,9 +204,8 @@ fn read_failed(e: &anyhow::Error) -> String {
     format!("Could not read the startup command log: {}", e.root_cause())
 }
 
-/// List `scope`'s startup-command logs (newest first) and pre-load the newest
-/// file's contents. Returns a user-facing error string when the directory listing
-/// or the newest file's read fails.
+/// List `scope`'s logs newest first and pre-load the newest file's contents;
+/// `Err` is the user-facing sentence when the listing or that read fails.
 fn collect_logs(
     paths: &DuxPaths,
     scope: StartupCommandLogScope,
@@ -248,14 +229,9 @@ fn collect_logs(
     Ok(StartupLogsReply { entries, selected })
 }
 
-/// Read one of `scope`'s startup-command logs by file `name`, empty meaning the
-/// newest. `Ok(None)` when the scope has no logs or `name` matches no listed file,
-/// which is the traversal guard: a value can only ever name a real `.log` inside the
-/// scope's own directories. `Err` on a listing or read failure.
-///
-/// A PROJECT-scope listing spans every session directory, so two runs can carry the
-/// same file name; the search takes the first hit in a newest-first listing, so a
-/// duplicate resolves deterministically to the newest.
+/// Read one of `scope`'s logs by file `name`, empty meaning the newest. `Ok(None)`
+/// when `name` matches no listed file, which keeps reads inside the scope's own
+/// directories; a duplicate name resolves to the newest in the listing.
 fn read_named_log(
     paths: &DuxPaths,
     scope: StartupCommandLogScope,

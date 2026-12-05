@@ -1,40 +1,27 @@
 //! REST write verbs for sessions/agents.
-//! Each handler reads the optional `X-Connection-Id` header → a per-connection
-//! [`StatusScope`] so the operation's toasts reach only the originating client,
+//!
+//! Each handler reads the optional `X-Connection-Id` header into a per-connection
+//! [`StatusScope`], so an operation's toasts reach only the originating client,
 //! then dispatches the matching [`WireCommand`] through
-//! [`EngineHandle::apply_wire_scoped`]. The connection id is the one `/ws/events`
-//! hands the client in its `connected` handshake frame.
+//! [`EngineHandle::apply_wire_scoped`]. The id is the one `/ws/events` hands the
+//! client in its `connected` frame.
 //!
-//! The create route honors `Idempotency-Key`, followed (`?operation=1`) or not, and
-//! discriminates its body on
-//! `new`, `fork`, `from_worktree` or `from_pr`. Delete takes `?delete_worktree=`
-//! and either a JSON body carrying both delete-dialog boxes' answers, each over
-//! the branches it pinned, or the older `?delete_branch=`; with neither, only
-//! the branch dux can prove it made goes. `POST /api/v1/pull-requests/resolve` is a READ among these writes: it
-//! starts nothing, so it answers the client directly rather than going through a
-//! wire command and a toast, and the client then posts the create with the project
-//! it settled on.
+//! The create route honors `Idempotency-Key`, followed (`?operation=1`) or not,
+//! and discriminates its body on `new`, `fork`, `from_worktree` or `from_pr`.
+//! Delete takes `?delete_worktree=` and either a JSON body carrying both
+//! delete-dialog boxes' answers or the older `?delete_branch=`; with neither,
+//! only the branch dux can prove it made goes. `POST /api/v1/pull-requests/resolve`
+//! is a read among these writes: it starts nothing and answers directly.
 //!
-//! The idempotent `200` replay always serves
-//! [`crate::workspace_routes::SessionWithTerminals`], the same nested shape as
-//! `GET /api/v1/sessions/:id`, so a replay and a later read of that session agree
-//! field for field. The create's `201` serves that shape whenever the view is
-//! available and falls back to a minimal id-only body when it is not, so the
-//! agreement holds on that branch and not unconditionally.
+//! The idempotent `200` replay serves [`crate::workspace_routes::SessionWithTerminals`],
+//! the same shape as `GET /api/v1/sessions/:id`; the create's `201` does so only
+//! when the view is available and otherwise answers a minimal id-only body.
 //!
-//! A create whose dispatched operation FAILS before the session appears answers
-//! `422 Unprocessable Entity` with that failure's own message, as soon as the
-//! final lands rather than at the end of the window. The three refusal codes
-//! divide by when the refusal happens: `400` is a synchronous guard, `409` the
-//! in-flight guard, and `422` work that was dispatched and could not be done.
-//!
-//! A create that has not surfaced its session by the end of the await window
-//! answers `202 Accepted` with [`crate::rest_common::Accepted`] instead: an
-//! operation id to correlate on over the events socket, rather than nothing at
-//! all. The create route and the pull-request attach share that shape. A 202
-//! records no `Idempotency-Key`, since there is no resource id to record yet, so
-//! a retry under the same key after a deferred reply dispatches a SECOND create
-//! instead of replaying the first.
+//! A create whose operation fails before the session appears answers `422` with
+//! that failure's own message; `400` is a synchronous guard, `409` the in-flight
+//! guard, and a create still unresolved at the end of its window answers `202`
+//! with an operation id and no `Idempotency-Key`, so a retry under the same key
+//! dispatches a SECOND create.
 
 use axum::{
     Json, Router,
@@ -58,11 +45,8 @@ use crate::rest_common::{
 };
 use crate::server::AppState;
 
-/// The session-action routes. The literal `/reorder-global` segment is
-/// registered alongside the parameterized `:id` routes; axum's matcher prefers
-/// static segments over `:id`, so `POST /api/v1/sessions/reorder-global` never
-/// resolves to the `:id` handlers. (The `GET /api/v1/sessions/:id` read lives in `workspace_routes`;
-/// axum merges the per-path method routers, so the verbs here coexist with it.)
+/// The session-action routes. The per-session `GET` lives in `workspace_routes`,
+/// and axum merges the per-path method routers, so the verbs coexist.
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/sessions", post(create_session))
@@ -145,10 +129,8 @@ pub fn routes() -> Router<AppState> {
 
 // ── Create ───────────────────────────────────────────────────────────────────
 
-/// Discriminated create request. `kind` selects the variant; each maps onto an
-/// existing create [`WireCommand`]. `name` is optional everywhere (empty →
-/// auto-generated branch/agent name, except `fork`/`from_worktree` which the
-/// engine validates per their own rules).
+/// Discriminated create request; `kind` selects the variant, each mapping onto an
+/// existing create [`WireCommand`]. `name` is optional everywhere.
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum CreateSessionBody {
@@ -158,10 +140,8 @@ enum CreateSessionBody {
         name: String,
         #[serde(default)]
         copy_uncommitted_changes: Option<bool>,
-        /// The client's CONFIRMATION that attaching to an existing branch of the
-        /// same name is intended. Absent/false makes the server run the branch
-        /// preflight and refuse (409) an unconfirmed existing-branch attach, so
-        /// the client can show a confirmation and re-POST with this set.
+        /// The client's confirmation that attaching to an existing branch of the
+        /// same name is intended; absent or false makes the server refuse (409).
         #[serde(default)]
         use_existing_branch: bool,
     },
@@ -181,31 +161,24 @@ enum CreateSessionBody {
         pr: String,
         #[serde(default)]
         name: String,
-        /// The client's AGREEMENT to a review copy of the pull request, for a
-        /// branch that cannot be used as it is. Absent/false makes a create
-        /// that needs a copy refuse and ask, so the client can show the
-        /// warning and re-POST with this set.
+        /// The client's agreement to a review copy of the pull request, for a
+        /// branch that cannot be used as it is; absent or false refuses and asks.
         #[serde(default)]
         review_copy: bool,
-        /// The identifier of the warning the agreement answers, as the refusal
-        /// carried it. Absent from a client that was never shown one.
+        /// The identifier of the warning the agreement answers, as the refusal carried it.
         #[serde(default)]
         review_copy_warned: Option<String>,
         /// The client agrees with a flag rather than a box (the command line).
         #[serde(default)]
         review_copy_by_flag: bool,
-        /// An id the client gives this create, echoed on the question a
-        /// refusal puts so the client can tell which create it answers.
+        /// An id the client gives this create, echoed on the question a refusal puts.
         #[serde(default)]
         ask_id: Option<String>,
     },
     /// A STANDALONE agent: run a provider in a folder the user already has. It
-    /// carries no `project_id`, belonging to no project, and it is the only kind
-    /// carrying a `provider`: the others take their project's default, and this one
-    /// takes the GLOBAL default unless the caller names one.
+    /// carries no `project_id` and is the only kind carrying a `provider`.
     Standalone {
-        /// An absolute path on the SERVER's filesystem. Accepted whatever it
-        /// contains; it does not have to be a repository.
+        /// An absolute path on the SERVER's filesystem; it does not have to be a repository.
         folder: String,
         #[serde(default)]
         name: String,
@@ -293,8 +266,7 @@ async fn replay_created_session(
 ) -> Option<Response> {
     let previous_id = state.idempotency.get(key)?;
     // A followed create keeps its key under its operation: a retry answers that
-    // record, or, unfollowed, the agent it made once it is there (the record
-    // itself while it has made none).
+    // record, or, unfollowed, the agent it made once it is there.
     if let Some(record) = state
         .engine
         .operations()
@@ -331,16 +303,10 @@ async fn replay_created_session(
     )
 }
 
-/// Turn the create's body into its wire command, with the checks that ask git
-/// made here on the blocking pool so the engine thread does not make them.
-///
-/// Existing-branch consent: an unconfirmed user-typed name that names an
-/// existing branch is refused with a confirmable 409 carrying the branch and
-/// its location, so the client asks and re-POSTs with `use_existing_branch`
-/// rather than silently adopting that branch's history; a name found free rides
-/// the command as checked. An adopt's worktree listing is read here too, and a
-/// worktree no agent may adopt is the same 400 the engine would answer. A
-/// request naming no known project is left for the engine to refuse.
+/// Turn the create's body into its wire command, running the git checks on the
+/// blocking pool. An unconfirmed user-typed name that names an existing branch is
+/// refused with a confirmable 409 rather than silently adopting its history; an
+/// adopt's worktree listing is read here too.
 async fn checked_create_command(
     state: &AppState,
     body: CreateSessionBody,
@@ -407,9 +373,8 @@ async fn checked_adopt_command(
     name: String,
     operation: &OperationQuery,
 ) -> Result<WireCommand, crate::rest_common::RouteRejection> {
-    // A change in the way (the project being removed) is refused first,
-    // as the engine refuses it, and before git runs against a project
-    // that is going.
+    // A change in the way (the project being removed) is refused first, as the
+    // engine refuses it, and before git runs against a project that is going.
     let unchecked = WireCommand::CreateAgentFromWorktree {
         project_id: project_id.clone(),
         worktree_path: worktree_path.clone(),
@@ -465,14 +430,9 @@ async fn checked_adopt_command(
     }
 }
 
-/// Dispatch a create and tell an accepted outcome from a refusal to serve back.
-///
-/// A synchronous guard refusal (unknown project, invalid name, un-adoptable
-/// worktree) is an `Err` → 400; the in-flight guard returns an `Ok` error-toned
-/// status → 409 (an agent is already being created). 409 rather than 503 with a
-/// `Retry-After`: the frontend suppresses this toast and the `/ws` status stream
-/// carries the message. The refusal is the status and the sentence, not a built
-/// response, which keeps the error small enough for clippy's large-error lint.
+/// Dispatch a create and tell an accepted outcome from a refusal to serve back:
+/// a synchronous guard refusal is a 400, an in-flight one a 409. The refusal is
+/// the status and sentence, kept small enough for clippy's large-error lint.
 async fn dispatch_create(
     state: &AppState,
     command: WireCommand,
@@ -509,10 +469,8 @@ async fn dispatch_create(
     Ok(outcome)
 }
 
-/// A refused create answered to a client that follows its change. Refused for
-/// another create running, it also carries that create's operation id when one
-/// is open, so the client can wait for it; every other refusal, and every
-/// caller that did not ask to follow, gets the bare sentence.
+/// A refused create answered to a client that follows its change; refused for
+/// another create running, it also carries that create's operation id.
 fn followed_refusal(state: &AppState, status: StatusCode, message: String) -> Response {
     if message == dux_core::operations::CREATE_IN_FLIGHT_REFUSAL
         && let Some(operation) = state.engine.operations().create_guard_record()
@@ -576,10 +534,8 @@ async fn create_session(
         };
     }
 
-    // The from-PR create resolves differently: its create op is minted later
-    // (inside the PR-lookup followup), so it has no synchronous `created_op_id` and
-    // must fall back to the set-difference await with a longer window (the
-    // `gh pr view` network call routinely exceeds the default 20s).
+    // The from-PR create mints its op later, inside the PR-lookup followup, so it
+    // has no synchronous id and falls back to the longer set-difference await.
     let default_window = if from_pr {
         FROM_PR_CREATE_AWAIT_TIMEOUT
     } else {
@@ -602,34 +558,10 @@ async fn create_session(
 }
 
 /// Wait for the dispatched create to produce its session and answer with it.
-///
-/// Two waits, because the variants surface their op differently. RACE-FREE PATH:
-/// `new`/`fork`/`from_worktree` mint the create op synchronously and surface its
-/// id, so OUR exact session resolves via the engine's op→session map even under
-/// concurrent creates. FALLBACK PATH (from-PR): its op is minted later, inside the
-/// PR-lookup followup, so the set-difference scan waits instead, on the longer
-/// window the `gh pr view` network call needs (see `await_new_session` for the
-/// residual concurrent-create race it carries).
-///
-/// Either wait ALSO watches the op it dispatched, and an error final on that op
-/// before the session appears ends the wait with a 422 carrying the failure's own
-/// words: a create that failed in milliseconds must not cost the client the whole
-/// window and then answer with no reason.
-///
-/// Either wait timing out is a 202 carrying an operation id, so the client has a
-/// key to correlate on rather than nothing at all. WHICH op it names differs by
-/// path. The race-free path names the create op itself, and the create's final
-/// arrives under it. The from-PR path names the PR-LOOKUP op, the only key that
-/// exists when the handler answers: a lookup that fails finals under it, while a
-/// lookup that succeeds resolves it to a `status_cleared` and the create it
-/// handed off to finals under an id this response never named. That hand-off is
-/// the engine's design (see `Accepted`); the reply reports it rather than
-/// papering over it.
-///
-/// A create that produced NEITHER an op NOR a status did no async work at all,
-/// so it fails rather than spinning out a misleading 202 that would arm a
-/// never-resolving client focus token; a from-PR dispatch always returns a busy
-/// status, so it is unaffected.
+/// `new`, `fork` and `from_worktree` resolve through the op→session map; the
+/// from-PR op is minted later, so its set-difference scan waits instead. Either
+/// wait ends on an error final with a 422 and on timeout with a 202 carrying the
+/// operation id; a create that started no work at all fails.
 async fn resolve_created_session(
     state: &AppState,
     outcome: dux_core::wire::WireCommandOutcome,
@@ -667,9 +599,8 @@ fn accepted(body: Accepted) -> Response {
     (StatusCode::ACCEPTED, Json(body)).into_response()
 }
 
-/// Build the `201 Created` response for a resolved new session id: record the
-/// idempotency key (so a retry replays this session), set `Location`, and return
-/// the full session view when projectable, else the bare id.
+/// Build the `201` for a resolved session id: record the idempotency key, set
+/// `Location`, and return the session view when projectable, else the bare id.
 async fn created_response(state: &AppState, id: String, key: Option<String>) -> Response {
     if let Some(key) = key {
         state.idempotency.record(key, id.clone());
@@ -693,11 +624,9 @@ struct CreatedRef {
 
 // ── Branch risk (read) ───────────────────────────────────────────────────────
 
-/// What the delete dialog says about the branches it is offering to remove.
-/// What the delete dialog offers about the agent's branches: the one the
-/// worktree is on (the first box) and every other one it has been on (the
-/// second box), each pinned to the commit a tick would delete, with how much
-/// work each box holds that exists on no remote.
+/// What the delete dialog offers about the agent's branches: the current one
+/// (the first box), every other one (the second box), and how much work each box
+/// holds that exists on no remote.
 #[derive(Serialize)]
 struct BranchOfferResponse {
     /// The name of the branch the worktree was on when this was read.
@@ -747,11 +676,7 @@ fn unpushed_payload(
 }
 
 /// The branches the delete dialog offers, and how much work ticking each box
-/// would destroy.
-///
-/// A read, run off the reactor because it shells out to git. Answered only for
-/// a managed agent with a project behind it; a standalone agent has no branch
-/// and its dialog renders no checkbox, so there is nothing to ask.
+/// would destroy. Answered only for a managed agent; run off the reactor.
 async fn session_branch_unpushed(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -809,16 +734,9 @@ struct UncommittedFilesResponse {
     uncommitted_files_error: Option<String>,
 }
 
-/// How many files a worktree removal would delete with the folder, and
-/// nothing else: the command line's `agents rm --delete-worktree` and
-/// `projects rm --delete-worktrees` ask this when no branch is being decided.
-///
-/// Unlike `branch-unpushed` it reads no branch, counts no commit and records
-/// no branch the agent was on, so asking it leaves the delete that follows
-/// exactly as it would have been. It needs no project record: the worktree is
-/// the managed agent's own, the path the delete removes. A read, run off the
-/// reactor because it shells out to git. A standalone agent has no worktree
-/// dux would remove, so it is answered as an unknown session.
+/// How many files a worktree removal would delete with the folder, read off the
+/// reactor. Unlike `branch-unpushed` it reads no branch and records nothing, so a
+/// delete that follows is unchanged; a standalone agent is an unknown session.
 async fn session_uncommitted_files(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -826,8 +744,7 @@ async fn session_uncommitted_files(
     if !id_within_bound(&id) {
         return unknown_session();
     }
-    // The rename probe is the managed workspace's own worktree path; its
-    // branch is not used here.
+    // The rename probe is the managed workspace's own worktree path; its branch is unused.
     let Some((worktree, _branch)) = state.engine.rename_pushed_probe(id).await else {
         return unknown_session();
     };
@@ -864,8 +781,7 @@ struct FolderFilesResponse {
 }
 
 /// `GET /api/v1/sessions/{id}/folder-files`: whether dux created a standalone
-/// agent's folder and, when it did, how many files it holds. The count walks
-/// the folder, so it runs on the blocking pool.
+/// agent's folder and, when it did, how many files it holds. Runs off the reactor.
 async fn session_folder_files(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     if !id_within_bound(&id) {
         return unknown_session();
@@ -918,19 +834,15 @@ struct NewFolderResponse {
     /// `None` for an empty name.
     folder_label: Option<String>,
     /// Whether the create would refuse the name for its folder: something it
-    /// would not take over is at the folder's path, or an agent is recorded
-    /// there. `false` for an empty name.
+    /// would not take over is there, or an agent is recorded there. `false` when empty.
     taken: bool,
     /// The agent recorded at the folder's path, by its label, when that is
     /// why the name is taken.
     taken_by_agent: Option<String>,
 }
 
-/// `GET /api/v1/standalone-agents/new-folder?name=`: the folder a standalone
-/// agent called `name` would get, and whether that name is taken, answered by
-/// the rules the create applies. A read; the create itself asks again,
-/// atomically. A name the agent-name rules refuse is refused here as the
-/// create refuses it.
+/// `GET /api/v1/standalone-agents/new-folder?name=`: the folder a standalone agent
+/// called `name` would get and whether the name is taken, by the create's own rules.
 async fn standalone_new_folder(
     State(state): State<AppState>,
     Query(query): Query<NewFolderQuery>,
@@ -993,11 +905,7 @@ struct BranchPushedResponse {
 }
 
 /// Whether renaming this agent's branch would leave a pushed copy behind on its
-/// old name.
-///
-/// A read, run off the reactor because it shells out to git. A standalone agent
-/// has no branch and its dialog renders no checkbox, so it is answered as an
-/// unknown session, like the delete dialog's branch read.
+/// old name. A read, run off the reactor; a standalone agent is an unknown session.
 async fn session_branch_pushed(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     if !id_within_bound(&id) {
         return unknown_session();
@@ -1018,30 +926,24 @@ async fn session_branch_pushed(State(state): State<AppState>, Path(id): Path<Str
 #[derive(Deserialize)]
 struct DeleteQuery {
     /// Also remove the agent's worktree from disk (mirrors the WS command's
-    /// `delete_worktree`). Defaults to false (keep the worktree) so a missing
-    /// query parameter never deletes user data.
+    /// `delete_worktree`); defaults to false so a missing parameter deletes nothing.
     #[serde(default, rename = "delete_worktree")]
     worktree: bool,
     /// The delete dialog's "also delete the branch" answer. Absent means nobody
-    /// was asked, which keeps the provenance default: dux deletes only the
-    /// branches it created. A caller that never learned about this parameter
-    /// therefore behaves exactly as it did before it existed.
+    /// was asked, which keeps the provenance default: dux deletes only its own.
     #[serde(default, rename = "delete_branch")]
     branch: Option<bool>,
-    /// Also delete a standalone agent's folder. Only a folder dux created can
-    /// be; asking for any other refuses the whole delete. Absent means nobody
-    /// was asked: a folder dux created goes and a folder the user chose stays.
+    /// Also delete a standalone agent's folder, only when dux created it. Absent
+    /// means nobody was asked: a folder dux created goes, a user's folder stays.
     #[serde(default, rename = "delete_folder")]
     folder: Option<bool>,
 }
 
-/// The most a delete's body may hold: the branch answers, a few branch names
-/// and commit ids each.
+/// The most a delete's body may hold: the branch answers and their commit ids.
 const DELETE_BODY_LIMIT: usize = 256 * 1024;
 
-/// The optional JSON body of a delete: both delete-dialog boxes' answers,
-/// each over the branches it pinned to the commits it showed. Absent (or an
-/// empty body) means the caller predates the boxes and the query speaks.
+/// The optional JSON body of a delete: both delete-dialog boxes' answers, each
+/// over the branches it pinned. Absent means the caller predates the boxes.
 #[derive(Default, Deserialize)]
 struct DeleteBody {
     #[serde(default)]
@@ -1126,12 +1028,9 @@ async fn delete_session(
 
 // ── Patch (rename / provider / auto-reopen) ──────────────────────────────────
 
-/// Optional per-field session update. Any subset may be present; absent fields are
-/// untouched. `title` renames the agent, and an empty title clears the custom name
-/// back to the branch name (a standalone agent's folder name). `rename_branch`
-/// renames the git branch to `title` as well, the rename dialog's checkbox; it is
-/// read only with a `title` and absent means false. `provider` change is deferred
-/// to the next reconnect.
+/// Optional per-field session update; absent fields are untouched. `title` renames
+/// the agent (an empty title clears it), `rename_branch` renames the git branch
+/// with it, and a provider change takes effect on the next reconnect.
 #[derive(Deserialize)]
 struct PatchSessionBody {
     #[serde(default)]
@@ -1144,18 +1043,16 @@ struct PatchSessionBody {
     auto_reopen: Option<bool>,
 }
 
-/// 200 body for a session PATCH. `provider_change` is `Some("pending_reconnect")`
-/// only when the request asked to change the provider, signaling the caller that
-/// the live agent did not switch: it takes effect on the next reconnect.
+/// 200 body for a session PATCH; `provider_change` is `Some("pending_reconnect")`
+/// only when a provider change was asked for, since the live agent did not switch.
 #[derive(Serialize)]
 struct PatchSessionResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     provider_change: Option<String>,
 }
 
-/// What a request that changes several fields answers when one of them
-/// failed: `why` alone when nothing had been changed, and otherwise which
-/// fields were changed and stay changed, which were not, and why.
+/// What a request that changes several fields answers when one failed: `why` alone
+/// when nothing had changed, otherwise which fields changed and which did not.
 fn partly_applied(changed: &[&str], unchanged: &[&str], why: &str) -> String {
     if changed.is_empty() {
         return why.to_string();
@@ -1346,10 +1243,8 @@ async fn reconnect_session(
 
 // ── Rerun startup command ────────────────────────────────────────────────────
 
-/// Re-run the agent's project startup command in that agent's worktree. The engine
-/// resolves the session and project, requires a non-empty startup command, and runs
-/// it off-thread; the keyed busy and its final ride the toast stream back to the
-/// initiating client. A missing session or project, or an absent command, is a 400.
+/// Re-run the agent's project startup command in its worktree; a missing session
+/// or project, or an absent command, is a 400.
 async fn rerun_startup_command(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -1380,23 +1275,15 @@ async fn rerun_startup_command(
 /// path.
 #[derive(Deserialize)]
 struct KillSessionBody {
-    /// End the processes at once instead of asking them to shut down and
-    /// waiting the configured grace. The Task Manager sends it, from a row's
-    /// "Force stop" and from "Force stop everything"; nothing else does.
+    /// End the processes at once instead of asking them to shut down and waiting
+    /// the configured grace; only the Task Manager's "Force stop" sends it.
     #[serde(default)]
     force: bool,
 }
 
-/// Detach the agent WHOLE: stop every tab's provider process without deleting the
-/// session or worktree, marking the session Detached so it can be reconnected.
-/// Distinct from closing a single tab, and companion terminals are killed through
-/// their own route. An unknown session is a 404; an agent that is not running is a
-/// successful no-op.
-///
-/// Deliberately unlike the git-mutation routes, this calls no `resolve_worktree`:
-/// killing a PTY needs no worktree on disk, or a hung agent whose worktree was
-/// removed could not be killed. The engine's unknown-session error is the existence
-/// check.
+/// Detach the agent whole: stop every tab's provider process without deleting the
+/// session or worktree, marking it Detached so it can reconnect. Deliberately no
+/// `resolve_worktree`: a hung agent whose worktree is gone must still be killable.
 async fn kill_session(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -1451,22 +1338,15 @@ async fn kill_session(
 /// recreates the copy and leaves every running tab alone.
 #[derive(Deserialize)]
 struct RecreateWorkingCopyBody {
-    /// The confirmation's restart checkbox: once the checkout succeeds, stop
-    /// the running tabs that cannot follow the folder and can pick their
-    /// conversation back up, and start them again.
+    /// The confirmation's restart checkbox: after a successful checkout, stop the
+    /// running tabs that cannot follow the folder, then start them again.
     #[serde(default)]
     restart_tabs: bool,
 }
 
-/// Check a managed agent's branch out again at the path its working copy used
-/// to occupy.
-///
-/// Like the kill route and unlike the git-mutation routes, it calls no
-/// `resolve_worktree`: a directory that is gone is precisely the case this
-/// exists for, and resolving one would refuse every legitimate request.
-///
-/// A recreate that restarts tabs stops them, so it goes through the attachment
-/// guard like a stop: a 409 naming who is attached, unless `force_connected`.
+/// Check a managed agent's branch out again at the path its working copy used to
+/// occupy. Like the kill route it calls no `resolve_worktree`: a gone directory is
+/// the case this exists for. A restart stops tabs, so it goes through the guard.
 async fn recreate_working_copy(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -1506,11 +1386,8 @@ struct AttachPullRequestBody {
     pr: String,
 }
 
-/// Attach a pull request to a session, beside the ones it has. Dispatch
-/// only: the engine mints the keyed busy (broadcast by the actor arm) and
-/// spawns the gh lookup worker; the final (attached, or the failure) rides the
-/// status toast stream and finishes the operation record, and the new row
-/// lands with the next pushed workspace document.
+/// Attach a pull request to a session beside the ones it has; dispatch only, with
+/// the outcome riding the status stream and the next pushed workspace document.
 async fn attach_pull_request(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -1521,10 +1398,8 @@ async fn attach_pull_request(
     if !id_within_bound(&id) {
         return unknown_session();
     }
-    // Existence first, before even reading the body (the neighbors' ordering):
-    // the engine's dispatch checks the gh gate BEFORE its session lookup, so an
-    // unknown id would otherwise surface as the gh message (a 400) instead of
-    // the truthful 404.
+    // Existence first, before even reading the body: the dispatch checks the gh
+    // gate before its session lookup, which would turn an unknown id into a 400.
     match state.engine.session(id.clone()).await {
         None => return engine_unavailable(),
         Some(None) => return unknown_session(),
@@ -1547,9 +1422,8 @@ async fn attach_pull_request(
         )
         .await
     {
-        // The handler must NOT block on the `gh` lookup (see `rest_common`):
-        // the record, or the keyed op id it shares, is how a client learns
-        // how it ended.
+        // The handler must not block on the `gh` lookup; the record, or the keyed
+        // op id it shares, is how a client learns how it ended.
         Ok(record) if operation.asked() => operation_accepted(&record),
         Ok(record) => accepted(Accepted {
             op_id: Some(record.id),
@@ -1558,9 +1432,8 @@ async fn attach_pull_request(
     }
 }
 
-/// How a pull-request change's refusal answers: a session or a pull request
-/// that is not there is a 404, an attach still resolving for the agent is the
-/// codebase's busy-refusal 409, and anything else is a 400.
+/// How a pull-request change's refusal answers: a missing session or pull request
+/// is a 404, an attach still resolving is a 409, and anything else a 400.
 fn pull_request_refusal(error: String) -> Response {
     if error.contains("unknown session")
         || error.contains(dux_core::engine::UNKNOWN_PULL_REQUEST_MARKER)
@@ -1769,9 +1642,8 @@ async fn reorder_pull_requests(
     .await
 }
 
-/// `GET /api/v1/sessions/:id/pull-requests/branches`: every branch the
-/// agent's worktree has been on, the one checked out now first and the rest
-/// newest first, with its pull requests.
+/// `GET /api/v1/sessions/:id/pull-requests/branches`: every branch the agent's
+/// worktree has been on, the one checked out now first, with its pull requests.
 async fn pull_request_branches(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     if !id_within_bound(&id) {
         return unknown_session();
@@ -3177,17 +3049,9 @@ struct PullRequestProjectMatch {
     name: String,
 }
 
-/// The answer: what the reference turned out to name, which projects have it,
-/// and whether the answer is complete. The client branches on `projects.len()`,
-/// exactly as the terminal UI does: one proceeds, several ask, none reports and
-/// offers the picker.
-///
-/// `uninspected` is what stops the "none" branch from claiming more than dux
-/// knows. A project whose directory is gone, whose address git could not read,
-/// or whose host `gh` is not signed in to was never compared, so it is not a
-/// non-match: it is an unknown. Without this the client says "no project in dux
-/// is a checkout of that repository" when the truth may be "the only project
-/// that could have been was unreadable".
+/// The answer: what the reference named, which projects have it, and whether the
+/// answer is complete. `uninspected` stops the "none" branch from claiming more
+/// than dux knows: a project it never compared is an unknown, not a non-match.
 #[derive(Serialize)]
 struct ResolvePullRequestReply {
     /// `host/owner/repo`, or `owner/repo` when the reference named no host.
@@ -3198,27 +3062,22 @@ struct ResolvePullRequestReply {
     projects: Vec<PullRequestProjectMatch>,
     /// How many projects dux could not inspect at all.
     uninspected_count: usize,
-    /// A clause naming what could not be checked, already grouped by reason so
-    /// the two surfaces word it identically. `null` when every project was
-    /// inspected and "none of them" really means none of them.
+    /// A clause naming what could not be checked, grouped by reason so both
+    /// surfaces word it identically; `null` when every project was inspected.
     uninspected_summary: Option<String>,
     /// Present on a zero-match answer for a reference dux could offer to clone:
     /// the address, the pull request's own facts, as `gh` just reported them.
     #[serde(skip_serializing_if = "Option::is_none")]
     clone: Option<dux_core::pr_reference::PullRequestCloneFacts>,
-    /// Present when an offer was possible but `gh` could not look the pull
-    /// request up: the lookup's own sentence. The answer is still a 200 with
-    /// its projects, so choosing an existing project stays open.
+    /// Present when an offer was possible but `gh` could not look the pull request
+    /// up: the lookup's sentence. The answer is still a 200 with its projects.
     #[serde(skip_serializing_if = "Option::is_none")]
     clone_unavailable: Option<String>,
 }
 
 /// Read a typed pull-request reference and match it against every project's
-/// configured address.
-///
-/// The parse is pure and answers inline. The MATCH is one `git` call per
-/// project, so it runs in `spawn_blocking` and never on the async reactor,
-/// following the same rule every other git-shelling read here follows.
+/// configured address. The parse is pure and answers inline; the match shells out
+/// to git, so it runs in `spawn_blocking`.
 async fn resolve_pull_request_reference(
     State(state): State<AppState>,
     Json(body): Json<ResolvePullRequestBody>,
@@ -3227,9 +3086,8 @@ async fn resolve_pull_request_reference(
         Ok(reference) => reference,
         Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
     };
-    // A bare number names no repository, so there is nothing to resolve and
-    // nothing a git call could find. Refused here with the reason, rather than
-    // answered with an empty match set that would read as "no project has it".
+    // A bare number names no repository, so there is nothing a git call could
+    // find; refused with the reason rather than an empty match set.
     if reference.owner_repo.is_none() {
         return (
             StatusCode::BAD_REQUEST,
@@ -3328,18 +3186,16 @@ struct PullRequestCloneDestinationBody {
     path: String,
     host: String,
     owner_repo: String,
-    /// The pull request's number, head branch and head commit, which let the
-    /// answer for a checkout say whether the agent will need a review copy.
-    /// Without the number and the branch it says nothing about one.
+    /// The pull request's number, head branch and head commit, which let a
+    /// checkout's answer say whether the agent will need a review copy.
     #[serde(default)]
     number: Option<u64>,
     #[serde(default)]
     head_branch: Option<String>,
     #[serde(default)]
     head_oid: Option<String>,
-    /// The name the agent would get. A name other than the branch's own is
-    /// answered for itself, free folder or checkout: only one spelled like a
-    /// review copy of the branch needs one. Absent, the answer is the branch's.
+    /// The name the agent would get. Only a name spelled like a review copy of the
+    /// branch needs one; absent, the answer is the branch's.
     #[serde(default)]
     agent_name: Option<String>,
 }
@@ -3350,16 +3206,14 @@ struct PullRequestCloneDestinationBody {
 struct PullRequestCloneDestinationReply {
     state: &'static str,
     path: String,
-    /// For a checkout, and only when the request named the pull request's
-    /// branch: whether the agent will need a review copy, from what the folder
-    /// holds. Nothing is fetched or written to find out.
+    /// For a checkout, and only when the request named the pull request's branch:
+    /// whether the agent will need a review copy. Nothing is fetched to find out.
     #[serde(skip_serializing_if = "Option::is_none")]
     review_copy: Option<dux_core::status_text::ReviewCopyOutlook>,
 }
 
 /// Say what a folder holds for a pull request's repository, so the client can
-/// offer the clone or the add that will actually run. A read: nothing is
-/// created. Git runs, so it does so off the async reactor.
+/// offer the clone or add that will run. A read; git runs off the async reactor.
 async fn check_pull_request_clone_destination(
     State(state): State<AppState>,
     Json(body): Json<PullRequestCloneDestinationBody>,

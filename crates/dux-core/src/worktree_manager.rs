@@ -1,31 +1,6 @@
-//! The worktree manager's shared semantics: which of a project's git worktrees
-//! a user may remove by hand, and what removing one does to its branch.
-//!
-//! This is the manual override for deleting a branch. Deleting an agent honors
-//! [`crate::model::BranchProvenance`] and keeps a branch dux did not create; the
-//! worktree manager honors the checkbox the user ticked, whatever the branch's
-//! origin, because the user is pointing at one specific worktree and saying so.
-//! Both surfaces drive the rules below, so the two cannot answer differently.
-//!
-//! The rules, in one place:
-//!
-//! * A worktree is manageable when it lives under dux's worktrees root for that
-//!   project and is not the project checkout itself. An external worktree and
-//!   the source checkout are not the manager's to touch.
-//! * A manageable worktree is removable when no agent holds it. An attached one
-//!   is still listed (silently hiding it would leave the user hunting for a
-//!   worktree they can see on disk), and refused with "delete the agent
-//!   instead": removing it from under a live agent leaves a broken session.
-//! * Removal is forced (`git worktree remove --force`); dux has no trash.
-//! * The branch is deleted only when the caller asked and the worktree is on
-//!   one. A detached worktree has no branch to delete, so nothing is attempted
-//!   and nothing may be claimed about one.
-//!
-//! Deciding is separated from doing ([`resolve_removal`] and
-//! [`branch_to_delete`] are pure over a classification) so the rules are
-//! testable without a git repository, and [`remove_managed_worktree`] classifies
-//! and removes in one hop, so the decision is always made against a fresh
-//! listing rather than whatever a client last saw.
+//! The worktree manager's shared semantics: which of a project's git worktrees a
+//! user may remove by hand, and what removing one does to its branch, decided in
+//! one place so both surfaces answer the same.
 
 use std::path::{Path, PathBuf};
 
@@ -42,48 +17,33 @@ pub struct ManagedWorktree {
     /// The canonical path git knows the worktree by.
     pub path: PathBuf,
     /// The row LABEL: the branch when there is one, else a "detached <sha>"
-    /// stand-in. Good for display and useless for deciding anything.
+    /// stand-in.
     pub label: String,
-    /// The real branch, `None` for a detached worktree. Separate from `label`
-    /// because "is there a branch here to delete?" cannot be answered from a
-    /// label that invents one.
+    /// The real branch, `None` for a detached worktree.
     pub branch: Option<String>,
-    /// Whether the worktree holds uncommitted work (staged, unstaged, or
-    /// untracked). Both surfaces say so specifically in their confirmation,
-    /// because removal is forced and there is no trash.
+    /// Whether the worktree holds uncommitted work; both surfaces say so in their
+    /// confirmation, because removal is forced and there is no trash.
     pub dirty: bool,
-    /// The agent holding this worktree, when one does. `Some` means the row is
-    /// listed but not removable.
+    /// The agent holding this worktree, when one does; `Some` means not removable.
     pub attached_session_id: Option<String>,
-    /// A removal of this worktree has already begun: the agent that owned it
-    /// was just deleted and its processes are still exiting, or git is
-    /// removing it now. Listed, labelled "being removed", and not removable a
-    /// second time.
+    /// A removal of this worktree has already begun: listed, labelled, and not
+    /// removable a second time.
     pub being_removed: bool,
-    /// What, other than the agent that holds it, is using the folder: an
-    /// agent being created in it, something dux started still running there
-    /// (a deleted agent's CLI still stopping, a terminal), or a standalone
-    /// agent working in it. Listed, labelled with this, and not removable
-    /// until it has gone. The holding agent itself is never this (see
-    /// [`in_use_by`]).
+    /// What other than the holding agent is using the folder: a create, something
+    /// dux started still running, or a standalone agent; blocks removal.
     pub busy: Option<String>,
 }
 
 impl ManagedWorktree {
-    /// Whether the manager may remove this worktree: no agent holds it, none
-    /// is being created in it, nothing dux started is still running in it, and
-    /// no removal of it has begun.
+    /// Whether the manager may remove this worktree: no holder, no busy folder,
+    /// and no removal begun.
     pub fn is_removable(&self) -> bool {
         self.attached_session_id.is_none() && !self.being_removed && self.busy.is_none()
     }
 }
 
-/// Project a full worktree classification down to the manager's rows.
-///
-/// Pure, and the one place the "managed, and not the project checkout" filter
-/// lives. Dirtiness is not knowable from a classification, so it comes back
-/// `false` here and is filled in by [`list_manageable_worktrees`], which is
-/// allowed to shell to git.
+/// Project a full worktree classification down to the manager's rows: the managed
+/// worktrees that are not the project checkout.
 pub(crate) fn manageable_worktrees(entries: Vec<ProjectWorktreeEntry>) -> Vec<ManagedWorktree> {
     entries
         .into_iter()
@@ -100,14 +60,8 @@ pub(crate) fn manageable_worktrees(entries: Vec<ProjectWorktreeEntry>) -> Vec<Ma
         .collect()
 }
 
-/// List a project's manageable worktrees, dirtiness included.
-///
-/// Shells to git twice over (one listing plus one `git status` per managed
-/// worktree), so every caller must run it off the UI thread and off the async
-/// reactor. A dirtiness check that fails (the directory vanished under us, a
-/// git lock) degrades to "clean" rather than failing the whole listing: the
-/// manager is still useful without the warning, and every confirmation says the
-/// removal is forced anyway.
+/// List a project's manageable worktrees, dirtiness included; it shells to git,
+/// so run it off the UI thread and off the async reactor.
 ///
 /// # Errors
 ///
@@ -121,10 +75,8 @@ pub fn list_manageable_worktrees(
     list_manageable_worktrees_with_busy(project, paths, sessions, ops, &[])
 }
 
-/// Something occupying a folder, as the manager's listing is told it (see
-/// [`crate::engine::Engine::busy_folders`]): where, why, and the agent it
-/// belongs to, when it is an agent's own (its record, or its own tab running
-/// there).
+/// Something occupying a folder, as the listing is told it: where, why, and the
+/// agent it belongs to, when it is an agent's own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BusyFolder {
     /// The occupied folder.
@@ -135,11 +87,8 @@ pub struct BusyFolder {
     pub agent_id: Option<String>,
 }
 
-/// What `entry` is in use by, other than the agent that holds it: the agent
-/// that owns a worktree is not something else using it (its row reads "held
-/// by an agent", and removing it is refused for that reason), so `busy` is
-/// kept for any other occupant, alongside the holding agent when there is
-/// one. Pure.
+/// What `entry` is in use by, other than the agent that holds it; a holding agent's
+/// own occupation is not counted.
 pub(crate) fn in_use_by(
     entry_path: &Path,
     holder: Option<&str>,
@@ -151,10 +100,8 @@ pub(crate) fn in_use_by(
         .map(|occupant| occupant.reason.clone())
 }
 
-/// [`list_manageable_worktrees`], marking as busy each folder in `busy` (what
-/// dux still runs there, from [`crate::engine::Engine::busy_folders`]) and each
-/// folder an agent is being created in, so a row the manager would refuse to
-/// remove is never offered as removable.
+/// [`list_manageable_worktrees`] with each busy folder and each folder an agent is
+/// being created in marked, so no row is offered as removable when it is not.
 ///
 /// # Errors
 ///
@@ -172,9 +119,8 @@ pub fn list_manageable_worktrees_with_busy(
     Ok(manageable_worktrees(classified)
         .into_iter()
         .map(|mut entry| {
-            // Asked of the registry, not of the sessions: an agent whose delete
-            // is still in its grace period has no record left, so a session
-            // snapshot would offer its folder as free.
+            // Asked of the registry, not the sessions: an agent in its delete grace
+            // period has no record, so a session snapshot would offer its folder as free.
             entry.being_removed = ops.is_being_removed(&entry.path);
             entry.busy = if ops
                 .holders(&entry.path)
@@ -190,9 +136,8 @@ pub fn list_manageable_worktrees_with_busy(
         .collect())
 }
 
-/// What a removal request resolves to. Three answers, decided in one place, so
-/// the web's status codes and the TUI's messages cannot disagree about which
-/// case they are in.
+/// What a removal request resolves to: three answers decided in one place, so the
+/// web's status codes and the TUI's messages cannot disagree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RemovalResolution {
     /// Not a manageable worktree of this project. dux will not remove a
@@ -210,12 +155,8 @@ pub enum RemovalResolution {
     },
 }
 
-/// Decide what a removal request resolves to, given a classification and the
-/// path the caller asked about. Pure.
-///
-/// The comparison is canonical: the path a client echoes back came from this
-/// module's own listing and is already canonical, but a symlinked temp root or
-/// a hand-written request need not be.
+/// Decide what a removal request resolves to; the comparison is canonical, since a
+/// client may echo back a symlinked or hand-written path.
 pub fn resolve_removal(entries: Vec<ProjectWorktreeEntry>, requested: &Path) -> RemovalResolution {
     let wanted = std::fs::canonicalize(requested).unwrap_or_else(|_| requested.to_path_buf());
     match manageable_worktrees(entries)
@@ -240,9 +181,8 @@ pub enum BranchRemoval {
     Keep,
 }
 
-/// Which branch, if any, a removal should delete. Pure, and the whole rule:
-/// the caller's request AND a branch to act on. A detached worktree sends
-/// nothing regardless of what was asked.
+/// Which branch, if any, a removal should delete: the request AND a branch to act
+/// on; a detached worktree sends nothing regardless of what was asked.
 pub fn branch_to_delete(removal: BranchRemoval, branch: Option<&str>) -> Option<&str> {
     match (removal, branch) {
         (BranchRemoval::Delete, Some(branch)) => Some(branch),
@@ -260,9 +200,8 @@ pub struct BranchOutcome {
     pub deletion: git::BranchDeletion,
 }
 
-/// The result of a removal request: the resolution, and (on the removable path)
-/// what happened to the branch. `branch: None` means no branch deletion was
-/// attempted, so no caller may claim one either way.
+/// The result of a removal request: the resolution and, when removable, what
+/// happened to the branch; `branch: None` means no deletion was attempted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RemovalOutcome {
     /// Not a manageable worktree of this project; nothing was done.
@@ -272,9 +211,8 @@ pub enum RemovalOutcome {
     /// A removal of this worktree has already begun (its agent was just
     /// deleted); nothing was done a second time.
     BeingRemoved,
-    /// Something dux started is still running in the folder (a deleted
-    /// agent's CLI still stopping, a terminal); nothing was removed. Carries
-    /// what it is.
+    /// Something dux started is still running in the folder; nothing was removed,
+    /// and this says what it is.
     Busy {
         /// What is still running there.
         reason: String,
@@ -288,9 +226,8 @@ pub enum RemovalOutcome {
     },
 }
 
-/// Classify and remove in one hop: the entry point both surfaces call.
-///
-/// Shells to git, so run it off the UI thread and off the async reactor.
+/// Classify and remove in one hop: the entry point both surfaces call; it shells
+/// to git, so run it off the UI thread and off the async reactor.
 ///
 /// # Errors
 ///
@@ -306,8 +243,8 @@ pub fn remove_managed_worktree(
         .map_err(|e| format!("{e:#}"))
 }
 
-/// [`remove_managed_worktree`], one git attempt, its error kept typed so a
-/// caller can tell a failure worth one more try (after another look).
+/// [`remove_managed_worktree`], one git attempt, its error kept typed so a caller
+/// can tell a failure worth another try.
 fn remove_managed_worktree_once(
     project: &Project,
     paths: &DuxPaths,
@@ -324,10 +261,8 @@ fn remove_managed_worktree_once(
         RemovalResolution::Attached => Ok(RemovalOutcome::Attached),
         RemovalResolution::Removable { path, branch } => {
             if let Some(branch) = branch_to_delete(branch_removal, branch.as_deref()) {
-                // The user asked for the branch too. `remove_worktree` deletes
-                // the branch the worktree is on; there is no second, drifted
-                // branch here, because a worktree with no agent has no record of
-                // what it was born on.
+                // The user asked for the branch too: `remove_worktree` deletes the
+                // branch the worktree is on, and an unheld worktree has no recorded birth.
                 let removed = git::remove_worktree(&repo_path, &path, branch, None)?;
                 Ok(RemovalOutcome::Removed {
                     path,
@@ -375,9 +310,8 @@ fn removal_refusal(
     }
 }
 
-/// End what dux started in the folder `requested` and left behind (a closed
-/// terminal's job, a deleted agent's server), refusing when a standalone agent's
-/// processes run there, since those are never ended.
+/// End what dux started in the folder and left behind, refusing while a
+/// standalone agent's processes run there, since those are never ended.
 fn end_processes_left_in(
     registry: &crate::process_sessions::AgentProcessRegistry,
     processes: &crate::engine::RemovalProcesses,
@@ -393,15 +327,12 @@ fn end_processes_left_in(
     crate::engine::end_agent_processes_before_removal(processes, registry, requested)
 }
 
-/// A removal the engine admitted: decided against the LIVE sessions and the
-/// registry at the moment of the request, and already announced, so nothing new
-/// starts in the folder from here on. [`Self::run`] does the slow part on a
-/// worker thread.
+/// A removal the engine admitted: decided against live sessions and the registry,
+/// and already announced, so nothing new starts in the folder from here on.
 #[derive(Debug)]
 pub struct AdmittedRemoval {
-    /// The registry the removal claims the folder in, once git's own listing
-    /// has confirmed it is one of the project's worktrees: nothing is claimed
-    /// before that.
+    /// The registry the removal claims the folder in, once git's listing confirms
+    /// it is one of the project's worktrees: nothing is claimed before that.
     pub(crate) ops: WorktreeOps,
     pub(crate) project: Project,
     pub(crate) paths: DuxPaths,
@@ -440,19 +371,11 @@ impl AdmittedRemoval {
             processes,
             registry,
         } = self;
-        // Classified FIRST, against git's own listing: a path that is not a
-        // worktree dux manages for this project (the project checkout, a home
-        // folder, `/`) is refused here, before anything is waited for or
-        // ended, and the claim is withdrawn by finishing it.
-        // Only which worktrees are dux's: who occupies one is never decided by
-        // matching paths, but by the occupancy rule below.
+        // Classified FIRST against git's listing: a path that is not a managed
+        // worktree is refused before anything is waited for or ended.
         let classified = classify_requested_removal(&project, &paths, &requested);
-        // Refused before anything is claimed: a path that is not a listed
-        // worktree root of this project (a folder inside one, the checkout,
-        // a home folder) never reads "being removed", not even briefly.
-        // The worktree git reports (canonical), never the spelling the
-        // request came in by: a request through a link to the worktree claims
-        // and waits on the worktree git will remove.
+        // Refused before anything is claimed, so a non-worktree path never reads as
+        // being removed; the worktree git reports is canonical, never the request's spelling.
         let worktree = match &classified {
             Ok(RemovalResolution::Removable { path, .. }) => path.clone(),
             _ => requested.clone(),
@@ -464,12 +387,8 @@ impl AdmittedRemoval {
             crate::worktree_ops::RemovalClaim::Lead(lease) => lease,
             crate::worktree_ops::RemovalClaim::Join(_) => return Ok(RemovalOutcome::BeingRemoved),
         };
-        // Re-validated under the claim, now that nothing new can start in the
-        // folder: the listing, and the one occupancy rule (containment, never
-        // path equality) over the agents and projects as the session database
-        // has them NOW, an agent still being created there included. An
-        // agent created or attached, or a project added, after admission has
-        // its row written before it lets go of the folder.
+        // Re-validated under the claim: one occupancy rule (containment, never path
+        // equality) over the agents and projects the session database has now.
         let reclassified = classify_requested_removal(&project, &paths, &requested);
         let refused =
             removal_refusal(reclassified).or_else(|| {
@@ -494,10 +413,8 @@ impl AdmittedRemoval {
             lease.finish(Err(message.clone()));
             return Err(message);
         }
-        // What dux started in the folder and left behind (a closed
-        // terminal's job, a deleted agent's server) is ended first, and the
-        // folder is looked at once more under the claim, the same as an agent
-        // delete's removal does.
+        // What dux started in the folder and left behind is ended first, then the
+        // folder is looked at once more under the claim.
         let requested_text = worktree.to_string_lossy().into_owned();
         if let Err(message) = end_processes_left_in(&registry, &processes, &requested_text) {
             lease.finish(Err(message.clone()));
@@ -575,10 +492,8 @@ pub enum RemovalAdmission {
     Admitted(Box<AdmittedRemoval>),
 }
 
-/// What a surface says after a successful removal, derived from what actually
-/// happened and never from the checkbox the request carried: `git branch -D`
-/// refuses a branch checked out somewhere else, so "the user asked" and "the
-/// branch is gone" come apart.
+/// What a surface says after a successful removal, derived from what happened and
+/// never from the request's checkbox.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemovalReport {
     /// The sentence reporting the removal.
@@ -588,18 +503,8 @@ pub struct RemovalReport {
     pub warning: bool,
 }
 
-/// The report for a successful removal.
-///
-/// The branch half is honest about why a branch survived: with the checkbox off
-/// it is kept by choice, so do not reuse
-/// [`crate::model::BranchProvenance::kept_branches_note`] here, which would
-/// attribute an origin dux never inferred.
-///
-/// The web composes its own version of this ladder (`lib/worktreeDelete.ts`),
-/// with the same rungs but deliberately not the same strings: the no-branch rung
-/// here covers a request that may or may not have named a branch, while the
-/// browser already knows whether the worktree had one. Each side pins its own
-/// strings in its own tests; treat neither as a copy of the other.
+/// The report for a successful removal; its branch half is honest about why a
+/// branch survived.
 pub fn removal_report(worktree_path: &str, branch: Option<&BranchOutcome>) -> RemovalReport {
     let Some(branch) = branch else {
         return RemovalReport {

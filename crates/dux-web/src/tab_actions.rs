@@ -1,34 +1,17 @@
 //! REST verbs for agent tabs. Live tab byte I/O rides the nested PTY socket
 //! `/ws/sessions/:id/tabs/:tab/pty` (see `server.rs`); these routes manage only
-//! tab lifecycle and provider. All tabs are generic; closing any one tab that is
-//! the agent's LAST live tab detaches the agent. (The distinct agent-level
-//! "Detach agent" action, which stops every tab at once, is `POST .../kill`.)
+//! tab lifecycle and provider.
 //!
 //! Every tab of `:id` is addressable at `.../tabs/:tab`, the session-slot tab
-//! included, and so is its PTY socket. `DELETE` closes the slot tab by PROMOTING
-//! the leftmost other tab into the slot, a pointer move, so the successor keeps
-//! its own id, row, process and sockets and only changes role; `PATCH` accepts it
-//! and delegates to the session-level provider change. Both ask
-//! `EngineHandle::is_slot_tab` rather than infer slot-ness from a missing row.
+//! included. Closing the slot tab promotes the leftmost other tab into it, a
+//! pointer move that leaves the successor's own id, row, process and sockets
+//! alone; closing an agent's only tab is refused with a 400, because that
+//! gesture is the agent's detach.
 //!
-//! Closing an agent's ONLY tab is refused with a 400: an agent always has a slot,
-//! and that gesture is the agent's detach. A `:tab` not owned by `:id` is a 404,
-//! and a provider that is not configured is a 400.
-//!
-//! `POST .../tabs/:tab/stop` ends one tab's process and keeps the tab; the
-//! agent detaches only when it was the last running one.
-//!
-//! `POST .../tabs/:tab/make-first` moves the agent's pin to `:tab`: the pointer
-//! moves and nothing else, and naming the tab already first is a no-op that says
-//! so.
-//!
-//! `POST .../tabs/:tab/start` is the only start that gets past a recorded launch
-//! failure: opening a failed tab's PTY socket deliberately refuses to launch it, so
-//! a tab that cannot come up never relaunches itself.
-//!
-//! `PUT /api/v1/sessions/:id/focused-tab` normalizes a `tab_id` equal to `:id`, or
-//! one naming anything but a live extra tab of `:id`, to "no memory", which resolves
-//! to the session-slot tab, rather than rejecting it.
+//! `stop` ends one tab's process and keeps the tab; `make-first` moves the
+//! pointer; `start` is the only start that gets past a recorded launch failure;
+//! and `PUT .../focused-tab` normalizes an id that is not a live extra tab to
+//! "no memory" rather than rejecting it.
 
 use axum::{
     Json, Router,
@@ -88,8 +71,7 @@ struct CreatedTab {
 #[derive(Serialize)]
 struct ClosedTab {
     detached: bool,
-    /// Absent for an ordinary extra tab's close, so the client can tell "nothing
-    /// was promoted" from "some tab was" without a sentinel.
+    /// The tab promoted into the session slot, when the closed tab held it.
     #[serde(skip_serializing_if = "Option::is_none")]
     promoted: Option<String>,
 }
@@ -104,9 +86,8 @@ struct SetFocusedTabBody {
     tab_id: Option<String>,
 }
 
-/// `POST /api/v1/sessions/:id/tabs` - create an extra tab. Direct-return through
-/// the dedicated engine request (mints the id synchronously; the launch is async),
-/// mirroring `create_terminal`.
+/// `POST /api/v1/sessions/:id/tabs` - create an extra tab; the id is minted
+/// synchronously and the launch runs async.
 async fn create_tab(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -150,26 +131,17 @@ struct ReorderTabsBody {
     tab_ids: Vec<String>,
 }
 
-/// 200 body for a tab reorder: the lowest workspace revision that is certain to
-/// show the new order. Pushed documents travel on another channel from this
-/// answer, so one made before the reorder can still arrive after it; the browser
-/// keeps its own order on screen until a document at or past this revision (or a
-/// fetch begun after the answer) replaces it.
+/// 200 body for a tab reorder: the lowest workspace revision certain to show the
+/// new order, because a pushed document made before the reorder can still arrive
+/// after this answer.
 #[derive(Serialize)]
 struct ReorderedTabs {
     min_workspace_rev: u64,
 }
 
-/// `POST /api/v1/sessions/:id/tabs/reorder` - persist a new left-to-right order
-/// for the agent's provider tabs, the slot tab included. `tab_ids` must be the
-/// complete set of the agent's tabs; the engine validates it strictly. Which
-/// tab holds the slot does not change.
-///
-/// The revision is read once the engine has answered that the command was
-/// applied: the document published then may or may not show the change, and
-/// every later one was built after it and does. The cached document trails the
-/// engine by up to one spine check, so a read of it right after this answer can
-/// still be the older revision.
+/// `POST /api/v1/sessions/:id/tabs/reorder` - persist a new tab order; `tab_ids`
+/// must be every tab, and the slot holder does not change. The revision is read
+/// after the engine applies it; the cached document trails by up to one check.
 async fn reorder_tabs(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -209,17 +181,9 @@ async fn reorder_tabs(
     }
 }
 
-/// Resolve a `.../tabs/:tab` address: `:id` names a live session and `:tab` is one
-/// of its tabs. Every `:tab`-scoped verb opens with this, so they cannot drift on
-/// what a bad address answers. The refusal is boxed because an axum response is wide
-/// enough to trip clippy's large-error lint on macOS.
-///
-/// The two ids are checked separately: an out-of-bound `:id` is an unknown SESSION,
-/// and collapsing both into `unknown_tab()` blames the tab for a bad session id.
-/// Slot-ness decides only whether the ownership check applies, because the slot tab
-/// is named by the session's pointer rather than the extra-tab map `tab_session`
-/// answers from; an extra tab must belong to `:id`, so no verb reaches across
-/// sessions.
+/// Resolve a `.../tabs/:tab` address: `:id` must be a live session and `:tab`
+/// one of its tabs, with a bad `:id` answering as an unknown session rather than
+/// an unknown tab. The refusal is boxed to keep clippy's large-error lint quiet.
 async fn resolve_tab_of_session(
     state: &AppState,
     id: &str,
@@ -243,10 +207,8 @@ async fn resolve_tab_of_session(
     Ok(())
 }
 
-/// `DELETE /api/v1/sessions/:id/tabs/:tab` - close one tab. Naming the
-/// session-slot tab promotes the leftmost other tab into it; the agent's
-/// only tab is refused by the engine, because an agent always has a slot. A
-/// `:tab` not owned by `:id` is a 404.
+/// `DELETE /api/v1/sessions/:id/tabs/:tab` - close one tab, promoting the
+/// leftmost other tab into the slot when this was the slot tab.
 async fn delete_tab(
     State(state): State<AppState>,
     Path((id, tab)): Path<(String, String)>,
@@ -285,11 +247,8 @@ async fn delete_tab(
     });
     match result {
         Ok((_, Some(op))) => operation_accepted(&op),
-        // `Engine::close_tab` detaches the agent the same way `KillSessionPty`
-        // does when this was the session's LAST live tab, and returns that
-        // in-flight-aware outcome on the wire result. Consume it directly rather
-        // than re-deriving from `has_live_process`, which cannot see a launch
-        // still in flight for a sibling tab.
+        // The close detaches the agent when this was its last live tab; consume
+        // that outcome rather than `has_live_process`, which misses a sibling launch.
         Ok((outcome, None)) => {
             let detached = outcome.detached.unwrap_or(true);
             (
@@ -301,16 +260,15 @@ async fn delete_tab(
             )
                 .into_response()
         }
-        // A concurrent close removed the row between the ownership check and the
-        // command: "gone" is 404, not a validation error (mirrors kill_session).
+        // A concurrent close removed the row after the ownership check; that is a
+        // 404, not a validation error.
         Err(e) if e.contains("unknown tab") => (StatusCode::NOT_FOUND, e).into_response(),
         Err(e) => refusal(e, StatusCode::BAD_REQUEST),
     }
 }
 
-/// `POST /api/v1/sessions/:id/tabs/:tab/start` - start a dormant tab. The
-/// session-slot tab is as valid a target as any extra tab; slot-ness is asked of
-/// the resolver, never inferred from a missing row.
+/// `POST /api/v1/sessions/:id/tabs/:tab/start` - start a dormant tab; the slot
+/// tab is as valid a target as any extra tab.
 async fn start_tab(
     State(state): State<AppState>,
     Path((id, tab)): Path<(String, String)>,
@@ -330,9 +288,8 @@ async fn start_tab(
     }
 }
 
-/// `POST /api/v1/sessions/:id/tabs/:tab/stop` - end any tab's process and keep it dormant;
-/// the agent detaches only when it was its last running tab, and a stopped tab is a no-op
-/// that says so. `409 attached` while somebody else is attached, unless `force_connected`.
+/// `POST /api/v1/sessions/:id/tabs/:tab/stop` - end any tab's process and keep it
+/// dormant; the agent detaches only when it was the last running tab.
 async fn stop_tab(
     State(state): State<AppState>,
     Path((id, tab)): Path<(String, String)>,
@@ -378,8 +335,7 @@ async fn stop_tab(
 }
 
 /// `POST /api/v1/sessions/:id/tabs/:tab/make-first` - make `:tab` the agent's
-/// first tab. Refused while another device drives the agent, unless
-/// `force_connected`.
+/// first tab; refused while another device drives the agent unless forced.
 async fn make_tab_first(
     State(state): State<AppState>,
     Path((id, tab)): Path<(String, String)>,
@@ -426,9 +382,8 @@ async fn make_tab_first(
     }
 }
 
-/// `PATCH /api/v1/sessions/:id/tabs/:tab` - retarget the tab's provider (effective
-/// on its next launch). Naming the session-slot tab retargets it (delegates to
-/// the session-level change); an extra `:tab` must belong to `:id`.
+/// `PATCH /api/v1/sessions/:id/tabs/:tab` - retarget the tab's provider,
+/// effective on its next launch; a slot tab delegates to the session-level change.
 async fn retarget_tab(
     State(state): State<AppState>,
     Path((id, tab)): Path<(String, String)>,
@@ -451,17 +406,15 @@ async fn retarget_tab(
         .await
     {
         Ok(_) => StatusCode::OK.into_response(),
-        // A concurrent close removed the row between the ownership check and the
-        // command: "gone" is 404, not a validation error (mirrors kill_session).
+        // A concurrent close removed the row after the ownership check; that is a
+        // 404, not a validation error.
         Err(e) if e.contains("unknown tab") => (StatusCode::NOT_FOUND, e).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
     }
 }
 
-/// `PUT /api/v1/sessions/:id/focused-tab`: remember the tab the user last focused on
-/// this agent. Silent, since `SetLastFocusedTab` carries no status, and the engine
-/// normalizes an id equal to `:id`, or a tab not owned by `:id`, down to "no memory"
-/// rather than erroring, so this handler only validates that the session exists.
+/// `PUT /api/v1/sessions/:id/focused-tab`: remember the tab the user last focused
+/// on this agent; an id that is not a live extra tab means "no memory".
 async fn set_focused_tab_route(
     State(state): State<AppState>,
     Path(id): Path<String>,

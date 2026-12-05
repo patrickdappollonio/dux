@@ -1,7 +1,5 @@
 //! Whether this surface may change an agent's row while the take-over card is
-//! over it: which actions and dialogs would, what is dropped when the card
-//! comes up, and the view a take-over gives back. The calls that apply a
-//! change ask the same question in `row_changes`.
+//! over it: which actions and dialogs would, and the view a take-over gives back.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -16,10 +14,8 @@ use crate::model::SessionSurface;
 use dux_core::ids::TabIdRef;
 use dux_core::pty_owners::RowKey;
 
-/// Whether `action`, on the selected agent, would change its row: start or
-/// stop any of it, add, close or reorder a tab or terminal, change what the
-/// agent is, or write to its working copy's git state. Exhaustive, so a new
-/// action does not compile until it is decided.
+/// Whether `action`, on the selected agent, would change its row. Exhaustive,
+/// so a new action does not compile until it is decided.
 #[expect(
     clippy::too_many_lines,
     reason = "one arm per action, so a new action does not compile until it is decided"
@@ -51,7 +47,7 @@ pub(crate) fn changes_agent_row(action: Action) -> bool {
         | Action::EngageCommitInput
         | Action::PushToRemote
         | Action::PullFromRemote => true,
-        // Looking: under the card each shows the card and starts nothing.
+        // Not this agent's row: some act on another row, a project or the workspace.
         Action::FocusAgent
         | Action::InteractAgent
         | Action::ToggleFullscreen
@@ -270,9 +266,8 @@ impl RowCardMemo {
         }
     }
 
-    /// The registry's generation as the seat `conn_id` hears it, asking `ask`
-    /// only when this pass has heard it as that seat: a generation another
-    /// seat heard is another registry's.
+    /// The registry's generation as the seat `conn_id` hears it, asked only when
+    /// this pass has not heard it as that seat: another seat's is another registry's.
     fn generation(&self, conn_id: u64, ask: impl FnOnce() -> u64) -> u64 {
         if let Some((heard_by, generation)) = self.generation.get()
             && heard_by == conn_id
@@ -365,12 +360,8 @@ impl App {
         self.refuse_row_change_of(&session_id)
     }
 
-    /// Whether this surface may not change `session_id`'s row, saying on the
-    /// status line who drives it and how to take it over when it may not.
-    ///
-    /// A take-over armed for the row and not yet carried by a frame is carried
-    /// first, so a change in the same burst of input as the press applies
-    /// once the claim has landed, and is refused when it has not.
+    /// Whether this surface may not change `session_id`'s row, saying who drives it;
+    /// an armed take-over is carried first, so a change arriving with the press applies.
     pub(crate) fn refuse_row_change_of(&mut self, session_id: &str) -> bool {
         let armed = Some(RowKey::Agent(session_id.to_string()));
         if self.pending_pty_takeover == armed
@@ -389,9 +380,8 @@ impl App {
         true
     }
 
-    /// Whether this surface may not change terminal row `row_id`, saying on
-    /// the status line who drives it and how to take it over when it may not.
-    /// The row's tabs share one driver, so its first tab answers for it.
+    /// Whether this surface may not change terminal row `row_id`, saying who drives
+    /// it; the row's tabs share one driver, so its first tab answers for it.
     pub(crate) fn refuse_terminal_row_change_of(&mut self, row_id: &str) -> bool {
         let Some(first) = self
             .engine
@@ -570,9 +560,8 @@ impl App {
         }
     }
 
-    /// Abandon a strip or divider drag, a dialog whose answer would change a
-    /// row, and an engaged commit message, that the card has come up over,
-    /// saying why. True when one went.
+    /// Abandon a strip or divider drag, a row-changing dialog and an engaged commit
+    /// message that the card has come up over, saying why; true when one went.
     fn drop_work_the_card_came_up_over(&mut self) -> bool {
         let mut dropped = false;
         if let Some(drag) = &self.tab_drag
@@ -610,9 +599,8 @@ impl App {
         dropped
     }
 
-    /// Whether the card is over the row a strip drag belongs to: an agent by
-    /// its session id, or a terminal row by its engine id, whose tabs share
-    /// one driver, so its first tab answers for it.
+    /// Whether the card is over the row a strip drag belongs to: an agent by its
+    /// session id, or a terminal row by its engine id, whose first tab answers for it.
     fn strip_drag_row_covered(&self, row_id: &str) -> bool {
         let Some(first) = self
             .engine
@@ -640,10 +628,8 @@ impl App {
         }
     }
 
-    /// Hold the selected agent's view when the card comes up over its row and
-    /// give it back when a take-over lifts the card. Leaving the row lets go
-    /// of it, and serving ending lands the row windowed and not typing
-    /// instead. True when work the card came up over was dropped.
+    /// Hold the selected agent's view while the card is over its row and give it back
+    /// when a take-over lifts the card; true when work the card came up over was dropped.
     pub(crate) fn keep_row_view(&mut self) -> bool {
         let dropped = self.drop_work_the_card_came_up_over();
         if let Some(terminal_id) = self.selected_terminal_row() {
@@ -1352,7 +1338,7 @@ mod tests {
 
     /// The header's terminal count never lets this window work out how many
     /// terminals an agent it does not drive has, whichever row is selected:
-    /// a project or standalone terminal's own row is counted as ever.
+    /// a project or standalone terminal's own row is always counted.
     #[test]
     fn the_header_counts_no_terminal_of_a_row_this_window_does_not_drive() {
         let (mut app, _seat) = covered(Driver::Browser);
@@ -2008,10 +1994,12 @@ mod tests {
     /// inside each question, the write and resize gates and any snapshot
     /// included.
     ///
-    /// The bounds are what the same counting measured before the take-over
-    /// card covered an agent's whole row (commit a688e61c), with this fixture
-    /// and with three more terminals in the agent and four more driven rows in
-    /// the workspace, which changed none of them:
+    /// The bounds are what the same counting measured before the take-over card
+    /// covered an agent's whole row (commit a688e61c), with this fixture and with
+    /// three more terminals in the agent and four more driven rows in the
+    /// workspace, which changed none of them. A command and a reconcile are the
+    /// exception, at one ask each, because each has to know whether the card is
+    /// over the row before it changes or redraws it:
     ///
     /// | one              | under the card | driving |
     /// |------------------|----------------|---------|
@@ -2019,12 +2007,9 @@ mod tests {
     /// | key              | 2              | 6       |
     /// | mouse move       | 2              | 4       |
     /// | paste            | 3              | 2       |
-    /// | palette command  | 0              | 0       |
-    /// | center reconcile | 0              | 0       |
+    /// | palette command  | 1              | 1       |
+    /// | center reconcile | 1              | 1       |
     /// | worker drain     | 0              | 0       |
-    ///
-    /// A command and a reconcile now ask once, because each has to know
-    /// whether the card is over the row before it changes or redraws it.
     #[test]
     fn who_drives_costs_no_more_registry_locks_than_before_the_row_card() {
         const FRAME: (u64, u64) = (12, 8);

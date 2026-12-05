@@ -1,17 +1,6 @@
-//! The control socket: a Unix socket in the config folder (by default) on
-//! which every running dux serves its API to command-line clients on this
-//! machine.
-//!
-//! Only the process holding `dux.lock` binds it, through
-//! [`crate::lockfile::SingleInstanceLock::open_control_socket`], so a dux that
-//! loses the lock race never touches the socket the winner serves. It is bound
-//! once and kept for the whole process: every servicing core (the plain
-//! terminal UI's, background serving's, the flip's and `dux server`'s) serves a
-//! clone of the one listener, and a connection that arrives while the engine
-//! moves between them waits in the listener's backlog for the next one.
-//!
-//! The socket file is owner-only and every accepted connection's peer user is
-//! checked by whoever serves it, so the socket needs no password.
+//! The control socket: a Unix socket in the config folder on which a running dux
+//! serves its API to command-line clients on this machine. Only the lock holder
+//! binds it, and it is owner-only.
 
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -218,12 +207,9 @@ fn remove_dead_socket(path: &Path) -> Result<(), Unavailable> {
     }
     match UnixStream::connect(path) {
         Ok(mut stream) => {
-            // A live dux that has bound its socket but is not serving it yet
-            // (starting up, or handing it between cores) is silent too; the
-            // process that listened on it being alive is what tells it apart.
-            // Its pid is read before the probe because macOS stops answering
-            // once the other end hangs up; a hang-up before this read is one
-            // the probe then sees.
+            // A live dux that has bound but not yet served is silent too; a live
+            // listener pid tells it apart, so read that pid before the probe
+            // (macOS stops answering once the other end hangs up).
             let listener = listener_pid(&stream);
             if probe(&mut stream) != Probe::Silent
                 || listener.is_some_and(crate::file_drop::process_can_answer)
@@ -278,12 +264,7 @@ enum Probe {
 }
 
 /// Send `stream` a request and wait up to [`ANSWER_WAIT`] for what comes back.
-///
-/// A dux that died can leave its listener open in a child that inherited it
-/// (on macOS a socket's close-on-exec flag is set after the socket is made, so
-/// a process spawned in between keeps it), and the kernel then accepts
-/// connections nobody will ever read or close. Silence is the only sign of
-/// that: anything that answers or hangs up is a process looking at the socket.
+/// Silence marks a dead dux's inherited listener; an answer or hang-up means a live process.
 fn probe(stream: &mut UnixStream) -> Probe {
     let deadline = Instant::now() + ANSWER_WAIT;
     let remaining = || deadline.saturating_duration_since(Instant::now());
@@ -315,14 +296,8 @@ fn probe(stream: &mut UnixStream) -> Probe {
     }
 }
 
-/// The process that called `listen()` on the socket `stream` is connected to,
-/// even while nothing has accepted the connection: Linux copies the listener's
-/// credentials, taken at `listen()`, into the connecting socket, and macOS hands
-/// the embryonic connection the listener's last owner, the process that last
-/// listened, accepted or polled on it. A process that merely inherited the
-/// listener and never touched it is neither. A dead listener's pid that has
-/// since been reused reads as alive, which leaves the socket alone. `None`
-/// when it cannot be read.
+/// The process that called `listen()` on `stream`'s socket, even while nothing
+/// has accepted it; `None` when unreadable. A reused pid reads as alive.
 #[cfg(target_os = "linux")]
 fn listener_pid(stream: &UnixStream) -> Option<u32> {
     use std::os::fd::AsRawFd;

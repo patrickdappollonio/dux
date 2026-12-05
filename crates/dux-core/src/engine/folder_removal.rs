@@ -16,7 +16,6 @@ use crate::worker::WorkerEvent;
 pub struct CreatedFolderRemoval {
     /// The deleted agent, which is not an occupant of its own folder.
     pub session_id: String,
-    /// The folder.
     pub path: PathBuf,
     /// The identity it had when dux created it.
     pub identity: DirectoryIdentity,
@@ -50,8 +49,6 @@ pub struct GroupFolderRemoval {
 }
 
 impl Engine {
-    /// Every PTY id of the agent: its live tabs, its terminals, and its PTYs
-    /// already terminating.
     pub(crate) fn session_pty_ids(&self, session_id: &str) -> HashSet<String> {
         let mut ids: HashSet<String> = self
             .tab_ids_for_session(session_id)
@@ -79,10 +76,8 @@ impl Engine {
         ids
     }
 
-    /// Hold the removal of the folder of an agent whose delete has begun:
-    /// the folder is claimed now, so nothing new can start in it, and nothing
-    /// is deleted until [`Self::settle_held_folder_removal`] says the record
-    /// is gone.
+    /// Hold the removal of the folder of an agent whose delete has begun, claiming it
+    /// now so nothing new can start; nothing is deleted until the record is gone.
     pub(crate) fn hold_created_folder_removal(
         &mut self,
         removal: CreatedFolderRemoval,
@@ -148,9 +143,6 @@ impl Engine {
         }
     }
 
-    /// The deletion of `session_id`'s record has ended: when the record is
-    /// gone the held removal waits only for the agent's processes; when it is
-    /// not, the removal is let go and the folder stays with its agent.
     pub(crate) fn settle_held_folder_removal(&mut self, session_id: &str, record: RecordFate) {
         if record == RecordFate::Kept {
             self.pending_folder_removals
@@ -173,7 +165,6 @@ impl Engine {
         self.release_folder_removals(&[]);
     }
 
-    /// How many folder removals are waiting for their agent's processes.
     pub(crate) fn folder_removals_waiting(&self) -> usize {
         self.pending_folder_removals
             .iter()
@@ -181,7 +172,6 @@ impl Engine {
             .count()
     }
 
-    /// Release the folder removals whose last PTY is among `reaped_ids`.
     pub(crate) fn release_folder_removals(&mut self, reaped_ids: &[String]) {
         if self.pending_folder_removals.is_empty() {
             return;
@@ -200,8 +190,6 @@ impl Engine {
         }
     }
 
-    /// Finish the folder removals an earlier run wrote down and never
-    /// finished, each the way a delete runs it, with a status saying so.
     pub(crate) fn resume_pending_folder_removals(&mut self) {
         let rows = match self.session_store.load_pending_folder_removals() {
             Ok(rows) => rows,
@@ -242,10 +230,8 @@ impl Engine {
         }
     }
 
-    /// Delete the folder on a worker, with a busy status and a final. A folder
-    /// anything is found in, or that is no longer the one dux created, is kept,
-    /// with a warning saying why, and dux lets go of a folder it created and
-    /// keeps (see [`crate::agent_folders::let_go`]). Nothing is tried again.
+    /// Delete the folder on a worker, with a busy status and a final. A folder with
+    /// anything in it, or no longer dux's, is kept with a warning and its mark let go; no retry.
     fn dispatch_created_folder_removal(
         &mut self,
         removal: CreatedFolderRemoval,
@@ -319,9 +305,7 @@ impl Engine {
 /// What became of an agent's record when its deletion ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RecordFate {
-    /// The record is gone.
     Gone,
-    /// The record stays.
     Kept,
 }
 
@@ -496,9 +480,8 @@ fn perform_created_folder_removal(
     result
 }
 
-/// Any program of this user, dux-started or not, whose current folder is the
-/// folder or one inside it, as the reason to keep it. A process list that
-/// cannot be read keeps it too.
+/// The reason to keep `folder`: any program of this user, dux-started or not,
+/// whose current folder is `folder` or inside it. An unreadable list keeps it too.
 pub fn program_working_in(folder: &Path) -> Option<String> {
     let table = match crate::process_sessions::read_process_table_strict() {
         Ok(table) => table,
@@ -522,9 +505,8 @@ pub fn program_working_in(folder: &Path) -> Option<String> {
     }
 }
 
-/// Forget a written-down folder removal from a worker thread, on a connection
-/// of its own. A failure is logged: the next start then runs the removal
-/// again, which finds the folder gone or keeps it with the same reason.
+/// Forget a written-down folder removal on a connection of its own. A failure is
+/// logged; the next start then runs the removal again, finding the folder gone or kept.
 fn forget_pending_folder_removal_in(db_path: &Path, session_id: &str) {
     let cleared = crate::storage::SessionStore::open_live(db_path)
         .and_then(|store| store.delete_pending_folder_removal(session_id));

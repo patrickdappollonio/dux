@@ -1,25 +1,5 @@
-//! Text encodings for the web editor: turning a file's bytes into the text the
-//! editor shows, and the edited text back into bytes in the same encoding.
-//!
-//! There is no guessing beyond a byte-order mark. A file with a mark is read in
-//! the encoding the mark names; a file without one that is valid UTF-8 is UTF-8;
-//! anything else is read as windows-1252 (the WHATWG name ISO-8859-1 resolves
-//! to), which maps every byte to a character and so loses nothing, and the
-//! answer says that it was a fallback rather than a finding. The person reading
-//! the file is the one who can tell it is really `Shift_JIS`, so a client may ask
-//! for a specific encoding instead, and then exactly that one is used: a file
-//! that does not decode cleanly in it is refused, because replacement
-//! characters on screen would be written back over the real bytes by a save.
-//!
-//! A decode is only half the promise. Some encodings do not write back what
-//! they read (`Shift_JIS` spells some characters two ways, ISO-2022-JP moves its
-//! escapes), so every text answer is checked by encoding it again, and a file
-//! that would not come back byte for byte is marked unwritable in that encoding:
-//! the editor shows it read-only, and another encoding is the way out.
-//!
-//! Saving runs the other way and refuses just as plainly: a character the
-//! target encoding cannot hold stops the save before anything is written, and
-//! the refusal names the character and where it is.
+//! Text encodings for the web editor: bytes decoded as editor text and text saved
+//! back in the same encoding; nothing is guessed beyond a byte-order mark.
 
 use encoding_rs::{DecoderResult, EncoderResult, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1252};
 
@@ -31,9 +11,8 @@ pub use encoding_rs::Encoding;
 pub enum Decoded {
     /// Text the editor can open, with how it is encoded.
     Text(DecodedText),
-    /// Not text in any sense the editor can round-trip: a NUL, a known binary
-    /// signature, or a byte-order mark whose promise the bytes do not keep and
-    /// that then fails the ordinary rules too.
+    /// Not text the editor can round-trip: a NUL, a binary signature, or a
+    /// byte-order mark whose bytes then fail the ordinary rules.
     Binary,
 }
 
@@ -85,9 +64,8 @@ pub enum Unwritable {
     /// The text starts with a second byte-order mark, which the editor drops
     /// from what it holds, so a save would write one mark fewer.
     DoubledMark,
-    /// The text starts with the character U+FEFF and no mark was set aside
-    /// before it (gb18030 spells it 84 31 95 33, say); the editor drops it the
-    /// same way, so a save would lose it.
+    /// The text starts with U+FEFF and no mark was set aside before it (gb18030
+    /// spells it 84 31 95 33); the editor drops it, so a save would lose it.
     LeadingMark,
 }
 
@@ -103,17 +81,12 @@ impl Unwritable {
 }
 
 /// A save refused because the text starts with U+FEFF in UTF-8 or UTF-16, where
-/// that character is written as the very bytes of a byte-order mark: a read
-/// would take it as the file's mark, so the text saved and the text read back
-/// would differ. The mark is chosen on its own (the encoding's "with BOM"
-/// row), never typed. Nothing is written.
+/// it is the bytes of a mark; nothing is written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LeadingMarkInText {
     pub encoding: &'static Encoding,
-    /// The file itself starts with that character, read in the encoding the
-    /// save says it was read in, rather than the person typing it. Such a file
-    /// opens read-only, so there is nothing to delete and the only way to
-    /// change it is outside dux.
+    /// The file itself starts with that character, read in the encoding the save says
+    /// it was read in, so it opens read-only and the only fix is outside dux.
     pub from_file: bool,
 }
 
@@ -142,9 +115,8 @@ impl std::fmt::Display for LeadingMarkInText {
 
 impl std::error::Error for LeadingMarkInText {}
 
-/// A save refused because the file on disk reads in the save's encoding but
-/// that encoding cannot write it back unchanged: saving would change bytes the
-/// editor never showed as changed. Nothing is written.
+/// A save refused because the file on disk reads in the save's encoding but that
+/// encoding cannot write it back unchanged; nothing is written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct WouldRewriteUntouched {
     pub encoding: &'static Encoding,
@@ -188,10 +160,8 @@ pub struct SavedVerdict {
     pub line_endings: LineEndings,
 }
 
-/// The verdict on `text` saved in `encoding` (with or without its mark): what
-/// a read of the bytes written would say, so the editor never assumes how a
-/// save left the file: a conversion is not assumed writable in its new
-/// encoding.
+/// The verdict on `text` saved in `encoding` (with or without its mark), judged as
+/// a read of the written bytes would: a conversion is not assumed writable.
 pub fn saved_verdict(text: &str, encoding: &'static Encoding, mark: ByteOrderMark) -> SavedVerdict {
     let read =
         encode(text, encoding, mark)
@@ -208,11 +178,8 @@ pub fn saved_verdict(text: &str, encoding: &'static Encoding, mark: ByteOrderMar
     }
 }
 
-/// Whether a guarded save in `encoding` over `on_disk` would change bytes the
-/// file holds that nobody edited: true when those bytes read in `encoding` and
-/// that encoding cannot write them back. Bytes that do not read in `encoding`
-/// at all are a conversion from another one, which rewrites the whole file on
-/// purpose, and are not this question.
+/// Whether a guarded save in `encoding` over `on_disk` would rewrite bytes nobody
+/// edited; bytes that do not read in `encoding` are a conversion, not this question.
 pub(crate) fn would_rewrite_untouched(
     on_disk: &[u8],
     encoding: &'static Encoding,
@@ -274,10 +241,8 @@ pub struct LineEndings {
     pub saves_as: Eol,
 }
 
-/// Classify `text`'s line endings the way the browser's editor (Monaco) does
-/// when it loads a file: a lone CR and a CRLF both count as carriage returns,
-/// and CRLF wins only when more than half of all breaks carry one. A text with
-/// no breaks at all is written as LF, the editor's default.
+/// Classify `text`'s line endings as Monaco does on load: a lone CR counts with
+/// CRLF, CRLF wins only past half of all breaks, and no breaks at all is LF.
 pub fn line_endings(text: &str) -> LineEndings {
     let bytes = text.as_bytes();
     let (mut lf, mut crlf, mut cr) = (0usize, 0usize, 0usize);
@@ -306,16 +271,14 @@ pub fn line_endings(text: &str) -> LineEndings {
     }
 }
 
-/// Whether `bytes` are valid UTF-8 holding something beyond ASCII: the bytes a
-/// file rewritten as UTF-8 would have, which no legacy encoding spells by
-/// accident at any length.
+/// Whether `bytes` are valid UTF-8 holding something beyond ASCII: bytes no legacy
+/// encoding spells by accident.
 pub fn looks_like_utf8(bytes: &[u8]) -> bool {
     !bytes.is_ascii() && std::str::from_utf8(bytes).is_ok()
 }
 
-/// The 1-based column the editor shows for the character after `line_prefix`.
-/// Monaco counts UTF-16 code units, so a character outside the Basic
-/// Multilingual Plane is two columns.
+/// The 1-based column the editor shows for the character after `line_prefix`;
+/// Monaco counts UTF-16 code units, so an astral character is two columns.
 fn editor_column(line_prefix: &str) -> usize {
     line_prefix.encode_utf16().count() + 1
 }
@@ -354,12 +317,8 @@ impl std::fmt::Display for Unmappable {
 
 impl std::error::Error for Unmappable {}
 
-/// Resolve a client's encoding name to an encoding the editor can round-trip.
-///
-/// Any WHATWG label is accepted, so `iso-8859-1` names windows-1252 exactly as
-/// a browser would. The `replacement` encoding is refused: it decodes every
-/// file to a single replacement character and was made to neutralise content,
-/// not to edit it.
+/// Resolve a client's encoding name to an encoding the editor can round-trip: any
+/// WHATWG label, so `iso-8859-1` names windows-1252, but never `replacement`.
 ///
 /// # Errors
 ///
@@ -388,27 +347,8 @@ fn bom_bytes(encoding: &'static Encoding) -> &'static [u8] {
     }
 }
 
-/// Decode a file's bytes for the editor.
-///
-/// With no `requested` encoding the rules are, in order: a byte-order mark
-/// names the encoding (and a mark whose bytes do not decode is ignored, so
-/// the rest of the rules apply to the whole file, mark included); valid UTF-8
-/// that sniffs as text is UTF-8; a NUL or a binary signature is binary; the
-/// rest is windows-1252, flagged as a fallback.
-///
-/// The NUL test runs on the DECODED text after a mark, because UTF-16 is full
-/// of zero bytes by design, and on the raw bytes otherwise, where a zero byte
-/// in an ASCII-compatible encoding is a NUL character.
-///
-/// With `requested`, exactly that encoding is used. A leading mark for that
-/// same encoding is set aside and remembered; any other leading bytes are part
-/// of the text. Bytes that do not decode are refused. Anything that does decode
-/// is text, however garbled: that is the person's call, and nothing is lost.
-///
-/// Every text answer is then checked against the one promise a save makes:
-/// encoding the text back gives exactly the file's bytes. Where it does not
-/// (see [`Unwritable`]), the text still opens, but `unwritable` says why it
-/// must not be saved in this encoding.
+/// Decode a file's bytes for the editor, guessing only from a byte-order mark and
+/// UTF-8 validity; `requested` names an exact encoding and its failures are refusals.
 ///
 /// # Errors
 ///
@@ -522,23 +462,21 @@ fn decode_reporting(bytes: &[u8], encoding: &'static Encoding) -> Result<String,
         DecoderResult::Malformed(bad, extra) => {
             Err(read.saturating_sub(usize::from(bad) + usize::from(extra)))
         }
-        // The buffer was sized by the decoder's own worst case, so this means
-        // the input could not be decoded in one pass; call it malformed at the
-        // point decoding stopped rather than return a truncated text.
+        // A buffer sized by the decoder's own worst case cannot fill: treat this as
+        // malformed at the point decoding stopped rather than return truncated text.
         DecoderResult::OutputFull => Err(read),
     }
 }
 
 /// Encode editor text into `encoding`, with or without its byte-order mark.
 ///
-/// UTF-16 is encoded by hand: `encoding_rs`'s encoder writes UTF-8 for it, the
-/// way a browser submits a form, which is right for the web and wrong for a
-/// file. Line endings are whatever the text holds; nothing is normalised.
+/// UTF-16 is encoded by hand: `encoding_rs` writes UTF-8 for it, the way a browser
+/// submits a form. Line endings are whatever the text holds; nothing is normalised.
 ///
 /// # Errors
 ///
-/// Fails when the text holds a byte-order mark of its own, a character `encoding` has no bytes for
-/// (an [`Unmappable`]), or the encoding cannot be written.
+/// Fails when the text starts with a byte-order mark of its own, holds a character
+/// `encoding` has no bytes for, or asks for a mark `encoding` does not have.
 pub fn encode(
     text: &str,
     encoding: &'static Encoding,
@@ -589,11 +527,8 @@ pub fn encode(
             encoder.encode_from_utf8_to_vec_without_replacement(rest, &mut out, true);
         match result {
             EncoderResult::InputEmpty => {
-                // Some encoders write a character they have no exact bytes for
-                // as a near one (Shift_JIS writes the yen sign as 5C, which
-                // reads back as a backslash). That is a success to the encoder
-                // and a different text on disk, so the bytes are read back and
-                // must give exactly what was submitted.
+                // Some encoders write a near character they have no exact bytes for (Shift_JIS
+                // writes the yen sign as 5C, which reads back as a backslash), so read the bytes back.
                 let back = decode_reporting(&out, encoding).unwrap_or_default();
                 if back == text {
                     return Ok(out);
@@ -982,8 +917,6 @@ mod tests {
         );
     }
 
-    /// The single-byte code pages and gb18030 write back exactly what they
-    /// read, so the check never refuses an honest save in them.
     #[test]
     fn a_text_starting_with_a_mark_character_is_refused_in_utf8_and_utf16() {
         // In UTF-8 and UTF-16 a leading U+FEFF is the bytes of a mark: a read

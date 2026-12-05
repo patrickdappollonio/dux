@@ -1,20 +1,6 @@
-//! The engine's entry points that change an agent's row, each behind the
-//! question of who drives that row.
-//!
-//! One device drives a row at a time, and a surface that does not drive it
-//! must not change it by any route: a key, a click, a dialog opened earlier, a
-//! drag in flight, or work a worker finished later. So the question is asked
-//! here, at the call that applies the change, and nowhere else in this crate
-//! may make one of these calls: `the_engines_row_changes_are_named_only_here`
-//! fails when another file names one of the engine's row-changing methods or
-//! `Command` or `WireCommand` variants, renames or imports those variants, or
-//! writes this window's layout or front-terminal memory, outside the
-//! exceptions it lists with a reason. It reads this crate's source, so a call
-//! made through another crate or a macro is beyond it. A refused call changes
-//! nothing, says on the status line who drives the row, and returns `None`.
-//!
-//! A row with nothing running has no driver and no card, so it is never
-//! refused: starting it is how this surface comes to drive it.
+//! The engine's entry points that change an agent's row, each behind the question
+//! of who drives that row; a refused call changes nothing, says on the status
+//! line who drives it, and returns `None`.
 
 use std::path::{Path, PathBuf};
 
@@ -276,9 +262,8 @@ impl App {
         }))
     }
 
-    /// Close every tab of terminal row `row_id`. Like closing one of its
-    /// terminals, it is not asked about the card: who is attached is asked by
-    /// the engine.
+    /// Close every tab of terminal row `row_id`; who is attached is asked by the
+    /// engine, not the card.
     pub(crate) fn row_close_terminal_row(&mut self, row_id: &str) -> Result<EventReaction> {
         self.engine.apply(Command::DeleteTerminalRow {
             row_id: row_id.to_string(),

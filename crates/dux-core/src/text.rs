@@ -1,8 +1,5 @@
-//! Small text helpers shared by the engine and both surfaces.
-//!
-//! Counting nouns is the one piece of English every surface hand-rolls, and a
-//! hand-rolled copy is where "1 files" and "1 process" come from. These are the
-//! Rust twins of the web's `lib/formatRegularCount.ts`.
+//! Small text helpers shared by the engine and both surfaces; the Rust twins of
+//! the web's `lib/formatRegularCount.ts`.
 
 /// `"0 commits"` / `"1 commit"` / `"3 commits"`: count a regular noun that
 /// pluralizes with a trailing `s`.
@@ -14,12 +11,8 @@ pub fn count_of(n: usize, singular: &str) -> String {
     }
 }
 
-/// `"12,345"`: a decimal integer with a comma every three digits.
-///
-/// For counts a reader has to take in at a glance. The browser's half of the
-/// same sentence gets this from `toLocaleString("en-US")`, so the separator is
-/// a comma here too rather than the reader's own locale: the two strings have
-/// to stay identical.
+/// `"12,345"`: a decimal integer with a comma every three digits, matching the
+/// browser's `toLocaleString("en-US")` so both surfaces print the same string.
 pub(crate) fn group_digits(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);

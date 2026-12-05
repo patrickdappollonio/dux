@@ -1,16 +1,11 @@
 //! The TUI worktree manager: the manual override for removing a worktree, and
 //! the branch with it.
 //!
-//! Its checkbox is honored whatever the branch's origin (see
-//! [`dux_core::model::BranchProvenance`]), because the user is pointing at one
-//! specific worktree. Which worktrees the manager owns, which are removable and
-//! what a removal does to the branch live in [`dux_core::worktree_manager`],
-//! shared with the web route; what lives here is opening the picker and the
-//! confirmation and dispatching the removal onto a background worker.
-//!
-//! It also lists the folders a removal left behind (see
-//! [`dux_core::leftover_folders`]), each with its own action list: copy the
-//! path, or delete the folder behind a confirmation.
+//! Which worktrees the manager owns, which are removable and what a removal
+//! does to the branch live in [`dux_core::worktree_manager`], shared with the
+//! web route; this module opens the picker and the confirmation and dispatches
+//! the removal onto a background worker. It lists left-over folders too, each
+//! with its own action list.
 
 use super::{
     App, ConfirmAnswer, ConfirmDeleteLeftoverFolderPrompt, ConfirmDeleteWorktreePrompt,
@@ -53,9 +48,8 @@ impl App {
             selected: None,
             error: None,
         });
-        // Declare the loading→final states together, the same way the adopt
-        // picker does: the final depends on whether the manager is still open
-        // and matching when the listing arrives, which the worker cannot see.
+        // Declare the loading→final states together, as the adopt picker does:
+        // the final depends on whether the manager is still open and matching.
         let project_name = project.name.clone();
         let op = dux_core::engine::status_op(
             "Listing the worktrees dux manages for the selected project...",
@@ -105,15 +99,8 @@ impl App {
         ));
     }
 
-    /// A fresh listing of `project_id`'s manager landing while a left-over
-    /// folder's actions or its delete confirmation is open over it. Both act
-    /// on the row they were opened from, so they stay open only while the
-    /// fresh row for the same folder is that row exactly (its branches, the
-    /// ones a delete would keep, whether the folder is there, what is using
-    /// it); the manager behind them takes the fresh listing either way.
-    /// Otherwise they close onto the refreshed manager, and the returned
-    /// sentence says why. `None` when neither is open over this project's
-    /// manager, or when they stay open.
+    /// A fresh listing landing while a left-over folder's actions or delete
+    /// confirmation is open: unchanged rows stay open, changed ones close, saying why.
     pub(super) fn refresh_open_leftover_prompt(
         &mut self,
         project_id: &str,
@@ -196,10 +183,8 @@ impl App {
         }
     }
 
-    /// Resolve the left-over folder delete's confirmation. Cancelling returns
-    /// to the folder's actions (nothing was touched); confirming closes every
-    /// overlay and dispatches the delete, for the reason
-    /// [`Self::resolve_confirm_delete_worktree`] gives.
+    /// Resolve the left-over folder delete's confirmation: cancelling returns to the
+    /// folder's actions, and confirming closes everything and dispatches the delete.
     pub(super) fn resolve_confirm_delete_leftover_folder(&mut self, answer: ConfirmAnswer) -> bool {
         let PromptState::ConfirmDeleteLeftoverFolder(prompt) = &self.prompt else {
             return false;
@@ -271,11 +256,8 @@ impl App {
         self.apply_reaction(reaction);
     }
 
-    /// Open the removal confirmation for the manager's selected row.
-    ///
-    /// A row an agent holds is refused with the same sentence the web route's
-    /// 409 carries; the worktree stays listed, since hiding it would leave the
-    /// user hunting for a directory they can see.
+    /// Open the removal confirmation for the manager's selected row. A row an
+    /// agent holds is refused as the web route's 409 does; it stays listed.
     pub(crate) fn confirm_delete_selected_worktree(&mut self) {
         let PromptState::ManageWorktrees(prompt) = &self.prompt else {
             return;
@@ -303,21 +285,15 @@ impl App {
             branch: entry.branch.clone(),
             dirty: entry.dirty,
             // Default ON, matching the web dialog's checkbox: this surface
-            // exists to delete a branch by hand, so the common case is the
-            // default and the user unticks to keep it.
+            // exists to delete a branch by hand, so the common case is default.
             delete_branch: true,
             focus: DeleteWorktreeFocus::Cancel,
         };
         self.prompt = PromptState::ConfirmDeleteWorktree(Box::new(confirm));
     }
 
-    /// Resolve the removal confirmation. Cancelling returns to the manager
-    /// (nothing was touched); confirming closes every overlay and dispatches
-    /// the removal.
-    ///
-    /// Confirming deliberately does not put the manager back: relisting opens a
-    /// second keyed Busy, and on a single most-recent-wins status line the
-    /// listing's chatter buries the removal's own final report.
+    /// Resolve the removal confirmation: cancelling returns to the manager, and
+    /// confirming closes everything and dispatches, since a relist buries the report.
     pub(super) fn resolve_confirm_delete_worktree(&mut self, answer: ConfirmAnswer) -> bool {
         let PromptState::ConfirmDeleteWorktree(prompt) = &self.prompt else {
             return false;
@@ -335,17 +311,15 @@ impl App {
         false
     }
 
-    /// Run the removal on a background worker, with a keyed Busy and a verbose
-    /// final that says what actually happened to the branch (never what the
-    /// checkbox asked for: `git branch -D` can refuse).
+    /// Run the removal on a background worker, with a keyed Busy and a final that
+    /// says what actually happened to the branch; `git branch -D` can refuse.
     fn dispatch_worktree_removal(&mut self, prompt: &ConfirmDeleteWorktreePrompt) {
         let path = prompt.path.clone();
         let delete_branch = prompt.delete_branch;
         let display_path = path.to_string_lossy().to_string();
         let failure_path = display_path.clone();
-        // Decided by the engine against LIVE state at this moment (the agents
-        // now, an agent being created now, a removal already under way), never
-        // against the listing on screen, and announced before it returns.
+        // Decided by the engine against LIVE state at this moment (the agents now,
+        // an agent being created, a removal under way), never the listing on screen.
         let admission = self.engine.admit_manager_removal(
             &prompt.project.id,
             &path,
@@ -393,10 +367,8 @@ impl App {
     }
 }
 
-/// The final for a manager removal, said from what actually happened (never
-/// what the checkbox asked for: `git branch -D` can refuse). The refusals are
-/// decided against live state at removal time, so they can differ from what
-/// the manager showed a moment ago; each says which one happened.
+/// The final for a manager removal, said from what actually happened, not what
+/// the checkbox asked: `git branch -D` can refuse, and each refusal says why.
 fn worktree_removal_final(
     display_path: &str,
     outcome: &dux_core::worktree_manager::RemovalOutcome,

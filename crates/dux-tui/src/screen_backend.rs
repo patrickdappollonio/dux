@@ -37,9 +37,8 @@ pub(crate) fn screen_terminal() -> io::Result<ScreenTerminal> {
     Terminal::new(ScreenBackend::new(io::stdout()))
 }
 
-/// Clear the screen and make the next draw repaint every cell: what
-/// `Terminal::clear` does on a full-screen viewport, without asking where the
-/// cursor is so it can put it back. The next draw places or hides the cursor.
+/// Clear the screen and make the next draw repaint every cell, as
+/// `Terminal::clear` does, without the cursor question; the next draw repositions it.
 pub(crate) fn clear_screen<B: Backend>(terminal: &mut Terminal<B>) -> Result<(), B::Error> {
     let area = terminal.get_frame().area();
     terminal.resize(area)

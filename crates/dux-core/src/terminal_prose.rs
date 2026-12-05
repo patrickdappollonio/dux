@@ -1,9 +1,5 @@
-//! The question and the warning that come with closing a terminal or every tab
-//! of a row of terminals, built once as prose for both surfaces.
-//!
-//! The terminal UI renders it in its close terminal dialog, and the browser's
-//! `lib/prose.tsx` builds the same segments for `ConfirmDeleteTerminalDialog`.
-//! `tests/fixtures/prose_cross_language.json` pins the two together.
+//! The question and the warning for closing a terminal or a row of terminals,
+//! built once as prose for both surfaces and pinned by `tests/fixtures/prose_cross_language.json`.
 
 use crate::prose::Prose;
 
@@ -20,9 +16,8 @@ pub fn close_terminal_prose(label: &str, tabs: usize) -> Prose {
     }
 }
 
-/// "<command> is running in <tab> and will be killed." for a tab of a row,
-/// and "... in this terminal ..." when `tab` is `None`, the one terminal being
-/// closed on its own.
+/// "<command> is running in <tab> and will be killed.", with "this terminal"
+/// in place of `tab` when it is `None`, the one terminal closed on its own.
 pub fn terminal_running_prose(command: &str, tab: Option<&str>) -> Prose {
     let prose = Prose::new().name(command).text(" is running in ");
     match tab {

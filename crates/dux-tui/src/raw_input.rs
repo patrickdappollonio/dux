@@ -7,16 +7,12 @@ pub(crate) const BRACKET_PASTE_START: &[u8] = b"\x1b[200~";
 /// Bracket paste mode end marker: `ESC [ 201 ~`
 pub(crate) const BRACKET_PASTE_END: &[u8] = b"\x1b[201~";
 
-/// How long a bracketed paste may go without a byte before its end marker
-/// is no longer waited for. A paste cut short (a dropped link, a file that
-/// holds the start marker) would otherwise swallow every key, Escape
-/// included.
+/// How long a bracketed paste may go without a byte before its end marker is
+/// no longer waited for, so a cut-short paste stops swallowing every key.
 pub(crate) const UNFINISHED_PASTE_WAIT: Duration = Duration::from_secs(1);
 
 /// The fewest bytes one read of the rest of a cut-off paste holds for it to
-/// count as the paste still arriving. A terminal delivers a paste in reads of
-/// hundreds or thousands of bytes; keys typed by hand, `CSI … u` keys and
-/// mouse reports included, are a few dozen bytes between two reads.
+/// count as the paste still arriving: a paste comes in reads of hundreds of bytes.
 pub(crate) const PASTE_SIZED_READ: usize = 256;
 
 /// The longest the rest of a cut-off paste is dropped, however it keeps
@@ -36,15 +32,12 @@ pub(crate) fn last_paste_marker_opens(bytes: &[u8]) -> Option<bool> {
         })
 }
 
-/// The longest held start of the paste start marker that is a whole key a
-/// person types by hand: `ESC` (Escape) and `ESC [` (Alt-[), held only for
-/// the key that may follow. `ESC [ 2` and longer are the start of a sequence
-/// the terminal sends in one write (Insert, F9 to F12, the paste marker).
+/// The longest held start of the paste start marker that is a whole hand-typed
+/// key: `ESC` (Escape) and `ESC [` (Alt-[). `ESC [ 2` and longer come from a terminal write.
 const HAND_TYPED_MARKER_START: usize = 2;
 
-/// Whether `bytes`, held when its reader ended, is a start of the paste start
-/// marker that cannot be a key typed by hand, and so may be a paste cut in
-/// two.
+/// Whether `bytes`, held when its reader ended, may be a paste cut in two: a
+/// start of the paste marker that no hand-typed key matches.
 pub(crate) fn is_cut_paste_start(bytes: &[u8]) -> bool {
     bytes.len() > HAND_TYPED_MARKER_START
         && bytes.len() < BRACKET_PASTE_START.len()
@@ -52,19 +45,7 @@ pub(crate) fn is_cut_paste_start(bytes: &[u8]) -> bool {
 }
 
 /// The rest of a bracketed paste whose reader ended before the paste did,
-/// dropped from what the terminal sends so that no reader takes it as keys.
-/// It ends with the paste's end marker, at the first read that comes
-/// [`UNFINISHED_PASTE_WAIT`] or more after the last read of
-/// [`PASTE_SIZED_READ`] bytes or more (or after the reader ended, when none
-/// has come), and at the first read [`CUT_PASTE_DROP_LIMIT`] or more after
-/// the reader ended. That read and what follows are read as usual.
-///
-/// Keys typed by hand come in reads far smaller than [`PASTE_SIZED_READ`],
-/// so they do not keep the rest of a paste going: once the paste stops
-/// arriving, they are dropped for at most [`UNFINISHED_PASTE_WAIT`]. A paste that keeps
-/// arriving in reads of that size, with no stall of [`UNFINISHED_PASTE_WAIT`]
-/// between them, is dropped to its end marker for up to
-/// [`CUT_PASTE_DROP_LIMIT`]; what arrives after that is read as keys.
+/// dropped from the terminal's input until its end marker or a timeout.
 #[derive(Debug)]
 pub(crate) struct PasteRemainder {
     /// How many bytes of the start marker have arrived, while the reader
@@ -96,10 +77,8 @@ impl PasteRemainder {
     }
 
     /// What follows a reader that ended at `now` holding `begun`, a start of
-    /// the paste start marker that [`is_cut_paste_start`] accepts: a paste
-    /// when the bytes after it complete the marker, dropped with them. The
-    /// first byte that does not is read as usual, and the marker bytes before
-    /// it are dropped.
+    /// the paste start marker that [`is_cut_paste_start`] accepts: a paste when
+    /// the bytes after it complete the marker, dropped with them.
     pub(crate) fn after_start_of_marker(begun: &[u8], now: Instant) -> Self {
         debug_assert!(is_cut_paste_start(begun));
         Self {
@@ -110,10 +89,8 @@ impl PasteRemainder {
         }
     }
 
-    /// Where the paste ends in `bytes`, one read made at `now`: the index
-    /// just past its end marker, or 0 when the dropping ended before this
-    /// read (see [`PasteRemainder`]). `None` when every byte belongs to the
-    /// paste.
+    /// Where the paste ends in `bytes`, one read made at `now`: the index just
+    /// past its end marker, `Some(0)` when the drop ended early, `None` when all is paste.
     pub(crate) fn end_in_read(&mut self, bytes: &[u8], now: Instant) -> Option<usize> {
         if now.saturating_duration_since(self.cut) >= CUT_PASTE_DROP_LIMIT
             || now.saturating_duration_since(self.last) >= UNFINISHED_PASTE_WAIT
@@ -156,14 +133,8 @@ pub(crate) const FOCUS_GAINED_SEQ: &[u8] = b"\x1b[I";
 /// Focus-out report (DEC private mode 1004): `ESC [ O`.
 pub(crate) const FOCUS_LOST_SEQ: &[u8] = b"\x1b[O";
 
-/// Recognize a terminal focus report emitted while DEC mode 1004 is enabled.
-///
-/// Returns `Some(true)` for focus-in (`ESC [ I`), `Some(false)` for focus-out
-/// (`ESC [ O`), and `None` for anything else. These are exact matches (no
-/// parameters), which keeps them distinct from cursor motion (`ESC [ A`) and
-/// parameterized sequences; the CSI splitter always delivers them whole, so the
-/// interactive input path can intercept and drop them instead of forwarding the
-/// host's report into the child PTY.
+/// Recognize a terminal focus report under DEC mode 1004: `Some(true)` for
+/// focus-in (`ESC [ I`), `Some(false)` for focus-out (`ESC [ O`), else `None`.
 pub(crate) fn parse_focus_event(seq: &[u8]) -> Option<bool> {
     if seq == FOCUS_GAINED_SEQ {
         Some(true)
@@ -174,31 +145,8 @@ pub(crate) fn parse_focus_event(seq: &[u8]) -> Option<bool> {
     }
 }
 
-/// Recognize a HOST terminal's answer to a device query, arriving on dux's own
-/// stdin.
-///
-/// dux's embedded emulator answers the child's queries, so a report of this
-/// shape on dux's stdin is never the child's business, and forwarding it types
-/// literal garbage (`11;rgb:0000/0000/0000`, `1;2c`) at the child's prompt.
-///
-/// Matched, and only this:
-///
-/// * A complete OSC (`ESC ] … BEL` or `ESC ] … ST`): the color and clipboard
-///   answers. A bare `ESC ]` (the Alt-`]` keystroke) has no terminator and is
-///   deliberately not matched.
-/// * A CSI whose final byte is `c` (device attributes), `n` (device status),
-///   `t` (window/geometry report) or `y` (the DECRQM `$y` mode report), and a
-///   CSI beginning `?` and ending `u` (the kitty keyboard-flags report, whose
-///   unprefixed form is a KEY under that protocol).
-///
-/// Not matched: the cursor-position report `CSI row ; col R`, indistinguishable
-/// from a modified F3 (`CSI 1 ; 5 R`) on xterm and its imitators, where eating a
-/// keystroke is worse than passing a stray report through; and a DCS answer
-/// (`ESC P … ST`), which the sequence splitter cuts off after two bytes and
-/// never delivers whole.
-///
-/// Bracketed-paste content is exempt at the CALL SITE, not here: pasted text
-/// really can contain these bytes, and a paste is user data.
+/// Recognize a HOST terminal's answer to a device query on dux's own stdin: a
+/// complete OSC or a CSI ending `c`, `n`, `t`, `y` or `?…u`.
 pub(crate) fn is_device_report(seq: &[u8]) -> bool {
     if let Some(body) = seq.strip_prefix(b"\x1b]") {
         return body.ends_with(b"\x07") || body.ends_with(b"\x1b\\");
@@ -212,16 +160,13 @@ pub(crate) fn is_device_report(seq: &[u8]) -> bool {
     match final_byte {
         b'c' | b'n' | b't' | b'y' => true,
         b'u' => params.first() == Some(&b'?'),
+        // Not `R`: a cursor-position report looks exactly like a modified F3.
         _ => false,
     }
 }
 
-/// The newline normalizer for the bracketed-paste BODY chunks of one paste,
-/// for a child that never enabled DECSET 2004: every LF becomes CR (a classic
-/// terminal paste sends CR per line break), and a CR-LF pair collapses to one
-/// CR rather than doubling. It carries the "last byte was CR" fact from chunk
-/// to chunk, because a pair can straddle two reads. Mirrors the string-side
-/// normalization in `App::paste_to_center_pty`.
+/// The newline normalizer for a paste's body chunks, for a child that never
+/// enabled DECSET 2004: LF becomes CR, and a CR-LF pair spanning chunks collapses.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct PasteNewlines {
     prev_cr: bool,
@@ -288,27 +233,20 @@ fn sgr_button(button_bits: u16) -> Option<MouseButton> {
     }
 }
 
-/// Parse an SGR mouse sequence into a crossterm `MouseEvent`.
-///
-/// SGR format: `ESC [ < Cb ; Cx ; Cy {M|m}`
-///   - Cb = button/modifier bits
-///   - Cx = column (1-based)
-///   - Cy = row (1-based)
-///   - M = press/motion, m = release
+/// Parse an SGR mouse sequence (`ESC [ < Cb ; Cx ; Cy {M|m}`) into a crossterm
+/// `MouseEvent`; columns and rows are 1-based on the wire.
 pub(crate) fn parse_sgr_mouse(seq: &[u8]) -> Option<MouseEvent> {
     if !is_sgr_mouse(seq) {
         return None;
     }
 
     let final_byte = *seq.last()?;
-    // Extract the parameter string between '<' and the final byte.
     let params = std::str::from_utf8(&seq[3..seq.len() - 1]).ok()?;
     let mut parts = params.split(';');
     let cb: u16 = parts.next()?.parse().ok()?;
     let cx: u16 = parts.next()?.parse().ok()?;
     let cy: u16 = parts.next()?.parse().ok()?;
 
-    // Convert 1-based to 0-based coordinates.
     let column = cx.saturating_sub(1);
     let row = cy.saturating_sub(1);
 
@@ -346,14 +284,8 @@ pub(crate) fn parse_sgr_mouse(seq: &[u8]) -> Option<MouseEvent> {
     })
 }
 
-/// Rewrite an SGR mouse sequence with coordinates translated by the given
-/// screen offset.
-///
-/// `origin_col` and `origin_row` are the 0-based screen position of the
-/// terminal content area's top-left corner. The SGR wire format is 1-based, so
-/// a click at column `origin_col + 1` maps to translated column 1. Returns
-/// `None` if the sequence is not a valid SGR mouse event or the click falls on
-/// or before the origin.
+/// Rewrite an SGR mouse sequence with coordinates translated by the 0-based
+/// `origin_col` and `origin_row`, or `None` when the click falls on or before it.
 pub(crate) fn translate_sgr_mouse(seq: &[u8], origin_col: u16, origin_row: u16) -> Option<Vec<u8>> {
     if !is_sgr_mouse(seq) {
         return None;
@@ -365,9 +297,8 @@ pub(crate) fn translate_sgr_mouse(seq: &[u8], origin_col: u16, origin_row: u16) 
     let cx: u16 = parts.next()?.parse().ok()?; // 1-based screen column
     let cy: u16 = parts.next()?.parse().ok()?; // 1-based screen row
 
-    // Translate: wire values are 1-based and origin is 0-based, so
-    // translated = wire - origin. A result of 0 means the click landed on
-    // the border/header (before content column/row 1), so reject it.
+    // Wire values are 1-based and the origin is 0-based, so a result of 0
+    // lands on the border or header and is rejected.
     let tx = cx.checked_sub(origin_col)?;
     let ty = cy.checked_sub(origin_row)?;
     if tx == 0 || ty == 0 {
@@ -383,11 +314,8 @@ enum SequenceStatus {
     Incomplete,
 }
 
-/// Incremental parser for terminal input bytes.
-///
-/// A bare Escape, Alt chords, CSI/OSC/SS3 controls, bracket paste markers,
-/// UTF-8 and SGR mouse reports share one byte stream; the parser holds
-/// incomplete trailing bytes so callers need not splice buffers themselves.
+/// Incremental parser for terminal input bytes; it holds incomplete trailing
+/// bytes so callers need not splice a stream of keys, controls and mouse reports.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct RawInputParser {
     pending: Vec<u8>,
@@ -398,15 +326,11 @@ pub(crate) struct RawInputParser {
 }
 
 /// How long an unfinished OSC shaped like a host's answer is held for the rest
-/// of it. A reply split by a slow link (SSH, mosh) can arrive in two reads well
-/// past the ambiguity timeout, and typing either half at the child is the harm
-/// being avoided; the bound keeps a reply that never finishes from holding
-/// input for longer than this.
+/// of it: a reply split by a slow link can arrive past the ambiguity timeout.
 pub(crate) const HOST_REPLY_HOLD: Duration = Duration::from_secs(1);
 
 /// Whether `pending` begins the way a host's OSC answer does: `ESC ]`, a
-/// numeric selector, then `;` or nothing more yet. A lone `ESC ]` is not, so
-/// a typed Alt-] still resolves on the ambiguity timeout.
+/// numeric selector, then `;` or nothing more. A lone `ESC ]` is not.
 fn is_host_reply_shaped(pending: &[u8]) -> bool {
     let Some(body) = pending.strip_prefix(b"\x1b]") else {
         return false;
@@ -479,19 +403,14 @@ impl RawInputParser {
         expired
     }
 
-    /// Whether the held bytes are a keystroke the parser cannot tell from the
-    /// start of a longer sequence: a bare Escape, or an `ESC ]` (Alt-]) with
-    /// no BEL or ST behind it yet that is not shaped like a host's answer.
-    /// Once the ambiguity timeout passes with nothing more, it was typed. A
-    /// reply-shaped one is held instead (see [`Self::expire_held_host_reply`]).
+    /// Whether the held bytes are a keystroke, not the start of a longer
+    /// sequence: a bare Escape, or an `ESC ]` (Alt-]) that is not a host reply.
     pub(crate) fn pending_resolves_on_timeout(&self) -> bool {
         self.pending == [0x1b] || (self.pending.starts_with(b"\x1b]") && !self.holds_host_reply())
     }
 
-    /// Release what [`Self::pending_resolves_on_timeout`] holds as the
-    /// keystrokes it was: the Escape or the `ESC ]` on its own, then whatever
-    /// was typed after it parsed afresh, so a later BEL (Ctrl-g) is its own key
-    /// rather than the end of an OSC that swallows everything before it.
+    /// Release what [`Self::pending_resolves_on_timeout`] holds as keystrokes:
+    /// the introducer alone, then the rest afresh, so a later BEL is its own key.
     pub(crate) fn resolve_pending_esc(&mut self) -> Vec<ParsedSequence> {
         if !self.pending_resolves_on_timeout() {
             return Vec::new();
@@ -528,9 +447,7 @@ impl RawInputParser {
 }
 
 /// Measure the CSI sequence starting at `buf[0..2]` (`ESC [`), which runs to
-/// the first byte in the final-byte range. An ESC before that cancels the
-/// sequence (ECMA-48), so it ends short and the caller reconsiders that ESC as
-/// its own introducer.
+/// the first final byte; an ESC before that cancels it (ECMA-48) and ends it short.
 fn scan_csi(buf: &[u8]) -> SequenceStatus {
     let mut i = 2;
     loop {
@@ -548,9 +465,8 @@ fn scan_csi(buf: &[u8]) -> SequenceStatus {
     }
 }
 
-/// Measure the OSC sequence starting at `buf[0..2]` (`ESC ]`), which ends at
-/// a BEL or an ST (`ESC \\`). An ESC that starts anything else ends the
-/// sequence short, so the caller reconsiders that ESC as its own introducer.
+/// Measure the OSC sequence starting at `buf[0..2]` (`ESC ]`), which ends at a
+/// BEL or an ST (`ESC \\`); an ESC that starts anything else ends it short.
 fn scan_osc(buf: &[u8]) -> SequenceStatus {
     let mut i = 2;
     loop {
@@ -580,17 +496,14 @@ fn scan_one_sequence(buf: &[u8]) -> SequenceStatus {
 
     let b = buf[0];
     if b == 0x1b {
-        // ESC: the start of an escape sequence.
         if buf.len() < 2 {
-            // Bare ESC at end of buffer, so it could be incomplete.
             return SequenceStatus::Incomplete;
         }
 
         match buf[1] {
             0x1b => {
-                // A bare ESC followed by another escape sequence. Keep the
-                // first ESC as its own sequence so the second ESC can still
-                // prefix CSI/OSC/SS3 input such as SGR mouse reports.
+                // Keep the first ESC its own sequence so the second can still
+                // prefix a CSI/OSC/SS3 sequence such as an SGR mouse report.
                 SequenceStatus::Complete(1)
             }
             b'[' => scan_csi(buf),
@@ -634,11 +547,8 @@ fn utf8_sequence(buf: &[u8]) -> Option<usize> {
     (len <= buf.len()).then_some(len)
 }
 
-/// Splits a raw byte buffer into complete terminal input sequences.
-///
-/// Returns `(complete, remainder)`: fully received sequences, and the trailing
-/// bytes that could start an incomplete one (a partial CSI or UTF-8 character).
-/// Boundaries only; the splitter does not interpret what a sequence means.
+/// Splits a raw byte buffer into complete terminal input sequences; the
+/// remainder is trailing bytes that could start an incomplete one. Boundaries only.
 #[cfg(test)]
 pub(crate) fn split_sequences(buf: &[u8]) -> (Vec<&[u8]>, &[u8]) {
     let mut sequences: Vec<&[u8]> = Vec::new();
@@ -1491,8 +1401,6 @@ mod tests {
         );
     }
 
-    // -- translate_sgr_mouse tests --
-    //
     // These prove the coordinate-offset bug: when the terminal area starts
     // at screen row 3, column 5 and we receive a click at screen position
     // (50, 15), forwarding the raw bytes verbatim sends row=15 to the child

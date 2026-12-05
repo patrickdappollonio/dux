@@ -9,9 +9,8 @@ use dux_core::pty::PtyClient;
 
 const CHILD_DIR_ENV: &str = "DUX_PTY_CHILD_DIR";
 
-/// How long a child may take to start or to finish: a cold test binary on a
-/// loaded machine is slow to start, and a wait for a condition costs nothing
-/// when the condition comes early.
+/// How long a child may take to start or to finish; a cold test binary on a
+/// loaded machine is slow to start.
 const CHILD_LIMIT: Duration = Duration::from_secs(60);
 
 /// The directory the parent gave this child, or `None` when the test is
@@ -97,8 +96,7 @@ pub(crate) fn wait_for_file(path: &Path, limit: Duration) {
 }
 
 /// Whether crossterm's own event reader holds input, a resize aside: polled
-/// last in a child, it finds whatever it read and kept on dux's behalf, and
-/// otherwise reads nothing, because nothing more is typed.
+/// last in a child, it finds whatever it kept on dux's behalf, else nothing.
 pub(crate) fn crossterm_kept_input() -> bool {
     loop {
         match crossterm::event::poll(Duration::ZERO) {

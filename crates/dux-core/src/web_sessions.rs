@@ -1,19 +1,7 @@
-//! The web login's sessions, as they are stored: random tokens that live in a
-//! browser cookie and, on this side, only as SHA-256 digests in
-//! `sessions.sqlite3`, so a quick restart of dux does not sign an open tab out
-//! and a copy of the database (or of dux's memory) yields no usable cookie.
-//!
-//! Each session records the CREDENTIAL GENERATION it was issued under, a short
-//! digest of the configured password hash ([`credential_generation`]). A session
-//! is only good while that generation is the current one, so any change to the
-//! password, including one made with `dux config set` while dux was stopped,
-//! signs every browser out. Each record also carries when it was last used; the
-//! idle timeout is applied by the reader, so a change to it applies to sessions
-//! that already exist: `[server.auth] session_idle_seconds` for a browser's and
-//! `[server.auth] cli_token_idle_days` for the command line's ([`SessionKind`]).
-//!
-//! What lives here is storage and the token arithmetic. Who may hold a session,
-//! when it is refreshed, and what keeps it alive are the web layer's business.
+//! The web login's sessions as stored: tokens live in a browser cookie and,
+//! on this side, only as SHA-256 digests, so a restart keeps open tabs and a
+//! copy of `sessions.sqlite3` yields no usable cookie. A session dies with a
+//! password change; idle timeouts are applied by the reader, not stored.
 
 use std::path::Path;
 
@@ -28,8 +16,7 @@ pub(crate) const TOKEN_BYTES: usize = 32;
 /// The SHA-256 digest a session is stored and looked up by.
 pub type TokenDigest = [u8; 32];
 
-/// A newly minted session token. `cookie_value` goes to the browser once and is
-/// never kept; `digest` is what the server stores.
+/// A freshly minted session token; the server keeps only its digest.
 pub struct NewToken {
     /// The token as the cookie carries it; given to the browser once and never kept.
     pub cookie_value: String,
@@ -77,10 +64,8 @@ fn digest_raw(raw: &[u8]) -> TokenDigest {
     Sha256::digest(raw).into()
 }
 
-/// The credential generation of a configured password hash: the first 16 bytes
-/// of its SHA-256, in hex. Empty for no password. Two different hash strings
-/// (a new password, or the same password hashed again with a fresh salt) are
-/// two generations.
+/// The credential generation of a password hash: its SHA-256's first 16 bytes,
+/// in hex, empty for no password. Any other hash string is another generation.
 pub fn credential_generation(password_hash: &str) -> String {
     if password_hash.is_empty() {
         return String::new();
@@ -125,13 +110,12 @@ pub struct StoredSession {
     pub generation: String,
     /// When it was last used, in milliseconds since the Unix epoch.
     pub last_seen_ms: i64,
-    /// Whether it is a browser session or a command-line token.
+    /// Whether it records a browser login or a command-line sign-in.
     pub kind: SessionKind,
 }
 
-/// The `web_sessions` table in `sessions.sqlite3`, on a connection of its own:
-/// the engine keeps its own connection to the same file, and WAL plus a busy
-/// timeout let the two write without failing each other.
+/// The `web_sessions` table in `sessions.sqlite3`, on a connection of its own so
+/// WAL and a busy timeout let it write alongside the engine's connection.
 #[derive(Debug)]
 pub struct WebSessionStore {
     conn: Connection,
@@ -389,7 +373,6 @@ mod tests {
         store.upsert(&cli_session(5, "new", 3_000)).unwrap();
         store.upsert(&cli_session(6, "new", 1_000)).unwrap();
         assert_eq!(store.delete_other_generations("new").unwrap(), 1);
-        // Browser sessions go before 5_000, command-line ones before 2_000.
         assert_eq!(store.delete_idle_since(5_000, 2_000).unwrap(), 2);
         store.delete(&[4; 32]).unwrap();
         let mut left = store.load().unwrap();

@@ -5,22 +5,16 @@ rust-version.workspace = true
 edition = "2024"
 
 [features]
-# Exposes the stand-in `gh` builders (`gh::probe_test_support`) and the shared
-# start-check fixtures (`start_check_fixtures`) to test targets. `dux-tui`,
-# `dux-web` and dux-core's own integration tests enable it as a DEV-dependency
-# only, so it is off in a normal build and none of it ships in a release binary.
+# Gates test fixtures and stand-in helpers; enabled only as a dev-dependency so
+# release builds exclude them.
 test-support = []
 
 [dependencies]
-# Gzips a rotated log copy in the background; dux-web already depends on it.
 flate2.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
 compact_str = "0.9"
 content_inspector.workspace = true
-# Decodes and encodes the web editor's non-UTF-8 files (dux_core::text_encoding):
-# the WHATWG encodings, byte-order-mark sniffing, and an encoder that reports a
-# character the target encoding cannot hold instead of replacing it.
 encoding_rs = "0.8.42"
 home.workspace = true
 indexmap.workspace = true
@@ -31,11 +25,8 @@ libc.workspace = true
 rustix.workspace = true
 socket2.workspace = true
 serde.workspace = true
-# `preserve_order` is load-bearing: `[macros]` and `[providers]` are
-# order-meaningful flattened IndexMaps, and without it `toml::from_str` hands
-# serde the keys alphabetically, so a config reload (or a `-p dux-core` test)
-# silently re-sorts them. dux-tui already enabled it; declaring it here too
-# keeps dux-core's own semantics independent of feature unification.
+# `preserve_order` keeps `[macros]` and `[providers]` in file order during
+# `toml::from_str` instead of re-sorting them alphabetically.
 toml = { version = "1.1.2", features = ["preserve_order"] }
 toml_edit = "0.25"
 serde_json.workspace = true
@@ -45,46 +36,27 @@ url.workspace = true
 percent-encoding.workspace = true
 uuid.workspace = true
 walkdir = "2"
-# Cleans the name of a file saved into an agent's upload folder
-# (dux_core::file_drop), so the pasted path carries no quote or backslash an
-# agent CLI would misread.
 slug = "0.1.6"
 alacritty_terminal = "0.26.0"
 ureq = "3.3.0"
-# Encodes the tailnet addresses `dux server` and the start-web-server flip show
-# as QR codes (dux_core::qr). Default features off: they pull in the `image`
-# crate for raster output, and dux draws the codes as text itself.
+# Default features off: dux renders text QR codes and does not need `image`.
 qrcode = { version = "0.14", default-features = false }
-# The web login's password hashing (dux_core::auth): Argon2id, PHC strings.
 argon2 = { version = "0.6", features = ["zeroize"] }
-# Password strength estimation for the login's minimum checks (dux_core::auth).
-# Default features off: the builder is only for custom dictionaries.
+# Default features off: custom dictionaries are unused.
 zxcvbn = { version = "3.1", default-features = false }
-# Wipes a typed password from memory when the buffer holding it is dropped.
 zeroize = "1.9"
-# The SIGUSR1 "reload the config" flag (dux_core::reload_signal), the same
-# registry dux-tui and tokio already register their handlers through.
 signal-hook = "0.4"
-# The web login's sessions (dux_core::web_sessions): a random token from the
-# operating system's generator, kept server-side only as its SHA-256 digest, and
-# carried in the cookie as unpadded URL-safe base64.
 getrandom = "0.3"
 sha2 = "0.10"
 base64 = "0.22"
-# The built-in theme names (dux_core::theme::discover_available), listed for the
-# terminal UI's picker, `dux themes ls` and the web API alike. Default features
-# off: `ratatui` would pull ratatui-core into dux-web, which must stay free of
-# terminal UI crates.
+# Default features off: `opaline`'s default `ratatui` feature would pull
+# `ratatui-core` into `dux-core` and `dux-web`.
 opaline = { version = "0.4", default-features = false, features = ["builtin-themes"] }
 
 [dev-dependencies]
-# The package itself with `test-support` on, so its own integration tests reach
-# the shared fixtures (`start_check_fixtures`) through the library like every
-# other crate's tests do.
+# Self-dependency enables `test-support` for integration tests in `tests/`.
 dux-core = { path = ".", features = ["test-support"] }
-# Decodes the QR codes dux_core::qr draws, so the tests prove a phone could read
-# them rather than only that the drawing did not change. Default features off:
-# the tests hand it greyscale pixels directly, with no image crate.
+# Default features off: tests pass greyscale pixels directly without `image`.
 rqrr = { version = "0.11", default-features = false }
 
 [lints]

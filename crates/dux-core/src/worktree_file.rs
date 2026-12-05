@@ -1,10 +1,6 @@
-//! Safe working-copy file read/write for client-supplied worktree paths, used by
-//! the web editor. The editor works against the WORKTREE itself: any file inside
-//! it can be read, written, or CREATED: the only constraint is containment.
-//! Reads use a read-permissive resolver that allows `.git/` paths (returning them
-//! as `read_only`); writes keep the full guards and refuse `.git/` and outside-
-//! resolving symlinks. There is no git-tracked/changed-file gate here: that is
-//! the changes pane's concern.
+//! Safe working-copy read/write for client-supplied paths, used by the web
+//! editor: reads may open `.git/` paths read-only, writes refuse them and any
+//! outside-resolving symlink, and containment is the only gate.
 
 use std::path::{Path, PathBuf};
 
@@ -12,17 +8,12 @@ use serde::Serialize;
 
 use crate::git::{is_under, resolve_worktree_path, resolves_into_git_dir};
 
-/// Largest working copy the editor will load. Beyond this, Monaco bogs down and
-/// the read would buffer the whole file into memory and a JSON response, so the
-/// reader refuses instead. Source files are far smaller; this only excludes
-/// generated blobs that happen to appear in `git status`.
+/// Largest working copy the editor will load: beyond this Monaco bogs down and
+/// the file would be buffered whole into memory and a JSON response.
 pub const MAX_EDITABLE_BYTES: u64 = 5 * 1024 * 1024;
 
-/// Largest file the editor will write. Twice the read cap, so a file that
-/// opened can grow while it is edited; measured on the bytes that would land on
-/// disk, after encoding, never on the text sent, which for a single-byte code
-/// page can be three times larger (every € is one byte on disk and three in
-/// UTF-8).
+/// Largest file the editor will write: twice the read cap, measured on the bytes
+/// that would land on disk after encoding, never on the text sent.
 pub const MAX_SAVED_BYTES: u64 = 2 * MAX_EDITABLE_BYTES;
 
 /// A save refused because the file it would write is past [`MAX_SAVED_BYTES`].
@@ -68,14 +59,11 @@ pub struct WorktreeFile {
     /// The file began with a byte-order mark, which `content` does not hold and
     /// a save has to write back.
     pub bom: bool,
-    /// The encoding is the fallback for bytes that are not UTF-8 (windows-1252,
-    /// which reads every byte), not something the file said about itself; the
-    /// editor tells the person so, since only they can know the real one.
+    /// The encoding is the fallback for bytes that are not UTF-8 (windows-1252),
+    /// not something the file said about itself; the editor tells the person so.
     pub encoding_fallback: bool,
     /// Why the text cannot be saved in `encoding` without changing bytes nobody
-    /// edited (`round_trip` or `doubled_mark`, see
-    /// [`crate::text_encoding::Unwritable`]). The file is then `read_only`, and
-    /// the way out is another encoding.
+    /// edited; the file is then `read_only`, and another encoding is the way out.
     pub unwritable: Option<&'static str>,
     /// The line endings are mixed or include a lone CR. The editor holds one
     /// style per file, so a save writes every break as `eol`.
@@ -84,46 +72,25 @@ pub struct WorktreeFile {
     /// `CRLF`. `None` for binary.
     pub eol: Option<&'static str>,
     /// The file was read in an encoding the person chose, other than UTF-8 or
-    /// UTF-16, yet its bytes are valid UTF-8 with non-ASCII in them: most
-    /// likely it was rewritten as UTF-8 since that choice was made.
+    /// UTF-16, yet its bytes are valid UTF-8 with non-ASCII: likely rewritten since.
     pub looks_like_utf8: bool,
     /// Read-only for where the file is (an outside or symlinked path, a `.git`
-    /// path), which no encoding changes: there is no save of any kind. Apart
-    /// from `unwritable`, which only rules out saving in this one encoding.
+    /// path), which no encoding changes; `unwritable` only rules out this encoding.
     pub path_read_only: bool,
-    /// True when the file was opened read-only: an outside-resolving symlink
-    /// or a `.git/` path (`path_read_only`), or text its encoding cannot write
-    /// back unchanged (`unwritable`). The UI must grey out Save and ignore the
-    /// dirty guard.
+    /// True when the file was opened read-only: an outside-resolving symlink or a
+    /// `.git/` path, or text its encoding cannot write back unchanged.
     #[serde(default)]
     pub read_only: bool,
-    /// The mtime of the bytes in `content`, [`format_mtime`]'s string, taken
-    /// from an `fstat` of the very descriptor the content was read from (see
-    /// [`read_nofollow_stat`]). `None` when the filesystem reports no mtime.
-    ///
-    /// It is the mtime as of BEFORE the read, never after: a post-read stat
-    /// would fold in a write that landed mid-read and hand the client a token
-    /// claiming freshness for content it does not have. Stamping early can only
-    /// err the safe way, by calling a fresh buffer stale.
+    /// The mtime of the bytes in `content`, from an `fstat` of the descriptor they
+    /// were read from, taken before the read so a stale buffer never looks fresh.
     pub modified: Option<String>,
     /// The size of the bytes read, from the same `fstat`. Half of the freshness
     /// token; see [`FileStamp`] for why mtime alone will not do.
     pub size: Option<u64>,
 }
 
-/// What "the file I opened" means on the wire: an mtime plus a size.
-///
-/// The editor sends this back with a save so the server can refuse to overwrite
-/// a file that moved underneath the buffer. Size is not decoration: mtime
-/// granularity is coarse on some filesystems (and deliberately coarsened by
-/// some kernels), so two writes inside one tick share a timestamp, which is
-/// precisely the racing-writer case the guard exists for. Both come from the
-/// same metadata call, so the second half is free.
-///
-/// Comparison is exact equality of both halves. When a filesystem reports no
-/// mtime at all, both sides are `None` and the guard degrades to size-only;
-/// that is stated rather than hidden, and it is still strictly better than the
-/// unconditional write it replaces.
+/// What "the file I opened" means on the wire: an mtime plus a size, compared
+/// exactly, so a write inside one mtime tick is still caught.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct FileStamp {
     /// The modification time from the shared formatter, or `None` when the filesystem reports none.
@@ -140,19 +107,14 @@ impl FileStamp {
     }
 }
 
-/// A save refused because the file is not what the client last read.
-///
-/// A dedicated error type (like [`EntryMissing`]) so the HTTP layer can answer
-/// 409 for it and carry the CURRENT stamp back: the browser needs it to offer
-/// "overwrite anyway" without a second round trip, and to re-baseline if the
-/// user reloads.
+/// A save refused because the file is not what the client last read: a dedicated
+/// type so the HTTP layer can answer 409 and carry the current stamp back.
 #[derive(Debug)]
 pub struct WriteConflict {
     /// The file's stamp as it is NOW, or `None` when it is gone.
     pub current: Option<FileStamp>,
-    /// True when the file was deleted underneath the editor. A separate rung
-    /// from "changed": the answer is close-or-keep, not reload, and a guarded
-    /// save must never silently resurrect a file someone removed.
+    /// True when the file was deleted underneath the editor: the answer is
+    /// close-or-keep, not reload, and a guarded save must never resurrect it.
     pub deleted: bool,
 }
 
@@ -174,12 +136,8 @@ impl std::fmt::Display for WriteConflict {
 
 impl std::error::Error for WriteConflict {}
 
-/// The ONE mtime formatter. Every surface that puts an mtime in a payload goes
-/// through it: the read route, the info panel, a save's success body, and a
-/// conflict's body. chrono prints a variable number of fractional digits, so
-/// two independent `to_rfc3339()` call sites can render the same instant as two
-/// different strings and a token comparison would then never match. There is a
-/// test asserting read, info and write all speak this one string.
+/// The ONE mtime formatter: chrono prints a variable number of fractional digits,
+/// so two `to_rfc3339()` call sites could render one instant as two strings.
 pub(crate) fn format_mtime(t: std::time::SystemTime) -> String {
     chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339()
 }
@@ -192,25 +150,13 @@ pub(crate) fn stamp_from_meta(meta: &std::fs::Metadata) -> FileStamp {
     }
 }
 
-/// Resolve `worktree/rel_path` for READ-only access, bypassing the literal
-/// `.git`-component rejection so `.git/*` files can be opened. Returns
-/// `(abs_path, is_git_dir, is_outside)`.
-///
-/// - `is_git_dir`: true when the canonical real path is inside a `.git` directory
-///   (the caller must set `read_only = true`).
-/// - `is_outside`: true when the canonical real path escapes the worktree via ANY
-///   symlink, intermediate or leaf. The caller must set `read_only = true` and
-///   skip the normal `O_NOFOLLOW` branch, reading from the resolved target instead.
-///   A dangling symlink whose parent cannot be canonicalized is an error.
-///
-/// Traversal attacks (absolute paths, `..`) are still rejected with an error.
-///
-/// `pub` rather than `pub(crate)` because `dux-web`'s `file_routes` calls it for
-/// the read-permissive resolver in `read_raw`.
+/// Resolve `worktree/rel_path` for READ-ONLY access, allowing `.git/*` paths.
+/// `is_git_dir` marks the file read-only; `is_outside` also reads the resolved target.
 ///
 /// # Errors
 ///
-/// Fails when the path is malformed, traverses out of the worktree, or cannot be resolved.
+/// Fails when the path is malformed, traverses out of the worktree, or cannot be
+/// resolved.
 pub fn resolve_worktree_path_for_read(
     worktree: &Path,
     rel_path: &str,
@@ -230,12 +176,8 @@ pub fn resolve_worktree_path_for_read(
     }
     let joined = worktree.join(rel_path);
 
-    // Canonicalize the FULL path so intermediate-directory symlinks (e.g.
-    // `evil/ -> /etc`) are followed and containment is checked against the
-    // real on-disk location, not the un-resolved textual path.
-    //
-    // For a leaf that does not yet exist (new file), canonicalize its parent
-    // and re-attach the leaf component so we get a real path we can check.
+    // Canonicalize the FULL path so intermediate-directory symlinks are followed and
+    // containment is checked against the real location; for a new leaf, its parent.
     let real = if let Ok(r) = std::fs::canonicalize(&joined) {
         r
     } else {
@@ -254,17 +196,13 @@ pub fn resolve_worktree_path_for_read(
         .map_err(|e| anyhow::anyhow!("cannot canonicalize worktree: {e}"))?;
     let is_outside = !real.starts_with(&real_worktree);
 
-    // Check whether the literal path contains a `.git` component. We check this
-    // first because the canonical path check below uses `real`, which for a
-    // not-yet-existing leaf is the parent-canonicalized path: a `.git/new-file`
-    // that doesn't exist would return false from the canonical check but true
-    // from the literal check.
+    // Check the literal `.git` component first: a not-yet-existing leaf resolves to
+    // its parent, so the canonical check would miss `.git/new-file`.
     let is_git_literal = rp
         .iter()
         .any(|c| c.to_str().is_some_and(|s| s.eq_ignore_ascii_case(".git")));
 
-    // Also check whether the canonical real path passes through a `.git`
-    // directory, covering symlinks that redirect INTO a `.git/` dir even when
+    // Then the canonical path, covering symlinks that redirect into `.git/` even when
     // the literal path has no `.git` component.
     let is_git_canonical = real.strip_prefix(&real_worktree).is_ok_and(|rel| {
         rel.components().any(|comp| {
@@ -278,15 +216,8 @@ pub fn resolve_worktree_path_for_read(
     Ok((joined, is_git, is_outside))
 }
 
-/// Read bytes from `abs_path` using `O_NOFOLLOW | O_RDONLY`, closing the
-/// TOCTOU window between the caller's stat and the actual read. On Linux,
-/// opening a symlink with `O_NOFOLLOW` fails with ELOOP. The caller must have
-/// already confirmed (via stat) that the target is the intended file; if a race
-/// causes the path to change to a symlink between stat and here, this open will
-/// fail rather than silently following the new link.
-///
-/// This is `pub` (not `pub(crate)`) because `dux-web`'s `file_routes` uses it
-/// for the TOCTOU-safe read in `read_raw` after `canonicalize()` (cross-crate call).
+/// Read bytes from `abs_path` with `O_NOFOLLOW | O_RDONLY`, refusing a symlink leaf
+/// so a swap between the caller's stat and the read fails instead of following.
 ///
 /// # Errors
 ///
@@ -295,15 +226,8 @@ pub fn read_nofollow(abs_path: &Path) -> anyhow::Result<Vec<u8>> {
     read_nofollow_stat(abs_path).map(|(bytes, _)| bytes)
 }
 
-/// Open `abs_path` with `flags | O_NOFOLLOW` for the editor, refusing anything
-/// that is not a regular file before a single byte moves.
-///
-/// The path can be swapped for a FIFO, a socket or a device between any check
-/// and the open, and opening a FIFO with no writer blocks until one appears,
-/// which for the editor is forever. So the open is non-blocking, the
-/// descriptor's own `fstat` decides (a stat of the path would be about
-/// whatever is there by then), and only a regular file goes on, with blocking
-/// I/O restored. `on_open_error` words a failed open for its caller.
+/// Open `abs_path` with `flags | O_NOFOLLOW`, non-blocking, and refuse anything
+/// but a regular file before restoring blocking I/O; `on_open_error` words a failure.
 pub(crate) fn open_regular_nofollow(
     abs_path: &Path,
     flags: rustix::fs::OFlags,
@@ -341,16 +265,7 @@ pub(crate) fn open_regular_nofollow(
 }
 
 /// [`read_nofollow`] plus the `fstat` of the descriptor the bytes came from,
-/// taken BEFORE the read.
-///
-/// The descriptor is what makes this worth having: a stat of the PATH names
-/// whatever is at that path now, which after a rename or a replace is a
-/// different file than the one that was read. `fstat` describes the open file
-/// itself, so the stamp and the content are guaranteed to be about the same
-/// inode. Taking it before the read rather than after is deliberate: a write
-/// that lands mid-read leaves us reporting the older mtime for newer content,
-/// which makes a fresh buffer look stale (a wasted re-check) instead of making
-/// a stale buffer look fresh (a lost edit).
+/// taken before the read so a mid-read write only makes a fresh buffer look stale.
 pub(crate) fn read_nofollow_stat(abs_path: &Path) -> anyhow::Result<(Vec<u8>, std::fs::Metadata)> {
     use rustix::fs::{Mode, OFlags};
     use std::io::Read;
@@ -365,15 +280,8 @@ pub(crate) fn read_nofollow_stat(abs_path: &Path) -> anyhow::Result<(Vec<u8>, st
     Ok((bytes, meta))
 }
 
-/// Read a worktree file's working copy as text, in the encoding its bytes say
-/// (see [`crate::text_encoding::decode`]). A missing file is an error. Binary
-/// content yields `binary: true` with empty `content`.
-///
-/// ANY symlink leaf is read with `read_only: true` regardless of where its
-/// target lives: `write_file` refuses all symlinks so the Save button would
-/// always fail for them; marking them read-only surfaces this immediately.
-/// `.git/` paths are always `read_only: true`.
-/// Dangling symlinks (target does not exist) return an error.
+/// Read a worktree file's working copy as text; any symlink leaf or `.git/` path
+/// is `read_only`, and binary content comes back empty with `binary` set.
 ///
 /// # Errors
 ///
@@ -382,10 +290,8 @@ pub fn read_file(worktree: &Path, rel_path: &str) -> anyhow::Result<WorktreeFile
     read_file_as(worktree, rel_path, None)
 }
 
-/// [`read_file`] in exactly the `requested` encoding when one is given: the
-/// person's answer to a fallback that read the file wrong. Bytes that are not
-/// valid in it are refused (a [`crate::text_encoding::DecodeRefused`]) rather
-/// than shown with replacement characters a save would write back.
+/// [`read_file`] in exactly the `requested` encoding when one is given, refusing
+/// bytes that are not valid in it rather than showing replacement characters.
 ///
 /// # Errors
 ///
@@ -396,28 +302,17 @@ pub fn read_file_as(
     rel_path: &str,
     requested: Option<&'static encoding_rs::Encoding>,
 ) -> anyhow::Result<WorktreeFile> {
-    // Use the read-permissive resolver (allows .git/ paths).
-    // `is_outside` is true when the canonical real path escapes the worktree
-    // via ANY symlink (intermediate or leaf), so an intermediate-dir symlink
-    // (e.g. `evil/ -> /etc`) is caught here before we ever reach the leaf check.
+    // The read-permissive resolver: `is_outside` covers any escaping symlink, so an
+    // intermediate directory symlink is caught here before the leaf check.
     let (path, is_git_dir, is_outside) = resolve_worktree_path_for_read(worktree, rel_path)?;
 
-    // No-follow stat: tells us (a) the entry kind, (b) whether it is a symlink,
-    // and (c) the size. For regular files the no-follow open below is identical
-    // to a regular open. For symlinks we need to additionally resolve the target
-    // to check containment.
+    // No-follow stat: the entry kind, whether it is a symlink, and the size; for
+    // symlinks the target is resolved separately for containment.
     let meta = std::fs::symlink_metadata(&path)?;
 
     let (bytes, read_meta, read_only) = if meta.file_type().is_symlink() || is_outside {
-        // Either the leaf itself is a symlink, OR an intermediate path component
-        // is a symlink that escapes the worktree. In both cases, resolve to the
-        // canonical real path and read from there.
-        //
-        // For an intermediate-symlink escape, `path` is not itself a symlink at
-        // the leaf but the canonical resolution already confirmed the real path
-        // is outside. We still read via the resolved path so O_NOFOLLOW on
-        // `path` would succeed (the leaf is a plain file), but reading via
-        // `canonicalize` is the consistent, safe choice in both cases.
+        // A symlink leaf, or an intermediate component escaping the worktree: read
+        // the canonical target, which is outside, and mark the file read-only.
         let target = std::fs::canonicalize(&path)?; // follows all symlinks
 
         // Stat the TARGET for the size check.
@@ -429,16 +324,12 @@ pub fn read_file_as(
             );
         }
 
-        // Open the TARGET file with O_NOFOLLOW pointing at the already-resolved
-        // target path. If the target changed to yet another symlink between
-        // canonicalize() and here, O_NOFOLLOW refuses it (the race window is
-        // millisecond-scale and the failure is safe).
+        // Open the resolved target with O_NOFOLLOW: if it became a symlink in the
+        // race since canonicalize, the open fails safely.
         let (bytes, read_meta) = read_nofollow_stat(&target)?;
 
-        // `read_only` is true when: the leaf is ANY symlink (write_file refuses
-        // all symlinks, so Save would always fail; mark it read-only up front),
-        // OR the real path is outside the worktree (is_outside), OR the path is
-        // inside .git/.
+        // Read-only when the leaf is any symlink (writes refuse them all), the real
+        // path is outside, or the path is inside `.git/`.
         (
             bytes,
             read_meta,
@@ -451,10 +342,8 @@ pub fn read_file_as(
                 meta.len()
             );
         }
-        // Regular file (or other non-symlink kind) confirmed to be inside the
-        // worktree by the resolver. Use O_NOFOLLOW so a time-of-check /
-        // time-of-use race that replaces the file with a symlink between our
-        // stat and open fails safely.
+        // A regular entry inside the worktree: O_NOFOLLOW makes a swap to a symlink
+        // between the stat and the open fail safely.
         let (bytes, read_meta) = read_nofollow_stat(&path)?;
         (bytes, read_meta, is_git_dir)
     };
@@ -462,11 +351,8 @@ pub fn read_file_as(
     // The stamp of the bytes just read, from the fstat of the descriptor they
     // came from. This is the token a later save sends back.
     let stamp = stamp_from_meta(&read_meta);
-    // Binary content goes out as binary, which the editor refuses to open.
-    // Never fall back to an empty string here: the editor would show an empty,
-    // editable buffer, and the stamp it carries is a valid one, so a save would
-    // replace the file. Text that cannot be written back unchanged in its
-    // encoding is still text, and goes out read-only instead.
+    // Binary content goes out as binary, never an empty editable buffer whose valid
+    // stamp would let a save replace the file; unwritable text goes out read-only.
     let decoded = crate::text_encoding::decode(&bytes, requested).map_err(anyhow::Error::new)?;
     let looks_like_utf8 = requested.is_some_and(|e| {
         e != encoding_rs::UTF_8 && e != encoding_rs::UTF_16LE && e != encoding_rs::UTF_16BE
@@ -502,17 +388,11 @@ pub fn read_file_as(
     })
 }
 
-/// Write `content` to `abs_path` with `O_WRONLY | O_CREAT | O_NOFOLLOW`, truncating once
-/// the descriptor is known to be a regular file (see [`open_regular_nofollow`]),
-/// the write-side counterpart of [`read_nofollow`]. The single open is what
-/// enforces the no-symlink rule: an ordinary truncating write follows a symlink
-/// at the leaf, so a stat that says "regular file" is worthless by the time the
-/// write runs if the entry can be replaced in between. With `O_NOFOLLOW` a
-/// symlink leaf fails the open with `ELOOP` and nothing is written, whether the
-/// link was there all along or appeared a microsecond ago.
+/// Write `content` to `abs_path` with `O_WRONLY | O_CREAT | O_NOFOLLOW`,
+/// truncating only once the descriptor is known to be a regular file.
 ///
-/// The permission bits match `std::fs::write` (0o666, masked by the process
-/// umask); they apply only when the file is created.
+/// The permission bits match `std::fs::write` (0o666, masked by the umask) and
+/// apply only when the file is created.
 ///
 /// # Errors
 ///
@@ -521,9 +401,8 @@ pub fn write_nofollow(abs_path: &Path, content: &str) -> anyhow::Result<()> {
     write_nofollow_stamped(abs_path, content).map(|_| ())
 }
 
-/// [`write_nofollow`] plus the stamp of the file it just wrote, taken by
-/// `fstat` on the same descriptor. That stamp is what a client re-baselines on
-/// so its OWN save never looks like somebody else's edit on the next check.
+/// [`write_nofollow`] plus the stamp of the file it just wrote, from `fstat` on
+/// the same descriptor, so the client can re-baseline its own save.
 ///
 /// # Errors
 ///
@@ -563,24 +442,8 @@ fn open_for_writing_error(e: rustix::io::Errno, abs_path: &Path) -> anyhow::Erro
     }
 }
 
-/// Write `content` over an EXISTING file only if it still matches `expected`.
-///
-/// Everything hangs off one descriptor. Stat-then-[`write_nofollow`] cannot work:
-/// that open truncates, so the other writer's work is gone before anything can be
-/// compared, and a stat is a statement about the path rather than about the file
-/// the write lands on. So: open `O_RDWR | O_NOFOLLOW` with NEITHER `O_CREAT` nor
-/// `O_TRUNC`, `fstat` that descriptor, compare, check that the bytes it holds are
-/// valid UTF-8 the editor could have shown, and only then `ftruncate` and write through
-/// it.
-///
-/// `ENOENT` is a conflict, not a create: with a token in hand the client is saying
-/// "update the file I read", and that file is gone. Resurrecting it would undo a
-/// deletion the user never saw.
-///
-/// The window this does NOT close is the human one, between the read that produced
-/// `expected` and the save; that is the window the guard REPORTS on rather than
-/// prevents. What remains after the guard is the microseconds between the `fstat`
-/// and the `ftruncate` on the same descriptor.
+/// Write `content` over an existing file only if it still matches `expected`,
+/// all through one descriptor; a missing file is a conflict, not a create.
 fn write_checked_existing(
     abs_path: &Path,
     content: &[u8],
@@ -609,32 +472,8 @@ fn write_checked_existing(
             deleted: false,
         }));
     }
-    // A stamp proves the client holds this version of the file, not that it
-    // was ever shown the content. A file that is not valid UTF-8 is served to
-    // the editor with no content, so a buffer holding a stamp for one (a draft
-    // the browser kept from before such files were refused, or a client that
-    // ignores the flag) was typed over nothing, and saving it would replace
-    // bytes nobody saw.
-    //
-    // The check is deliberately narrow. Only that case is refused: a file
-    // with a NUL was always served without content, so it never had the
-    // empty-buffer problem, and content the editor wrote itself must stay
-    // saveable. Past the read cap the file could not have been read at all, so
-    // a matching stamp there can only be one this client got back from its own
-    // save, which the route allows to grow past the cap.
-    //
-    // A save that states its encoding comes from a client that reads files in
-    // their own encodings, so it was shown the text it is saving, and that
-    // check does not apply: that is what lets a windows-1252 file be saved
-    // back as windows-1252, or converted to UTF-8 on purpose. A save with no
-    // encoding (an older page, or a draft one kept) is still held to it.
-    //
-    // A stated encoding is held to its own check instead, rather than trusting
-    // the client to have honoured the read's read-only: when the bytes on disk
-    // read in the save's encoding but that encoding cannot write them back
-    // unchanged, the save would quietly rewrite characters nobody edited, so it
-    // is refused. Bytes that do not read in it are a conversion from another
-    // encoding, a whole-file rewrite the person asked for.
+    // A stamp proves the client holds this version, not that it ever saw the content:
+    // refuse an unencoded save over non-UTF-8 bytes, and judge a stated encoding's round trip.
     if current.size <= MAX_EDITABLE_BYTES {
         let mut existing = Vec::new();
         (&f).take(MAX_EDITABLE_BYTES).read_to_end(&mut existing)?;
@@ -644,23 +483,16 @@ fn write_checked_existing(
                  showed its contents and saving would replace them; nothing was written"
             ),
             Some(save) => {
-                // Whose round trip matters depends on what the save is. In the
-                // encoding the file was read in, it rewrites those same bytes,
-                // which must come back unchanged. In another one it is a
-                // conversion: the old bytes are replaced whole, so only their
-                // reading has to be honest, and the new text answers for
-                // itself (the encoder's own exactness check).
+                // In the encoding the file was read in, the same bytes must come back
+                // unchanged; another encoding is a whole-file conversion, judged by its read.
                 let (judge_in, conversion) = match save.read_as {
                     Some((read, read_bom)) => (read, (read, read_bom) != (save.encoding, save.bom)),
                     // An older client says nothing about its read: judged in
                     // the target encoding, the conservative way.
                     None => (save.encoding, false),
                 };
-                // Whatever the save is, a read encoding the client states must
-                // decode the bytes on disk: if it cannot, the text being saved
-                // was not read from these bytes in it. (An older client states
-                // none; its target-encoding check below treats bytes that do
-                // not decode as a conversion, the conservative old behaviour.)
+                // A stated read encoding must decode the bytes on disk, or the text was
+                // not read from these bytes in it; an older client states none.
                 if (conversion || save.read_as.is_some())
                     && crate::text_encoding::decode(&existing, Some(judge_in)).is_err()
                 {
@@ -688,25 +520,15 @@ fn write_checked_existing(
         }
         f.rewind()?;
     }
-    // Truncate through the same descriptor rather than reopening: the check
-    // above is only worth something if nothing between it and the write can
-    // point at a different file.
+    // Truncate through the same descriptor: the check above is worth something only
+    // if nothing between it and the write can point at a different file.
     f.set_len(0)?;
     f.write_all(content)?;
     Ok(stamp_from_meta(&f.metadata()?))
 }
 
-/// Write text to a worktree file, creating it if it does not exist (the editor
-/// can save brand-new, uncommitted files). The only constraint is containment:
-/// the target (and, when creating, its parent directory) must stay inside the
-/// worktree. Refuses to write THROUGH a symlink (an existing one, or a dangling
-/// one whose target could appear between the boundary's existence check and the
-/// write) and refuses to write to a directory/fifo/device.
-///
-/// The stat below is what produces the readable per-case error messages; it is
-/// NOT what enforces the symlink rule, because an entry can be replaced between
-/// the stat and the write. The [`write_nofollow`] open is the enforcement, and
-/// it refuses a symlink leaf no matter when the link appeared.
+/// Write text to a worktree file, creating it if it does not exist, and refuse
+/// to write through a symlink or to a directory, fifo or device.
 ///
 /// # Errors
 ///
@@ -715,17 +537,8 @@ pub fn write_file(worktree: &Path, rel_path: &str, content: &str) -> anyhow::Res
     write_file_checked(worktree, rel_path, content, None)
 }
 
-/// [`write_file`] with an optional freshness guard.
-///
-/// The guard is opt-in BY PRESENCE: with `expected: None` this is byte for byte
-/// the old unconditional write, so the upload/drop route, an older browser tab,
-/// and any future writer keep working exactly as they did. With a stamp, the
-/// write is refused (a [`WriteConflict`]) unless the file still matches it; see
-/// [`write_checked_existing`] for why the comparison and the truncation have to
-/// share one descriptor.
-///
-/// Returns the file's stamp AFTER the write either way, so the caller can hand
-/// it back to the client as its new baseline.
+/// [`write_file`] with an optional freshness guard: a stamp refuses the write
+/// unless the file still matches it, and the fresh stamp is returned either way.
 pub(crate) fn write_file_checked(
     worktree: &Path,
     rel_path: &str,
@@ -736,26 +549,20 @@ pub(crate) fn write_file_checked(
 }
 
 /// The encoding a save writes its text in, and whether the bytes start with a
-/// byte-order mark: the pair a read handed out, or a conversion the person
-/// chose.
+/// byte-order mark: the pair a read handed out, or a conversion the person chose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SaveEncoding {
     /// The encoding.
     pub encoding: &'static encoding_rs::Encoding,
     /// Whether the bytes start with a byte-order mark.
     pub bom: bool,
-    /// The encoding (and mark) the client read the file in, which tells an
-    /// ordinary save (the same pair) from a conversion (any other). `None`
-    /// from an older client, which is held to the conservative check.
+    /// The encoding (and mark) the client read the file in, which tells an ordinary
+    /// save from a conversion; `None` from an older client, held to the conservative check.
     pub read_as: Option<(&'static encoding_rs::Encoding, bool)>,
 }
 
-/// Mark a refused leading U+FEFF as the file's own when the file on disk,
-/// read in the encoding the save says it was read in, starts with that
-/// character: the editor opened such a file read-only, so the refusal must not
-/// tell the person to delete a character they cannot reach. Any other error,
-/// or a file that cannot be read for this, is returned as it was; the answer
-/// only chooses the refusal's wording, never whether anything is written.
+/// Mark a refused leading U+FEFF as the file's own when the bytes on disk start
+/// with it in the stated read encoding, so the refusal names the right remedy.
 fn leading_mark_from_file(
     err: anyhow::Error,
     worktree: &Path,
@@ -799,14 +606,8 @@ fn leading_mark_from_file(
     })
 }
 
-/// [`write_file_checked`] with the text written in `encoding` rather than as
-/// its own UTF-8.
-///
-/// The text is encoded before anything else happens, so a character the
-/// encoding cannot hold is refused (a [`crate::text_encoding::Unmappable`],
-/// returned unwrapped so the HTTP layer can answer with its details) before the
-/// file is so much as opened. `None` is the old behaviour exactly: the text's
-/// own UTF-8 bytes, and the guard against saving over bytes that are not UTF-8.
+/// [`write_file_checked`] with the text written in `encoding` rather than as its
+/// own UTF-8, encoding it before the file is opened.
 ///
 /// # Errors
 ///
@@ -848,22 +649,12 @@ pub fn write_file_encoded(
             // Overwrite an existing regular file.
         }
         Ok(_) => anyhow::bail!("not a regular file: {rel_path}"),
-        // With a token in hand this is not a create at all, whatever the
-        // filesystem looks like: the client is saying "update the file I
-        // read", and that file is gone. Validating the parent first answered a
-        // question nobody asked, and when the parent had gone too (an agent
-        // removing a whole directory, the common way this happens) the browser
-        // got a create-validation refusal instead of the deleted conflict the
-        // save-conflict dialog knows how to offer. `write_checked_existing`
-        // opens without O_CREAT, so it reports the conflict rather than
-        // resurrecting anything.
+        // With a token this is not a create: the file it read is gone, and
+        // `write_checked_existing` opens without O_CREAT to report the deleted conflict.
         Err(_) if expected.is_some() => {}
         Err(_) => {
-            // Creating a new file: the parent directory must already exist and
-            // resolve INSIDE the worktree. `is_under` canonicalizes it, so a
-            // symlinked/escaping parent (which the boundary's existence check
-            // skips for a not-yet-existing target) is rejected here, and a
-            // missing parent fails too (no implicit `mkdir -p`).
+            // Creating: the parent must exist and resolve inside the worktree, with no
+            // implicit `mkdir -p` and no symlinked or escaping parent.
             let parent = path.parent().unwrap_or(worktree);
             if !is_under(worktree, parent) {
                 anyhow::bail!(
@@ -878,10 +669,8 @@ pub fn write_file_encoded(
         }
     }
     match expected {
-        // A conflict must reach the caller AS a `WriteConflict` (the HTTP layer
-        // downcasts it for the 409 and its body), so it is the one error here
-        // that is not re-wrapped with the path suffix; its own message already
-        // says what happened.
+        // A conflict must reach the caller as a `WriteConflict` (the HTTP layer
+        // downcasts it for the 409), so it is not re-wrapped with the path suffix.
         Some(stamp) => write_checked_existing(&path, &bytes, stamp, encoding).map_err(|e| {
             if e.downcast_ref::<WriteConflict>().is_some() {
                 e
@@ -894,13 +683,11 @@ pub fn write_file_encoded(
     }
 }
 
-/// Create a new EMPTY file at `rel_path`. Refuses to overwrite an existing entry
-/// (file, dir, or symlink), refuses `.git`/traversal/escape, and, like
-/// `write_file`, requires the parent to already exist inside the worktree (no
-/// implicit `mkdir -p`). Uses `File::create_new` so the create itself is
-/// TOCTOU-safe: if another process creates the file in the race window between
-/// our existence check and the actual create, this call fails instead of
-/// silently overwriting.
+/// Create a new EMPTY file at `rel_path`, refusing to overwrite an existing entry
+/// and requiring the parent to exist inside the worktree.
+///
+/// `File::create_new` makes the create itself TOCTOU-safe: a file created in the
+/// race window fails instead of being overwritten.
 ///
 /// # Errors
 ///
@@ -925,10 +712,8 @@ pub fn create_file(worktree: &Path, rel_path: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Create a new directory at `rel_path`, creating missing intermediate
-/// components (VS Code "New Folder: a/b/c"). Refuses to overwrite an existing
-/// entry, refuses `.git`/traversal, and refuses if the nearest existing
-/// ancestor escapes the worktree or resolves into `.git`.
+/// Create a new directory at `rel_path`, creating missing intermediate components,
+/// and refuse to overwrite an existing entry or create outside the worktree.
 ///
 /// # Errors
 ///
@@ -939,10 +724,8 @@ pub fn create_dir(worktree: &Path, rel_path: &str) -> anyhow::Result<()> {
     if path.symlink_metadata().is_ok() {
         anyhow::bail!("refusing to create directory, entry already exists: {rel_path}");
     }
-    // The target does not exist yet, so `resolve_worktree_path`'s existence-gated
-    // containment check did not run for it. Walk up to the nearest ancestor that
-    // DOES exist and check containment there instead, since intermediate
-    // components may be created and any of them could be a symlink.
+    // The target does not exist, so containment was not checked for it: walk up to
+    // the nearest existing ancestor, since intermediates may be created as symlinks.
     let mut ancestor = path.as_path();
     loop {
         match ancestor.parent() {
@@ -968,17 +751,8 @@ pub fn create_dir(worktree: &Path, rel_path: &str) -> anyhow::Result<()> {
     create_dir_from_root(worktree, rel_path)
 }
 
-/// Create `rel_path`'s missing components one at a time, each relative to the
-/// directory handle of the one before it, starting from a handle on the ROOT
-/// opened without creating it.
-///
-/// `create_dir_all` on the joined path would happily recreate the root itself:
-/// a worktree removed while the request was in flight came back as an empty
-/// directory with no git registration behind it. Pinned this way, a root that
-/// is gone fails the open, and one removed after the open fails the first
-/// `mkdirat` (an unlinked directory takes no new entries), so the root is never
-/// recreated. Symlinked intermediate directories are still followed, exactly
-/// as before; containment was checked by the caller.
+/// Create `rel_path`'s missing components relative to a handle on the root, which
+/// `create_dir_all` would recreate if a worktree was removed mid-request.
 fn create_dir_from_root(worktree: &Path, rel_path: &str) -> anyhow::Result<()> {
     use rustix::fs::{Mode, OFlags};
     let mut fd = rustix::fs::open(
@@ -1020,25 +794,10 @@ fn create_dir_from_root(worktree: &Path, rel_path: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Rename/move `from_rel` to `to_rel` (file or directory). Refuses: a missing
-/// source, an existing destination (no overwrite), `.git`/traversal/escape on
-/// either side, and a destination whose parent is missing or escapes the
-/// worktree or resolves into `.git`.
+/// Rename or move `from_rel` to `to_rel`, refusing a missing source and an existing
+/// destination; the source is resolved without following it, the destination through it.
 ///
-/// The SOURCE is resolved WITHOUT following it, exactly as [`delete_entry`]
-/// does and for the same reason: `rename(2)` moves the directory ENTRY, so
-/// moving a symlink moves the link and never touches whatever it points at.
-/// Resolving through it would refuse to move a link whose target escapes the
-/// worktree, an entry the tree already shows and the user can already delete,
-/// and that refusal would have named a file the user never touched. Only the
-/// literal path and its PARENT's containment matter for the source.
-///
-/// The DESTINATION keeps the following resolver, because a destination reached
-/// through a symlinked directory really would write outside the tree.
-///
-/// It moves only with a clearance for both ends (see [`crate::destructive`]):
-/// `clear` is asked once the move is otherwise valid, right before anything
-/// moves. A symbolic link is judged at its own path, never followed.
+/// The move needs a clearance for both ends, asked right before anything moves.
 ///
 /// # Errors
 ///
@@ -1080,22 +839,16 @@ pub fn rename_entry<'c>(
     })
 }
 
-/// Why [`rename_no_replace`] did not rename. The occupied-destination case is
-/// its own variant because the caller phrases it differently: it is a refusal
-/// dux promises, not an I/O failure.
+/// Why [`rename_no_replace`] did not rename; the occupied-destination case has its
+/// own variant because the caller phrases it as a refusal, not an I/O failure.
 #[derive(Debug)]
 enum RenameNoReplaceError {
     DestinationExists,
     Failed(std::io::Error),
 }
 
-/// Which of the two code paths inside [`rename_no_replace_reporting`] actually
-/// answered. It exists to make the choice OBSERVABLE, because the result alone
-/// cannot tell the two apart: for every input a test can construct, a stat
-/// followed by [`std::fs::rename`] returns exactly the same
-/// [`RenameNoReplaceError::DestinationExists`] that the kernel flag returns.
-/// The difference is only WHICH code ran, so that is what gets reported and
-/// asserted.
+/// Which of the two code paths in [`rename_no_replace_reporting`] answered, made
+/// observable because the result alone cannot distinguish them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RenameMechanism {
     /// `renameat_with(RenameFlags::NOREPLACE)` answered, by renaming or by
@@ -1105,22 +858,8 @@ enum RenameMechanism {
     StatThenRename,
 }
 
-/// Rename `src` onto `dst`, refusing an occupied destination in one syscall.
-///
-/// A stat followed by [`std::fs::rename`] is not the same promise: `rename(2)`
-/// silently overwrites (measured: file-onto-file and directory-onto-empty-
-/// directory both succeed), so another client can create the destination in the
-/// window between the two calls and lose it, and dux is explicitly multi-client
-/// with no trash to recover from. `renameat_with(RenameFlags::NOREPLACE)` puts the
-/// refusal in the rename call itself. rustix maps that flag to `RENAME_NOREPLACE`
-/// on Linux and to `renameatx_np`'s `RENAME_EXCL` on macOS, which are dux's two
-/// supported targets.
-///
-/// The fallback is narrow: a filesystem with no `renameat2` (and macOS before
-/// 10.12, where rustix finds no `renameatx_np` and answers `ENOSYS`) reports
-/// `ENOSYS`/`EINVAL`/`ENOTSUP`, and only there does this stat first and rename
-/// after, which is the older racy pair. There and only there does the TOCTOU
-/// window still exist.
+/// Rename `src` onto `dst`, refusing an occupied destination in one syscall; the
+/// stat-then-rename fallback runs only where the kernel flag is unimplemented.
 fn rename_no_replace(src: &Path, dst: &Path) -> Result<(), RenameNoReplaceError> {
     rename_no_replace_reporting(src, dst).1
 }
@@ -1164,11 +903,8 @@ fn rename_no_replace_reporting(
     }
 }
 
-/// Join `rel_path` onto the worktree for an operation that acts on the
-/// directory ENTRY rather than on what it points at (delete, and a rename's
-/// source). Applies the literal guards only, and deliberately does NOT follow
-/// the leaf: see [`delete_entry`] and [`rename_entry`] for why the leaf may
-/// legitimately be a symlink pointing anywhere at all.
+/// Join `rel_path` onto the worktree for an operation on the directory ENTRY,
+/// applying the literal guards and deliberately not following the leaf.
 fn entry_literal_path(worktree: &Path, rel_path: &str) -> anyhow::Result<PathBuf> {
     use std::path::Component;
     let rp = Path::new(rel_path);
@@ -1180,15 +916,8 @@ fn entry_literal_path(worktree: &Path, rel_path: &str) -> anyhow::Result<PathBuf
                 Component::ParentDir | Component::Prefix(_) | Component::RootDir
             )
         })
-        // `Path::components()` normalizes away a non-leading `.` segment, so
-        // `sub/.` does NOT surface a `Component::CurDir` above even though the
-        // raw string contains one. Check the raw, unnormalized string instead:
-        // a trailing `.` makes `symlink_metadata` dereference the preceding
-        // symlink (POSIX resolves `.` against the target directory) AND makes
-        // `Path::parent()` on the joined path strip the symlink component too,
-        // so the parent-containment check below would run against the
-        // always-safe worktree root while `remove_dir_all` acted on the
-        // symlink's external target. See `delete_refuses_curdir_component`.
+        // `Path::components()` drops a non-leading `.`, so check the raw string: a
+        // trailing `.` resolves `symlink_metadata` and `parent()` through the symlink.
         || rel_path.split('/').any(|seg| seg == ".")
     {
         anyhow::bail!("invalid worktree path: {rel_path}");
@@ -1202,10 +931,8 @@ fn entry_literal_path(worktree: &Path, rel_path: &str) -> anyhow::Result<PathBuf
     Ok(worktree.join(rel_path))
 }
 
-/// Containment for an entry resolved by [`entry_literal_path`]: checked on the
-/// PARENT directory (canonicalized, so an intermediate symlink that escapes
-/// the worktree is still caught), not on the leaf, since the leaf may
-/// legitimately be an escaping symlink.
+/// Containment for an entry from [`entry_literal_path`], checked on the parent so an
+/// intermediate symlink that escapes the worktree is caught.
 fn check_entry_parent_contained(
     worktree: &Path,
     path: &Path,
@@ -1221,23 +948,11 @@ fn check_entry_parent_contained(
     Ok(())
 }
 
-/// Delete `rel_path`: a file or symlink is removed with `remove_file` (a
-/// symlink removes the LINK, never its target); a directory is removed
-/// recursively with `remove_dir_all`. Refuses `.git`/traversal/escape and
-/// refuses to delete the worktree root itself. Permanent: there is no trash on
-/// the server (worktrees are user data, and deletion here is the explicit,
-/// confirmed action the caller asked for).
+/// Delete `rel_path`: a file or symlink with `remove_file` (the link, never its
+/// target), a directory recursively; the worktree root itself is refused.
 ///
-/// Deliberately does NOT call `resolve_worktree_path`: that resolver checks
-/// containment of the FOLLOWED realpath, which is the wrong check for delete.
-/// Deleting a symlink removes the directory entry (the link), never its
-/// target, so an escaping-target symlink is a legitimate delete target: only
-/// the literal path and its PARENT's containment matter here.
-///
-/// It goes only with a clearance for exactly that path (see
-/// [`crate::destructive`]): `clear` is asked once the delete is otherwise
-/// valid, right before anything is removed. A symbolic link is judged at its
-/// own path, never followed.
+/// It deliberately does not follow the leaf, since deleting a symlink removes the
+/// entry and an escaping target is a legitimate delete target.
 ///
 /// # Errors
 ///
@@ -1292,16 +1007,8 @@ pub enum EntryKind {
     Other,
 }
 
-/// What git has to say about the entry. An enum rather than an `Option` of
-/// codes because these are genuinely different answers and collapsing any two
-/// of them into `null` makes the panel lie.
-///
-/// Two of the variants exist because of the SAME failure: `git status` lists
-/// nothing at all for an ignored path or for anything inside a nested
-/// repository, so with only `Clean` to fall back on the panel called every
-/// file under `node_modules`, `target` and every vendored subrepo "tracked and
-/// unmodified". The editor's tree is a plain filesystem browser with no ignore
-/// filter, so those paths are one right-click away.
+/// What git has to say about the entry: one variant per honest answer, since
+/// collapsing any two into `null` would make the panel lie.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum GitStatusView {
@@ -1347,29 +1054,15 @@ pub struct WorktreeEntryInfo {
     /// The symlink's target as stored on disk (not resolved), for a symlink.
     pub(crate) symlink_target: Option<String>,
     /// The TARGET's mtime and size, present only when this entry is a symlink
-    /// whose target could be stat'd. `None` for everything else, so presence is
-    /// the client's test rather than a sentinel value.
-    ///
-    /// The route carries two stamps because its consumers ask different
-    /// questions. The info panel describes the LINK, permanently: following it
-    /// would print a mode, a size and an mtime belonging to a file the user did
-    /// not ask about. [`read_file`] reads THROUGH the link and stamps the
-    /// descriptor it actually read from, so the editor's freshness check must
-    /// compare against this target stamp or a symlinked open file reads as stale
-    /// forever and its banner can never be retired.
-    ///
-    /// The mtime goes through the same [`format_mtime`] as every other timestamp
-    /// on the wire, because two formatters would silently disagree on the same
-    /// instant.
+    /// whose target could be stat'd; the editor's freshness check compares these.
     pub(crate) target_modified: Option<String>,
     pub(crate) target_size: Option<u64>,
     /// What git says about it.
     pub git: GitStatusView,
 }
 
-/// Render permission bits the way `ls -l` does: three rwx triplets, with
-/// setuid/setgid/sticky folded onto the matching execute position (lower-case
-/// when that execute bit is also set, upper-case when it is not).
+/// Render permission bits the way `ls -l` does, with setuid/setgid/sticky folded
+/// onto the matching execute position.
 pub(crate) fn symbolic_permissions(mode: u32) -> String {
     let mut out = String::with_capacity(9);
     let triplet = |shift: u32, special: bool, special_lower: char, special_upper: char| {
@@ -1393,11 +1086,8 @@ pub(crate) fn symbolic_permissions(mode: u32) -> String {
     out
 }
 
-/// Returned by [`entry_info`] when the path resolved cleanly but nothing is
-/// there. A distinct type, not just a message, so the HTTP layer can answer
-/// 404 for it and 400 for a REFUSED path: "it is gone" and "you may not look
-/// at that" are different answers, and the browser's info panel only
-/// self-dismisses on the first.
+/// Returned by [`entry_info`] when the path resolved cleanly but nothing is there,
+/// so the HTTP layer can answer 404 rather than 400 for a refused path.
 #[derive(Debug)]
 pub struct EntryMissing(pub String);
 
@@ -1411,17 +1101,8 @@ impl std::error::Error for EntryMissing {}
 
 /// Describe one worktree entry for the editor's read-only info panel.
 ///
-/// Containment is the SAME boundary every other editor operation uses:
-/// `resolve_worktree_path` refuses an absolute path, any `..` or `.` segment, a
-/// `.git` component anywhere, and (for a path that exists, or a dangling symlink)
-/// anything whose realpath escapes the worktree or lands inside a `.git` directory.
-///
-/// That last check refuses a symlink escaping the tree, and the reason is the
-/// TARGET PATH STRING rather than the target's contents: the stat is
-/// `symlink_metadata`, so nothing is followed, a symlink is described as itself,
-/// and no size, mode or mtime of the host file leaks. What would leak is
-/// `symlink_target`, which the panel prints verbatim, and `/root/.ssh/id_ed25519`
-/// is a disclosure on its own.
+/// A symlink is described by its own path, never followed; one that escapes the
+/// tree is refused because the target path alone would be a disclosure.
 ///
 /// # Errors
 ///
@@ -1452,9 +1133,8 @@ pub fn entry_info(worktree: &Path, rel_path: &str) -> anyhow::Result<WorktreeEnt
         EntryKind::Dir => None,
         _ => Some(meta.len()),
     };
-    // The shared formatter, not a second `to_rfc3339()` call site: the editor
-    // compares this string against the one the read route sent, and chrono's
-    // variable fractional digits would make two formatters silently disagree.
+    // The shared formatter: the editor compares this string against the read route's,
+    // and two `to_rfc3339()` call sites could disagree on the same instant.
     let modified = meta.modified().ok().map(format_mtime);
     let bits = meta.permissions().mode() & 0o7777;
     let symlink_target = if ft.is_symlink() {
@@ -1464,10 +1144,8 @@ pub fn entry_info(worktree: &Path, rel_path: &str) -> anyhow::Result<WorktreeEnt
     } else {
         None
     };
-    // The FOLLOWING stat, for a symlink only, and only for the freshness
-    // fields. A dangling or unreadable target simply leaves them absent; it is
-    // not an error, because the panel's own answer does not depend on it. See
-    // the field docs on `target_modified` for why both stamps exist.
+    // The following stat, for a symlink only and only for the freshness fields: a
+    // dangling or unreadable target leaves them absent, not an error.
     let (target_modified, target_size) = if ft.is_symlink() {
         match std::fs::metadata(&path) {
             Ok(target) => (target.modified().ok().map(format_mtime), Some(target.len())),
@@ -1497,17 +1175,8 @@ pub fn entry_info(worktree: &Path, rel_path: &str) -> anyhow::Result<WorktreeEnt
     })
 }
 
-/// What git says about ONE non-directory entry, asked in the order that keeps
-/// each answer honest.
-///
-/// The order matters, and each step exists because the step after it cannot
-/// tell the difference on its own:
-///
-/// 1. Who OWNS this path? A nested clone or a submodule is opaque to the
-///    worktree's repository, which lists nothing for anything inside one.
-/// 2. What does `git status` say? A code here is the definitive answer.
-/// 3. Nothing from status means one of two things, and only one of them is
-///    "clean": an ignored path is listed nowhere either.
+/// What git says about one non-directory entry: its owning repository first, then
+/// `git status`, then the ignore probe, since status lists an ignored path nowhere.
 fn entry_git_status(
     worktree: &Path,
     rel_path: &str,

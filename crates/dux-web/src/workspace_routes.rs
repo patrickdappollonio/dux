@@ -1,51 +1,25 @@
 //! The REST reads for the projects/sessions/sidebar "spine".
 //!
-//! - `GET /api/v1/workspace` is the whole document, and the one the browser reads.
-//!   Terminals ride here as ONE flat collection, each tagged with its owner. A
-//!   browser reads it once at boot and is then pushed the same bytes over
-//!   `/ws/events` on every change, so N tabs no longer answer one change with N
-//!   identical GETs; `rev` is the revision the push carries, so a client can order
-//!   what it fetched against what it was pushed.
-//! - `GET /api/v1/projects`, `GET /api/v1/sessions` and `GET /api/v1/sessions/:id`
-//!   are the thin reads: a documented programmability surface, separate from the
-//!   document the browser consumes, and each has always carried a `terminals` array
-//!   on the owner. Moving terminals to a flat collection changed what the BROWSER
-//!   receives and deliberately not these, so they re-nest each owner's terminals
-//!   through [`SessionWithTerminals`] and [`ProjectWithTerminals`].
-//! - `GET /api/v1/terminals` lists every terminal flat and owner-tagged, standalone
-//!   ones included, each with `remote_viewers`: how many browsers have it open,
-//!   counted like an agent's. Only those driving it, or that lost their connection
-//!   while driving it, hold up closing it. A device with any part of a row open is
-//!   attached to the whole row, so an agent's terminal counts its agent's browsers
-//!   too.
-//! - The thin reads answer from the engine at the request; the workspace document is
-//!   the last one pushed, so a client reading right after its own change reads a thin one.
-//! - `GET /api/v1/sessions` also lists, after the live agents, each agent a followed
-//!   delete is still removing, with `"removing": true` and no terminals, until the
-//!   delete's record finishes; the workspace document drops it when the delete starts.
-//! - Its live rows carry `remote_viewers`, how many browsers have the agent open:
-//!   those with a socket on it now and those whose socket was lost while driving it,
-//!   within the presence grace (every tab of one browser profile counted once). The pushed workspace document
-//!   leaves the count out, or every attach would re-push it, and so does
-//!   `GET /api/v1/sessions/{id}`, which keeps the create replay's shape.
+//! `GET /api/v1/workspace` is the whole document the browser reads: terminals
+//! as one flat, owner-tagged collection, pushed over `/ws/events` with `rev` so
+//! a client can order what it fetched against what it was pushed. The thin
+//! reads `GET /api/v1/projects`, `/api/v1/sessions` and `/api/v1/sessions/:id`
+//! are the programmability surface, and they re-nest each owner's terminals
+//! through [`SessionWithTerminals`] and [`ProjectWithTerminals`].
 //!
-//! A nested terminal entry carries a tagged `owner` field. That is additive and it
-//! is kept, not hidden behind a parallel stripped-down type: the tag says out loud
-//! what the nesting only implied. It is also pinned. `tests/ws_transport.rs` asserts
-//! the exact key set of a terminal entry on every response that can carry one, the
-//! thin reads and the idempotent 200 replay; the session-create 201 is not in that
-//! list, because a session just created owns no terminals, and what it pins instead
-//! is that the array is present and empty rather than missing.
+//! `GET /api/v1/terminals` lists every terminal flat and owner-tagged,
+//! standalone ones included, each with `remote_viewers`: the browsers with its
+//! row open. Only those driving it, or that lost their connection while driving
+//! it, hold up closing it. The thin reads answer from the engine at the request;
+//! the workspace document is the last one pushed.
 //!
-//! `POST /api/v1/sessions` and its replay also reuse [`SessionWithTerminals`]. The
-//! replay always does, so it and a later GET of that session agree field for field;
-//! the create's `201` does so only when the session view is available and otherwise
-//! answers with a minimal id-only body.
+//! `GET /api/v1/sessions` also lists, after the live agents, each agent a
+//! followed delete is still removing, with `"removing": true` and no terminals.
+//! A nested terminal entry's tagged `owner` field is pinned by
+//! `tests/ws_transport.rs` against the exact key set of every response.
 //!
-//! Status codes:
-//! - 200 with the JSON body.
-//! - 404 for an unknown session id on the per-session read.
-//! - 503 if the engine actor is gone.
+//! Status codes: 200 with the JSON body, 404 for an unknown session id on the
+//! per-session read, 503 when the engine actor is gone.
 
 use axum::{
     Json, Router,
@@ -59,10 +33,8 @@ use serde::Serialize;
 
 use crate::server::AppState;
 
-/// A `SessionView` with the session's terminals nested under it, which is the
-/// shape `GET /api/v1/sessions` and `GET /api/v1/sessions/:id` have always
-/// served. `flatten` keeps every session field exactly where it was, so this
-/// adds the array back and changes nothing else.
+/// A `SessionView` with its terminals nested under it, the shape the thin session
+/// reads serve; `flatten` keeps every session field where it was.
 #[derive(Serialize)]
 pub(crate) struct SessionWithTerminals {
     #[serde(flatten)]
@@ -87,8 +59,7 @@ impl SessionWithTerminals {
         }
     }
 
-    /// This row with its count of browsers, read from the attachment
-    /// registry, the one record of who is attached to what.
+    /// This row with its count of browsers, from the attachment registry.
     fn counting_viewers(mut self, attachments: &dux_core::attachments::Attachments) -> Self {
         let scope = dux_core::attachments::Scope {
             agents: [self.session.id.clone()].into(),
@@ -99,9 +70,8 @@ impl SessionWithTerminals {
     }
 }
 
-/// A `ProjectView` with the project's OWN project terminals nested under it, the
-/// shape `GET /api/v1/projects` has always served. A project does not absorb its
-/// agents' terminals: those are nested on the agent, exactly as before.
+/// A `ProjectView` with its own project terminals nested under it; a project does
+/// not absorb its agents' terminals.
 #[derive(Serialize)]
 struct ProjectWithTerminals {
     #[serde(flatten)]
@@ -109,10 +79,9 @@ struct ProjectWithTerminals {
     terminals: Vec<TerminalView>,
 }
 
-/// Re-nest the spine's flat, owner-tagged collection under the owners the thin reads
-/// document, as `(by session id, by project id)`. The match over the owner is
-/// EXHAUSTIVE with no wildcard arm, so a new kind of owner has to be answered for
-/// here rather than silently vanishing from these endpoints.
+/// Re-nest the flat, owner-tagged terminals under the owners the thin reads
+/// document, as `(by session id, by project id)`. The owner match has no wildcard
+/// arm, so a new owner kind fails to compile until it is answered for here.
 fn nest_terminals_by_owner(
     terminals: Vec<TerminalView>,
 ) -> (
@@ -133,17 +102,15 @@ fn nest_terminals_by_owner(
                 .entry(project_id.clone())
                 .or_default()
                 .push(terminal),
-            // Owned by nothing, so it nests under nothing and is dropped here on
-            // purpose: these endpoints answer what one session or project has.
-            // `GET /api/v1/workspace` is the only read that claims to be complete.
+            // Standalone terminals nest under nothing, so they are dropped here:
+            // these reads answer what one session or project has.
             TerminalOwnerView::Standalone { .. } => {}
         }
     }
     (by_session, by_project)
 }
 
-/// Upper bound on the `:id` path segment before any lookup (matches the
-/// length-bounding convention for path params elsewhere).
+/// Upper bound on the `:id` path segment, checked before any lookup.
 const MAX_ID_LEN: usize = 128;
 
 /// The 503 returned when the engine actor is gone, so a dead engine is
@@ -156,8 +123,7 @@ fn engine_unavailable() -> Response {
         .into_response()
 }
 
-/// The workspace read routes. Literal segments are registered before the
-/// parameterized `:id` route regardless of framework ordering guarantees.
+/// The workspace read routes.
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/workspace", get(get_workspace))
@@ -168,13 +134,8 @@ pub fn routes() -> Router<AppState> {
 }
 
 async fn get_workspace(State(state): State<AppState>) -> Response {
-    // The engine loop's cached serialization, not a per-request re-projection: it is
-    // already a JSON string with its `rev` embedded, so it goes back raw rather than
-    // being deserialized to be re-serialized. These are the exact bytes the push
-    // frame carries, which is what makes the two orderable.
-    // The run clock rides in a header, outside the cached bytes, for the same
-    // reason it rides beside the pushed frame's document: the browser ages the
-    // verdicts against it.
+    // Returned raw so these are the exact bytes the push frame carries; the run
+    // clock rides in a header because the browser ages verdicts against it.
     match state.engine.spine_json().await {
         Some(json) => (
             [
@@ -218,15 +179,13 @@ async fn get_projects(State(state): State<AppState>) -> Response {
 struct TerminalWithViewers {
     #[serde(flatten)]
     terminal: TerminalView,
-    /// Browsers with the terminal's row open, every tab of one browser profile
-    /// counted once.
+    /// Browsers with the terminal's row open, every tab of one browser profile once.
     remote_viewers: usize,
 }
 
 impl TerminalWithViewers {
-    /// The terminal with the browsers attached to its row, which is what
-    /// closing it is judged against: its agent's row for an agent's terminal,
-    /// its terminal row, every tab of it, for any other.
+    /// The terminal with the browsers attached to its row, which is what closing it
+    /// is judged against: its agent's row, or its own terminal row.
     fn counting(terminal: TerminalView, attachments: &dux_core::attachments::Attachments) -> Self {
         let mut scope = dux_core::attachments::Scope {
             ptys: [terminal.id.clone()].into(),

@@ -1,33 +1,17 @@
 //! REST verbs for companion terminals: create and delete a terminal for
-//! either owner. Live terminal byte I/O rides
-//! the nested PTY sockets `/ws/sessions/:id/terminals/:tid/pty` and
+//! either owner. Live terminal byte I/O rides the nested PTY sockets
+//! `/ws/sessions/:id/terminals/:tid/pty` and
 //! `/ws/projects/:id/terminals/:tid/pty` (see `server.rs`); these routes manage
 //! only the terminal's lifecycle.
 //!
 //! A session terminal nests under its session, a project terminal under its
-//! project, and a standalone terminal has no owner to nest under, so it lives at
-//! the un-nested `/api/v1/terminals` and takes no path parameter: nothing has to
-//! exist first. Each address serves its own kind only, so a `:tid` belonging to a
-//! different owner, or to none, is a 404 rather than a way past ownership.
+//! project, and a standalone terminal lives un-nested at `/api/v1/terminals`
+//! with no path parameter. Each address serves its own kind only, and ownership
+//! is enforced before every delete, because `DeleteTerminal` looks a terminal up
+//! by id alone and checks nothing.
 //!
-//! Ownership of `:tid` against the path owner is enforced before every delete,
-//! because `DeleteTerminal` looks a terminal up by id alone and checks nothing.
-//!
-//! `POST /api/v1/terminals/reorder` reorders every companion terminal, all three
-//! owners, as one flat global list, and its body is the complete set of ids in the
-//! desired order. Runtime-only, with no persistence.
-//!
-//! `POST /api/v1/terminals/place` moves one project or standalone terminal's row
-//! in the agents list's manual order: right after the agent it names, or first.
-//!
-//! A project or standalone terminal is one tab of a terminal row, which has an
-//! id of its own (`trow-N`) for its whole life. The rows have un-nested
-//! addresses, since a row id names its owner already and no other kind of row
-//! answers to it: `POST /api/v1/terminal-rows/:row/terminals` adds a tab,
-//! `POST /api/v1/terminal-rows/:row/reorder` puts the tabs in a new order, and
-//! `DELETE /api/v1/terminal-rows/:row` closes the row, every tab of it; a row
-//! that is not open is a 404 on each. One tab closes at its own terminal
-//! address, as any terminal does.
+//! The terminal-row addresses add a tab to a project or standalone row and
+//! reorder or close that row; one tab closes at its own terminal address.
 
 use axum::{
     Json, Router,
@@ -51,10 +35,6 @@ use crate::rest_common::{
 use crate::server::AppState;
 use std::sync::{Arc, OnceLock};
 
-/// The companion-terminal routes. Session terminals nest under
-/// `/sessions/:id` and project terminals under `/projects/:id`, so the owner is
-/// resolved/validated from the path, exactly like the other resource-nested REST
-/// routes.
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/sessions/{id}/terminals", post(create_terminal))
@@ -70,9 +50,6 @@ pub fn routes() -> Router<AppState> {
             "/api/v1/projects/{id}/terminals/{tid}",
             delete(delete_project_terminal),
         )
-        // The literal `reorder` segment is registered BEFORE the `{tid}` delete
-        // so a router without literal-over-parameter precedence cannot read a
-        // reorder or a place as a terminal id.
         .route("/api/v1/terminals/reorder", post(reorder_terminals))
         .route("/api/v1/terminals/place", post(place_terminal_in_list))
         .route("/api/v1/terminals", post(create_standalone_terminal))
@@ -91,9 +68,8 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/terminal-rows/{row}", delete(delete_terminal_row))
 }
 
-/// 201 body for a terminal create: the new terminal's id (used to open the nested
-/// PTY socket) plus its display label, and for a project or standalone terminal
-/// the id of the row it is a tab of.
+/// 201 body for a terminal create: the new terminal's id, its display label, and
+/// for a project or standalone terminal the id of its row.
 #[derive(Serialize)]
 struct CreatedTerminal {
     terminal_id: String,
@@ -103,8 +79,7 @@ struct CreatedTerminal {
 }
 
 /// `POST /api/v1/sessions/:id/terminals`: create a companion terminal for a
-/// session. Runs through the dedicated engine request; it mints no status, so no
-/// `X-Connection-Id` scoping is needed here.
+/// session; it mints no status, so no `X-Connection-Id` scoping is needed.
 async fn create_terminal(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -137,8 +112,7 @@ async fn create_terminal(
 }
 
 /// `POST /api/v1/projects/:id/terminals` creates a project terminal: a plain
-/// shell at the project's repo root with no agent attached. Mirrors
-/// `create_terminal`, with the project (not a session) resolved from the path.
+/// shell at the project's repo root with no agent attached.
 async fn create_project_terminal(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -176,10 +150,7 @@ async fn create_project_terminal(
 }
 
 /// `POST /api/v1/terminals` creates a standalone terminal: a plain shell in the
-/// user's home directory, owned by nothing. Un-nested and parameterless, because
-/// there is no owner to resolve and nothing that has to exist first, which is
-/// exactly why the two routes above each begin by resolving theirs and this one
-/// does not.
+/// user's home directory, owned by nothing, so the route is un-nested.
 async fn create_standalone_terminal(
     State(state): State<AppState>,
     Query(operation): Query<OperationQuery>,
@@ -206,9 +177,7 @@ async fn create_standalone_terminal(
 }
 
 /// `DELETE /api/v1/terminals/:tid` deletes a standalone terminal, enforcing
-/// through the same exhaustive `is_at_route` that `:tid` really is standalone: an
-/// owned terminal is a 404 here, so the un-nested address cannot be used to
-/// sidestep the cross-owner rejections on the nested ones.
+/// through `is_at_route` that it really is standalone; an owned one is a 404.
 async fn delete_standalone_terminal(
     State(state): State<AppState>,
     Path(tid): Path<String>,
@@ -243,10 +212,8 @@ async fn delete_terminal(
     if let Err(resp) = resolve_worktree(&state, id.clone()).await {
         return resp.into_response();
     }
-    // Route membership is decided by the owner type's exhaustive
-    // `is_at_route`: an unknown terminal, one owned by a different session, or a
-    // PROJECT terminal (whose id could otherwise collide with a session id) is a
-    // 404, never a cross-owner delete.
+    // Route membership is decided by the owner's exhaustive `is_at_route`: an
+    // unknown terminal or another owner's is a 404, never a cross-owner delete.
     match state.engine.terminal_owner_of(tid.clone()).await {
         Some(owner) if owner.is_at_route(TerminalRoute::Session(&id)) => {}
         _ => return unknown_terminal(),
@@ -270,9 +237,7 @@ async fn delete_project_terminal(
     if state.engine.project_path(id.clone()).await.is_none() {
         return unknown_project();
     }
-    // Route membership through the same exhaustive `is_at_route`: a session-owned
-    // terminal is a 404 on the project route, exactly as a project terminal is on
-    // the session route.
+    // The same exhaustive `is_at_route`: a session-owned terminal is a 404 here.
     match state.engine.terminal_owner_of(tid.clone()).await {
         Some(owner) if owner.is_at_route(TerminalRoute::Project(&id)) => {}
         _ => return unknown_terminal(),
@@ -280,17 +245,14 @@ async fn delete_project_terminal(
     dispatch_delete(&state, tid, &headers, &operation, &force, &client).await
 }
 
-/// Body for the global terminal reorder: the complete set of terminal ids in the
-/// desired order. Mirrors the sessions `reorder-global` shape.
+/// Body for the global terminal reorder: every terminal id, in the desired order.
 #[derive(Deserialize)]
 struct ReorderTerminalsBody {
     terminal_ids: Vec<String>,
 }
 
-/// `POST /api/v1/terminals/reorder`. The flat model's drag for terminals: reorder
-/// every companion terminal (all three owners) as one global list.
-/// `terminal_ids` must be the complete terminal set; the engine validates strictly
-/// and stamps each terminal's runtime `sort_order`. Runtime-only, so no persistence.
+/// `POST /api/v1/terminals/reorder` reorders every companion terminal as one
+/// global list; `terminal_ids` must be the complete set. Runtime-only.
 async fn reorder_terminals(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -320,9 +282,8 @@ struct PlaceTerminalBody {
     after_agent: Option<String>,
 }
 
-/// `POST /api/v1/terminals/place`. The agents list's drag for a project or
-/// standalone terminal row: the engine refuses an unknown terminal and an
-/// agent's own, which is not a list row. Runtime-only, so no persistence.
+/// `POST /api/v1/terminals/place` moves a project or standalone terminal's row to
+/// just after the agent it names, or first; runtime-only.
 async fn place_terminal_in_list(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -344,10 +305,8 @@ async fn place_terminal_in_list(
     }
 }
 
-/// `POST /api/v1/terminal-rows/:row/terminals` adds a terminal as the last tab
-/// of a project or standalone terminal row. It opens where a new row of that
-/// kind opens, with the same environment, and answers as a create does, the
-/// `Location` being the new terminal's own address.
+/// `POST /api/v1/terminal-rows/:row/terminals` adds a terminal as the row's last
+/// tab, with the environment a new row of that kind gets.
 async fn add_terminal_row_tab(
     State(state): State<AppState>,
     Path(row): Path<String>,
@@ -387,18 +346,15 @@ async fn add_terminal_row_tab(
     }
 }
 
-/// 200 body for a row reorder: the lowest workspace revision certain to show
-/// the new order, read as for an agent's tab reorder. A pushed document made
-/// before the reorder can arrive after this answer, so the browser keeps its
-/// own order until a document at or past this revision replaces it.
+/// 200 body for a row reorder: the lowest workspace revision certain to show the
+/// new order, read as for an agent's tab reorder.
 #[derive(Serialize)]
 struct ReorderedRowTabs {
     min_workspace_rev: u64,
 }
 
-/// `POST /api/v1/terminal-rows/:row/reorder`: put the row's tabs in the order
-/// `terminal_ids` gives, which must be every tab of the row. The row keeps its
-/// place in the list. Runtime-only, so no persistence.
+/// `POST /api/v1/terminal-rows/:row/reorder` puts the row's tabs in the order
+/// `terminal_ids` gives, which must be every tab of the row. Runtime-only.
 async fn reorder_terminal_row_tabs(
     State(state): State<AppState>,
     Path(row): Path<String>,
@@ -420,9 +376,8 @@ async fn reorder_terminal_row_tabs(
         .await
     {
         Ok(_) => {
-            // Read once the engine has applied the reorder: the document
-            // published by then may or may not show it, and every later one
-            // does.
+            // Read after the engine applied the reorder: this document may not
+            // show it, and every later one does.
             let published = state
                 .engine
                 .workspace_docs()
@@ -439,8 +394,7 @@ async fn reorder_terminal_row_tabs(
 }
 
 /// `DELETE /api/v1/terminal-rows/:row` closes a row of project or standalone
-/// terminals, every tab of it: refused over a device driving the row or one
-/// that lost its connection while driving it, as closing one of its tabs is.
+/// terminals, every tab of it, refusing over a device that drives it.
 async fn delete_terminal_row(
     State(state): State<AppState>,
     Path(row): Path<String>,

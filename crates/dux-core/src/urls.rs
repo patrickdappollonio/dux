@@ -1,8 +1,5 @@
-//! THE single home for every dux URL that any surface links to.
-//!
-//! Both the TUI and the web UI render these, so a link that lives in only one
-//! surface's source is a link that will eventually disagree with the other.
-//! Add a constant here rather than a string literal in a component.
+//! Every dux URL any surface links to, in one place so the terminal UI and the
+//! web UI cannot disagree.
 
 /// The marketing/documentation site.
 pub const WEBSITE: &str = "https://getdux.app";
@@ -10,26 +7,22 @@ pub const WEBSITE: &str = "https://getdux.app";
 /// The generated docs section of the website.
 pub const DOCS: &str = "https://getdux.app/docs";
 
-/// `owner/repo`, the one place the coordinates are spelled out. Everything
-/// below is built from it so a rename is a one-line change.
+/// `owner/repo`: the one place the coordinates are spelled out.
 pub(crate) const REPO_SLUG: &str = "patrickdappollonio/dux";
 
 /// The source repository.
 pub(crate) const REPO: &str = "https://github.com/patrickdappollonio/dux";
 
-/// The releases index. Also the fallback destination when there is no release
-/// matching the running version (a dev build, or a tag GitHub has not published
-/// a release for).
+/// The releases index, and the fallback when no release matches the running
+/// version.
 pub const RELEASES: &str = "https://github.com/patrickdappollonio/dux/releases";
 
-/// The GitHub REST API root. Injectable at the call site so tests can point a
-/// fetcher at a local server instead of the network.
+/// The GitHub REST API root; callers pass it in, so tests can point at a local
+/// server instead of the network.
 pub const GITHUB_API_BASE: &str = "https://api.github.com";
 
-/// The web page for one release tag, e.g. `v0.6.0`.
-///
-/// Prefer the `html_url` the API hands back when you have it; this is for the
-/// case where only a version string is in hand.
+/// The web page for one release tag, e.g. `v0.6.0`; prefer the API's `html_url`
+/// when you have it, as this needs only the version string.
 pub fn release_tag(version: &str) -> String {
     format!("{RELEASES}/tag/{version}")
 }

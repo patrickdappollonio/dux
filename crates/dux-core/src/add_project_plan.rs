@@ -1,30 +1,15 @@
-//! The add-project preflight DECISION, core-owned so the TUI and the web can
-//! never disagree on WHICH action + warning fires for a given inspection.
-//!
-//! Split of responsibility:
-//! core owns the DECISION and returns a STABLE TYPED code carrying its
-//! structured data (path, default-branch name); each surface maps the code to
-//! its own copy. The exception is the branch warning, whose sentences both
-//! surfaces print word for word: those live in [`crate::add_project_prose`].
-//! The decision is pinned by the shared test-vector matrix below (the
-//! `agent_search` style), so the branch-selection logic stays single-source.
-//!
-//! Precedence (highest first): blocked > init > unborn-commit > known-checkout >
-//! heuristic-warn > ready. The `can_checkout_default` rule rides the plan: only
-//! the known-default warning may offer to check out the default branch first.
+//! Pure add-project preflight decision and base-branch selection shared by TUI
+//! and web; shared branch-warning prose lives in [`crate::add_project_prose`].
 
 use crate::git::RepoPathKind;
 use crate::worker::BranchWarningKind;
 
-/// The raw git observations an add-project preflight collects, fed to
-/// [`add_project_plan`]. Pure data so the decision is unit-testable without
-/// running git (each surface runs the git probes, then calls the plan).
+/// Git observations collected during add-project preflight and passed to [`add_project_plan`].
 #[derive(Clone, Debug)]
 pub struct AddProjectInspection {
     /// How the path classifies (`repo_path_kind`).
     pub path_kind: RepoPathKind,
-    /// The repo's current branch, or `None` for a detached HEAD (no branch to
-    /// compare, so no "not on default" warning).
+    /// The repo's current branch, or `None` on a detached HEAD.
     pub current_branch: Option<String>,
     /// The result of `branch_warning_kind` for the current branch, or `None`
     /// when the branch is the default (or the repo is detached / has no commits).
@@ -34,15 +19,13 @@ pub struct AddProjectInspection {
     pub has_commits: bool,
 }
 
-/// The add-project action the surface must take, as a typed code (never a
-/// rendered string).
+/// Typed preflight outcome for adding a project path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AddProjectAction {
     /// The path is not a git repository: offer to initialize one.
     Init,
-    /// The path is inside an existing work tree or git dir: blocked from being
-    /// added as its own project. `root` names the containing work-tree root when
-    /// known (a git-dir hit carries `None`).
+    /// The path is inside an existing work tree or git dir and cannot be added;
+    /// `root` is `None` when inside a git dir.
     Blocked {
         /// The containing work tree's root, when known.
         root: Option<String>,
@@ -54,12 +37,10 @@ pub enum AddProjectAction {
     Ready,
 }
 
-/// The add-project warning code (never a rendered string). The surface renders
-/// its own copy from this.
+/// Branch warning emitted alongside a ready add-project plan.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AddProjectWarning {
-    /// No warning: the repo is on its default branch (or the action is not
-    /// `Ready`).
+    /// No warning: the repo is on its default branch or not `Ready`.
     None,
     /// The repo is on a non-default branch and dux resolved the default for
     /// certain, so it may offer to check it out first.
@@ -72,9 +53,7 @@ pub enum AddProjectWarning {
     NotOnDefaultBranchUnknown,
 }
 
-/// The composed add-project plan: the typed action + warning code, plus the
-/// `can_checkout_default` rule (only the known-default warning may offer a
-/// switch). Rendered per surface.
+/// Preflight decision returned by [`add_project_plan`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AddProjectPlan {
     /// What adding the path will do, or why it cannot.
@@ -85,12 +64,9 @@ pub struct AddProjectPlan {
     pub can_checkout_default: bool,
 }
 
-/// Compose the add-project plan from a raw inspection, applying the precedence
-/// blocked > init > unborn-commit > known-checkout > heuristic-warn > ready.
-/// Pure: no git, no I/O.
+/// Computes the add-project plan without I/O, in precedence order:
+/// blocked > init > unborn commit > known default > heuristic warning > ready.
 pub fn add_project_plan(inspection: &AddProjectInspection) -> AddProjectPlan {
-    // 1-2. Path classification wins first: a git-internal / subdir path is
-    // blocked, a non-repo path offers init. Neither carries a branch warning.
     match &inspection.path_kind {
         RepoPathKind::InsideWorkTree { root } => {
             return AddProjectPlan {
@@ -115,14 +91,10 @@ pub fn add_project_plan(inspection: &AddProjectInspection) -> AddProjectPlan {
                 can_checkout_default: false,
             };
         }
-        // A bare/work-tree root, or an indeterminate git result, falls through to
-        // the commit/branch rungs (indeterminate fails OPEN into a normal add, so
-        // a transient git failure never hijacks the flow with the init path).
+        // Indeterminate fails open so a transient git error does not offer `git init`.
         RepoPathKind::BareRoot | RepoPathKind::WorkTreeRoot | RepoPathKind::Indeterminate => {}
     }
 
-    // 3. Unborn HEAD (no commits): needs an initial commit before it can back a
-    // worktree. The branch warning is moot until then.
     if !inspection.has_commits {
         return AddProjectPlan {
             action: AddProjectAction::NeedsInitialCommit,
@@ -131,9 +103,6 @@ pub fn add_project_plan(inspection: &AddProjectInspection) -> AddProjectPlan {
         };
     }
 
-    // 4-5. Ready to add. A detached HEAD (no current branch) carries no
-    // "not on default" warning. Otherwise the branch-warning code decides:
-    // Known offers a checkout, Heuristic warns without one.
     let (warning, can_checkout_default) =
         match (&inspection.current_branch, &inspection.branch_warning) {
             (Some(_), Some(BranchWarningKind::Known { default_branch })) => (
@@ -154,12 +123,8 @@ pub fn add_project_plan(inspection: &AddProjectInspection) -> AddProjectPlan {
     }
 }
 
-/// The branch a project's new worktrees start from, decided once when the
-/// project is added (and again when the user checks out its default branch).
-///
-/// The kind is part of the answer because each surface picks the TONE of its
-/// "New worktrees will branch from ..." line from it: the remote's default is
-/// what a user expects and reads as neutral, anything else is a warning.
+/// Base branch for a project's new worktrees; the variant tells surfaces
+/// whether to render the base note neutrally or as a warning.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProjectBase {
     /// The remote's default branch (`origin/HEAD`).
@@ -203,15 +168,8 @@ pub enum DefaultCheckout {
     StayOnCurrent,
 }
 
-/// Which branch becomes a project's base when it is added.
-///
-/// `check_out_default` is the add dialog's "Check out the default branch
-/// before adding" box: ticked, the folder moves to the default and the project
-/// branches from it; unticked, the project branches from wherever the folder
-/// is, which is exactly what the dialog tells the user. A detached HEAD has no
-/// branch to stay on, so it takes the default when one is known and `main`
-/// otherwise, the same fallback every other path uses.
-/// Pure: the caller runs the git probes.
+/// Selects a project's base branch at add time without I/O, falling back
+/// to `remote_default` or `"main"` on a detached HEAD.
 pub fn project_base_at_add(
     current_branch: Option<&str>,
     remote_default: Option<&str>,
@@ -235,9 +193,6 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    /// One row of the shared decision matrix (the `agent_search` style): an
-    /// inspection and the plan it MUST produce. Both surfaces render their own
-    /// strings from these codes, but neither may disagree on which code fires.
     struct Vector {
         name: &'static str,
         inspection: AddProjectInspection,
@@ -250,7 +205,6 @@ mod tests {
         all
     }
 
-    /// The rows whose folder cannot be added as it is.
     fn vectors_that_stop_short() -> Vec<Vector> {
         vec![
             Vector {
@@ -318,7 +272,6 @@ mod tests {
         ]
     }
 
-    /// The rows whose folder is ready to add, each with its branch warning.
     fn vectors_that_are_ready() -> Vec<Vector> {
         vec![
             Vector {
@@ -405,8 +358,6 @@ mod tests {
         }
     }
 
-    /// One row of the base-branch matrix: what the add knows and which branch
-    /// new worktrees must then start from.
     struct BaseVector {
         name: &'static str,
         current_branch: Option<&'static str>,

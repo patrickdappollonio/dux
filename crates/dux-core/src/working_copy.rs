@@ -1,14 +1,5 @@
 //! The sentences both surfaces say about a working copy that is gone from disk,
-//! and about putting one back.
-//!
-//! A managed agent can lose the directory it lives in: a coding CLI that merges
-//! its own branch and deletes it takes the worktree with it, from inside. dux
-//! cannot prevent that (its own worktree manager already refuses to remove an
-//! occupied directory), so what is owed is an honest verdict and a way out.
-//!
-//! The copy lives here, in one place, because the changes panel, the agent row,
-//! the info panel, the confirmation dialog and the status line all say it, on
-//! two surfaces, and a second wording is a second thing that can be wrong.
+//! and about putting one back, in one place so the two surfaces cannot drift.
 
 use std::path::Path;
 
@@ -23,18 +14,16 @@ pub enum RecreatedBranch {
     /// The branch was still in the repository and is checked out again. The
     /// agent's commits are exactly where it left them.
     CheckedOut,
-    /// The branch was gone locally but still on the remote, so it was created
-    /// again from the remote-tracking ref. It holds everything that had been
-    /// pushed and nothing after that.
+    /// The branch was gone locally but still on the remote, so it was created again
+    /// from the remote-tracking ref, holding everything that had been pushed.
     RecreatedFromRemote(String),
-    /// The branch was gone everywhere, so it was created again from the
-    /// project's source branch. It holds none of the commits it held before.
+    /// The branch was gone everywhere, so it was created again from the project's
+    /// source branch, holding none of its old commits.
     RecreatedFrom(String),
 }
 
-/// The refusal when something already occupies the folder dux was about to
-/// check a branch out into: whatever is there is somebody's, so dux leaves it
-/// alone. `then` says what the user can do about it.
+/// The refusal when something already occupies the folder dux was about to check a
+/// branch out into: dux leaves whatever is there alone.
 pub(crate) fn occupied_folder_refusal(folder: &Path, then: &str) -> crate::status_text::StatusText {
     crate::status_text![
         q(shorten_home(folder)),
@@ -42,23 +31,13 @@ pub(crate) fn occupied_folder_refusal(folder: &Path, then: &str) -> crate::statu
     ]
 }
 
-/// Put a managed working copy back at the path it already had, from the branch
-/// it already names.
-///
-/// The SAME path is the whole point: the coding CLIs key their conversation
-/// history by directory path, so a working copy recreated anywhere else leaves
-/// the agent unable to resume the conversation the user is trying to get back
-/// to. What is not coming back is the content: this is a checkout, not a
-/// restore, and whatever was uncommitted in the deleted directory is gone.
-///
-/// Refuses rather than overwrites when something already occupies the path.
-/// dux is putting a directory back, and a directory that is already there is
-/// somebody's, whether a working copy that reappeared or an unrelated folder.
+/// Put a managed working copy back at the same path, from the branch it already
+/// names: the coding CLIs key their conversation history by directory path.
 ///
 /// # Errors
 ///
-/// Fails when something already occupies the path, or a git step to check the branch out again
-/// fails.
+/// Fails when something already occupies the path, or a git step to check the
+/// branch out again fails.
 pub fn recreate_working_copy(
     repo_path: &Path,
     worktree_path: &Path,
@@ -76,10 +55,8 @@ pub fn recreate_working_copy(
                 )
             ));
         }
-        // The same fail-closed rule the verdict uses: a stat that failed for a
-        // reason other than "nothing is there" means dux does not know whether
-        // the old working copy is still sitting at this path, and checking a
-        // branch out over it is not a guess dux may take.
+        // Fail closed like the verdict: an indeterminate stat means dux cannot know
+        // whether the old copy is still here, so it checks no branch out over it.
         crate::git::DirectoryPresence::Indeterminate => {
             return Err(anyhow!(
                 "dux could not read {}, so it does not know whether the old working copy is still \
@@ -89,17 +66,11 @@ pub fn recreate_working_copy(
             ));
         }
     }
-    // git still holds the registration of the directory the agent deleted, and
-    // with it the branch as checked out, so both arms below fail without this.
-    // Only THIS path's registration: a repository-wide prune takes any sibling
-    // agent whose directory is unreachable at that instant with it.
+    // git still registers the deleted directory and holds the branch checked out
+    // there; only this path's registration is forgotten, not a repository-wide prune.
     crate::git::forget_missing_worktree_registration(repo_path, worktree_path)?;
-    // LOCAL only. `branch_exists` also answers Some for a branch that survives
-    // only as a remote-tracking ref, and checking that out would put the agent
-    // on a detached HEAD rather than on its branch. A branch that is gone
-    // locally but still on the remote gets its own arm, because its pushed
-    // commits are recoverable and starting again from the source branch would
-    // throw them away without saying so.
+    // Local only: a remote-tracking ref would check out a detached HEAD. A branch
+    // gone locally but on the remote gets its own arm, since its pushed commits survive.
     match crate::git::branch_exists(repo_path, branch_name) {
         Some(crate::git::BranchLocation::Local) => {
             crate::git::add_worktree_existing_branch_at(repo_path, worktree_path, branch_name)?;
@@ -129,9 +100,7 @@ pub fn recreate_working_copy(
     }
 }
 
-/// Why the changes region is quiet for a MANAGED agent whose working copy is
-/// gone. Names the path, says what happened to a process still running there,
-/// and says what has to happen before the agent can run again.
+/// Why the changes region is quiet for a MANAGED agent whose working copy is gone.
 pub(crate) fn missing_working_copy_reason(worktree: &Path) -> String {
     format!(
         "The working copy at {} no longer exists on disk, so dux cannot show this agent's \
@@ -142,13 +111,7 @@ pub(crate) fn missing_working_copy_reason(worktree: &Path) -> String {
 }
 
 /// Why the changes region is quiet for a managed agent whose working copy dux
-/// could not stat at all.
-///
-/// Deliberately hedged, and deliberately not the missing sentence: an
-/// unreadable parent, a stale handle and a mount that is down all fail the same
-/// stat a deletion does, and telling the user their working copy was deleted
-/// when it is sitting safely on a mount that is merely down would have them
-/// recreate a branch that never needed recreating.
+/// could not stat: unreadable is not the same fact as deleted.
 pub(crate) fn unreachable_working_copy_reason(worktree: &Path) -> String {
     format!(
         "dux could not read the working copy at {}, so it cannot say whether this agent has \
@@ -158,9 +121,8 @@ pub(crate) fn unreachable_working_copy_reason(worktree: &Path) -> String {
     )
 }
 
-/// The same fact for a STANDALONE agent, whose directory is the user's own.
-/// dux never creates, moves or removes that folder, so the remedy is the user's
-/// rather than a button.
+/// The same fact for a STANDALONE agent, whose folder is the user's own: dux
+/// never creates, moves or removes it, so the remedy is the user's.
 pub(crate) fn missing_folder_reason(folder: &Path) -> String {
     format!(
         "The folder {} no longer exists on disk, so dux cannot show this agent's changes. \
@@ -175,12 +137,7 @@ pub(crate) fn missing_folder_reason(folder: &Path) -> String {
 pub const MISSING_WORKING_COPY_LABEL: &str = "working copy missing";
 
 /// The one line the info panel shows on both surfaces when a MANAGED agent's
-/// working copy is gone.
-///
-/// Short rather than the changes panel's full sentence: the info panel already
-/// names the worktree path on the row above, and a paragraph in a definition
-/// list is a paragraph nobody reads. Pinned verbatim against the browser's copy,
-/// like the confirmation body.
+/// working copy is gone: short, because the panel already names the path.
 pub const MISSING_WORKING_COPY_INFO_LINE: &str =
     "The working copy no longer exists on disk. Recreate it to get this agent running again.";
 
@@ -189,12 +146,8 @@ pub const MISSING_WORKING_COPY_INFO_LINE: &str =
 pub const MISSING_FOLDER_INFO_LINE: &str =
     "The folder no longer exists on disk. Restore it, or delete this agent.";
 
-/// Why the changes region is quiet for one agent, or `None` when it is not.
-///
-/// The one place both surfaces and the wire ask, so a directory that is gone
-/// reads the same everywhere. `kind` picks which remedy the missing-directory
-/// sentence offers, because dux can put its own working copy back and never
-/// touches the user's own folder.
+/// Why the changes region is quiet for one agent, or `None` when it is not: the
+/// one place both surfaces and the wire ask, so a gone directory reads the same.
 pub fn quiet_reason(
     status: crate::git::FolderRepoStatus,
     directory: &Path,
@@ -239,8 +192,7 @@ fn distinct_names(providers: &[String]) -> Vec<String> {
 }
 
 /// Several provider names as one subject, each marked as a name, with `last`
-/// before the final one: "Codex", "Codex or Opencode", "Codex, Opencode and
-/// Copilot".
+/// before the final one: "Codex, Opencode and Copilot".
 fn providers_joined(names: &[String], last: &str) -> Prose {
     let mut joined = Prose::new();
     for (index, name) in names.iter().enumerate() {
@@ -258,15 +210,6 @@ const FOLDER_FOLLOWING_CLIS: [&str; 2] = ["claude", "grok"];
 
 /// What one tab still running in a deleted working copy does once the copy is
 /// back, decided per CLI.
-///
-/// Measured against the real CLIs. The Claude CLI never notices its directory
-/// going, and once one exists at the same path again it keeps working in it with
-/// its conversation intact; the Grok CLI behaves like it, which is assumed from
-/// the CLI's description rather than measured separately. The Codex CLI answers every turn with "invalid cwd"
-/// from the moment the directory goes and stays stuck there after the recreate,
-/// until it is quit and resumed in the new folder. `OpenCode` and Copilot have not
-/// been measured, so they get the cautious answer rather than a promise, and so
-/// does any other CLI configured as a provider.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RunningTabFate {
     /// It follows the folder by itself: Claude and Grok.
@@ -280,10 +223,8 @@ pub(crate) enum RunningTabFate {
 }
 
 impl RunningTabFate {
-    /// `command` is the file name of the provider's command, which names the
-    /// CLI whatever the provider is called, and `resume` is whether the
-    /// provider's configuration carries resume arguments, the same answer
-    /// every launch asks.
+    /// `command` is the provider's command file name and `resume` whether its
+    /// configuration carries resume arguments, as every launch asks.
     pub(crate) fn of(command: &str, resume: ConversationResume) -> Self {
         if FOLDER_FOLLOWING_CLIS
             .iter()
@@ -307,9 +248,8 @@ pub enum ConversationResume {
     StartsFresh,
 }
 
-/// The providers of the tabs running in a deleted working copy, one entry per
-/// tab, sorted by what each does once the copy is back. The confirmation, its
-/// restart checkbox and the final are all written from this, on both surfaces.
+/// The providers of the tabs running in a deleted working copy, one entry per tab,
+/// sorted by what each does once the copy is back.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct RunningTabs {
     /// The providers of the tabs that follow the folder by themselves.
@@ -350,13 +290,8 @@ fn sentences(parts: impl IntoIterator<Item = Prose>) -> Prose {
     joined
 }
 
-/// What the tabs still running in the deleted directory do once the working copy
-/// is back, in the sentences the confirmation and the final both say.
-///
-/// Written from the tabs that are actually RUNNING, not the agent's slot-tab
-/// mirror: a dormant claude slot beside a live codex extra is the stuck CLI, and
-/// naming the mirror would promise the user the opposite of what happens. One
-/// sentence per fate present, each naming every provider it is about.
+/// What the tabs still running in the deleted directory do once the working copy is
+/// back, in the sentences the confirmation and the final both say.
 pub fn recreate_running_tab_clause(tabs: &RunningTabs) -> String {
     recreate_running_tab_prose(tabs).plain()
 }
@@ -396,12 +331,7 @@ fn left_running_prose(providers: &[String]) -> Prose {
 }
 
 /// The label of the confirmation's restart checkbox, naming the providers of the
-/// tabs it restarts: "Restart the Codex tab so it continues in the new copy",
-/// "Restart the Codex and Opencode tabs so they continue in the new copy".
-///
-/// `restartable` holds one entry per tab, so two tabs of one provider read as
-/// plural while the provider is named once. Pinned against the browser's
-/// `recreateRestartCheckboxProse` by `tests/fixtures/prose_cross_language.json`.
+/// tabs it restarts, plural by tab count and each provider named once.
 pub fn recreate_restart_checkbox_prose(restartable: &[String]) -> Prose {
     let tail = if restartable.len() == 1 {
         " tab so it continues in the new copy"
@@ -414,25 +344,8 @@ pub fn recreate_restart_checkbox_prose(restartable: &[String]) -> Prose {
         .text(tail)
 }
 
-/// What recreating the working copy costs, said plainly in the confirmation.
-///
-/// The uncommitted work in the old directory is gone with the directory: dux is
-/// checking the branch out again, not restoring what was deleted. The
-/// conversation may survive because the coding CLIs key their history by
-/// directory path, which is the whole reason the working copy is recreated at
-/// the SAME path rather than a fresh one.
-/// All three branch arms are stated because asking git which one applies would
-/// run a subprocess to open a dialog. The final status names the arm that
-/// actually ran.
-///
-/// `conversation` is the agent's provider's own answer rather than a
-/// constant: a provider that keeps no directory-scoped history (copilot ships
-/// with no resume arguments) would have this dialog promising something that
-/// cannot happen, and the same path buys it nothing.
-///
-/// `running` are the tabs running right now, or the slot tab alone when none
-/// is: the dialog is about to ask for a checkout under whatever is live, and
-/// with nothing live it still says what starting one would mean.
+/// What recreating the working copy costs, said plainly in the confirmation: the
+/// old directory's uncommitted work is gone, and the conversation may survive.
 pub fn recreate_confirm_body(
     worktree: &Path,
     branch_name: &str,
@@ -443,9 +356,8 @@ pub fn recreate_confirm_body(
     recreate_confirm_prose(worktree, branch_name, source_branch, conversation, running).plain()
 }
 
-/// [`recreate_confirm_body`] as prose, the path, every branch and every
-/// provider marked so each surface draws them as chips. Pinned against the
-/// browser's `recreateConfirmProse` by `tests/fixtures/prose_cross_language.json`.
+/// [`recreate_confirm_body`] as prose, with the path, branch and providers marked
+/// so each surface draws them as chips.
 pub fn recreate_confirm_prose(
     worktree: &Path,
     branch_name: &str,
@@ -721,19 +633,7 @@ fn unrestarted_sentences(live: &RunningTabs, report: &TabRestartReport) -> [Opti
     ]
 }
 
-/// The success sentence, naming the path and what actually happened to the
-/// branch.
-///
-/// Takes the outcome rather than an optional start point so the three arms
-/// cannot collapse into two: a branch rebuilt from the remote holds the agent's
-/// own pushed commits, and a branch rebuilt from the source branch holds none
-/// of them, which is not a difference to leave to a caller's `Option`.
-///
-/// `live` are the tabs running when the checkout landed: empty says nothing was
-/// running and the tail is about dormant tabs, and anything else names what
-/// those processes do next. `restart` is what dux did when the confirmation
-/// asked it to restart the tabs that cannot follow the folder, and replaces
-/// their sentence.
+/// The success sentence, naming the path and what actually happened to the branch.
 pub(crate) fn recreate_success_message(
     agent_label: &str,
     worktree: &Path,

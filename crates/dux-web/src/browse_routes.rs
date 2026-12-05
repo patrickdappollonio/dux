@@ -12,12 +12,9 @@
 //!
 //! Filesystem reads run off the async reactor, through `spawn_blocking`.
 //!
-//! Read this before extending `?path=`: browse has no root restriction and no
-//! sandbox, so any client that can reach the server can list any directory the
-//! server process can read. That follows from the single-tenant trusted-access
-//! model, and the app-wide Host allowlist and same-origin check do not narrow it
-//! (the latter covers mutations only, so it reaches `mkdir` and not these GETs).
-//! The only boundary is who can reach the listening address.
+//! Browse has no root restriction or sandbox: any client that can reach the server
+//! can list any directory the server process can read, which is the single-tenant
+//! trust model; the only boundary is who can reach the listening address.
 
 use axum::{
     Json, Router,
@@ -30,12 +27,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::server::AppState;
 
-/// Upper bound on the `?path=` query value before any filesystem touch. Generous
-/// (well above `PATH_MAX` on supported platforms) so it rejects only an abusive
-/// string, never a legitimate directory path.
+/// Upper bound on the `?path=` query value before any filesystem touch: well above
+/// `PATH_MAX`, so it rejects only an abusive string, never a legitimate path.
 const MAX_PATH_LEN: usize = 4096;
 
-/// The utility read routes.
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/browse", get(browse))
@@ -130,20 +125,8 @@ struct MkdirReply {
     path: String,
 }
 
-/// `POST /api/v1/browse/mkdir`: create one new directory inside an existing
-/// parent, for the add-project picker's "New folder" affordance.
-///
-/// This endpoint's job is shape discipline and non-destructiveness, not
-/// containment: the GET above already browses the whole filesystem. `name` must
-/// be a single path component (no `/`, no NUL, not `.` or `..`), so the path is
-/// one `join` of an absolute parent with a vetted component and there is no
-/// arithmetic to defeat. `create_dir` never overwrites, follows, or removes.
-/// The joined target is bounded on the same character cap the parent carries,
-/// so a maximal parent and a maximal name cannot build a folder the inspect
-/// route then refuses to look at.
-///
-/// A folder can be made anywhere, so this is a write judged by where it lands
-/// alone: refused inside the folder of an agent another device drives.
+/// `POST /api/v1/browse/mkdir`: create one new directory inside an existing parent. The
+/// checks here are shape discipline and non-destructiveness; the GET browses everything.
 async fn mkdir(State(state): State<AppState>, Json(body): Json<MkdirBody>) -> Response {
     let parent = body.parent;
     // The parent is checked as a path string: present, absolute and bounded.
@@ -158,7 +141,6 @@ async fn mkdir(State(state): State<AppState>, Json(body): Json<MkdirBody>) -> Re
     if parent.chars().count() > MAX_PATH_LEN {
         return (StatusCode::BAD_REQUEST, "path is too long").into_response();
     }
-    // `name` must be exactly one path component.
     let name = body.name.trim().to_string();
     if name.is_empty() {
         return (StatusCode::BAD_REQUEST, "folder name is required").into_response();
@@ -211,9 +193,8 @@ async fn mkdir(State(state): State<AppState>, Json(body): Json<MkdirBody>) -> Re
         return refused.into_response();
     }
 
-    // Filesystem write off the reactor (the browse precedent). `create_dir`,
-    // not `create_dir_all`: the picker only navigates existing directories, so
-    // a missing parent is an error, not a request.
+    // Filesystem write off the reactor (the browse precedent). `create_dir`, not
+    // `create_dir_all`: the picker only navigates existing directories.
     let result = tokio::task::spawn_blocking(move || {
         std::fs::create_dir(&target).map(|()| target.to_string_lossy().to_string())
     })
@@ -261,13 +242,8 @@ async fn agent_name(State(_state): State<AppState>) -> Response {
     Json(AgentNameReply { name }).into_response()
 }
 
-/// `GET /api/v1/standalone-agent/project-shortcuts`: the projects offered as
-/// folder shortcuts in the New standalone agent picker.
-///
-/// The engine hands over an instant snapshot; the rows canonicalize paths and
-/// ask whether each folder is there, so they are built off the reactor and off
-/// the engine thread. The reply is core's own list, serialized as it stands, so
-/// the browser renders it and decides nothing.
+/// `GET /api/v1/standalone-agent/project-shortcuts`: core's own shortcut rows for
+/// the New standalone agent picker, built off the reactor and off the engine thread.
 async fn standalone_project_shortcuts(State(state): State<AppState>) -> Response {
     let Some(inputs) = state.engine.standalone_shortcut_inputs().await else {
         return (
@@ -364,11 +340,6 @@ mod tests {
         assert_eq!(alpha["is_parent"], false);
     }
 
-    /// With `path` omitted, the picker must open at the configured
-    /// `defaults.start_directory` (resolved through the live engine), not `$HOME`.
-    /// This is the web side of the start-directory wiring (the TUI already honored
-    /// it). Boots a real engine from a config.toml that points `start_directory` at a
-    /// temp dir and asserts the no-path browse echoes that dir.
     /// The no-path browse of an engine whose `defaults.start_directory` is `start`.
     async fn browse_with_start_directory(start: &str) -> serde_json::Value {
         let cfg_root = tempfile::tempdir().unwrap();

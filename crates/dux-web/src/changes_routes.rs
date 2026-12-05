@@ -1,16 +1,9 @@
 //! `GET /api/v1/sessions/:id/changes`: a session's changed files, backed by
 //! [`crate::changes::ChangesService`]; and
-//! `GET /api/v1/sessions/:id/changes/children?dir=…&side=staged|unstaged`: one
-//! level of a folded folder's contents (see [`get_children`]).
+//! `GET /api/v1/sessions/:id/changes/children`: one level of a folded folder.
 //!
-//! Status codes:
-//! - 200 with [`ChangesResponseBody`]. Deliberately not
-//!   `dux_core::viewmodel::ChangedFilesView`, which carries a global watched
-//!   session id and has no `rev`.
-//! - 404 when the session is unknown (no worktree).
-//! - 409 with `Retry-After` when the changed files cannot be read (a git lock,
-//!   a rebase, or any other git failure, logged to dux.log); 409 rather than
-//!   503 because proxies may reroute a 503.
+//! The 200 body is not `dux_core::viewmodel::ChangedFilesView`, which carries a
+//! global watched session id and has no `rev`.
 
 use axum::{
     Json, Router,
@@ -27,18 +20,16 @@ use crate::changes::GitError;
 use crate::git_routes::resolve_worktree;
 use crate::server::AppState;
 
-/// Upper bound on the `:id` path segment before any lookup (matches the
-/// length-bounding convention for path params elsewhere).
+/// Upper bound on the `:id` path segment before any lookup, matching the
+/// length-bounding convention for path params elsewhere.
 const MAX_ID_LEN: usize = 128;
 
-/// `Retry-After` seconds returned alongside a 409 so a client backs off before
-/// refetching during a transient git lock/rebase.
+/// `Retry-After` seconds returned with a 409 so a client backs off before
+/// refetching during a transient git lock or rebase.
 const RETRY_AFTER_SECS: u64 = 2;
 
-/// The 409 body when the changed files cannot be read. The cause is whatever
-/// git said, which is not always a busy repository, so the sentence names what
-/// dux cannot do and leaves git's text to dux.log, where the service writes
-/// every failed read.
+/// The 409 body when the changed files cannot be read: it names what dux cannot
+/// do and leaves git's text to dux.log, where every failed read is written.
 const CHANGES_UNREADABLE: &str = "dux cannot list the changed files for this agent right now. \
                                   Try again in a moment; the details are in dux.log.";
 
@@ -51,7 +42,6 @@ struct ChangesResponseBody {
     unstaged: Vec<ChangedFileView>,
 }
 
-/// The changed-files read routes.
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/sessions/{id}/changes", get(get_changes))
@@ -79,25 +69,8 @@ enum ChildrenError {
     Git(String),
 }
 
-/// The children of `dir` on `side`, refusing anything that is not a folder
-/// the changes listing shows.
-///
-/// The folder must be a folded folder row of that side, or a folder inside
-/// one that git itself lists something under (which is how a sub-folder of an
-/// expanded folder is reached). The listing checked against is `listing`, the
-/// changes service's cached snapshot for the agent, which is the list the pane
-/// is showing and at most one poll old; only a cold cache (`None`) reads a
-/// fresh one. A folder inside a folded one is still confirmed with git, scoped
-/// to that path.
-///
-/// A snapshot can be a poll behind the disk, and containment does not rest on
-/// it. The path must be in its plain spelling, so nothing like
-/// `node_modules/..` can name the worktree or climb out. On the unstaged side
-/// it must be a real directory rather than a symlink, checked on disk now, so
-/// nothing outside the worktree is ever read; on the staged side, which reads
-/// the index, it may be gone from disk but may not be a symlink. And the
-/// listing itself is read from git now, so a snapshot that is behind can only
-/// answer with what git holds today, or with nothing.
+/// The children of `dir` on `side`, refusing anything the listing does not show as
+/// a folder: the path must be plain, and nothing may be read through a symlink.
 fn list_children(
     worktree: &std::path::Path,
     dir: &str,
@@ -128,10 +101,8 @@ fn list_children(
         dir.to_string()
     };
     let refused = |why: &str| ChildrenError::Refused(format!("\"{shown}\" {why}"));
-    // The listing the pane shows (the service's cache), or a fresh one, read in
-    // the worktree's lane, when nothing current is cached. A folder row answers
-    // for itself from it; only a folder inside a folded one is asked of git,
-    // scoped to that folder.
+    // The listing the pane shows (the service's cache), or a fresh read in the
+    // worktree's lane when nothing is cached; a folder inside a folded one is asked of git.
     let (staged, unstaged) = match listing {
         Some(listing) => listing,
         None => dux_core::changes_lane::request_changed_files(worktree)
@@ -153,10 +124,8 @@ fn list_children(
             "is not a folder the changes list shows; refresh the changes and expand it from its row",
         ));
     }
-    // The unstaged side lists the working tree, so it must be a real directory
-    // there. The staged side lists the index, which still holds a folder staged
-    // whole and then deleted from disk; it is refused only when something at
-    // the path is a symlink, which nothing may be read through.
+    // The unstaged side lists the working tree, so the folder must be a real
+    // directory there; the staged side lists the index, where a deleted folder may still be staged.
     let listable = match side {
         ChangesSide::Unstaged => is_dir,
         ChangesSide::Staged => !is_symlink,
@@ -167,12 +136,8 @@ fn list_children(
     changed_dir_children(worktree, dir, side).map_err(|e| ChildrenError::Git(format!("{e:#}")))
 }
 
-/// `GET /api/v1/sessions/:id/changes/children`: one level of a folded folder.
-///
-/// There is no server-side deadline, as for `/changes`: the read is a blocking
-/// git call that cannot be cancelled once running. The browser holds the
-/// request to `[server] changes_request_timeout_seconds` and gives up on it
-/// with a sentence, and a superseded request is aborted by the browser too.
+/// `GET /api/v1/sessions/:id/changes/children`: one level of a folded folder. The
+/// read is a blocking git call with no server deadline; the browser gives up on it.
 async fn get_children(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -192,9 +157,8 @@ async fn get_children(
                 .into_response();
         }
     };
-    // Resolved from the agent's folder like every other changes read: a plain
-    // folder, one inside somebody else's repository and one that is gone each
-    // get the folder's own sentence before any git runs.
+    // Resolved from the agent's folder like every other changes read: a plain folder,
+    // one inside another repository, and one that is gone each get the folder's own sentence.
     let worktree = match crate::git_routes::resolve_changes_worktree(&state, id.clone()).await {
         Ok(worktree) => worktree,
         Err(resp) => return resp.into_response(),
@@ -206,9 +170,7 @@ async fn get_children(
         state.changes.note_fresh_validation_read();
     }
     // A folder expansion: a git child stopped at its deadline says only that,
-    // since nothing fetches the folder again by itself. A failure carries the
-    // worktree's resolved path, found here off the reactor, so its text is
-    // stripped of the path in both forms.
+    // since nothing refetches the folder by itself; a failure's text has the worktree path stripped.
     let answer = tokio::task::spawn_blocking(move || {
         dux_core::git::as_folder_read(|| list_children(&wt, &dir, side, listing))
             .map_err(|e| (e, std::fs::canonicalize(&wt).ok()))

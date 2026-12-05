@@ -1,35 +1,12 @@
-//! Tailscale address detection for LOCAL MODE serving.
-//!
-//! Unless `[server] tailscale` is `"no"`, local mode also binds the machine's
-//! Tailscale address so tailnet devices can reach dux. Detection shells out to
-//! the `tailscale ip` CLI and is tolerant: a missing CLI, a down daemon or
-//! garbage output degrades to `None` with a reason for the warning, never an
-//! error that blocks loopback serving.
-//!
-//! On `"auto"` the serve path polls this for the whole run, so the listener can
-//! come and go with the interface. That is why the call is BOUNDED (see
-//! [`detect_ip`]): a wedged `tailscaled` is the situation the watcher exists to
-//! survive, so it must not park the watcher forever.
-//!
-//! The same watcher also asks the CLI how this machine is NAMED: its own
-//! `MagicDNS` name (`tailscale status --json`), which the Host guard admits, and
-//! the `tailscale serve` routes that end at dux's port (`tailscale serve status
-//! --json`), whose HTTPS URL dux shows. Both reads are bounded the same way, and
-//! dux only ever reads the serve configuration: it never runs `tailscale serve`
-//! itself, because that is a persistent change to the machine that may need an
-//! administrator and fails outright where HTTPS certificates are switched off.
+//! Tailscale address detection for local mode: bounded reads of the `tailscale` CLI
+//! for the machine's address, MagicDNS name and serve routes, which dux never changes.
 
 use std::net::IpAddr;
 
 use crate::logger;
 
-/// The keyed-status key a mode change reports under when no operation is waiting
-/// on it.
-///
-/// A mode change a surface asked for resolves its own op on its own key; this is
-/// for the answer that arrives after the asking surface has forgotten it (a stop
-/// and start across the request), which is still a listener changing and still
-/// worth saying.
+/// The keyed-status key a mode change reports under when no operation is waiting on
+/// it, for an answer that arrives after the asking surface has forgotten it.
 pub const MODE_CHANGE_STATUS_KEY: &str = "tailscale-mode";
 
 /// Why Tailscale address detection produced no usable address. Carried alongside
@@ -42,19 +19,14 @@ pub enum TailscaleUnavailable {
     CommandFailed,
     /// The CLI ran and succeeded but emitted no address we could parse.
     NoAddress,
-    /// The CLI ran and said it could not reach the Tailscale daemon, in words
-    /// that do not prove it stopped (a socket it cannot use, a process it
-    /// found). Unknown.
+    /// The CLI ran and said it could not reach the daemon, in words that do not prove
+    /// it stopped (a socket it cannot use, a process it found): unknown.
     DaemonUnreachable,
-    /// The CLI ran and said, in its own words for it, that no daemon is running
-    /// (see [`daemon_stopped_message`]). Funnel needs a running daemon, so this
-    /// is an answer: nothing is published.
+    /// The CLI ran and said, in its own words, that no daemon is running (see
+    /// [`daemon_stopped_message`]); Funnel needs one, so nothing is published.
     DaemonStopped,
-    /// The CLI is missing everywhere dux looks, yet something of Tailscale is
-    /// here: an address on Tailscale's own interface, a daemon socket that
-    /// answers, or a running `tailscaled` (userspace networking has no
-    /// interface at all). A daemon may be up that nothing here can ask about
-    /// its Funnels. Unknown, never "no Funnel"; the way out is the CLI.
+    /// The CLI is missing everywhere dux looks, yet something of Tailscale is here: an
+    /// address on its interface, a socket that answers, or a running `tailscaled`.
     Unverifiable,
 }
 
@@ -78,15 +50,7 @@ impl TailscaleUnavailable {
 }
 
 /// The warning to show when the Tailscale address was wanted but not found at
-/// startup. `serving` names what dux is serving instead ("loopback" for the flip,
-/// "the configured host" for `dux server`), so both entry points read the same
-/// sentence from one place.
-///
-/// The message has to say which mode the reader is in: on
-/// [`TailscaleMode::Auto`] this is a "not yet" and dux keeps looking, while on
-/// [`TailscaleMode::Yes`] nothing looks again until the mode changes.
-/// [`TailscaleMode::No`] never reaches here, and the function stays exhaustive
-/// over the enum so a fourth mode is a compile error.
+/// startup; `serving` names what dux is serving instead ("loopback", "the configured host").
 pub fn undetected_warning(
     mode: crate::config::TailscaleMode,
     reason: &TailscaleUnavailable,
@@ -117,28 +81,21 @@ pub fn undetected_warning(
     }
 }
 
-/// Detect this machine's Tailscale address by shelling out to `tailscale ip`.
-///
-/// Returns `Ok(addr)` with the preferred address, or `Err(reason)` when no
-/// address is available. This NEVER blocks serving: the caller treats `Err` as
-/// "serve loopback only" and warns. A CLI that is not there maps to
-/// `CommandMissing`, any other launch failure, a timeout or a non-zero exit to
-/// `CommandFailed`, and unparseable output to `NoAddress`.
+/// Detect this machine's Tailscale address from `tailscale ip`, never blocking
+/// serving: `Err` means serve loopback only and warn.
 ///
 /// # Errors
 ///
-/// Fails with the reason no address is available: the CLI is missing, fails or times out, or prints
-/// no address.
+/// Fails with the reason no address is available: the CLI is missing, fails or
+/// times out, or prints no address.
 pub fn detect_ip() -> Result<IpAddr, TailscaleUnavailable> {
     first_cli_answer(CLI_CANDIDATES, |program| {
         detect_ip_with(program, DETECT_TIMEOUT)
     })
 }
 
-/// Where the `tailscale` CLI is looked for, in order: `PATH` first, then where
-/// Tailscale's macOS clients put it when `PATH` does not have it (Tailscale's
-/// CLI docs): the Standalone client's launcher and the App Store client's
-/// bundled CLI.
+/// Where the `tailscale` CLI is looked for, in order: `PATH`, then the Standalone
+/// client's launcher and the App Store client's bundled CLI on macOS.
 pub(crate) const CLI_CANDIDATES: &[&str] = &[
     "tailscale",
     "/usr/local/bin/tailscale",
@@ -219,11 +176,8 @@ pub fn interfaces() -> Vec<(String, IpAddr)> {
     found
 }
 
-/// Whether one of `ifaces` holds a Tailscale address on TAILSCALE's own
-/// interface: one named `tailscale*` (Linux's `tailscale0`), or any interface
-/// (a macOS `utun`, a custom tun name) carrying an address Tailscale itself
-/// reported in `known`. A bare 100.64.0.0/10 address is not enough: Cloudflare
-/// WARP (100.96.0.0/12) and `NetBird` use the same block.
+/// Whether one of `ifaces` holds a Tailscale address on Tailscale's own interface: a
+/// name starting `tailscale`, or any interface carrying an address Tailscale reported.
 pub(crate) fn owned_tailscale_address(ifaces: &[(String, IpAddr)], known: &[IpAddr]) -> bool {
     ifaces.iter().any(|(name, ip)| {
         let in_range = match ip {
@@ -234,10 +188,8 @@ pub(crate) fn owned_tailscale_address(ifaces: &[(String, IpAddr)], known: &[IpAd
     })
 }
 
-/// Where a `tailscaled` keeps its `LocalAPI` socket by default (Tailscale's
-/// `paths.DefaultTailscaledSocket` and the official container image), checked
-/// so a daemon running in userspace networking, which has no interface, is
-/// still seen. `$TS_SOCKET` is checked as well.
+/// Where a `tailscaled` keeps its `LocalAPI` socket by default, plus `$TS_SOCKET`,
+/// checked so a userspace-networking daemon with no interface is still seen.
 pub(crate) const SOCKET_PATHS: &[&str] = &[
     "/var/run/tailscale/tailscaled.sock",
     "/run/tailscale/tailscaled.sock",
@@ -249,13 +201,8 @@ pub(crate) const SOCKET_PATHS: &[&str] = &[
     "/perm/tailscaled/tailscaled.sock",
 ];
 
-/// The process names of a running Tailscale daemon: `tailscaled`, the name
-/// the CLI itself looks for on macOS (`IPNExtension`, cmd/tailscale/cli/diag.go),
-/// and the network extensions of the macOS Standalone and App Store apps, whose
-/// executables are named after their bundle ids (version/prop.go,
-/// `macsysExtBundleId` and `appStoreExtBundleId`). The apps' CLI cannot always
-/// reach a running app, and a running extension must read as "cannot check",
-/// never as "stopped".
+/// The process names of a running Tailscale daemon: `tailscaled`, the macOS
+/// `IPNExtension`, and the Standalone and App Store apps' network extensions.
 pub(crate) const PROCESS_NAMES: &[&str] = &[
     "tailscaled",
     "IPNExtension",
@@ -267,9 +214,8 @@ pub(crate) const PROCESS_NAMES: &[&str] = &[
 /// bytes of `comm`, macOS 16 of `p_comm`.
 const SHORTEST_CUT_PROCESS_NAME: usize = 15;
 
-/// Whether a process table's `name` is one of [`PROCESS_NAMES`], or one of
-/// them cut short by the table. A cut prefix can match an unrelated process
-/// that happens to share it; that only ever refuses more.
+/// Whether a process table's `name` is one of [`PROCESS_NAMES`], or one cut short by
+/// the table; a cut prefix may match an unrelated process, which only refuses more.
 fn is_tailscale_process_name(name: &str) -> bool {
     PROCESS_NAMES.iter().any(|wanted| {
         name == *wanted
@@ -279,19 +225,12 @@ fn is_tailscale_process_name(name: &str) -> bool {
     })
 }
 
-/// How long a process table that showed no Tailscale daemon is trusted before
-/// it is read again. Reading it is by far the dearest part of a look on a
-/// machine without Tailscale (tens of milliseconds, against well under one for
-/// the interfaces and sockets), and a look runs every few seconds for the
-/// whole serve. Every cheaper signal (the CLI on disk, an address on
-/// Tailscale's interface, a daemon socket) is still read every look, so only a
-/// daemon with no socket at a known path and no interface (userspace
-/// networking with a custom socket) waits up to this long to be seen.
+/// How long an empty process-table reading is trusted before it is read again; every
+/// cheaper signal is still read on each look.
 pub(crate) const PROCESS_RESCAN: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// The last process-table reading, so an empty one is reused for
-/// [`PROCESS_RESCAN`]. A table that showed a daemon is read again every time,
-/// so its going is noticed at once.
+/// The last process-table reading, so an empty one is reused for [`PROCESS_RESCAN`];
+/// a table that showed a daemon is read again every time, so its going is noticed at once.
 #[derive(Debug, Default)]
 struct ProcessScanCache {
     empty_at: Option<std::time::Instant>,
@@ -318,10 +257,8 @@ impl ProcessScanCache {
 static PROCESS_SCAN: std::sync::Mutex<ProcessScanCache> =
     std::sync::Mutex::new(ProcessScanCache::new());
 
-/// Whether `program` could be on disk: a path that exists, or a bare name found
-/// in one of `path`'s directories. With no `PATH` to search, `true`: the system
-/// is asked by running it instead. A look on a machine without Tailscale then
-/// costs a few `stat`s rather than a spawn per candidate.
+/// Whether `program` could be on disk: an existing path, or a bare name found in
+/// one of `path`'s directories, with no `PATH` answered by running it.
 fn cli_on_disk(program: &str, path: Option<&std::ffi::OsStr>) -> bool {
     if program.contains('/') {
         return std::path::Path::new(program).exists();
@@ -332,10 +269,8 @@ fn cli_on_disk(program: &str, path: Option<&std::ffi::OsStr>) -> bool {
     }
 }
 
-/// Whether a `tailscaled` is detectable without the CLI: its socket answers
-/// (see [`socket_answers`]) at a known path or at `$TS_SOCKET`, or a
-/// process with its name is running. `process_running` is asked last, and only
-/// when no socket answers, because it reads the process table.
+/// Whether a `tailscaled` is detectable without the CLI: a socket that answers, at a
+/// known path or `$TS_SOCKET`, or a running process, read only when no socket answers.
 pub(crate) fn tailscaled_detectable(
     answers: &dyn Fn(&std::path::Path) -> bool,
     ts_socket: Option<String>,
@@ -431,10 +366,8 @@ enum TailscaleAddress {
     NotOwned,
 }
 
-/// [`LocalEvidence`] from the cheapest signal that answers: an owned address,
-/// then a daemon socket, and the process table only when neither does. Only
-/// "something of Tailscale is here" matters to the caller, so the first yes
-/// ends the reading.
+/// [`LocalEvidence`] from the cheapest signal that answers: an owned address, then a
+/// daemon socket, and the process table only when neither does.
 fn evidence_from(
     address: TailscaleAddress,
     answers: &dyn Fn(&std::path::Path) -> bool,
@@ -454,11 +387,8 @@ fn evidence_from(
     }
 }
 
-/// Whether the CLI's error is one of its own words for a daemon that is not
-/// running. `tailscale status` prints these only when it found no `tailscaled`
-/// (or macOS `IPNExtension`) process AND no socket (cmd/tailscale/cli/diag.go,
-/// `fixTailscaledConnectErrorImpl`); every other connect failure (a socket it
-/// cannot use, a process it found) is not proof of anything.
+/// Whether the CLI's error is one of its own words for a daemon that is not running;
+/// every other connect failure is not proof of anything.
 pub(crate) fn daemon_stopped_message(stderr: &str) -> bool {
     let text = stderr.to_ascii_lowercase();
     [
@@ -470,22 +400,12 @@ pub(crate) fn daemon_stopped_message(stderr: &str) -> bool {
     .any(|wording| text.contains(wording))
 }
 
-/// Hard wall-clock cap on one `tailscale ip` call.
-///
-/// A few seconds, because this is a local query to a local daemon: it either
-/// answers immediately or it is not going to. The cap matters because on the
-/// `auto` mode this call is repeated for the whole life of the server, and a
-/// `tailscaled` wedged by a suspend and resume must cost one skipped period
-/// rather than a watcher that never checks again.
+/// Hard wall-clock cap on one `tailscale ip` call: it answers at once or it is not
+/// going to, and in auto mode a wedged daemon must not park the watcher.
 pub const DETECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// [`detect_ip`] with the program and the cap named, so the bounded behavior can
-/// be exercised against a stand-in binary without touching the test process's
-/// `PATH`, which is shared and unsafe to mutate under a test runner.
-///
-/// A TIMEOUT maps to [`TailscaleUnavailable::CommandFailed`] rather than to a
-/// variant of its own: to the caller, a daemon that does not answer and one that
-/// answers with an error are the same situation.
+/// [`detect_ip`] with the program and the cap named, so tests can drive a stand-in
+/// binary; a timeout maps to [`TailscaleUnavailable::CommandFailed`].
 pub(crate) fn detect_ip_with(
     program: &str,
     timeout: std::time::Duration,
@@ -496,10 +416,8 @@ pub(crate) fn detect_ip_with(
     parse_tailscale_ip(&text).ok_or(TailscaleUnavailable::NoAddress)
 }
 
-/// Pure parser for `tailscale ip` output. Prefers the first valid CGNAT IPv4
-/// (100.64.0.0/10); when no such IPv4 is present, accepts the first IPv6 in
-/// Tailscale's `fd7a:115c:a1e0::/48` ULA range. Returns `None` for empty or
-/// unparseable output.
+/// Pure parser for `tailscale ip` output: the first CGNAT IPv4, else the first IPv6
+/// in Tailscale's ULA range; `None` for empty or unparseable output.
 pub(crate) fn parse_tailscale_ip(output: &str) -> Option<IpAddr> {
     let mut ipv6_fallback: Option<IpAddr> = None;
 
@@ -523,16 +441,14 @@ pub(crate) fn parse_tailscale_ip(output: &str) -> Option<IpAddr> {
     ipv6_fallback
 }
 
-/// What `tailscale status --json` says about THIS machine's name on the tailnet.
+/// What `tailscale status --json` says about this machine's name on the tailnet.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SelfStatus {
-    /// This machine's `MagicDNS` name (`Self.DNSName`), lowercased with its
-    /// trailing dot removed. `None` when the daemon is not running, the field is
-    /// missing or empty, or it is not a plain DNS name.
+    /// This machine's `MagicDNS` name (`Self.DNSName`), lowercased and without its
+    /// trailing dot; `None` when missing, empty, or not a plain DNS name.
     pub dns_name: Option<String>,
-    /// Whether `MagicDNS` is switched on for the tailnet. Read from
-    /// `CurrentTailnet.MagicDNSEnabled`; a CLI too old to report it counts as on
-    /// when it reports a `MagicDNS` suffix at all.
+    /// Whether `MagicDNS` is on for the tailnet (`CurrentTailnet.MagicDNSEnabled`); a CLI
+    /// too old to report it counts as on when it reports a suffix.
     pub magic_dns_enabled: bool,
     /// The tailnet's `MagicDNS` suffix (`example.ts.net`), when reported.
     pub magic_dns_suffix: Option<String>,
@@ -555,9 +471,8 @@ pub struct ServeRoute {
 }
 
 impl ServeRoute {
-    /// The route's host name and port, the way a request through it names
-    /// them in its `Host` (a default port included explicitly). `None` when
-    /// the URL cannot be read.
+    /// The route's host name and port as a request through it names them in `Host` (a
+    /// default port included); `None` when the URL cannot be read.
     pub fn host_port(&self) -> Option<(String, u16)> {
         let url = url::Url::parse(&self.url).ok()?;
         let host = url.host_str()?.to_ascii_lowercase();
@@ -583,7 +498,7 @@ pub struct TailscaleIdentity {
     pub status: SelfStatus,
     /// The `tailscale serve` routes that end at dux's port.
     pub serve: Vec<ServeRoute>,
-    /// Whether Tailscale Funnel is switched on for ANY route on this machine,
+    /// Whether Tailscale Funnel is switched on for any route on this machine,
     /// whatever it forwards to. See [`parse_serve_funnel`].
     pub funnel: bool,
     /// Whether a Funnel publishes something that forwards to dux's port: a raw
@@ -592,18 +507,13 @@ pub struct TailscaleIdentity {
     /// Whether the node is down (`Stopped`, `NeedsLogin`, `NeedsMachineAuth`),
     /// so a saved Funnel to dux comes back only once it is brought up.
     pub node_down: bool,
-    /// Whether a raw TCP forward (`TCPForward`, Funnel or not) names dux's
-    /// port. Such a forward hands dux a bare stream from loopback with no
-    /// forwarding header, so loopback can no longer be taken for this machine
-    /// while one stands. See [`parse_tcp_forward_to_port`]. Always false for a
-    /// node that is down: it forwards nothing until it is brought up, and the
-    /// next look after that sees the forward again.
+    /// Whether a raw TCP forward (`TCPForward`, Funnel or not) names dux's port, which
+    /// hands dux a bare loopback stream with no forwarding header.
     pub forward_to_dux: bool,
 }
 
-/// Ask the `tailscale` CLI for this machine's name and the serve routes that
-/// end at `dux_port`. Bounded exactly like [`detect_ip`]; see
-/// [`detect_identity_with`].
+/// Ask the `tailscale` CLI for this machine's name and the serve routes that end at
+/// `dux_port`, bounded exactly like [`detect_ip`].
 ///
 /// # Errors
 ///
@@ -619,15 +529,8 @@ pub fn detect_identity(dux_port: u16) -> Result<TailscaleIdentity, TailscaleUnav
     look
 }
 
-/// [`detect_identity`] over a list of candidate programs, with this machine's
-/// [`LocalEvidence`] injected (read only when the CLI could not answer).
-///
-/// The strict rule: dux serves only on an ANSWER. A CLI that is missing
-/// everywhere is an answer ("no Tailscale here") only when nothing of Tailscale
-/// is here: no address on Tailscale's own interface and no daemon socket or
-/// process. A daemon the CLI says is not running is an answer ("no Funnel")
-/// only on the same terms. Anything else is
-/// [`TailscaleUnavailable::Unverifiable`].
+/// [`detect_identity`] over candidate programs, with [`LocalEvidence`] injected: a
+/// missing CLI or a stopped daemon is an answer only when nothing of Tailscale is here.
 pub(crate) fn detect_identity_checked(
     programs: &[&str],
     timeout: std::time::Duration,
@@ -654,15 +557,8 @@ pub(crate) fn detect_identity_checked(
     }
 }
 
-/// [`detect_identity`] with the program and the cap named, for the stand-in
-/// tests. Runs `status --json --peers=false` (the peers are not needed, and on a
-/// large tailnet they are most of the document) and then `serve status --json`,
-/// each under its own `timeout`.
-///
-/// Either command failing makes the whole answer a failure rather than half of
-/// one: the caller keeps what it already knew, because an unknown answer is not
-/// a change, and a serve route that flickered away for one look would otherwise
-/// say "gone" and "back" to every surface.
+/// [`detect_identity`] with the program and the cap named, for the stand-in tests:
+/// runs `status --json --peers=false`, then `serve status --json`, each bounded.
 pub(crate) fn detect_identity_with(
     program: &str,
     timeout: std::time::Duration,
@@ -699,10 +595,8 @@ pub(crate) fn detect_identity_with(
         parse_tcp_forward_to_port(&serve, dux_port).ok_or(TailscaleUnavailable::NoAddress)?;
     let serve = parse_serve_status_json(&serve, dux_port).ok_or(TailscaleUnavailable::NoAddress)?;
     if down {
-        // A node that is down publishes nothing now, but its saved config is
-        // what `tailscale up` brings back: a Funnel to dux keeps the lockout,
-        // and nothing else is reported (no Funnel to withdraw a name for, no
-        // route to show).
+        // A node that is down publishes nothing now, but its saved config is what
+        // `tailscale up` brings back: a Funnel to dux keeps the lockout.
         return Ok(TailscaleIdentity {
             status,
             serve: Vec::new(),
@@ -722,13 +616,8 @@ pub(crate) fn detect_identity_with(
     })
 }
 
-/// Whether `tailscale status --json` reports a node that publishes nothing right
-/// now: `tailscale down` (`Stopped`), logged out (`NeedsLogin`), or waiting on
-/// an administrator's approval (`NeedsMachineAuth`). Each needs a person to act
-/// before the node rejoins the tailnet, and Funnel traffic arrives over the
-/// tailnet. Its saved serve configuration still decides the Funnel lockout,
-/// because that is what comes back with it. `Starting` and `NoState` are a
-/// daemon on its way up, read exactly like `Running`.
+/// Whether `tailscale status --json` reports a node that publishes nothing now:
+/// `Stopped`, `NeedsLogin`, or `NeedsMachineAuth`; `Starting` reads like `Running`.
 fn backend_cannot_serve(status: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(status)
         .ok()
@@ -741,9 +630,8 @@ fn backend_cannot_serve(status: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Run one bounded `tailscale` CLI call and hand back its stdout. A program
-/// that is not there is a missing CLI; any other launch failure, a timeout or a
-/// non-zero exit is a failure.
+/// Run one bounded `tailscale` CLI call and hand back its stdout; a program that is
+/// not there is a missing CLI, and any other failure is `CommandFailed`.
 fn run_cli(
     program: &str,
     args: &[&str],
@@ -775,10 +663,8 @@ fn run_cli_raw(
     let shown = args.join(" ");
     let mut cmd = std::process::Command::new(program);
     cmd.args(args);
-    // The macOS app's bundled executable runs as the CLI only when it thinks it
-    // is in a shell, or when this is set (Tailscale's macOS CLI docs). Set on
-    // every call, so it never opens or focuses the app; every other CLI
-    // ignores it.
+    // The macOS app's bundled executable acts as the CLI only when this is set, so it
+    // never opens the app; every other CLI ignores it.
     cmd.env("TAILSCALE_BE_CLI", "1");
     let output = match crate::bounded_command::run_command_with_timeout(
         cmd,
@@ -794,9 +680,8 @@ fn run_cli_raw(
             ));
             return Err(TailscaleUnavailable::CommandFailed.into());
         }
-        // Only "not found" says the CLI is absent. A permission refused, a
-        // resource exhausted or a failed wait says nothing about what is
-        // installed, so it is a failure: dux cannot check.
+        // Only "not found" says the CLI is absent; a permission refused or a failed wait
+        // says nothing about what is installed, so it is a failure.
         crate::bounded_command::CommandOutcome::NotFound(err) => {
             logger::debug(&format!("[tailscale] `{program}` is not there: {err}"));
             return Err(TailscaleUnavailable::CommandMissing.into());
@@ -834,53 +719,16 @@ fn run_cli_raw(
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// Whether the serve configuration switches Funnel on for anything at all: any
-/// `AllowFunnel` entry that is `true`, at any depth (the top level, a
-/// foreground session, a service), whatever port it names and whatever that
-/// port forwards to: a web handler, a path, a TCP forward, a TLS-terminated
-/// forward. `None` when the text is not a JSON object.
-///
-/// Deliberately broader than [`parse_serve_status_json`]'s idea of a route to
-/// dux. That one decides what to SHOW; this one decides whether the Host guard
-/// may answer to this machine's name, and a Funnel route that reaches dux by a
-/// way the display filter does not recognise (the Tailscale address, a LAN
-/// address, a second proxy) must still count.
+/// Whether the serve config switches Funnel on for anything at all, any port and any
+/// target; the Host guard's question, so broader than [`parse_serve_status_json`].
 pub(crate) fn parse_serve_funnel(text: &str) -> Option<bool> {
     let value: serde_json::Value = serde_json::from_str(text).ok()?;
     value.as_object()?;
     Some(any_funnel(&value))
 }
 
-/// Whether a Funnel publishes anything that forwards to `dux_port`. Paired the
-/// way Tailscale pairs them (ipn/serve.go): each `host:port` an `AllowFunnel`
-/// switches on, at the top level or in any foreground session
-/// (`HasFunnelForTarget`), with the handler Tailscale would use for that same
-/// `host:port`: a foreground session's before the top level's (`FindTCP`,
-/// `FindWeb`). It counts when that handler is a `TCPForward` (TLS-terminated
-/// or not) or a `Web` handler (any path) whose `Proxy` names dux's port. A
-/// Funnel for another port, even one with a forward to dux elsewhere in the
-/// config, publishes nothing of dux. `None` when the text is not a JSON
-/// object.
-///
-/// Where Tailscale's order is not knowable it errs toward counting: every
-/// foreground session's handler for the port counts, since Go walks that map
-/// in no fixed order; an `AllowFunnel` key whose port cannot be read pairs
-/// with every handler; and when no `AllowFunnel` at the top level or in a
-/// foreground session switches anything on, yet one somewhere else in the
-/// document does (a shape this code does not know), the answer falls back to
-/// "any Funnel and any forward to dux". A target on a Unix socket (`unix:`) is
-/// never dux, which only listens on TCP.
-///
-/// Any target host counts, not only loopback: a forward to this machine's
-/// Tailscale address, a LAN address or the wildcard reaches dux just the same,
-/// and telling this machine's addresses from another's is not something a
-/// guard should guess at. A forward to the same port on ANOTHER machine is
-/// treated the same way, which only ever refuses more.
-///
-/// Neither shape can be told apart by the Host guard: a raw TCP stream carries
-/// no `Tailscale-Funnel-Request` header, a web request through a daemon older
-/// than 1.72 does not either, both arrive from loopback, and both can claim any
-/// Host they like. So dux refuses everything while either stands.
+/// Whether a Funnel publishes anything that forwards to `dux_port`, pairing an
+/// `AllowFunnel` with the handler for its own host:port as Tailscale does.
 pub(crate) fn parse_funnel_to_port(text: &str, dux_port: u16) -> Option<bool> {
     let value: serde_json::Value = serde_json::from_str(text).ok()?;
     let top = value.as_object()?;
@@ -961,15 +809,8 @@ pub(crate) fn parse_funnel_to_port(text: &str, dux_port: u16) -> Option<bool> {
     }))
 }
 
-/// Whether any raw TCP forward (`TCPForward`) in the serve configuration names
-/// `dux_port`, Funnel or not, at the top level or in any foreground session.
-/// `None` when the text is not a JSON object.
-///
-/// Broader than a route dux shows, on purpose, for the same reason as
-/// [`parse_serve_funnel`]: a forward whose target port cannot be read counts as
-/// dux's. A web handler (`Proxy`) does not count: Tailscale's serve proxy adds
-/// forwarding headers to every request it forwards, so it never hands dux a
-/// bare stream that looks like this machine.
+/// Whether any raw TCP forward (`TCPForward`) names `dux_port`, Funnel or not; broader
+/// than a shown route on purpose, and a web handler's `Proxy` does not count.
 pub(crate) fn parse_tcp_forward_to_port(text: &str, dux_port: u16) -> Option<bool> {
     let value: serde_json::Value = serde_json::from_str(text).ok()?;
     value.as_object()?;
@@ -1011,9 +852,8 @@ fn any_target_to_port(value: &serde_json::Value, dux_port: u16) -> bool {
     }
 }
 
-/// Whether a forward or proxy target may reach `dux_port`: a TCP target on
-/// that port, or one whose port cannot be read (conservative). A `unix:`
-/// target is never dux, which listens on TCP only.
+/// Whether a forward or proxy target may reach `dux_port`: that port, or one that
+/// cannot be read; a `unix:` target is never dux, which listens on TCP only.
 fn target_reaches_port(target: &str, dux_port: u16) -> bool {
     if target
         .get(..5)
@@ -1024,11 +864,8 @@ fn target_reaches_port(target: &str, dux_port: u16) -> bool {
     target_port(target).is_none_or(|port| port == dux_port)
 }
 
-/// The port a forward or proxy target names: `host:port`, `scheme://host:port`
-/// with any path, query or fragment after it, a bare port, or, with no port at
-/// all, the scheme's default (`http` 80, `https` 443). `None` when the port
-/// cannot be read (a service name, say), which the Funnel check counts as dux:
-/// it cannot prove the target is anything else.
+/// The port a forward or proxy target names, or its scheme's default; `None` when the
+/// port cannot be read, which the Funnel check counts as dux.
 fn target_port(target: &str) -> Option<u16> {
     let (scheme, rest) = match target.split_once("://") {
         Some((scheme, rest)) => (Some(scheme), rest),
@@ -1063,10 +900,8 @@ fn any_funnel(value: &serde_json::Value) -> bool {
 }
 
 impl SelfStatus {
-    /// This machine's name, but only when Tailscale itself assigned it: it ends
-    /// with the tailnet's `MagicDNS` suffix, and that suffix is under `ts.net`.
-    /// A name from another control server (Headscale, say) sits in a domain
-    /// its operator chose, so it is not one dux admits by itself.
+    /// This machine's name, only when Tailscale itself assigned it: it ends with the
+    /// tailnet's `MagicDNS` suffix, and that suffix is under `ts.net`.
     pub fn tailscale_assigned_name(&self) -> Option<&str> {
         let name = self.dns_name.as_deref()?;
         let suffix = self.magic_dns_suffix.as_deref()?;
@@ -1078,12 +913,8 @@ impl SelfStatus {
     }
 }
 
-/// Parse `tailscale status --json`. `None` when the text is not a JSON object.
-///
-/// Every field is optional and a field of the wrong type reads as absent, so a
-/// CLI that grows or renames a field degrades to "no name" rather than to an
-/// error: the name only ever ADDS a Host the guard accepts, so the safe reading
-/// of an answer dux does not understand is the one that adds nothing.
+/// Parse `tailscale status --json`; every field is optional and a wrong-typed field
+/// reads as absent, so an answer dux does not understand adds no name.
 pub(crate) fn parse_status_json(text: &str) -> Option<SelfStatus> {
     let value: serde_json::Value = serde_json::from_str(text).ok()?;
     let root = value.as_object()?;
@@ -1135,9 +966,8 @@ pub(crate) fn parse_status_json(text: &str) -> Option<SelfStatus> {
     })
 }
 
-/// Lowercase a DNS name and drop one trailing dot, or `None` when what is left
-/// is not a plain hostname: dot-separated labels of ASCII letters, digits and
-/// hyphens, none of them empty.
+/// Lowercase a DNS name and drop one trailing dot, or `None` when what is left is not
+/// a plain hostname of ASCII labels.
 pub(crate) fn normalize_dns_name(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     let name = trimmed.strip_suffix('.').unwrap_or(trimmed);
@@ -1150,15 +980,8 @@ pub(crate) fn normalize_dns_name(raw: &str) -> Option<String> {
     valid.then(|| name.to_ascii_lowercase())
 }
 
-/// Parse `tailscale serve status --json` and keep only the routes that end at
-/// dux. `None` when the text is not a JSON object.
-///
-/// A route counts when its ROOT handler (`/`) proxies to `dux_port` on this
-/// machine's loopback over plain HTTP. A handler mounted under a path is not
-/// counted, because dux's pages load their assets from the root, and an
-/// `https://` target cannot be dux, which speaks plain HTTP. The routes kept
-/// under a foreground `tailscale serve` session (one run without `--bg`) count
-/// as well as the background ones.
+/// Parse `tailscale serve status --json` and keep the routes whose root handler proxies
+/// plain HTTP to `dux_port` on loopback, foreground sessions included.
 pub(crate) fn parse_serve_status_json(text: &str, dux_port: u16) -> Option<Vec<ServeRoute>> {
     let value: serde_json::Value = serde_json::from_str(text).ok()?;
     let root = value.as_object()?;
@@ -1174,7 +997,7 @@ pub(crate) fn parse_serve_status_json(text: &str, dux_port: u16) -> Option<Vec<S
     Some(routes)
 }
 
-/// The dux routes in ONE serve config (the top level, or one foreground session).
+/// The dux routes in one serve config (the top level, or one foreground session).
 fn collect_serve_routes(
     config: &serde_json::Map<String, serde_json::Value>,
     dux_port: u16,
@@ -1262,15 +1085,8 @@ pub fn is_tailscale_cgnat(addr: std::net::Ipv4Addr) -> bool {
     a == 100 && (64..=127).contains(&b)
 }
 
-/// Whether `addr` is in Tailscale's IPv6 ULA range `fd7a:115c:a1e0::/48`.
-///
-/// The EXACT block Tailscale assigns (the IPv6 mirror of the 100.64/10 CGNAT v4
-/// leg), not "any global or ULA v6", so a plain ULA (`fc00::1`), a documentation
-/// address (`2001:db8::`) or a real global is rejected. A /48 means the first
-/// three 16-bit segments must equal `fd7a:115c:a1e0`.
-///
-/// [`parse_tailscale_ip`] only consults this fallback on an IPv6-only tailnet,
-/// since the IPv4 CGNAT line is preferred and present on every normal tailnet.
+/// Whether `addr` is in Tailscale's IPv6 ULA range `fd7a:115c:a1e0::/48`, the exact
+/// block it assigns rather than any global or ULA address.
 pub fn is_tailscale_ipv6(addr: std::net::Ipv6Addr) -> bool {
     let [a, b, c, ..] = addr.segments();
     a == 0xfd7a && b == 0x115c && c == 0xa1e0
@@ -2407,9 +2223,8 @@ mod identity_tests {
         assert_eq!(parse_funnel_to_port(not_dux, 3890), Some(false));
     }
 
-    /// The review's case, measured from a real setup's shape: a blog published
-    /// through Funnel on 443, and dux served to the tailnet only on 8443.
-    /// Funnel traffic reaches the 443 handler alone, so dux serves.
+    /// A real setup's shape: a blog published through Funnel on 443, and dux served
+    /// to the tailnet only on 8443. Funnel traffic reaches the 443 handler alone.
     #[test]
     fn a_funnel_on_one_port_does_not_pair_with_dux_served_on_another() {
         let blog_and_dux = r#"{

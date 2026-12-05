@@ -1,16 +1,8 @@
 //! Cloning a repository as a new project and starting its first agent there.
 //!
-//! One request is one operation with one final. The checks that need neither
-//! git nor the destination run on the engine thread when the request arrives
-//! (`Engine::begin_clone_project`), which also takes the destination's
-//! in-flight key. A worker then checks the destination and the name with git,
-//! clones, and reads what it cloned ([`run_clone_job`]). Its
-//! `WorkerEvent::RepositoryCloned` clears the key; a clone that stopped short
-//! of a project ends there, and one that is ready to add becomes
-//! `EventReaction::AddProjectAfterClone`, which exactly one surface drives
-//! (`Engine::finish_clone`): it adds the project through the inline add every
-//! path uses and dispatches the agent create, whose busy and final take over
-//! from the clone's own spinner.
+//! One request is one operation with one final: a worker checks the
+//! destination, clones and inspects ([`run_clone_job`]), and the follow-up
+//! adds the project and dispatches the agent create.
 
 use crate::add_project_plan::DefaultCheckout;
 use crate::project_browser::project_base_for_add;
@@ -26,15 +18,8 @@ use crate::status_text::{ReviewCopyOutlook, StatusAsk, StatusText};
 use crate::worker::WorkerEvent;
 
 /// What a client asks for: clone `url` into `path` and start an agent named
-/// `agent_name` there, or a random name when it is blank, as in the New agent
-/// dialog. `random_name` is that dialog's checkbox, as the client sent it; a
-/// blank name gets a random one either way.
-///
-/// With `pull_request` the clone is for a new agent from that pull request:
-/// the engine builds the address itself and ignores `url`, and a blank name
-/// stays blank until the worker has looked the pull request up. With
-/// `add_existing` as well, `path` is a folder that already holds a checkout of
-/// the repository: nothing is cloned, the folder becomes the project.
+/// `agent_name` there, or a random name when it is blank. With `pull_request`,
+/// `url` is ignored, and `add_existing` makes `path` a checkout to add instead.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CloneRequest {
     pub url: String,
@@ -48,11 +33,8 @@ pub(crate) struct CloneRequest {
     pub review_copy: UpfrontReviewCopy,
 }
 
-/// The agreement to a review copy that came with a request made before the
-/// project existed, from a dialog that showed the warning or a command-line
-/// flag. `reason` is the word the warning's reason began with (see
-/// [`crate::status_text::ReviewCopyOutlook::Needed`]); an agreement with no
-/// reason, the flag's, covers whatever copy turns out to be needed.
+/// A request's agreement to a review copy, given before the project existed,
+/// from a dialog that showed the warning or a command-line flag.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct UpfrontReviewCopy {
     /// Whether the user agreed to a review copy.
@@ -139,9 +121,8 @@ pub struct PendingClone {
     pub op: HandlerStatusOp<CloneOutcome>,
     /// Whether a browser asked for the clone.
     pub from_web: bool,
-    /// The repository key a pull request clone holds, released once the
-    /// project is registered or the clone ends without one; `None` for an
-    /// ordinary clone.
+    /// The repository key a pull request clone holds, released once the project
+    /// is registered or the clone ends without one; `None` for an ordinary clone.
     pub repository_key: Option<String>,
     /// Whether the folder is cloned into or added as it is.
     pub mode: CloneMode,
@@ -186,11 +167,9 @@ pub(crate) struct PreparedClone {
     pub agent_name: String,
 }
 
-/// Check `request` without git or the destination itself, resolving the agent
-/// name: a blank one gets a random name here, so nothing later sees an empty
-/// one, except for a pull request, whose blank name waits for the worker.
-/// `projects` are the workspace's project paths and `home` expands a leading
-/// `~`.
+/// Check `request` without git or the destination, resolving the agent name: a
+/// blank one gets a random name here, except for a pull request, whose blank
+/// name waits for the worker. `projects` are the workspace's project paths.
 pub(crate) fn prepare_clone(
     request: &CloneRequest,
     home: Option<&Path>,
@@ -227,9 +206,8 @@ pub(crate) fn prepare_clone(
     })
 }
 
-/// The address to clone for what a person typed into the clone field, or
-/// `None` when the text goes to git exactly as typed: the address of the
-/// repository [`typed_clone_repository`] reads in it.
+/// The address to clone for what a person typed into the clone field, or `None`
+/// when the text goes to git exactly as typed.
 pub(crate) fn expand_typed_address(
     text: &str,
     protocols: &std::collections::BTreeMap<String, crate::gh::GitProtocol>,
@@ -238,9 +216,8 @@ pub(crate) fn expand_typed_address(
     typed_clone_repository(text, hosts).map(|repository| repository.address(protocols))
 }
 
-/// What the browser's `String.prototype.trim` trims, a byte-order mark among
-/// it, so this side and the browser's folder suggestion agree on where typed
-/// text starts and ends, and the address handed to git carries none of it.
+/// What the browser's `String.prototype.trim` trims, a byte-order mark among it,
+/// so the two sides agree on where typed text starts and ends.
 pub(crate) fn trim_typed_address(text: &str) -> &str {
     text.trim_matches(|c: char| {
         matches!(
@@ -286,31 +263,8 @@ impl TypedCloneRepository {
     }
 }
 
-/// The repository typed text names, when it is one of the spellings the clone
-/// rewrites rather than handing to git as typed:
-///
-/// * `owner/repo` is on `github.com`, and `host/owner/repo` (a host with a dot
-///   in it and no port) is on that host.
-/// * On a GitHub host (`hosts`), whatever follows `owner/repo` is a page from a
-///   browser and comes off: a path (`/issues`, `/tree/main`, `/pull/7`), a
-///   query (`?tab=readme-ov-file`) or a fragment (`#readme`). A web address
-///   keeps the scheme and port it was written with.
-/// * Elsewhere nothing is cut, a query or a fragment included, and the text
-///   goes as typed: a longer path can be the repository itself (a GitLab
-///   subgroup is `group/subgroup/repo`).
-///
-/// Everything else goes as typed: a web address that is exactly
-/// `owner/repo`, scp-style, `ssh://`, `git://`, `file://`, a local path
-/// (`/`, `.`, `~` in front, so `./owner/repo` stays a folder), anything with a
-/// user, a password or a percent escape in it, and anything outside printable
-/// ASCII. A pull request number is ignored: the repository is cloned.
-///
-/// The spelling is read twice, and both readings must name the same
-/// repository. Once by [`typed_shape`], a deliberately small grammar that the
-/// browser's folder suggestion (`cloneDirName.ts`) repeats line for line, and
-/// once by the pull-request field's parser, [`crate::pr_reference`], which
-/// knows every way a browser or git could read the text. Where the parser
-/// reads it differently, or refuses it, nothing is rewritten.
+/// The repository typed text names when the clone rewrites that spelling, and
+/// only when the small grammar and the pull-request parser read it alike.
 pub(crate) fn typed_clone_repository(
     text: &str,
     hosts: &crate::gh::GithubHosts,
@@ -340,8 +294,6 @@ fn typed_shape(text: &str, hosts: &crate::gh::GithubHosts) -> Option<TypedCloneR
         .into_iter()
         .find(|scheme| lowered.starts_with(&format!("{scheme}://")));
     let rest = &text[web_scheme.map_or(0, |scheme| scheme.len() + "://".len())..];
-    // The page is everything before the first `?` or `#`; a fragment is what
-    // follows the first `#`.
     let (page, tail) = rest.split_at(rest.find(['?', '#']).unwrap_or(rest.len()));
     let fragment = rest.split_once('#').map(|(_, fragment)| fragment);
     let segments: Vec<&str> = page.split('/').filter(|part| !part.is_empty()).collect();
@@ -353,8 +305,6 @@ fn typed_shape(text: &str, hosts: &crate::gh::GithubHosts) -> Option<TypedCloneR
             return None;
         }
         let host = typed_web_host(page.split('/').next().unwrap_or_default(), scheme)?;
-        // Only a page on a GitHub host is rewritten; anything else, and
-        // an address that is exactly the repository, goes as typed.
         if !hosts.contains(&host) || (segments.len() <= 3 && tail.is_empty()) {
             return None;
         }
@@ -368,9 +318,7 @@ fn typed_shape(text: &str, hosts: &crate::gh::GithubHosts) -> Option<TypedCloneR
             ("github.com".to_string(), &segments[..])
         };
         let github = !looks_like_host || hosts.contains(&host);
-        // Only a GitHub host has a page to cut a query or a fragment off;
-        // elsewhere the text goes as typed. A colon is a port or scp, and an
-        // `@` a user: neither has a short form.
+        // A colon is a port or scp and an `@` a user: neither has a short form.
         if (!github && !tail.is_empty()) || page.contains([':', '@']) {
             return None;
         }
@@ -418,10 +366,8 @@ fn typed_shape(text: &str, hosts: &crate::gh::GithubHosts) -> Option<TypedCloneR
     })
 }
 
-/// A web address's host as the `url` crate spells it, or `None` for an
-/// authority the small grammar does not read: letters, digits, dots and
-/// hyphens in non-empty labels, a last label that cannot read as an IPv4
-/// number, and an optional port that is dropped when it is the scheme's own.
+/// A web address's host as the `url` crate spells it, with the scheme's own
+/// port dropped, or `None` for an authority the small grammar does not read.
 fn typed_web_host(authority: &str, scheme: &str) -> Option<String> {
     let (name, port) = match authority.split_once(':') {
         Some((name, port)) => (name, Some(port)),
@@ -476,9 +422,8 @@ fn strip_dot_git_suffix(value: &str) -> &str {
     }
 }
 
-/// Refuse a destination that is already a project. Both sides are
-/// canonicalized, so a project saved under another spelling of the folder
-/// (through a symbolic link, say) still matches.
+/// Refuse a destination that is already a project, comparing canonicalized
+/// paths so another spelling of the folder (a symbolic link, say) still matches.
 fn refuse_project_destination(destination: &Path, projects: &[&str]) -> Result<(), StatusText> {
     let destination_text = destination.to_string_lossy();
     if projects
@@ -493,9 +438,8 @@ fn refuse_project_destination(destination: &Path, projects: &[&str]) -> Result<(
     Ok(())
 }
 
-/// What `raw` holds, judged for the repository of `target`, for a pull request
-/// that would clone there or add what is there. Runs git, so only on a worker.
-/// The folder is never changed.
+/// What `raw` holds for `target`'s repository, for a clone or an add. Runs git,
+/// so only on a worker; the folder is never changed.
 pub(crate) fn inspect_pr_destination(
     raw: &str,
     target: &PullRequestCloneTarget,
@@ -562,16 +506,13 @@ pub struct PrDestinationCheck {
     pub review_copy: Option<ReviewCopyOutlook>,
 }
 
-/// [`inspect_pr_destination`] plus the folder's canonical spelling and the
-/// review copy outlook for a checkout: the one answer both the browser's
-/// folder check and the terminal UI's give. Runs git, so only on a worker. The
-/// outlook is told from the folder as it is, never from a write, and a folder
-/// that does not answer in time leaves the question open for the create to ask.
+/// [`inspect_pr_destination`] plus the canonical folder and, for a checkout,
+/// its review copy outlook. Runs git, so only on a worker.
 ///
 /// # Errors
 ///
-/// Fails with the sentence to show when the folder cannot take the clone or the add: it holds
-/// something else, or cannot be named or inspected.
+/// Fails with the sentence to show when the folder cannot take the clone or the
+/// add: it holds something else, or cannot be named or inspected.
 pub fn check_pr_destination(
     raw: &str,
     target: &PullRequestCloneTarget,
@@ -582,8 +523,6 @@ pub fn check_pr_destination(
     let home = std::env::home_dir();
     let state = inspect_pr_destination(raw, target, policy, home.as_deref(), projects)?;
     let path = destination_identity(raw, home.as_deref())?;
-    // A name typed like a review copy is asked about whatever the folder
-    // holds; the pull request's own branch only where there is a checkout.
     let review_copy = match review {
         Some(query)
             if query
@@ -636,8 +575,7 @@ pub fn check_pr_destination(
 }
 
 /// The destination `raw` names, after expanding a leading `~`: its parent
-/// canonicalized plus its own name, so two spellings of one folder (a trailing
-/// slash, a symlinked parent) are one destination.
+/// canonicalized plus its own name, so two spellings of one folder are one.
 pub(crate) fn destination_identity(raw: &str, home: Option<&Path>) -> Result<PathBuf, StatusText> {
     let trimmed = raw.trim();
     let expanded = match (trimmed.strip_prefix('~'), home) {
@@ -685,9 +623,8 @@ pub struct ClonedRepository {
     /// Set when `leading_branch` is the folder's own pick rather than the
     /// remote's default, so the user is told.
     pub leading_branch_guess: Option<LeadingBranchGuess>,
-    /// A branch named like the agent already exists in the clone. Never set
-    /// for a pull request, whose create decides for itself what to do with a
-    /// branch of that name.
+    /// A branch named like the agent already exists in the clone; never set for
+    /// a pull request, whose create decides what to do with that name.
     pub name_taken: bool,
     /// The pull request the worker looked up again, for a clone that ends in
     /// an agent from one.
@@ -743,7 +680,7 @@ pub struct ClonedFor {
 }
 
 impl ClonedFor {
-    /// `reason` the agent is missing, after what the clone did.
+    /// The refusal for a missing agent, after what the clone did.
     pub(crate) fn agent_missing(&self, reason: StatusText) -> StatusText {
         self.agent_missing_named(None, reason)
     }
@@ -770,8 +707,7 @@ impl ClonedFor {
     }
 
     /// [`Self::agent_missing`] naming the agent the create actually tried to
-    /// make when it got as far as settling a name, which a review copy of a
-    /// pull request makes different from the one asked for.
+    /// make, which a review copy can make different from the one asked for.
     pub(crate) fn agent_missing_named(
         &self,
         attempted: Option<&str>,
@@ -788,10 +724,8 @@ impl ClonedFor {
                 reason
             ];
         };
-        // The question is put again, where the project now is. Its sentence
-        // does not send the user to a box they cannot see: the surface reopens
-        // New agent from PR for the project, and the command line is told its
-        // flag.
+        // The question is put again where the project now is; the surface
+        // reopens New agent from PR for it, and the command line keeps its flag.
         let warning = crate::prose::Prose::from_segments(question.warning.clone());
         let how = if question.by_flag {
             crate::status_text![crate::agent_job::review_copy_how(
@@ -906,10 +840,8 @@ pub(crate) fn run_clone_job(job: CloneJob, worker_tx: &Sender<WorkerEvent>) {
     });
 }
 
-/// What a clone for a pull request settles before it claims any folder: no
-/// project has become a checkout of the repository since the request was
-/// accepted, the pull request still exists (this answer wins over the one the
-/// offer showed), and the agent has a usable name.
+/// What a pull request clone settles before claiming a folder: no project is
+/// already a checkout, the pull request still exists, and the name is usable.
 fn settle_pull_request(
     job: &CloneJob,
     pull_request: &PullRequestJob,
@@ -938,12 +870,8 @@ fn settle_pull_request(
         })?;
     let agent_name =
         pull_request_agent_name(&job.agent_name, target, &metadata, parent, nothing_was)?;
-    // A clone has the repository's default branch checked out and no other
-    // local branch, so an agent on the pull request's own branch needs a copy
-    // when that is the default branch, and so does one named like a copy of it.
-    // An add is told from the folder instead, once it is known to be a
-    // checkout. An agreement that covers whatever copy is needed makes the
-    // question moot, so it skips the lookup.
+    // An add is told from the folder instead; an agreement that covers any copy
+    // makes the question moot, so the lookup is skipped.
     if job.mode == CloneMode::Clone
         && !matches!(
             pull_request.review_copy,
@@ -969,9 +897,8 @@ fn settle_pull_request(
     })
 }
 
-/// Refuse a clone or an add (`did_not` names which) for a pull request whose
-/// repository a project has become a checkout of since the request was
-/// accepted.
+/// Refuse a clone or an add (`did_not` names which) when a project has become a
+/// checkout of the pull request's repository since the request was accepted.
 ///
 /// # Errors
 ///
@@ -1042,10 +969,8 @@ fn pull_request_agent_name(
     Ok(branch.to_string())
 }
 
-/// Whether an agent named `agent_name` on a fresh clone for the pull request
-/// needs a review copy: a clone has the repository's default branch checked out
-/// and no other local branch, so an agent on the pull request's own branch needs
-/// one when that is the default branch, and so does one named like a copy of it.
+/// Whether an agent on a fresh clone for the pull request needs a review copy:
+/// on the head branch only when that is the default, else only if spelled like one.
 fn cloned_review_copy_outlook(
     job: &CloneJob,
     pull_request: &PullRequestJob,
@@ -1083,14 +1008,9 @@ fn cloned_review_copy_outlook(
     }
 }
 
-/// Refuse, before anything is cloned or added, a pull request whose agent
-/// will need a review copy that nobody agreed to, or one that no free name can
-/// be given to. An agreement counts only for the reason and the copy branch it
-/// was shown.
-///
-/// The refusal carries the question, so the dialog that was closed when the
-/// request was accepted can reopen with it: `warned` is the reason and the copy
-/// branch, as an outlook gives them, and no project exists yet.
+/// Refuse, before anything is cloned or added, a pull request whose agent needs
+/// a review copy nobody agreed to, or one no free name can be given.
+/// The refusal carries the question so the surface can reopen it.
 fn refuse_unagreed_review_copy(
     consent: &crate::worker::ReviewCopyConsent,
     outlook: ReviewCopyOutlook,
@@ -1144,8 +1064,7 @@ fn refuse_unagreed_review_copy(
 }
 
 /// Give a clone made through a test's stand-in transport the same rewrite, so
-/// the fetch that follows reaches the stand-in too: git records the address it
-/// was given, and the rewrite applies only while the variables are set.
+/// the fetch that follows reaches the stand-in too.
 fn keep_env_config(dest: &Path, env: &[(String, String)]) {
     let count = env
         .iter()
@@ -1283,9 +1202,8 @@ fn clone_and_inspect(job: &CloneJob) -> Result<ClonedRepository, CloneOutcome> {
 }
 
 /// The add half of the worker, in place of the claim and the clone: the folder
-/// must still be a checkout of the repository, and the project leads with the
-/// remote's default branch, whichever branch the folder has out. Nothing in the
-/// folder is created, moved or removed.
+/// must still be a checkout, the project leads with the remote's default, and
+/// nothing in the folder is created, moved or removed.
 fn add_existing_checkout(
     job: &CloneJob,
     address: String,
@@ -1337,8 +1255,7 @@ fn add_existing_checkout(
 }
 
 /// Refuse to add `dest` for `request` when it no longer holds a checkout of the
-/// repository, or when the agent for `pull_request` will need a review copy
-/// nobody agreed to. `refuse` ends each sentence.
+/// repository, or when the agent will need a review copy nobody agreed to.
 ///
 /// # Errors
 ///
@@ -1397,10 +1314,8 @@ fn refuse_unaddable_checkout(
     Ok(())
 }
 
-/// The branch that leads the project for the checkout `job` adds, which has
-/// `checked_out` out, and how it was guessed: the remote's default when the
-/// folder has a branch of that name, otherwise the branch checked out.
-/// `refuse` ends the refusal's sentence.
+/// The branch that leads the project for the checkout `job` adds, and how it
+/// was guessed: the remote's default when the folder has it, else HEAD's branch.
 ///
 /// # Errors
 ///
@@ -1420,9 +1335,8 @@ fn leading_branch_of_checkout(
             &env,
         )
     });
-    // The remote's default leads only when the folder has a branch of that
-    // name: every later plain agent branches from the leading branch and is
-    // refused when it does not exist locally.
+    // The remote's default leads only when the folder has that branch: later
+    // plain agents branch from it and are refused without it locally.
     let local_default = remote_default
         .as_deref()
         .filter(|default| crate::git::local_branch_exists(dest, default));
@@ -1475,11 +1389,8 @@ pub(crate) struct DestinationClaim {
 }
 
 impl DestinationClaim {
-    /// Give the destination back after a clone that did not finish: the
-    /// folder dux made goes, but only while it is still empty (a partial clone
-    /// stays for the user to look at), and a folder dux did not make is never
-    /// touched. `remove_dir` removes only an empty directory and never follows
-    /// a symbolic link.
+    /// Give the destination back after a clone that did not finish: the folder
+    /// dux made goes while it is still empty, and one it did not make is untouched.
     pub(crate) fn release_unused(self) {
         if self.created {
             let _ = std::fs::remove_dir(&self.path);
@@ -1487,12 +1398,9 @@ impl DestinationClaim {
     }
 }
 
-/// Claim `dest` for a clone, right before git runs. A missing destination is
-/// created here with one `mkdir`, which fails if anything (a link included)
-/// appeared there, so git clones into a folder nobody else put in place. An
-/// existing one must still be an empty folder and not a symbolic link; the
-/// moment between this look and git starting is accepted, as anyone who can
-/// race it can already run commands as the user.
+/// Claim `dest` for a clone, right before git runs: a missing destination is
+/// created here with one `mkdir`, which fails if anything appeared there, and an
+/// existing one must be an empty folder that is not a symbolic link.
 pub(crate) fn claim_destination(dest: &Path) -> Result<DestinationClaim, StatusText> {
     match std::fs::create_dir(dest) {
         Ok(()) => {
@@ -1599,18 +1507,8 @@ fn clone_failure(address: &str, dest: &Path, error: &crate::git::CloneError) -> 
     }
 }
 
-/// The address with the `user[:password]@` of every URL-form address in it
-/// removed, so a token pasted into an address never reaches a message, a toast
-/// or the log. Takes any text, git's own messages included, since those quote
-/// the address too. An scp-style `user@host:path` keeps its user, which is not
-/// a secret.
-///
-/// Written out rather than parsed with `url::Url`, which would re-spell the
-/// address it hands back and cannot find an address inside a sentence: the
-/// authority after `://` ends at the first `/`, `?` or `#` (or, inside a
-/// sentence, a space), and whatever it holds up to its last `@` is the user
-/// and password, whatever characters those hold: a quote or an apostrophe in a
-/// token is still the token.
+/// `text` with the `user[:password]@` of every URL-form address removed, so a
+/// token never reaches a message or the log; an scp-style user is not a secret.
 pub(crate) fn redact_remote_userinfo(text: &str) -> String {
     let mut redacted = String::with_capacity(text.len());
     let mut rest = text;
@@ -1632,13 +1530,8 @@ pub(crate) fn redact_remote_userinfo(text: &str) -> String {
     redacted
 }
 
-/// The folder name a clone of `address` lands in, or `None` when the address
-/// names none. For a spelling the clone rewrites (see
-/// [`typed_clone_repository`], asked with the same `hosts`), it is the
-/// repository's name, so a page pasted from a browser
-/// (`https://github.com/o/r/issues`) suggests `r`. Everything else follows
-/// git's own rule: trailing slashes and a trailing `.git` come off, and the
-/// name is what follows the last `/`, or the `:` of an scp-style `host:path`.
+/// The folder name a clone of `address` lands in, or `None` when it names none:
+/// the rewritten repository's name when one is read, else git's own last segment.
 pub fn clone_dir_name(address: &str, hosts: &crate::gh::GithubHosts) -> Option<String> {
     if let Some(repository) = typed_clone_repository(address, hosts) {
         return Some(repository.repo);

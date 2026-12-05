@@ -574,8 +574,6 @@ fn spine_terminal_has_owner_kind(spine: &serde_json::Value, terminal_id: &str, k
     })
 }
 
-// ── REST action endpoints + the events/PTY sockets ───────────────────────────
-
 /// Concrete type for a connected test WebSocket.
 type ClientWs =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -2957,13 +2955,13 @@ async fn an_owner_disconnecting_broadcasts_an_owner_cleared_pty_owner() {
 /// The `connected` handshake tells an arriving client whether it is joining as
 /// the driver or as a watcher.
 ///
-/// This is the frame amendment 1 of the take-over plan exists for. With a plain
-/// claim now refused SILENTLY, nothing else would ever correct a foregrounded
-/// arrival's optimistic "I must be the owner" guess: it would render typing
-/// surfaces over a pty whose every keystroke the server drops, and no take-over
-/// card would ever appear. The first connection must see `owner: null` (nobody
-/// driving), and a second one arriving after that first connection has claimed
-/// must see the first connection's id.
+/// The frame exists so a foregrounded arrival can learn it is not the driver. A
+/// plain claim is refused SILENTLY, so nothing else would correct its optimistic
+/// "I must be the owner" guess: it would render typing surfaces over a pty whose
+/// every keystroke the server drops, and no take-over card would ever appear. The
+/// first connection must see `owner: null` (nobody driving), and a second one
+/// arriving after that first connection has claimed must see the first
+/// connection's id.
 #[tokio::test]
 async fn the_connected_handshake_names_the_ptys_current_owner() {
     /// The first Text frame on a PTY socket is the `connected` handshake; the
@@ -3508,7 +3506,6 @@ async fn nested_pty_socket_resize_text_frame_is_not_stdin() {
         .await
         .expect("connect agent pty socket");
 
-    // Send a resize control frame, then a Binary stdin marker.
     ws.send(Message::Text(r#"{"rows":40,"cols":120}"#.into()))
         .await
         .unwrap();
@@ -3595,7 +3592,6 @@ async fn nested_terminal_pty_socket_enforces_session_ownership() {
         "a terminal must not be attachable through a different session's path"
     );
 
-    // An unknown terminal id on a valid session is likewise rejected.
     let unknown = tokio_tungstenite::connect_async(format!(
         "ws://{addr}/ws/sessions/s1/terminals/does-not-exist/pty"
     ))
@@ -3650,7 +3646,6 @@ async fn terminal_rest_create_and_delete() {
         "spine never contained the REST-created terminal {terminal_id}"
     );
 
-    // Deleting an unknown terminal on a valid session is a 404.
     let missing = client
         .delete(format!(
             "http://{addr}/api/v1/sessions/s1/terminals/does-not-exist"
@@ -3660,7 +3655,6 @@ async fn terminal_rest_create_and_delete() {
         .unwrap();
     assert_eq!(missing.status().as_u16(), 404, "unknown terminal → 404");
 
-    // Deleting on an unknown session is a 404.
     let missing_session = client
         .delete(format!(
             "http://{addr}/api/v1/sessions/nope/terminals/{terminal_id}"
@@ -3674,7 +3668,6 @@ async fn terminal_rest_create_and_delete() {
         "unknown session → 404"
     );
 
-    // The real delete returns 204 and the terminal disappears from the spine.
     let deleted = client
         .delete(format!(
             "http://{addr}/api/v1/sessions/s1/terminals/{terminal_id}"
@@ -3688,7 +3681,6 @@ async fn terminal_rest_create_and_delete() {
         "spine still contained terminal {terminal_id} after delete"
     );
 
-    // Creating on an unknown session is a 404.
     let bad_create = client
         .post(format!("http://{addr}/api/v1/sessions/nope/terminals"))
         .send()
@@ -3787,7 +3779,6 @@ async fn project_terminal_rest_create_and_delete() {
         "a project terminal must never appear in a session's terminals"
     );
 
-    // Unknown terminal id on a valid project is a 404.
     let missing = client
         .delete(format!(
             "http://{addr}/api/v1/projects/p1/terminals/does-not-exist"
@@ -3797,7 +3788,6 @@ async fn project_terminal_rest_create_and_delete() {
         .unwrap();
     assert_eq!(missing.status().as_u16(), 404, "unknown terminal → 404");
 
-    // Unknown project is a 404.
     let missing_project = client
         .delete(format!(
             "http://{addr}/api/v1/projects/nope/terminals/{terminal_id}"
@@ -3811,7 +3801,6 @@ async fn project_terminal_rest_create_and_delete() {
         "unknown project → 404"
     );
 
-    // The real delete returns 204 and the terminal disappears from the spine.
     let deleted = client
         .delete(format!(
             "http://{addr}/api/v1/projects/p1/terminals/{terminal_id}"
@@ -3829,7 +3818,6 @@ async fn project_terminal_rest_create_and_delete() {
         "spine still carried project terminal {terminal_id} after delete"
     );
 
-    // Creating on an unknown project is a 404.
     let bad_create = client
         .post(format!("http://{addr}/api/v1/projects/nope/terminals"))
         .send()
@@ -4019,7 +4007,6 @@ async fn the_un_nested_terminal_address_refuses_owned_terminals_and_vice_versa()
         );
     }
 
-    // And the other direction: the standalone terminal is a 404 under both owners.
     let via_session = client
         .delete(format!(
             "http://{addr}/api/v1/sessions/s1/terminals/{standalone_tid}"
@@ -4053,7 +4040,6 @@ async fn the_un_nested_terminal_address_refuses_owned_terminals_and_vice_versa()
         "a standalone terminal must not attach through a session path"
     );
 
-    // Nothing was deleted by any of those refusals.
     assert!(
         wait_for_workspace(addr, |spine| {
             spine_has_terminal(spine, &session_tid)
@@ -4077,7 +4063,6 @@ async fn terminal_delete_routes_404_across_owner_kinds() {
     let session_tid = create_terminal_via_rest(addr, "s1").await;
     let project_tid = create_project_terminal_via_rest(addr, "p1").await;
 
-    // A project terminal through the session route: 404, and it survives.
     let cross1 = client
         .delete(format!(
             "http://{addr}/api/v1/sessions/s1/terminals/{project_tid}"
@@ -4091,7 +4076,6 @@ async fn terminal_delete_routes_404_across_owner_kinds() {
         "a project terminal must 404 on the session route"
     );
 
-    // A session terminal through the project route: 404, and it survives.
     let cross2 = client
         .delete(format!(
             "http://{addr}/api/v1/projects/p1/terminals/{session_tid}"
@@ -4105,7 +4089,6 @@ async fn terminal_delete_routes_404_across_owner_kinds() {
         "a session terminal must 404 on the project route"
     );
 
-    // Both terminals still exist (the cross-owner 404s deleted nothing).
     assert!(
         wait_for_workspace(addr, |spine| {
             spine_has_terminal(spine, &session_tid)
@@ -4158,7 +4141,6 @@ async fn nested_project_terminal_pty_socket_enforces_project_ownership() {
         acc.len()
     );
 
-    // A session-owned terminal through the project path is rejected pre-upgrade.
     let cross = tokio_tungstenite::connect_async(format!(
         "ws://{addr}/ws/projects/p1/terminals/{session_tid}/pty"
     ))
@@ -4168,7 +4150,6 @@ async fn nested_project_terminal_pty_socket_enforces_project_ownership() {
         "a session terminal must not attach through a project path"
     );
 
-    // A project terminal through the session path is rejected pre-upgrade.
     let cross_back = tokio_tungstenite::connect_async(format!(
         "ws://{addr}/ws/sessions/s1/terminals/{project_tid}/pty"
     ))
@@ -4178,7 +4159,6 @@ async fn nested_project_terminal_pty_socket_enforces_project_ownership() {
         "a project terminal must not attach through a session path"
     );
 
-    // An unknown project is rejected outright.
     let unknown = tokio_tungstenite::connect_async(format!(
         "ws://{addr}/ws/projects/nope/terminals/{project_tid}/pty"
     ))

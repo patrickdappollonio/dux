@@ -284,10 +284,8 @@ pub(crate) fn single_moved(before: &[PrKey], after: &[PrKey]) -> Option<PrKey> {
     })
 }
 
-/// Put `key` into `full` (every row's key, hidden ones included) so that it
-/// sits immediately before the visible row after it in `visible`, or
-/// immediately after the one before it when it is last. Hidden rows keep their
-/// places that way, so a row shown again comes back where it was.
+/// Put `key` into `full` beside its visible neighbours, so hidden rows keep
+/// their places and a row shown again comes back where it was.
 fn place(full: &mut Vec<PrKey>, visible: &[PrKey], key: &PrKey) {
     let Some(at) = visible.iter().position(|k| k == key) else {
         return;
@@ -305,10 +303,8 @@ fn place(full: &mut Vec<PrKey>, visible: &[PrKey], key: &PrKey) {
     full.insert(index, key.clone());
 }
 
-/// Apply a change to an agent's order. Every row (hidden ones included) gets
-/// a dense manual slot. In automatic mode the order on screen is the
-/// starting point and replaces any manual order saved earlier; the caller
-/// then switches the mode to manual, as the outcome says.
+/// Apply a change to an agent's order, giving every row a dense manual slot; in
+/// automatic mode the screen's order replaces any saved one and the caller switches to manual.
 pub fn arrange(
     rows: &mut [AgentPr],
     mode: PrSortMode,
@@ -343,8 +339,7 @@ pub fn arrange(
     if let Some(moved) = moved {
         place(&mut full, &wanted, &moved);
     } else {
-        // Hidden rows keep their places; the visible places take the wanted
-        // order.
+        // Hidden rows keep their places; the visible ones take the wanted order.
         let mut next = wanted.iter();
         for slot in &mut full {
             if visible.contains(slot)

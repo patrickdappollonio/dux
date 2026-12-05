@@ -24247,7 +24247,7 @@ mod tests {
 
         let mut app = test_app(default_bindings());
         let slot_tab = app.engine.sessions[0].slot_tab_id().to_string();
-        // Park the PTY cursor at row 4, col 9 (0-based), same as the #258 tests.
+        // Park the PTY cursor at row 4, col 9 (0-based).
         let args = vec![
             "-c".to_string(),
             "printf '\\033[5;9HX'; sleep 30".to_string(),
@@ -26163,10 +26163,9 @@ mod tests {
     fn resource_monitor_columns_narrow_terminal_drops_pid_and_procs() {
         // At an inner width around 40 (roughly what an 85%-wide popup on a
         // ~50-column terminal yields), the old layout crushed PID/Procs/CPU/
-        // RSS to unreadable slivers (verified via TestBackend, see the
-        // module doc comment on `resource_monitor_columns`). The rebalanced
-        // plan drops PID and Procs first, since CPU and RSS are the point
-        // of the monitor and must survive at their full width.
+        // RSS to unreadable slivers. The rebalanced plan drops PID and Procs
+        // first, since CPU and RSS are the point of the monitor and must
+        // survive at their full width.
         let cols = resource_monitor_columns(40);
         assert!(!cols.show_pid, "PID should drop before Name collapses");
         assert!(!cols.show_procs, "Procs should drop before Name collapses");
@@ -29977,7 +29976,7 @@ mod tests {
         assert_eq!(text, "áb");
     }
 
-    // ── Change A: the no-op cue lives on the row, not on a button ───────────
+    // ── The no-op cue lives on the row, not on a button ─────────────────────
 
     /// Read one screen row of `rect` back out of a rendered buffer.
     fn row_text(buf: &ratatui::buffer::Buffer, rect: Rect, row: u16) -> String {
@@ -30071,15 +30070,7 @@ mod tests {
         );
     }
 
-    // ══════════════════════════════════════════════════════════════════════
-    // Change A: the macro modals' footers and title
-    //
-    // `edit_macro_hints` was a second copy of `components::hint_bar::
-    // modal_hint_line` that PADDED each segment with two trailing spaces
-    // instead of JOINING with them, so its output was not byte-identical and
-    // the list footer ended in whitespace. The list's four labels were also
-    // hardcoded literals, and the editor's title carried an em-dash.
-    // ══════════════════════════════════════════════════════════════════════
+    // ── The macro modals' footers and title ───────────────────────────────
 
     fn macro_list_app(bindings: RuntimeBindings) -> App {
         let mut app = test_app(bindings);

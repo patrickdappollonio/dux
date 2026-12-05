@@ -28,23 +28,20 @@ mod tui_color;
 
 pub(crate) use config_saver::TuiConfigSurface;
 
-/// Server status screen shown by the binary while serving after a TUI↔server
-/// flip. Re-exported so `crates/dux/src/main.rs` can drive it as the
-/// `serve_with_engine` tick.
+/// Server status screen the binary shows while serving after a TUI↔server
+/// flip; re-exported so `crates/dux/src/main.rs` can drive it as a tick.
 pub use server_screen::{ServerScreenTick, ServerStatusScreen, restore_terminal};
 
-/// Register the fully-commented config renderer with `dux-core`, so that any
-/// surface which CREATES `config.toml` writes the documented template rather
-/// than a bare one. Re-exported so `crates/dux/src/main.rs` can call it on the
-/// `dux server` path, which never goes through the TUI's `ensure_config`.
+/// Register the fully-commented config renderer with `dux-core`, so every
+/// surface that creates `config.toml` writes the documented template.
 pub use config::install_canonical_renderer;
 pub use config_spec::config_command;
 
 /// The hidden password prompt `dux remote login` signs in with.
 pub use config_cli::{SecretInput, read_env_value, read_sign_in_password};
 
-// Domain modules now live in dux-core. Re-export them at the crate root so
-// existing `crate::<mod>::…` paths across the binary keep resolving unchanged.
+// Domain modules live in dux-core; re-exported at the crate root so the
+// binary's `crate::<mod>::…` paths keep resolving unchanged.
 pub(crate) use dux_core::{
     editor, git, io_retry, lockfile, logger, model, pty, startup, statusline, storage,
 };
@@ -56,12 +53,8 @@ use anyhow::Result;
 
 use dux_core::engine::Engine;
 
-/// How the TUI surface exited. `Done` ends the process; `FlipToServer` hands
-/// the live engine (PTYs still running, single-instance lock held inside the
-/// engine) and pre-bound listeners to the binary so the web server can take
-/// over the same process. The binary resumes the TUI via
-/// [`resume_after_server`] when the server stops. LOCAL MODE may bind more than
-/// one address (loopback + Tailscale), so `listeners`/`urls` are vectors.
+/// How the TUI surface exited: `Done` ends the process, and `FlipToServer`
+/// hands the live engine and its listeners to the binary for the web server.
 pub enum TuiExit {
     /// The user quit: the process ends.
     Done,
@@ -74,9 +67,8 @@ pub enum TuiExit {
         listeners: Vec<std::net::TcpListener>,
         /// The URL each listener is reached at, in the same order.
         urls: Vec<String>,
-        /// What the pre-flight learned (its warnings, the Tailscale bind
-        /// failures, whether an address was detected), so the server's log opens
-        /// with the same lines `dux server` prints.
+        /// What the pre-flight learned, so the server's log opens with the
+        /// same lines `dux server` prints.
         startup: dux_core::serve_log::StartupNotes,
     },
 }
@@ -104,7 +96,7 @@ pub fn run_config(config_args: &[String]) -> Result<()> {
     cli::finish_config(run_config_command(config_args))
 }
 
-/// [`run_config`] before a result it could not print is told apart.
+/// The body of [`run_config`], whose result its caller prints.
 fn run_config_command(config_args: &[String]) -> Result<()> {
     let paths = config::DuxPaths::discover()?;
     // Help anywhere in a config command (before a literal `--`) prints the
@@ -115,8 +107,6 @@ fn run_config_command(config_args: &[String]) -> Result<()> {
     let _lock = match lock_for_config_subcommand(config_args, &paths)? {
         ConfigLock::Held(lock) => Some(lock),
         ConfigLock::NotNeeded => None,
-        // The one look at whether there is anything to reset. A reset that
-        // went on would look again without the lock.
         ConfigLock::NothingToReset => {
             writeln!(
                 cli::ResultOut(std::io::stdout()),
@@ -152,20 +142,16 @@ pub fn run(
         ));
     }
 
-    // TUI: always create the root directory (so the lockfile can be
-    // opened), acquire the lock, then let bootstrap create everything
-    // else. A losing process never touches shared state beyond the
-    // empty root.
+    // Create the root directory (so the lockfile can be opened), then the lock;
+    // bootstrap creates everything else, so a losing process touches nothing more.
     create_private_root(&paths)?;
     let lock = acquire_lock_or_exit(&paths.lock_path);
     let app = app::App::bootstrap_with_lock(paths, lock)?;
     run_app(app, companion)
 }
 
-/// Resume the TUI after the web server hands the engine back. The engine still
-/// owns the live providers and the single-instance lock, so this rebuilds the
-/// App view state around it (no session relaunch) and runs the loop. A resumed
-/// TUI can flip to the server again, so the flip↔serve cycle repeats.
+/// Resume the TUI after the web server hands the engine back, rebuilding the
+/// App view state around the live engine (no session relaunch) and running the loop.
 ///
 /// # Errors
 ///
@@ -182,12 +168,10 @@ pub fn resume_after_server(
 /// status screen left unread.
 fn resumed_app(mut engine: Box<Engine>) -> Result<app::App> {
     // Back under the TUI: `auto`/`mirror` identity resolves against the real host
-    // terminal again. Already-running PTYs keep their spawn-time env until they
-    // are relaunched.
+    // terminal again; running PTYs keep their spawn-time env until relaunched.
     engine.surface_kind = dux_core::term_identity::SurfaceKind::Tui;
-    // Capture stayed on while the server owned the host; drop whatever accumulated
-    // so the resumed TUI does not replay a stale passthrough backlog to the host
-    // terminal it is only now taking back.
+    // Capture stayed on while the server owned the host; drop the accumulated
+    // passthrough backlog so the resumed TUI does not replay it to the terminal.
     engine.discard_passthrough_backlog();
     let mut app = app::App::resume(*engine)?;
     app.take_unread_input_from_last_surface();
@@ -195,10 +179,7 @@ fn resumed_app(mut engine: Box<Engine>) -> Result<app::App> {
 }
 
 /// Run an App's event loop and translate its [`app::RunExit`] into a
-/// [`TuiExit`] for the binary's orchestration loop. On a flip, the engine is
-/// moved out of the App (no `Drop` runs on the providers, since neither `App`
-/// nor `Engine` has a `Drop` impl, so this is a plain move) and boxed for the
-/// caller; the single-instance lock rides along inside the engine.
+/// [`TuiExit`]; on a flip the engine moves out of the App and is boxed for the caller.
 fn run_app(
     mut app: app::App,
     companion: Box<dyn dux_core::background_serve::BackgroundServeCompanion>,
@@ -220,9 +201,8 @@ fn tui_exit(mut app: app::App, exit: app::RunExit) -> TuiExit {
             startup,
         } => {
             app.leave_unread_input_for_next_surface();
-            // Serving headless: `auto` identity now resolves to the forced
-            // ghostty identity for agents launched under the server. Existing
-            // PTYs keep their spawn-time env until relaunch.
+            // Serving headless: `auto` identity resolves to the forced ghostty
+            // identity; existing PTYs keep their spawn-time env until relaunch.
             let mut engine = app.into_engine();
             engine.surface_kind = dux_core::term_identity::SurfaceKind::WebHeadless;
             // Drop any TUI-era passthrough backlog so the server does not inherit a

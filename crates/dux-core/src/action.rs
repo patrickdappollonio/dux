@@ -1,9 +1,5 @@
-//! The `Action` enum: dux's transport-agnostic command vocabulary.
-//!
-//! Every bindable or invokable action is an `Action`. `config_name` returns the
-//! stable `snake_case` identifier used as the `[keys]` config key. The TUI's key
-//! parsing, default key tables and runtime binding lookup live in the binary's
-//! `keybindings` module, not here.
+//! Transport-agnostic command vocabulary (`Action`).
+//! Key parsing and default keybinding tables live in `dux-tui`'s `keybindings` module.
 
 /// Unique identifier for every bindable action.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -43,9 +39,7 @@ pub enum Action {
     FocusAgent,
     /// Open the project browser.
     OpenProjectBrowser,
-    /// Palette-only: open the clone form, which clones a repository as a new
-    /// project and starts an agent on it. The web counterpart is "Clone a
-    /// repository…" in the Add project menu.
+    /// Open the clone form to clone a repository as a new project and start an agent on it.
     CloneProject,
     /// Copy the selected agent's directory.
     CopyPath,
@@ -62,9 +56,8 @@ pub enum Action {
     ChangeProjectBaseBranch,
     /// Restart the CLI for the selected agent.
     ReconnectAgent,
-    /// Delete the selected session and worktree; with an agent's terminal dock or a terminal
-    /// row's shown tab focused, close that terminal instead, and on a terminal row in the
-    /// agents list, close the whole row.
+    /// Delete the selected session and worktree, or close the focused terminal
+    /// (or whole terminal row when selected in the agents list).
     DeleteSession,
     /// Close the selected terminal.
     CloseTerminal,
@@ -77,7 +70,7 @@ pub enum Action {
     /// Cycle the selected agent's center pane between the agent alone, the agent with its
     /// terminal dock, and the dock alone.
     CycleTerminalLayout,
-    // Agent tabs (Center-scope; non-interactive only)
+    // Agent tabs
     /// Focus the next tab of the selected agent.
     NextTab,
     /// Focus the previous tab of the selected agent.
@@ -95,31 +88,23 @@ pub enum Action {
     MoveTabLeft,
     /// Move the focused tab of the selected agent one place to the right.
     MoveTabRight,
-    /// Focus tab 1 of the selected agent. Ships with no default key: most terminals send Ctrl-1 as
-    /// a plain 1, so bind your own key here for direct access.
+    /// Focus tab 1 of the selected agent (no default keybinding).
     SelectTab1,
-    /// Focus tab 2 of the selected agent. Ships with no default key: most terminals send Ctrl-2 as
-    /// Ctrl-Space, so bind your own key here for direct access.
+    /// Focus tab 2 of the selected agent (no default keybinding).
     SelectTab2,
-    /// Focus tab 3 of the selected agent. Ships with no default key: most terminals send Ctrl-3 as
-    /// Escape, so bind your own key here for direct access.
+    /// Focus tab 3 of the selected agent (no default keybinding).
     SelectTab3,
-    /// Focus tab 4 of the selected agent. Ships with no default key: most terminals send the same
-    /// byte for Ctrl-4 and Ctrl-\ (the macro bar), so bind your own key here for direct access.
+    /// Focus tab 4 of the selected agent (no default keybinding).
     SelectTab4,
-    /// Focus tab 5 of the selected agent. Ships with no default key: most terminals send the same
-    /// byte for Ctrl-5 and Ctrl-] (remove the git pane), so bind your own key here for direct
-    /// access.
+    /// Focus tab 5 of the selected agent (no default keybinding).
     SelectTab5,
     /// Focus tab 6 of the selected agent.
     SelectTab6,
     /// Focus tab 7 of the selected agent.
     SelectTab7,
-    /// Focus tab 8 of the selected agent. Ships with no default key: most terminals send Ctrl-8 as
-    /// Backspace, so bind your own key here for direct access.
+    /// Focus tab 8 of the selected agent (no default keybinding).
     SelectTab8,
-    /// Focus tab 9 of the selected agent. Ships with no default key: most terminals send Ctrl-9 as
-    /// a plain 9, so bind your own key here for direct access.
+    /// Focus tab 9 of the selected agent (no default keybinding).
     SelectTab9,
     /// Open the macro command bar to send text macros. Works over the windowed agent pane and in
     /// fullscreen.
@@ -236,7 +221,7 @@ pub enum Action {
     ToggleSelection,
     /// Toggle the hovered runtime in the kill-running modal.
     ToggleMarked,
-    // Palette-only (no direct keybinding)
+    // Palette and settings
     /// Open the kill-running modal for agents and companion terminals.
     KillRunning,
     /// Clear the message on the status line.
@@ -262,14 +247,11 @@ pub enum Action {
     RenameWebInstance,
     /// Spawn a new companion terminal in the selected agent's directory.
     NewTerminal,
-    /// Palette-only: open the project chooser to pick a project, then spawn a
-    /// project-owned terminal at that project's repo root. Distinct from
-    /// `NewTerminal`, which is agent-scoped. No default keybinding.
+    /// Open the project chooser and spawn a project-owned terminal at its repo root
+    /// (unlike `NewTerminal`, which is agent-scoped).
     NewProjectTerminal,
-    /// Palette-only: spawn a terminal that belongs to nothing, in the user's
-    /// home directory. Distinct from `NewTerminal` (agent-scoped) and
-    /// `NewProjectTerminal` (project-scoped): this one needs nothing selected
-    /// and no owner to exist. No default keybinding.
+    /// Spawn an unowned terminal in the user's home directory
+    /// (unlike `NewTerminal` and `NewProjectTerminal`, requires no selection or owner).
     NewStandaloneTerminal,
     /// Open another shell as a new tab of the selected project or standalone
     /// terminal row. No default keybinding.
@@ -277,15 +259,8 @@ pub enum Action {
     /// Close every tab of the selected project or standalone terminal row,
     /// after one confirmation. No default keybinding.
     CloseTerminalRow,
-    /// Ask for a name and run an agent in a new folder dux creates for it, with
-    /// a way to a folder the user already has instead. Distinct from
-    /// `NewAgent`, which creates a branch and a worktree inside a project: this
-    /// one belongs to no project, and dux never moves or removes a folder the
-    /// user chose for it.
-    ///
-    /// Reachable from the palette, from anywhere in the agents pane, and from
-    /// inside the NEW-AGENT project chooser, where it answers "none of these". It
-    /// is inert in that modal's other intents, which ask a different question.
+    /// Start an unowned standalone agent in a new dux-managed folder or an
+    /// existing user folder (no project, branch, or worktree).
     NewStandaloneAgent,
     /// Rename the selected agent session.
     RenameSession,
@@ -337,10 +312,7 @@ pub enum Action {
     TogglePrBannerPosition,
     /// Restart the agent without resuming the prior session.
     ForceReconnectAgent,
-    /// Palette-only: recompute the selected agent's changed files right now.
-    /// dux polls for changes a user makes outside it (from a terminal, say),
-    /// so this is the way to stop waiting for the next poll. No default
-    /// keybinding.
+    /// Recompute the selected agent's changed files immediately without waiting for the next poll.
     RefreshChanges,
     /// Open a picker to switch the dux color theme.
     ChangeTheme,
@@ -348,9 +320,8 @@ pub enum Action {
     ReloadConfig,
     /// Tear down the TUI and serve the dux web UI over the same agents.
     StartWebServer,
-    /// Palette-only: start serving the web UI in the BACKGROUND, with the
-    /// terminal UI still running. Distinct from `StartWebServer`, which hands the
-    /// terminal over to the server instead.
+    /// Start serving the web UI in the background while the TUI keeps running
+    /// (unlike `StartWebServer`, which hands the terminal over to the server).
     StartBackgroundServer,
     /// Palette-only: stop the background web server, leaving every agent running.
     StopBackgroundServer,
@@ -373,19 +344,13 @@ pub enum Action {
     /// Open the read-only Agent Info modal for the focused agent (name, provider,
     /// branch lineage, worktree, status).
     OpenAgentInfo,
-    /// Open the first-run welcome screen on demand. Palette-only (no default
-    /// keybinding). Works even when `[ui] disable_automated_welcome_screen` is
-    /// set: that flag suppresses only the AUTOMATIC showing.
+    /// Open the welcome screen on demand, even when
+    /// `[ui] disable_automated_welcome_screen` suppresses automatic display.
     ShowWelcomeScreen,
-    /// Open the what's-new screen for the running version on demand, fetching the
-    /// release notes if they are not cached. Palette-only (no default
-    /// keybinding). Works even when `[ui] disable_release_notes` is set, and
-    /// fetches regardless: that flag governs the automatic screen, not this one's
-    /// contents.
+    /// Open the release notes for the running version on demand (fetching if uncached),
+    /// even when `[ui] disable_release_notes` suppresses automatic display.
     ShowReleaseNotes,
-    // Manual reordering (the TUI equivalent of the web's drag-to-reorder). Each
-    // moves the selected agent/terminal in the sidebar and switches the sort to
-    // manual. Palette-only (no default keybinding).
+    // Manual reordering
     /// Move the selected agent up one position (switches sorting to manual).
     MoveAgentUp,
     /// Move the selected agent down one position (switches sorting to manual).
@@ -604,9 +569,7 @@ impl Action {
             }
             Action::OpenProjectBrowser => "Open the project browser.",
             Action::CloneProject => "Clone a repository as a new project and start an agent on it.",
-            // "Directory" rather than "worktree": these act on the agent's
-            // working directory, which is a worktree dux made for a managed
-            // agent and the user's own folder for a standalone one. Both work.
+            // Wording uses "directory" rather than "worktree" because standalone agents have no worktree.
             Action::CopyPath => "Copy the selected agent's directory.",
             Action::OpenWorktreeInEditor => {
                 "Open the selected agent's directory in the configured editor."
