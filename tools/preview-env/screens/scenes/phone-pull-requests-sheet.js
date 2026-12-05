@@ -1,6 +1,7 @@
 // The Pull requests dialog on a phone: a sheet, reached from the header's
 // "#123 +2" chip and the list it opens.
 const {
+  PHONE,
   agents,
   clearToasts,
   expectDialogOpen,
@@ -50,6 +51,6 @@ module.exports = {
     await expectVisibleText(page, "login-session-cookie", {
       what: "the merged pull request's branch",
     })
-    return { x: 0, y: 0, width: 390, height: 844 }
+    return { x: 0, y: 0, ...PHONE }
   },
 }

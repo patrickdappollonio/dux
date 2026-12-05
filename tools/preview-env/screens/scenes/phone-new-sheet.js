@@ -1,6 +1,7 @@
 // The launcher corner's ▾ on a phone: every other way to start, as a sheet over
 // the hub, each entry with its sentence.
 const {
+  PHONE,
   clearToasts,
   expectVisible,
   expectVisibleText,
@@ -30,6 +31,6 @@ module.exports = {
     await expectVisibleText(page, "Pick a name. dux creates a folder for it.", {
       selector: '[role="menu"] span',
     })
-    return { x: 0, y: 0, width: 390, height: 844 }
+    return { x: 0, y: 0, ...PHONE }
   },
 }

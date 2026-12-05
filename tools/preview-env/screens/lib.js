@@ -342,6 +342,17 @@ async function clearToasts(page) {
   await sleep(200)
 }
 
+async function openPhoneAgent(page, after) {
+  const by = await agents()
+  const id = by["fix-login-redirect"].id
+  after(await dockTerminals(id, 1))
+  await goto(page, `#/agent/${id}`)
+  await takeOver(page)
+  await sleep(1000)
+  await showAgent(page)
+  await sleep(1500)
+}
+
 // --- Geometry --------------------------------------------------------------
 
 // A crop rect read while its element is still moving frames the wrong thing,
@@ -1091,9 +1102,11 @@ module.exports = {
   openLauncherEntry,
   openLauncherMenu,
   openNewAgent,
+  openPhoneAgent,
   containerSh,
   stage,
   DESKTOP,
+  PHONE,
   agents,
   api,
   boxOf,

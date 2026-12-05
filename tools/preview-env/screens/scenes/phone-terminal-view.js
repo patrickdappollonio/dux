@@ -2,6 +2,7 @@
 // its two pills replaces the agent's own, and the action flap carries the
 // switch back to the agent, its icon saying what the agent is doing.
 const {
+  PHONE,
   agents,
   clearToasts,
   dockTerminals,
@@ -32,6 +33,6 @@ module.exports = {
     await expectPanePainted(page)
     await expectVisible(page, '[data-testid="dock-strip"]', "the dock strip")
     await expectVisible(page, '[aria-label^="Show the agent"]', "the switch back to the agent")
-    return { x: 0, y: 0, width: 390, height: 844 }
+    return { x: 0, y: 0, ...PHONE }
   },
 }
