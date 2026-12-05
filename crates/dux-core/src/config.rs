@@ -1,9 +1,8 @@
-//! dux configuration data model: the serde structs persisted in `config.toml`
-//! and their defaults, plus `DuxPaths` and path resolution (`resolve_root`,
-//! `discover_root`) and the env-expansion helpers (`expand_env_vars`,
-//! `expand_path`, `resolve_project_env`, …). The keybinding-aware *renderer* of
-//! the documented config, plus `ensure_config`/`save_config` orchestration and
-//! the `toml_edit` patching, live in the binary's `config` module, not here.
+//! The serde structs persisted in `config.toml` with their defaults, `DuxPaths`
+//! and path resolution, and the env-expansion helpers.
+//!
+//! The documented-config renderer, `ensure_config`/`save_config` and the
+//! `toml_edit` patching live in the binary's `config` module, not here.
 
 use std::collections::BTreeMap;
 use std::env;
@@ -49,9 +48,8 @@ impl MacroSurface {
         }
     }
 
-    /// The canonical config/wire string for this surface, matching the
-    /// `#[serde(rename_all = "lowercase")]` representation. Use this anywhere a
-    /// `MacroSurface` crosses into TOML or JSON so the casing stays in one place.
+    /// The canonical config/wire string for this surface, matching the serde
+    /// `lowercase` representation.
     pub fn as_config_str(self) -> &'static str {
         match self {
             Self::Agent => "agent",
@@ -220,22 +218,15 @@ pub struct StartupCommandTerminalConfig {
     pub args: Vec<String>,
 }
 
-/// Default size the log is allowed to reach before dux rotates it, 10 MiB.
-///
-/// Rotation is by size and dux does it itself, so a machine with no logrotate
-/// still has a bounded log. `0` means never rotate, matching how other
-/// zero-valued size settings in dux read as off.
+/// Default size the log may reach before dux rotates it, 10 MiB. `0` never
+/// rotates.
 pub const DEFAULT_LOG_MAX_BYTES: u64 = 10 * 1024 * 1024;
 
-/// Default number of rotated log copies kept beside the live log.
-///
-/// At the default size that is the live log plus five copies, so at most 60 MiB
-/// of plain text, and much less once the older copies are compressed. `0`
-/// rotates and discards.
+/// Default number of rotated log copies kept beside the live log. `0` rotates
+/// and discards.
 pub const DEFAULT_LOG_KEEP: u32 = 5;
 
-/// Hard ceiling on `logging.keep`, since every rotation shifts the whole set of
-/// copies and the user is unlikely to want a thousand of them.
+/// Hard ceiling on `logging.keep`; every rotation shifts the whole set of copies.
 pub(crate) const MAX_LOG_KEEP: u32 = 1000;
 
 /// The `[logging]` table: where dux.log lives and how it is rotated.
@@ -247,13 +238,11 @@ pub struct LoggingConfig {
     /// The log file's path; a relative path resolves from the dux config directory.
     pub path: String,
     /// Size in bytes the log may reach before dux rotates it. A line is written
-    /// whole, so the file stops just short of this rather than crossing it; a
-    /// single line larger than the whole limit is still written and briefly
-    /// exceeds it. `0` never rotates.
+    /// whole, so a line larger than the limit is still written and exceeds it.
+    /// `0` never rotates.
     pub max_bytes: u64,
-    /// How many rotated copies to keep, numbered `dux.log.1` upwards. The
-    /// oldest is deleted. `0` rotates and discards. Read through
-    /// [`effective_log_keep`].
+    /// How many rotated copies to keep, numbered `dux.log.1` upwards, oldest
+    /// deleted. `0` rotates and discards. Read through [`effective_log_keep`].
     pub keep: u32,
     /// Whether a rotated copy is gzipped to `dux.log.N.gz` in the background.
     pub compress: bool,
@@ -300,9 +289,8 @@ pub(crate) const DEFAULT_NETWORK_TIMEOUT_SECONDS: u64 = 600;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GitConfig {
-    /// Seconds a "Clone a repository" may go without git printing any
-    /// progress before dux stops it. There is no limit on the clone's total
-    /// time, because a big repository is slow rather than stuck.
+    /// Seconds a "Clone a repository" may go without git printing any progress
+    /// before dux stops it. There is no limit on the total time.
     pub clone_stall_seconds: u64,
     /// Seconds a push, a pull's fetch, a pull request fetch or an `ls-remote`
     /// dux runs for you may take in all before dux stops it. `0` is no limit.
@@ -328,8 +316,8 @@ impl Default for GitConfig {
 }
 
 /// Default cap on concurrent events (`/ws`) WebSocket connections; see
-/// [`ServerConfig::max_websocket_events_connections`]. Shared so the config
-/// default and the server's router default cannot drift apart.
+/// [`ServerConfig::max_websocket_events_connections`]. Shared with the server's
+/// router default.
 pub const DEFAULT_MAX_WEBSOCKET_EVENTS_CONNECTIONS: u32 = 32;
 /// Default cap on concurrent agent-PTY WebSocket connections. See
 /// [`ServerConfig::max_websocket_agent_connections`].
@@ -337,110 +325,84 @@ pub const DEFAULT_MAX_WEBSOCKET_AGENT_CONNECTIONS: u32 = 32;
 /// Default cap on concurrent terminal-PTY WebSocket connections. See
 /// [`ServerConfig::max_websocket_terminal_connections`].
 pub const DEFAULT_MAX_WEBSOCKET_TERMINAL_CONNECTIONS: u32 = 64;
-/// Default cap on concurrent extra-tab PTY WebSocket connections across ALL
-/// agents. See [`ServerConfig::max_websocket_tab_connections`]. A pool of its
-/// own so tab sockets can never starve the agent-PTY (session-slot tab) pool.
+/// Default cap on concurrent extra-tab PTY WebSocket connections across all
+/// agents; see [`ServerConfig::max_websocket_tab_connections`]. A pool apart
+/// from the agent-PTY pool.
 pub const DEFAULT_MAX_WEBSOCKET_TAB_CONNECTIONS: u32 = 64;
 
 /// Default per-agent cap on concurrent live extra-tab PTY sockets, checked
-/// before a permit is taken from the shared tab pool. See
-/// [`ServerConfig::max_websocket_tabs_per_agent`]. Keeps one agent's tabs from
-/// monopolizing that pool and starving other agents' tabs.
+/// before a permit is taken from the shared tab pool; see
+/// [`ServerConfig::max_websocket_tabs_per_agent`].
 pub const DEFAULT_MAX_WEBSOCKET_TABS_PER_AGENT: u32 = 8;
 
-/// Default per-agent tab cap (see [`UiConfig::agent_tabs_max`]), counting the
-/// session-slot tab, so the default 20 allows the session-slot tab plus 19 extra tabs.
+/// Default per-agent tab cap (see [`UiConfig::agent_tabs_max`]); the cap counts
+/// the session-slot tab.
 pub(crate) const DEFAULT_AGENT_TABS_MAX: u16 = 20;
-/// Hard ceiling the per-agent tab cap is clamped to, so a fat-fingered config
-/// value can't ask the app to keep unbounded live PTYs per agent.
+/// Hard ceiling the per-agent tab cap is clamped to, bounding live PTYs per agent.
 pub const MAX_AGENT_TABS_MAX: u16 = 100;
 
-/// Default cap on the file-search index flat walk (see
-/// [`crate::git::worktree_files`]). The web editor's file TREE is a lazy,
-/// per-directory browser and is never capped; this only bounds the flat list
-/// that backs the editor's "Search files…" box, where an incomplete result on
-/// a giant repo (e.g. a built `target/`) is acceptable. `0` disables the cap.
+/// Default cap on the flat file-search index walk (see
+/// [`crate::git::worktree_files`]). The web editor's file tree is never capped.
+/// `0` disables the cap.
 pub const DEFAULT_SEARCH_INDEX_MAX_FILES: usize = 50_000;
 
 /// Default number of lines the `start-web-server` flip's log viewer keeps for
-/// scrolling back. The same lines `dux server` prints to its terminal, whose own
-/// scrollback is the host terminal's; this is the flip's equivalent.
+/// scrolling back.
 pub(crate) const DEFAULT_LOG_VIEWER_LINES: usize = 2000;
 
 /// Where the control socket lives unless `[server] control_socket` says
 /// otherwise, relative to the config folder.
 pub(crate) const DEFAULT_CONTROL_SOCKET: &str = "dux.sock";
 
-/// The most lines the flip's log viewer keeps, whatever `log_viewer_lines` says.
-/// The viewer keeps every line wrapped and ready to draw, so the bound is what
-/// keeps its memory and a resize's re-wrap small.
+/// The most lines the flip's log viewer keeps, whatever `log_viewer_lines` says;
+/// every line is kept wrapped, so this bounds memory and resize cost.
 pub const LOG_VIEWER_LINES_MAX: usize = 20_000;
 
-/// Default visible-time wait, in seconds, for a terminal pane's screen to
-/// arrive after its socket opens, before the pane stops waiting and offers
-/// Reconnect. Consumed by the BROWSER, which is the only side that can see
-/// whether the screen ever painted. Counted in visible time, so a backgrounded
-/// tab does not burn the budget while it is not being watched.
+/// Default wait, in seconds of visible time, for a terminal pane's screen to
+/// arrive after its socket opens, before the pane offers Reconnect. Read by the
+/// browser only.
 pub(crate) const DEFAULT_REPLAY_WAIT_SECONDS: u32 = 8;
 
 /// Default ceiling, in seconds, on the gap between the browser's automatic
-/// reconnect attempts. The backoff grows towards this and then stays there, so
-/// a phone that has been out of signal for an hour still retries about every
-/// ten seconds rather than once an hour.
+/// reconnect attempts; the backoff grows towards it and then stays there.
 pub(crate) const DEFAULT_RECONNECT_BACKOFF_CAP_SECONDS: u32 = 10;
 
 /// Default number of consecutive reconnect attempts the browser makes before it
-/// stops trying and says so. Consumed by the BROWSER; the server never reads it.
-/// `0` means never give up, which is what dux did before the budget existed. The
-/// budget refills on every attempt that connects, and a wake signal (the page
-/// coming back, the network returning) restarts a spent one, so the give-up
-/// state is reserved for a page that has been sitting in front of an unreachable
-/// server.
+/// stops and says so; `0` never gives up. A connected attempt refills the budget
+/// and a wake signal restarts a spent one. Read by the browser only.
 pub(crate) const DEFAULT_RECONNECT_ATTEMPTS: u32 = 8;
 
-/// Default deadline, in seconds, on one reconnect attempt: an attempt that has
-/// not opened by then is abandoned and counted as failed. An unreachable host on
-/// a remote network does not refuse a connection, it hangs, so without this the
-/// budget above would take most of an hour to spend.
+/// Default deadline, in seconds, on one reconnect attempt: one that has not
+/// opened by then is abandoned and counted as failed. An unreachable remote host
+/// hangs rather than refusing the connection.
 pub(crate) const DEFAULT_RECONNECT_ATTEMPT_TIMEOUT_SECONDS: u32 = 10;
 
 /// Default deadline, in seconds, on one changed-files request from the web UI's
-/// Changes pane, body included. A half-open connection never settles, and a
-/// request that never settles would leave the pane loading forever; past this it
-/// is given up with an error the pane shows. Generous, because the answer for a
-/// worktree with tens of thousands of changed files is megabytes.
+/// Changes pane, body included; past it the pane shows an error. Generous,
+/// because the answer for tens of thousands of changed files is megabytes.
 pub(crate) const DEFAULT_CHANGES_REQUEST_TIMEOUT_SECONDS: u32 = 30;
 
 /// Default deadline, in seconds, on the web UI's New agent form waiting for the
-/// server's first answer to its create (the create starting, or a refusal).
-/// Past it the form is freed with what was typed and a warning says the server
-/// has not answered. It bounds that one answer, not the creation, which runs on
-/// as an operation once started.
+/// server's first answer to its create (starting, or a refusal). Past it the form
+/// is freed with what was typed and a warning; creation itself runs on as an
+/// operation.
 pub(crate) const DEFAULT_NEW_AGENT_REQUEST_TIMEOUT_SECONDS: u32 = 30;
 
 /// Default interval, in seconds, at which a visible page asks its terminal
-/// connection to prove it is really alive. The WebSocket-level ping the server
-/// sends is send-only with no deadline, so it cannot detect the half-open
-/// socket a Wi-Fi to cellular handoff leaves behind; this is the
-/// application-level beat that can.
+/// connection to prove it is alive. The server's WebSocket ping is send-only
+/// with no deadline, so this application-level beat is what detects a half-open
+/// socket.
 pub(crate) const DEFAULT_HEARTBEAT_SECONDS: u32 = 15;
 
 /// Default visible-time wait, in seconds, for the answer to that beat before
-/// the browser gives up on the socket and forces a plain reconnect. Generous
-/// relative to the interval on purpose: a slow mobile radio is not a dead
-/// socket, and a needless reconnect costs a replay.
+/// the browser forces a plain reconnect. Generous: a slow mobile radio is not a
+/// dead socket, and a reconnect costs a replay.
 pub const DEFAULT_HEARTBEAT_DEADLINE_SECONDS: u32 = 30;
 
-/// Default deadline, in seconds, on one of a PTY socket's OPENING sends (the
-/// `connected` handshake and the scrollback replay). Server-side, and the only
-/// timing here that is: it bounds a send against a wedged peer, which would
-/// otherwise hold the socket's sink lock forever.
-///
-/// A send completes when the bytes reach the peer, so on a degraded link this
-/// measures THROUGHPUT rather than liveness, and the replay is the whole
-/// scrollback (`agent_scrollback_lines` defaults to 10000). A minute is far
-/// longer than any healthy send of that needs even on a slow cellular link, and
-/// far shorter than forever.
+/// Default deadline, in seconds, on one of a PTY socket's opening sends (the
+/// `connected` handshake and the scrollback replay), so a wedged peer cannot
+/// hold the socket's sink lock forever. A send completes when the bytes reach
+/// the peer, so on a slow link this measures throughput, not liveness.
 pub const DEFAULT_PTY_SEND_TIMEOUT_SECONDS: u32 = 60;
 
 /// Default for `[server] operation_unknown_after_seconds`: the status line's
@@ -456,54 +418,37 @@ pub(crate) const DEFAULT_OPERATION_RETENTION_SECONDS: u64 = 1800;
 pub(crate) const DEFAULT_PRESENCE_GRACE_SECONDS: u64 = 300;
 
 /// Default cap on concurrent `/files/tree` directory listings (see
-/// [`crate::git::list_dir`]). Each listing does one blocking `read_dir` off
-/// the async reactor; this bounds how many can run at once so a burst of tree
-/// requests can't exhaust the server's blocking-thread pool. `0` disables the
-/// bound entirely (unlimited concurrency), unlike the `0 = block everything`
-/// convention used by the `max_websocket_*_connections` family.
+/// [`crate::git::list_dir`]), each a blocking `read_dir`. `0` removes the cap,
+/// unlike the `max_websocket_*_connections` family, where `0` blocks everything.
 pub const DEFAULT_TREE_LIST_MAX_CONCURRENCY: u32 = 8;
 
 /// Default cap on concurrent release-notes fetches (see
-/// [`crate::release_notes::load_release_notes_from`]). Each one is a blocking
-/// HTTPS round trip to the GitHub API run off the async reactor, and every
-/// browser tab can ask for it from the app menu. Small on purpose: the answer
-/// is cached with a six-hour TTL and identical for every caller, so a handful
-/// of in-flight fetches is already more than the work needs. `0` disables the
-/// bound entirely (unlimited concurrency), matching
-/// [`DEFAULT_TREE_LIST_MAX_CONCURRENCY`] rather than the `0 = block
-/// everything` convention of the `max_websocket_*_connections` family.
+/// [`crate::release_notes::load_release_notes_from`]), each a blocking HTTPS
+/// round trip to the GitHub API. `0` removes the cap, like
+/// [`DEFAULT_TREE_LIST_MAX_CONCURRENCY`] and unlike `max_websocket_*_connections`.
 pub const DEFAULT_RELEASE_NOTES_MAX_CONCURRENCY: u32 = 2;
 
 /// Default per-file size cap for a file dropped onto a web terminal or agent
 /// pane, in bytes (100 MiB).
 ///
-/// It is set EXPLICITLY on the upload route because the web framework's own
-/// default body limit is 2 MB, which would reject an ordinary screenshot on a
-/// high-resolution display. `0` disables file drop entirely, matching how other
-/// zero-valued settings in dux read as off.
+/// Set explicitly on the upload route because the web framework's default body
+/// limit is 2 MB. `0` disables file drop.
 pub const DEFAULT_FILE_DROP_MAX_BYTES: usize = 100 * 1024 * 1024;
 
-/// Default cap on how many dropped-file uploads may be in flight at once.
-///
-/// The permit is taken BEFORE the request body is read, so together with
-/// [`DEFAULT_FILE_DROP_MAX_BYTES`] this bounds the worst case at roughly two
-/// hundred megabytes of buffered upload. Unlike the `max_websocket_*` family,
-/// `0` here does not block everything: it clamps to 1, because a zero-permit
-/// semaphore would deadlock every drop forever rather than disabling a feature.
-/// Disabling file drop is what the size cap's `0` is for.
+/// Default cap on dropped-file uploads in flight at once. The permit is taken
+/// before the request body is read, so with [`DEFAULT_FILE_DROP_MAX_BYTES`] it
+/// bounds buffered upload memory. `0` clamps to 1; the size cap's `0` is what
+/// disables file drop.
 pub const DEFAULT_FILE_DROP_MAX_CONCURRENCY: u32 = 2;
 
-/// Default seconds to wait for `SIGTERMed` agents/terminals to exit before
-/// force-killing them on shutdown. Shared by the top-level
-/// [`Config::shutdown_timeout_seconds`] (TUI quit) and
-/// [`ServerConfig::shutdown_timeout_seconds`] (web/`dux server`).
+/// Default seconds to wait for `SIGTERMed` agents and terminals to exit before
+/// force-killing them on shutdown; shared by [`Config::shutdown_timeout_seconds`]
+/// (TUI quit) and [`ServerConfig::shutdown_timeout_seconds`] (`dux server`).
 pub(crate) const DEFAULT_SHUTDOWN_TIMEOUT_SECONDS: u16 = 30;
 
-/// Hard ceiling on a configured shutdown timeout. The field is seconds, but a
-/// `u16` reaches ~18 hours, so a fat-fingered millisecond value (e.g. `30000`)
-/// would otherwise block quit (and, on the web server, the single engine
-/// thread that services every client) for that whole time. Clamping keeps a
-/// misconfiguration from wedging shutdown while still allowing any sane grace.
+/// Hard ceiling on a configured shutdown timeout, in seconds. Clamping keeps a
+/// mistyped millisecond value from blocking quit, and on the web server the
+/// single engine thread, for hours.
 pub(crate) const MAX_SHUTDOWN_TIMEOUT_SECONDS: u16 = 600;
 
 /// Default seconds a worktree removal waits for operations still running in
@@ -512,42 +457,36 @@ pub(crate) const MAX_SHUTDOWN_TIMEOUT_SECONDS: u16 = 600;
 /// waits for an agent still being created in it.
 pub(crate) const DEFAULT_REMOVAL_WAIT_SECONDS: u16 = 120;
 
-/// Default seconds between blind GitHub PR-status safety polls. Deliberately
-/// slow: some PR checks run on events (focusing, creating or an agent exiting),
-/// and this poll is what notices a push or a change made on GitHub itself.
+/// Default seconds between blind GitHub PR-status safety polls. Slow on purpose:
+/// the other PR checks run on events, and this poll notices a push or a change
+/// made on GitHub itself.
 pub(crate) const DEFAULT_PR_POLL_INTERVAL_SECONDS: u16 = 180;
 
-/// Hard ceiling on the PR poll interval (6 hours). Already far slower than any
-/// useful safety net, so cap there to keep a fat-fingered value from silently
-/// neutering the backstop while still allowing any sane interval.
+/// Hard ceiling on the PR poll interval (6 hours), so a mistyped value cannot
+/// neuter the backstop.
 pub(crate) const MAX_PR_POLL_INTERVAL_SECONDS: u16 = 21_600;
 
-/// Floor on a *nonzero* PR poll interval. `0` disables the blind poll entirely;
-/// any positive value below this is clamped up so a mistyped tiny value (e.g.
-/// `1`) can't hammer the GitHub API every second.
+/// Floor on a nonzero PR poll interval. `0` disables the blind poll; a positive
+/// value below this is clamped up so a mistyped tiny value cannot hammer the
+/// GitHub API.
 pub(crate) const MIN_PR_POLL_INTERVAL_SECONDS: u16 = 30;
 
-/// Default seconds between blind GitHub PR-status polls for INACTIVE agents
-/// (twelve hours). An agent the sidebar has put under Inactive is one nobody is
-/// working in, so its pull request moves rarely and nothing on screen is waiting
-/// on the answer; it is still worth an occasional look, because a merge or a
-/// close is exactly what happens to a branch after its agent is put away.
+/// Default seconds between blind GitHub PR-status polls for inactive agents
+/// (twelve hours). Nothing on screen waits on the answer, but a merge or close
+/// is what happens to a branch after its agent is put away.
 pub(crate) const DEFAULT_PR_POLL_INACTIVE_INTERVAL_SECONDS: u32 = 43_200;
 
-/// Hard ceiling on the inactive PR poll interval (seven days). Far beyond any
-/// useful backstop already, so a fat-fingered value is clamped rather than
-/// silently turning the slow clock off; `0` is how you turn it off on purpose.
+/// Hard ceiling on the inactive PR poll interval (seven days); `0` turns the
+/// poll off on purpose.
 pub(crate) const MAX_PR_POLL_INACTIVE_INTERVAL_SECONDS: u32 = 604_800;
 
 /// Default number of an agent's earlier branches the pull-request sync asks
-/// GitHub about per cycle, beside the branch it is on now. The rest wait their
-/// turn, least recently asked first, so every one is asked again within a
-/// bounded number of cycles.
+/// GitHub about per cycle, beside its current branch; the rest wait their turn,
+/// least recently asked first.
 pub(crate) const DEFAULT_PR_HISTORY_BRANCHES_PER_CYCLE: u16 = 8;
 
-/// Ceiling on the earlier branches asked about per agent per cycle. Each one
-/// is a question in the same batched query, so a huge value would only make
-/// every query bigger without making any branch fresher than the poll itself.
+/// Ceiling on the earlier branches asked about per agent per cycle; each is a
+/// question in the same batched query.
 pub(crate) const MAX_PR_HISTORY_BRANCHES_PER_CYCLE: u16 = 50;
 
 /// Default seconds before an earlier branch whose pull requests are all merged,
@@ -558,33 +497,23 @@ pub(crate) const DEFAULT_PR_SETTLED_RECHECK_SECONDS: u32 = 43_200;
 /// Ceiling on that recheck (seven days), the same as the inactive poll's.
 pub(crate) const MAX_PR_SETTLED_RECHECK_SECONDS: u32 = 604_800;
 
-/// Default seconds between re-checks of `gh` while dux cannot use it. Five
-/// minutes is short enough that a rate limit or a brief outage clears itself
-/// long before anyone thinks to restart dux, and long enough that a machine
-/// with no `gh` login at all spends almost nothing on asking.
+/// Default seconds between re-checks of `gh` while dux cannot use it.
 pub(crate) const DEFAULT_GITHUB_PROBE_INTERVAL_SECONDS: u16 = 300;
 
 /// Hard ceiling on the `gh` re-check interval (6 hours), matching the PR poll's
-/// ceiling: past that the re-check has stopped being a recovery path.
+/// ceiling.
 pub const MAX_GITHUB_PROBE_INTERVAL_SECONDS: u16 = 21_600;
 
-/// Floor on a *nonzero* `gh` re-check interval. `0` disables the periodic
-/// re-check entirely (the on-demand re-check is always available); any positive
-/// value below this is clamped up, because each probe spawns `gh` and a mistyped
-/// `1` would spawn one every second.
+/// Floor on a nonzero `gh` re-check interval. `0` disables the periodic
+/// re-check (the on-demand re-check stays available); a positive value below
+/// this is clamped up, as each probe spawns `gh`.
 pub const MIN_GITHUB_PROBE_INTERVAL_SECONDS: u16 = 30;
 
-/// Normalize a configured `github_probe_interval_secs`: `0` means "never
-/// re-check on a timer" and is preserved; anything else is clamped into
+/// Normalize a configured `github_probe_interval_secs`: `0` (no timer re-check)
+/// is preserved, anything else is clamped into
 /// `[MIN_GITHUB_PROBE_INTERVAL_SECONDS, MAX_GITHUB_PROBE_INTERVAL_SECONDS]`.
-///
-/// Deliberately PURE, for the same reason as [`normalized_terminal_font_size`]:
-/// the periodic re-check consults this from the engine tick, which the terminal
-/// UI runs tens of times a second on its own thread, so a warning here would be
-/// a log flood rather than a message. The on-disk value is warned about and
-/// corrected exactly once, where a config is taken in
-/// ([`correct_github_probe_interval`]), which leaves this a no-op clamp on every
-/// later read.
+/// Does not log, as the engine tick calls it; [`correct_github_probe_interval`]
+/// warns once at load.
 pub(crate) fn normalized_github_probe_interval(seconds: u16) -> u16 {
     if seconds == 0 {
         return 0;
@@ -598,9 +527,6 @@ pub(crate) fn normalized_github_probe_interval(seconds: u16) -> u16 {
 /// The warning a config load emits for a `ui.github_probe_interval_secs` outside
 /// the clamp, or `None` for a value already usable (`0` included, which disables
 /// the periodic re-check rather than being out of range).
-///
-/// Split out from the logging so the message can be asserted directly, mirroring
-/// [`terminal_font_size_load_warning`].
 pub fn github_probe_interval_load_warning(seconds: u16) -> Option<String> {
     if seconds == 0
         || (MIN_GITHUB_PROBE_INTERVAL_SECONDS..=MAX_GITHUB_PROBE_INTERVAL_SECONDS)
@@ -615,13 +541,9 @@ pub fn github_probe_interval_load_warning(seconds: u16) -> Option<String> {
     ))
 }
 
-/// Warn once about an out-of-range `ui.github_probe_interval_secs` and correct it
-/// in memory, so every later read of it is already valid.
-///
-/// Called from both places a config is taken in: `load_config` (which serves
-/// `dux server` and the web) and the terminal UI's `ensure_config`. Both of those
-/// cover startup AND reload, so a user who edits the value to something silly is
-/// told once per load rather than once per engine tick.
+/// Warn once about an out-of-range `ui.github_probe_interval_secs` and correct
+/// it in memory. Called from `load_config` and the terminal UI's `ensure_config`,
+/// so the warning comes once per load, not once per engine tick.
 pub fn correct_github_probe_interval(ui: &mut UiConfig) {
     if let Some(warning) = github_probe_interval_load_warning(ui.github_probe_interval_secs) {
         crate::logger::warn(&warning);
@@ -630,9 +552,8 @@ pub fn correct_github_probe_interval(ui: &mut UiConfig) {
     }
 }
 
-/// Hard ceiling on `ui.status_clear_seconds` (the settings-PATCH endpoint
-/// clamps to this). One hour is far longer than any useful auto-clear delay;
-/// `0` ("never auto-clear") is a separate, always-allowed value handled by the
+/// Hard ceiling on `ui.status_clear_seconds`, which the settings-PATCH endpoint
+/// clamps to. `0` (never auto-clear) is allowed separately and handled by the
 /// caller before clamping.
 pub const MAX_STATUS_CLEAR_SECONDS: u16 = 3_600;
 
@@ -648,17 +569,10 @@ pub(crate) const MIN_TERMINAL_FONT_SIZE: u16 = 8;
 pub(crate) const MAX_TERMINAL_FONT_SIZE: u16 = 32;
 
 /// Normalize a configured `terminal_font_size`: a value outside
-/// [`MIN_TERMINAL_FONT_SIZE`, `MAX_TERMINAL_FONT_SIZE`] degrades to
-/// [`DEFAULT_TERMINAL_FONT_SIZE`] rather than being clamped to the nearer
-/// bound, so a config value that is merely wrong (not almost right) reads as
-/// an obviously-reset default instead of a silently-nudged number.
-///
-/// Deliberately PURE: it does not log. The on-disk value is warned about and
-/// corrected exactly once, at load, in [`load_config`]; this function is then
-/// called from read paths (bootstrap projection, `set_settings`) that run far
-/// more often than the config loads, and logging from here would spam a
-/// warning on every one of those reads for a value that was already reported
-/// once. Mirrors `clampTerminalFontSize` in the web's `lib/terminalFont.ts`.
+/// [`MIN_TERMINAL_FONT_SIZE`, `MAX_TERMINAL_FONT_SIZE`] resets to
+/// [`DEFAULT_TERMINAL_FONT_SIZE`] instead of clamping. Does not log: read paths
+/// call it often, and [`load_config`] warns once. Mirrors the web's
+/// `clampTerminalFontSize`.
 pub fn normalized_terminal_font_size(size: u16) -> u16 {
     if !(MIN_TERMINAL_FONT_SIZE..=MAX_TERMINAL_FONT_SIZE).contains(&size) {
         return DEFAULT_TERMINAL_FONT_SIZE;
@@ -666,17 +580,15 @@ pub fn normalized_terminal_font_size(size: u16) -> u16 {
     size
 }
 
-/// Hard ceiling on `ui.attention_grace_seconds` (the settings-PATCH endpoint
-/// clamps to this). Five minutes is far longer than any useful "just came
-/// back" grace window; `0` ("clear immediately") is a separate, always-allowed
-/// value handled by the caller before clamping.
+/// Hard ceiling on `ui.attention_grace_seconds`, which the settings-PATCH
+/// endpoint clamps to. `0` (clear immediately) is allowed separately and handled
+/// by the caller before clamping.
 pub(crate) const MAX_ATTENTION_GRACE_SECONDS: u64 = 300;
 
 /// Convert a configured `shutdown_timeout_seconds` into the grace `Duration`
-/// every shutdown path uses, through
-/// [`crate::config_effective::effective_shutdown_timeout_seconds`], so the TUI
-/// quit, the web flip, and `dux server` all derive the grace identically. Pure:
-/// a value above the ceiling is said once, when the config loads.
+/// every shutdown path uses, so the TUI quit, the web flip and `dux server`
+/// derive it identically. Pure: a value above the ceiling is warned about once,
+/// when the config loads.
 pub fn shutdown_grace(seconds: u16) -> std::time::Duration {
     std::time::Duration::from_secs(u64::from(
         crate::config_effective::effective_shutdown_timeout_seconds(seconds),
@@ -685,35 +597,26 @@ pub fn shutdown_grace(seconds: u16) -> std::time::Duration {
 
 /// Whether the server binds this machine's Tailscale address alongside the
 /// configured host, and whether it keeps watching for that address to come and
-/// go.
-///
-/// A tri-state rather than a boolean because a laptop's tailnet address is not a
-/// property of the config, it is a property of the moment: it appears when
-/// tailscaled connects and vanishes when it does not, several times a day on a
-/// machine that suspends and roams. `Yes` and `No` are the two static answers;
-/// `Auto` is the answer that survives that churn.
+/// go. A tri-state because the address appears and vanishes as tailscaled
+/// connects; `Auto` is the answer that follows it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TailscaleMode {
-    /// Bind the Tailscale address whenever it exists, and keep looking. dux
-    /// binds it at startup if it is there, binds it later if it appears, and
-    /// drops that one listener when it goes away. The configured host is never
-    /// affected either way. The default, and what the old
-    /// `tailscale_enabled = true` becomes.
+    /// Bind the Tailscale address whenever it exists and keep looking: bound at
+    /// startup if present, later if it appears, dropped when it goes. The
+    /// configured host is never affected. The default.
     #[default]
     Auto,
     /// Bind the Tailscale address once and then stop looking. If it is not there
     /// dux warns and serves the configured host only until the mode changes.
-    /// This is the pre-tri-state behavior.
     Yes,
-    /// Never bind it and never run the detection at all. What the old
-    /// `tailscale_enabled = false` becomes, and what `--no-tailscale` forces for
-    /// a single run.
+    /// Never bind it and never run the detection at all. What `--no-tailscale`
+    /// forces for a single run.
     No,
 }
 
 impl TailscaleMode {
     /// Parse a config string into a mode, returning `None` for an unrecognized
-    /// value so the caller decides whether to warn. Never warns itself.
+    /// value so the caller decides whether to warn.
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "auto" => Some(Self::Auto),
@@ -724,8 +627,7 @@ impl TailscaleMode {
     }
 
     /// The warning text for one unrecognized value, or `None` when the value is
-    /// a mode dux knows. Returned rather than logged so the message itself is
-    /// testable, the [`ComposeBarMode::unknown_value_warning`] precedent.
+    /// a mode dux knows.
     pub(crate) fn unknown_value_warning(s: &str) -> Option<String> {
         if Self::parse(s).is_some() {
             return None;
@@ -765,10 +667,8 @@ impl TailscaleMode {
 }
 
 /// What a live `[server] tailscale` mode change did to the running listener.
-///
-/// Lives beside [`TailscaleMode`] rather than in the web layer because both
-/// surfaces resolve one of these into a status line, and a copy per surface is
-/// how the two sentences drift apart.
+/// Lives beside [`TailscaleMode`] so both surfaces resolve one into the same
+/// status line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TailscaleModeOutcome {
     /// The mode is live. `bound` is the Tailscale leg's address, or `None` when
@@ -825,8 +725,8 @@ impl TailscaleModeOutcome {
     }
 
     /// The sentence both surfaces show for this outcome, given the mode that was
-    /// requested. Every sentence says what happened to the listener AND that the
-    /// choice is saved, because those are two different questions a user has.
+    /// requested. It says what happened to the listener and that the choice is
+    /// saved.
     pub fn report(self, mode: TailscaleMode) -> TailscaleModeReport {
         let saved = format!("[server] tailscale is saved as \"{}\".", mode.as_str());
         match self {
@@ -846,9 +746,9 @@ impl TailscaleModeOutcome {
                          Tailscale address by itself when it appears."
                     )
                     .into(),
-                    // On `yes` the detection found an address dux is already
-                    // reachable on (a wildcard primary, or the tailnet address
-                    // itself), so a second listener would be the same socket.
+                    // On `yes` the address found is one dux already serves (a wildcard
+                    // primary or the tailnet address itself); a second listener would
+                    // be the same socket.
                     TailscaleMode::Yes => format!(
                         "{saved} There is no separate Tailscale listener to add or remove; \
                          the address dux already serves covers it."
@@ -933,8 +833,7 @@ impl TailscaleModeOutcome {
 }
 
 /// The mode a single run actually serves under: `--no-tailscale` forces
-/// [`TailscaleMode::No`], otherwise the configured mode stands. One place so the
-/// CLI flag cannot be honored on one code path and forgotten on another.
+/// [`TailscaleMode::No`], otherwise the configured mode stands.
 pub fn effective_tailscale_mode(
     configured: TailscaleMode,
     cli: &ServerCliOverrides,
@@ -946,20 +845,10 @@ pub fn effective_tailscale_mode(
     }
 }
 
-/// Accept BOTH the current `[server] tailscale` string and a bare BOOLEAN, so a
-/// user who writes `tailscale = true` (the shape the setting had when it was
-/// named `tailscale_enabled`) gets the meaning-preserving mode instead of a
-/// failed config parse.
-///
-/// `true` becomes [`TailscaleMode::Yes`] and `false` becomes
-/// [`TailscaleMode::No`]: a boolean says "bind it" or "do not", and neither says
-/// "keep watching", so neither maps to `auto`. The RENAMED key is handled
-/// separately, at document level, by [`crate::config_migrate`].
-///
-/// An unrecognized STRING passes through untouched rather than being rejected
-/// here, exactly as `ui.compose_bar` does: the warn-once-and-degrade happens at
-/// load ([`tailscale_load_warning`]), so one typo does not take the whole config
-/// file down with it.
+/// Accepts the `[server] tailscale` string or a legacy boolean: `true` is
+/// [`TailscaleMode::Yes`] and `false` is [`TailscaleMode::No`], as a boolean never
+/// says "keep watching". An unrecognized string passes through, and
+/// [`tailscale_load_warning`] degrades it at load.
 fn deserialize_tailscale<'de, D>(deserializer: D) -> Result<String, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -1005,54 +894,38 @@ pub use crate::config_auth::{AddressBlock, AuthRequire, CookieSecure, ServerAuth
     reason = "each bool is its own on/off key in config.toml's [server] table, read and written by serde"
 )]
 pub struct ServerConfig {
-    /// LOCAL MODE bind host. `dux server` binds `host:port` (plus the machine's
-    /// Tailscale address unless `tailscale` is `"no"`). Must be an IP literal such as
-    /// `127.0.0.1` (loopback, the safe default) or `0.0.0.0` (all interfaces);
-    /// hostnames are not resolved. Default `127.0.0.1`.
+    /// Bind host for `dux server` (plus the machine's Tailscale address unless
+    /// `tailscale` is `"no"`). An IP literal such as `127.0.0.1` (loopback) or
+    /// `0.0.0.0` (all interfaces); hostnames are not resolved. Default `127.0.0.1`.
     pub host: String,
-    /// LOCAL MODE port. `dux server` and the palette flip bind `host:port` (plus
-    /// the machine's Tailscale address unless `tailscale` is `"no"`). Default 3890,
-    /// which is how you spell "dux" on a phone keypad.
+    /// Bind port for `dux server` and the palette flip. Default 3890.
     pub port: u16,
-    /// Tailscale binding, a tri-state: `"auto"` (the default), `"yes"`, or
-    /// `"no"`. Read through [`ServerConfig::tailscale_mode`], never compared as a
-    /// string. An unrecognized value degrades to `"auto"` with one warning at
-    /// load ([`tailscale_load_warning`]), the `ui.compose_bar` precedent.
-    ///
-    /// The boolean form (`tailscale_enabled`) is rewritten to this key on load by
-    /// [`crate::config_migrate::apply_load_migrations`] (`true` to `"yes"`,
-    /// `false` to `"no"`), and this field also accepts a bare boolean of its own
-    /// so `tailscale = true` parses (see [`deserialize_tailscale`]).
+    /// Tailscale binding: `"auto"` (default), `"yes"` or `"no"`, read through
+    /// [`ServerConfig::tailscale_mode`]. An unrecognized value degrades to `"auto"`
+    /// with one warning at load ([`tailscale_load_warning`]). A bare boolean is
+    /// accepted too (see [`deserialize_tailscale`]).
     #[serde(deserialize_with = "deserialize_tailscale")]
     pub tailscale: String,
-    /// Extra `Host` header values to accept when the request is NOT same-origin.
-    /// dux is trusted-local: it always serves on `host:port` (loopback by default)
-    /// and accepts same-origin requests. List any additional hostnames a reverse
-    /// proxy forwards under (e.g. `dux.example.com`) so those requests are not
-    /// rejected by the host guard. This machine's own `MagicDNS` name needs no entry
-    /// while `tailscale` is not `"no"`: the guard admits it by itself. A config
-    /// reload applies a change to a running server. Empty by default.
+    /// Extra `Host` header values to accept when a request is not same-origin,
+    /// such as a hostname a reverse proxy forwards under (e.g. `dux.example.com`).
+    /// This machine's own `MagicDNS` name needs no entry while `tailscale` is not
+    /// `"no"`. A config reload applies a change to a running server. Empty by default.
     pub allowed_hosts: Vec<String>,
-    /// Colored, vite-style console output for `dux server`. One of `"auto"`
-    /// (default: color only when stdout is a terminal, `NO_COLOR` is unset, and
-    /// `TERM` is not `dumb`), `"always"` (force color), or `"never"` (plain text).
-    /// An unrecognized value is treated as `"auto"` with a warning. The TUI flip's
-    /// status screen is unaffected: this only governs the `dux server` CLI.
+    /// Colored console output for `dux server`: `"auto"` (default; color only when
+    /// stdout is a terminal, `NO_COLOR` is unset and `TERM` is not `dumb`),
+    /// `"always"` or `"never"`. An unrecognized value is treated as `"auto"` with a
+    /// warning. The TUI flip's status screen is unaffected.
     pub color: String,
     /// Whether the server logs a per-request access line (method, path, status,
-    /// latency) to its console: `dux server`'s stdout, and the log viewer of the
-    /// `start-web-server` flip. The `/healthz` probe is always skipped.
-    /// Default true. Also written to `server.log`, never to `dux.log`.
+    /// latency) to its console (`dux server`'s stdout, the flip's log viewer) and
+    /// to `server.log`, never `dux.log`. `/healthz` is always skipped. Default true.
     pub access_log: bool,
     /// How many lines the `start-web-server` flip's log viewer keeps for
-    /// scrolling back. Older lines are dropped once it is full. `dux server`
-    /// prints the same lines to its terminal, whose scrollback is the host
-    /// terminal's own, so this only sizes the flip's viewer. Read through
+    /// scrolling back; older lines are dropped. Read through
     /// [`effective_log_viewer_lines`]: 0 is read as 1 and values above
-    /// [`LOG_VIEWER_LINES_MAX`] (20000) as 20000. A negative value is not a valid
-    /// value for it, so loading resets this one setting to its default (2000)
-    /// with a warning in dux.log. Default 2000. Applies the next time the flip
-    /// starts.
+    /// [`LOG_VIEWER_LINES_MAX`] as that maximum. A negative value resets this
+    /// setting to its default with a warning in dux.log. Applies the next time the
+    /// flip starts.
     pub log_viewer_lines: usize,
     /// Where every way of serving writes the server's own log: relative to the
     /// config folder, empty for the default. Default `server.log`. Read when a
@@ -1069,88 +942,60 @@ pub struct ServerConfig {
     /// Whether a rotated server log is gzipped to `server.log.N.gz` in the
     /// background. Default true. Read when a serve starts.
     pub log_compress: bool,
-    /// Whether `dux server` and the start-web-server flip show QR codes for
-    /// this machine's tailnet addresses (its Tailscale IP and its `MagicDNS`
-    /// name, the `tailscale serve` HTTPS URL when one ends at dux), so a phone
-    /// can open dux by pointing its camera. Shown when the serve starts and
-    /// again whenever those addresses become known or change. `dux server`
-    /// prints them only when its output is a terminal; the background server
-    /// never shows them, because the terminal UI stays on screen. Read when a
+    /// Whether `dux server` and the start-web-server flip show QR codes for this
+    /// machine's tailnet addresses (its Tailscale IP, its `MagicDNS` name, the
+    /// `tailscale serve` HTTPS URL when one ends at dux), when the serve starts and
+    /// whenever those addresses become known or change. `dux server` prints them
+    /// only to a terminal; the background server never shows them. Read when a
     /// serve starts. Default true.
     pub qr_codes: bool,
-    /// Whether dux serves the web UI in the BACKGROUND while the terminal UI
-    /// keeps running, instead of only through the `start-web-server` flip (which
-    /// replaces the TUI with the server and is unaffected by this setting).
-    ///
-    /// Off by default, because turning it on means a network listener exists for
-    /// as long as dux does, guarded only by the optional `[server.auth]`
-    /// password: the same trust model the rest of `[server]` documents, now in
-    /// effect whenever the TUI is open. The
-    /// mode is toggleable at runtime through the `start-background-server` and
-    /// `stop-background-server` palette commands, and this setting decides only
-    /// whether it comes up serving at startup.
-    ///
-    /// While it serves, the terminal UI is an ordinary participant in the same
-    /// one-driver-at-a-time model the browsers use: a terminal it does not drive
-    /// is covered by the take-over card until somebody presses that card's
-    /// button.
+    /// Whether dux serves the web UI in the background while the terminal UI
+    /// keeps running, instead of only through the `start-web-server` flip. Off by
+    /// default: it leaves a network listener up for as long as dux runs, guarded
+    /// only by the optional `[server.auth]` password. The `start-background-server`
+    /// and `stop-background-server` palette commands toggle it at runtime; this
+    /// decides only whether it is serving at startup.
     pub serve_while_tui: bool,
     /// The owner-only Unix socket dux serves its API on to local command-line
     /// clients, relative to the config folder. Bound once at start by the dux
     /// holding `dux.lock`; a path past the system limit starts dux without it.
     /// Default `"dux.sock"`.
     pub control_socket: String,
-    /// Maximum number of concurrent events (`/ws`) WebSocket connections. This is
-    /// the status/changed-files event stream every browser tab opens. Once this
-    /// many are live, further upgrade attempts are rejected with HTTP 503 until a
-    /// slot frees. Default 32. A value of 0 permanently blocks this connection
-    /// class until the server restarts. Changing this requires a server restart to
-    /// take effect: the connection-cap semaphore is built at startup and a config
-    /// reload cannot resize it.
+    /// Maximum concurrent events (`/ws`) WebSocket connections, the status and
+    /// changed-files stream every browser tab opens. Past it, upgrades are
+    /// rejected with HTTP 503 until a slot frees. Default 32. `0` blocks this class
+    /// until the server restarts. Changing it needs a server restart.
     pub max_websocket_events_connections: u32,
-    /// Maximum number of concurrent agent-PTY WebSocket connections. This is the
-    /// embedded-terminal stream for an agent session. Once this many are live,
-    /// further upgrade attempts are rejected with HTTP 503 until a slot frees.
-    /// Default 32. A value of 0 permanently blocks this connection class until the
-    /// server restarts. Changing this requires a server restart to take effect:
-    /// the connection-cap semaphore is built at startup and a config reload cannot
-    /// resize it.
+    /// Maximum concurrent agent-PTY WebSocket connections, the embedded-terminal
+    /// stream for an agent session. Past it, upgrades are rejected with HTTP 503
+    /// until a slot frees. Default 32. `0` blocks this class until the server
+    /// restarts. Changing it needs a server restart.
     pub max_websocket_agent_connections: u32,
-    /// Maximum number of concurrent terminal-PTY WebSocket connections. This is the
-    /// standalone scratch-terminal stream. Once this many are live, further upgrade
-    /// attempts are rejected with HTTP 503 until a slot frees. Default 64. A value
-    /// of 0 permanently blocks this connection class until the server restarts.
-    /// Changing this requires a server restart to take effect: the connection-cap
-    /// semaphore is built at startup and a config reload cannot resize it.
+    /// Maximum concurrent terminal-PTY WebSocket connections, the standalone
+    /// scratch-terminal stream. Past it, upgrades are rejected with HTTP 503 until
+    /// a slot frees. Default 64. `0` blocks this class until the server restarts.
+    /// Changing it needs a server restart.
     pub max_websocket_terminal_connections: u32,
-    /// Maximum number of concurrent extra-tab PTY WebSocket connections across
-    /// ALL agents. Tab sockets draw from THIS pool, not the agent-PTY pool, so a
-    /// few agents each showing many tabs cannot 503 every other agent's Main
-    /// terminal. Once this many are live, further tab-socket upgrades are rejected
-    /// with HTTP 503 until a slot frees. Default 64. A value of 0 permanently
-    /// blocks all extra-tab PTY sockets until the server restarts. Changing this
-    /// requires a server restart to take effect.
+    /// Maximum concurrent extra-tab PTY WebSocket connections across all agents;
+    /// tab sockets draw from this pool, not the agent-PTY pool. Past it, tab-socket
+    /// upgrades are rejected with HTTP 503 until a slot frees. Default 64. `0`
+    /// blocks all extra-tab PTY sockets until the server restarts. Changing it
+    /// needs a server restart.
     pub max_websocket_tab_connections: u32,
-    /// Maximum concurrent live extra-tab PTY WebSocket connections a SINGLE
-    /// agent may hold, checked BEFORE a permit is taken from the shared tab pool
-    /// (`max_websocket_tab_connections`). This is a per-agent fairness sub-quota on
-    /// top of that pool: it stops one agent showing many tabs from monopolizing the
-    /// pool and starving other agents' tabs. Once an agent reaches this many live
-    /// tab sockets, further tab-socket upgrades for THAT agent are rejected with
-    /// HTTP 503 until one closes. Default 8. A value of 0 permanently blocks all
+    /// Maximum concurrent live extra-tab PTY WebSocket connections one agent may
+    /// hold, checked before a permit is taken from the shared tab pool
+    /// (`max_websocket_tab_connections`). Past it, tab-socket upgrades for that
+    /// agent are rejected with HTTP 503 until one closes. Default 8. `0` blocks all
     /// extra-tab PTY sockets until the server restarts.
     pub max_websocket_tabs_per_agent: u32,
-    /// WEB-ONLY display name for this dux instance. Drives the browser tab
-    /// `<title>` and the brand wordmark in the web projects pane (the version
-    /// line stays directly below it). Set a distinct value per instance (e.g.
-    /// "dux #1" or "dux (prod)") to tell several dux tabs apart at a glance.
-    /// Default "dux". An empty/whitespace value falls back to "dux" in the UI.
+    /// Web-only display name for this dux instance: the browser tab `<title>` and
+    /// the brand wordmark in the web projects pane. An empty or whitespace value
+    /// falls back to "dux". Default "dux".
     pub title: String,
-    /// WEB-ONLY favicon color for this dux instance, so several dux tabs are easy
-    /// to tell apart. Empty (default) keeps the original full-color yellow duck.
-    /// Otherwise one of the curated tint colors, which recolors a flat duck
-    /// silhouette in the browser tab: violet, blue, sky, cyan, teal, green, amber,
-    /// orange, red, pink, rose. Unrecognized values fall back to the default duck.
+    /// Web-only favicon color for this dux instance. Empty (default) keeps the
+    /// full-color yellow duck; otherwise one of violet, blue, sky, cyan, teal,
+    /// green, amber, orange, red, pink, rose recolors a flat duck silhouette.
+    /// Unrecognized values fall back to the default duck.
     pub favicon: String,
     /// Seconds the web server (`dux server`, or the server flipped from the TUI)
     /// waits for agents and companion terminals to exit after SIGTERM on
@@ -1160,88 +1005,58 @@ pub struct ServerConfig {
     /// during the wait forces an immediate exit. The TUI quit path uses the
     /// top-level `shutdown_timeout_seconds` instead. Default 30.
     pub shutdown_timeout_seconds: u16,
-    /// Maximum number of files the web editor's "Search files…" index will
-    /// collect in a single flat walk of the worktree. The file TREE is a lazy,
-    /// per-directory browser and is never capped; this bounds only the search
-    /// index, where an incomplete result on a very large repo (e.g. a built
-    /// `target/`) is an acceptable tradeoff for a bounded response. `0`
-    /// disables the cap. Default 50000. A config reload applies it to the next
-    /// search-index fetch.
+    /// Maximum number of files the web editor's "Search files…" index collects in
+    /// one flat walk of the worktree; the file tree is never capped. `0` disables
+    /// the cap. Default 50000. A config reload applies it to the next search-index
+    /// fetch.
     pub search_index_max_files: usize,
     /// Maximum number of `/files/tree` directory listings, file-search walks and
     /// `/files/raw` image reads the web editor may run concurrently across all
-    /// sessions. Each does blocking filesystem work off the async reactor
-    /// (`spawn_blocking`); this protects the server's blocking-thread pool from
-    /// a burst (e.g. many tabs expanding directories at once, or a markdown
-    /// preview full of images) starving other blocking work like
-    /// git operations and file reads/writes. A request beyond the limit WAITS
-    /// for a free slot rather than being rejected: unlike the
-    /// `max_websocket_*_connections` family, this bounds a small, fast unit of
-    /// background work, not a long-lived connection. `0` disables the bound
-    /// entirely. Default 8. Takes effect on the next server restart.
+    /// sessions. A request beyond the limit waits for a free slot rather than being
+    /// rejected. `0` disables the bound. Default 8. Takes effect on the next server
+    /// restart.
     pub tree_list_max_concurrency: u32,
     /// Maximum number of release-notes fetches (`GET /api/v1/release-notes`,
-    /// behind the app menu's "What's new…") the web server may run
-    /// concurrently. Each one is a blocking HTTPS round trip to the GitHub API
-    /// run off the async reactor (`spawn_blocking`); this protects the server's
-    /// blocking-thread pool from a burst of clicks (or several browser tabs)
-    /// starving other blocking work like git operations and file reads. A
-    /// request beyond the limit WAITS for a free slot rather than being
-    /// rejected, and since the notes are cached with a six-hour TTL the waiter
-    /// usually returns immediately from cache. `0` disables the bound entirely.
-    /// Default 2. Takes effect on the next server restart.
+    /// behind the app menu's "What's new…") the web server may run concurrently. A
+    /// request beyond the limit waits for a free slot rather than being rejected.
+    /// `0` disables the bound. Default 2. Takes effect on the next server restart.
     pub release_notes_max_concurrency: u32,
     /// Maximum size, in bytes, of a single file dropped onto a terminal or agent
-    /// pane in the web UI. Default 104857600 (100 MiB). Set EXPLICITLY on the
-    /// upload route, because the web framework's own default of 2 MB would
-    /// reject an ordinary screenshot. A file over the cap is refused with a
-    /// message saying so and nothing is written. `0` disables file drop
-    /// entirely: the route refuses every upload and the browser stops offering
-    /// the drop overlay. Read at startup, so changing it needs a server
-    /// restart.
+    /// pane in the web UI. Default 104857600 (100 MiB). A file over the cap is
+    /// refused with a message saying so and nothing is written. `0` disables file
+    /// drop: the route refuses every upload and the browser stops offering the
+    /// drop overlay. Read at startup, so changing it needs a server restart.
     pub file_drop_max_bytes: usize,
-    /// Maximum number of dropped-file uploads the web server will have in flight
-    /// at once. The permit is taken BEFORE the request body is read (the body is
-    /// fully buffered in memory before a handler's first line runs, so taking it
-    /// inside the handler would be too late and the memory already spent), which
-    /// is what makes this bound total buffered upload memory rather than just
-    /// serializing the work. A request beyond the limit WAITS for a free slot
-    /// rather than being refused. Default 2, so with the default size cap the
-    /// worst case is roughly 200 MiB of buffered upload. `0` clamps to 1 rather
-    /// than disabling the bound: a zero-permit semaphore would stall every drop
-    /// forever. Read at startup, so changing it needs a server restart.
+    /// Maximum number of dropped-file uploads in flight at once. The permit is
+    /// taken before the request body is read, so this bounds total buffered upload
+    /// memory. A request beyond the limit waits for a free slot. Default 2. `0`
+    /// clamps to 1 rather than disabling the bound. Read at startup, so changing it
+    /// needs a server restart.
     pub file_drop_max_concurrency: u32,
-    /// How long, in seconds of VISIBLE time, a web terminal pane waits for its
-    /// screen to arrive after its connection opens, before it stops waiting and
-    /// offers a Reconnect button. Default 8.
+    /// How long, in seconds of visible time, a web terminal pane waits for its
+    /// screen to arrive after its connection opens, before offering a Reconnect
+    /// button. Default 8.
     ///
-    /// Read by the browser off the bootstrap document; nothing on the server
-    /// side consumes it, and a config reload retimes every open tab with no
-    /// restart.
+    /// Read by the browser off the bootstrap document; a config reload retimes
+    /// every open tab with no restart.
     pub replay_wait_seconds: u32,
     /// The longest gap, in seconds, the web UI leaves between two automatic
     /// reconnect attempts on a dropped connection. Default 10.
     ///
-    /// The delay grows after each failure and stops growing here, so a device
-    /// that has been out of coverage for a long time still reconnects promptly
-    /// once it is back. Browser-side, hot-reloadable, like its siblings.
+    /// The delay grows after each failure and stops growing here.
+    /// Browser-side, hot-reloadable.
     pub reconnect_backoff_cap_seconds: u32,
     /// How many consecutive reconnect attempts the web UI makes before it stops
-    /// trying and offers a Reconnect button instead. Default 8; `0` means never
-    /// give up.
+    /// and offers a Reconnect button instead. Default 8; `0` means never give up.
     ///
     /// An attempt that opens refills the budget, and a wake signal (the tab
     /// becoming visible again, the device coming back online) restarts a spent
-    /// one, so this is a budget against a server that is genuinely not there
-    /// rather than against a bad minute of network. Browser-side,
-    /// hot-reloadable.
+    /// one. Browser-side, hot-reloadable.
     pub reconnect_attempts: u32,
     /// How long, in seconds, one reconnect attempt may sit unopened before it is
-    /// abandoned and counted against the budget above. Default 10.
-    ///
-    /// An unreachable host on a remote network does not refuse the connection,
-    /// it hangs, so this is what turns "nothing is happening" into a visible
-    /// failed attempt. Browser-side, hot-reloadable.
+    /// abandoned and counted against the attempts budget. Default 10. An
+    /// unreachable host hangs rather than refusing the connection.
+    /// Browser-side, hot-reloadable.
     pub reconnect_attempt_timeout_seconds: u32,
     /// How long, in seconds, the Changes pane waits for one changed-files
     /// request, body included, before giving it up with an error the pane
@@ -1254,33 +1069,22 @@ pub struct ServerConfig {
     /// creation itself. The browser treats 0 as the default and caps it at
     /// ten minutes. Browser-side, hot-reloadable.
     pub new_agent_request_timeout_seconds: u32,
-    /// How often, in seconds, a visible page checks that its terminal
-    /// connection is really alive. Default 15.
-    ///
-    /// A socket that has silently half-died (the classic Wi-Fi to cellular
-    /// handoff) still looks connected to the browser, so the page asks the
-    /// server to answer and treats silence as a dead connection.
-    /// Browser-side, hot-reloadable.
+    /// How often, in seconds, a visible page checks that its terminal connection
+    /// is alive: it asks the server to answer and treats silence as a dead
+    /// connection. Default 15. Browser-side, hot-reloadable.
     pub heartbeat_seconds: u32,
-    /// How long, in seconds of VISIBLE time, the page waits for that answer
-    /// before forcing a plain reconnect. Default 30.
-    ///
-    /// Deliberately several times the interval: a slow radio is not a dead
-    /// socket, and reconnecting needlessly costs a screen replay. A value at or
-    /// below `heartbeat_seconds` would reconnect forever, so the browser clamps
-    /// such a pair up rather than obeying it.
-    /// Browser-side, hot-reloadable.
+    /// How long, in seconds of visible time, the page waits for that answer
+    /// before forcing a plain reconnect. Default 30. A value at or below
+    /// `heartbeat_seconds` would reconnect forever, so the browser clamps such a
+    /// pair up. Browser-side, hot-reloadable.
     pub heartbeat_deadline_seconds: u32,
     /// How long, in seconds, the server waits for one of a terminal
     /// connection's opening sends (the handshake and the screen replay) to
     /// reach the browser before it gives up on that connection. Default 60.
     ///
-    /// Unlike its four siblings this one is SERVER-side. A send completes when
-    /// the bytes arrive, so on a slow link this is a measure of throughput and
-    /// not of liveness, and the screen replay can be the whole scrollback: too
-    /// small and a phone on a bad connection can never finish attaching, which
-    /// it then retries forever. Read live, so a config reload applies to the
-    /// next connection with no restart.
+    /// Unlike its siblings this one is server-side. A send completes when the
+    /// bytes arrive, so on a slow link this measures throughput, not liveness.
+    /// Read live: a config reload applies to the next connection.
     pub pty_send_timeout_seconds: u32,
     /// How long, in seconds, a change may run before its operation record reads
     /// `unknown`; the record still finishes with the real outcome. Default 1800.
@@ -1293,19 +1097,17 @@ pub struct ServerConfig {
     /// whose connection was lost (not closed) while it was looked at, from its last
     /// viewed beat. Default 300. Read when the connection is lost.
     pub presence_grace_seconds: u64,
-    /// `[server.auth]`: the optional web login. Read FAIL-CLOSED: an invalid
-    /// section refuses the whole config rather than resetting to "no
-    /// password" (see [`crate::config_auth`] and [`load_config`]). Never
-    /// written from memory over a value already on disk: only the coordinated
-    /// mutation path (`crate::config_keys`) changes these keys.
+    /// `[server.auth]`: the optional web login. Read fail-closed: an invalid
+    /// section refuses the whole config rather than resetting to "no password"
+    /// (see [`crate::config_auth`] and [`load_config`]). On disk, only the
+    /// coordinated mutation path (`crate::config_keys`) changes these keys.
     pub auth: ServerAuthConfig,
 }
 
 impl ServerConfig {
     /// The configured Tailscale mode. Silent: an unrecognized value degrades to
-    /// [`TailscaleMode::Auto`] here, because `load_config` already warned about
-    /// it once and corrected the stored value in memory. Every reader goes
-    /// through this rather than comparing the string itself.
+    /// [`TailscaleMode::Auto`] here, as `load_config` already warned about it once
+    /// and corrected the stored value in memory.
     pub fn tailscale_mode(&self) -> TailscaleMode {
         TailscaleMode::parse(&self.tailscale).unwrap_or_default()
     }
@@ -1313,10 +1115,9 @@ impl ServerConfig {
 
 /// True when a config reload changed any `[server]` setting that only takes
 /// effect at startup: read when a listener binds, when the `dux server` console
-/// is built, or when the flip's log viewer is sized. The web surface warns on
-/// this set, each sentence only where it applies; the terminal UI warns on
-/// [`server_bind_settings_changed`] alone, because it reads the console and
-/// viewer settings afresh every time it starts serving.
+/// is built, or when the flip's log viewer is sized. The terminal UI warns on
+/// [`server_bind_settings_changed`] alone, as it reads the console and viewer
+/// settings afresh each time it starts serving.
 pub fn server_restart_settings_changed(prev: &ServerConfig, next: &ServerConfig) -> bool {
     server_bind_settings_changed(prev, next)
         || server_console_settings_changed(prev, next)
@@ -1411,17 +1212,9 @@ pub fn server_bind_setting_names(prev: &ServerConfig, next: &ServerConfig) -> Ve
 }
 
 /// True when a config reload changed a `[server]` setting that is read once, as
-/// the `dux server` console is built.
-///
-/// Separate from the bind set because only the standalone `dux server` process
-/// prints its console to a terminal: the flip records the same lines into its
-/// themed viewer, which never reads `color`, and the background server's
-/// console is a no-op, so a `color` change means nothing to either and a
-/// restart warning there would name a restart that changes nothing.
-///
-/// `qr_codes` is in this set too: the codes are drawn by the `dux server`
-/// console and by the flip's status screen, both of which read it as the serve
-/// starts, and neither one is a listener.
+/// the `dux server` console is built. Apart from the bind set: the flip's viewer
+/// and the background server never read the color setting, and the QR codes are
+/// drawn as a serve starts, not by a listener.
 pub(crate) fn server_console_settings_changed(prev: &ServerConfig, next: &ServerConfig) -> bool {
     prev.color != next.color || prev.qr_codes != next.qr_codes
 }
@@ -1447,83 +1240,41 @@ pub struct ProviderCommandConfig {
     /// provider's embedded PTY. Tri-state:
     ///
     /// - `None` (key absent) is auto: forward the wheel to the child when it
-    ///   asked for mouse reporting (an app that takes the mouse owns the
-    ///   wheel, alternate screen or not) and the page keys when it owns the
-    ///   alternate screen; otherwise scroll dux's own host scrollback.
+    ///   asked for mouse reporting and the page keys when it owns the alternate
+    ///   screen; otherwise scroll dux's own host scrollback.
     /// - `Some(true)`: always forward scroll and page keys to the child.
     /// - `Some(false)`: never forward; always use dux host scrollback.
     pub forward_scroll: Option<bool>,
-    /// How the WEB UI writes a dropped file's path into this provider's prompt.
-    /// The raw config string, parsed at use through [`WebDragDropPaste`] so a typo
-    /// degrades gracefully instead of failing the whole config load (the
-    /// `capabilities.clipboard_passthrough` convention). `None` (key absent)
-    /// resolves to [`WebDragDropPaste::Bare`].
-    ///
-    /// See [`WebDragDropPaste`] for what each form means and which CLI needs which.
+    /// How the web UI writes a dropped file's path into this provider's prompt:
+    /// the raw config string, parsed at use through [`WebDragDropPaste`] so a typo
+    /// degrades instead of failing the config load. `None` (key absent) resolves
+    /// to [`WebDragDropPaste::Bare`].
     pub web_dragdrop_paste: Option<String>,
 }
 
 /// The form a dragged and dropped file's path takes when the web UI writes it into
-/// a provider's prompt.
+/// a provider's prompt. It affects the browser only: dropping a file onto the
+/// terminal UI is the host terminal emulator's job.
 ///
-/// The `web_` prefix on the config key is load-bearing: this affects the browser
-/// and nothing else. Dropping a file onto a terminal window in the terminal UI is
-/// the host terminal emulator's job, and the file is already on the machine the
-/// agent runs on.
+/// The agent CLIs read a pasted path differently, so the form is per provider.
+/// Measured by running each CLI's own normalizer over the bytes dux sends:
 ///
-/// The receiving end is an agent CLI, not a shell, and the CLIs do not agree on
-/// how they read a pasted path: each takes the whole pasted string and normalizes
-/// it its own way before deciding whether it names a file. The right form is
-/// therefore a property of the CLI, which is why this is a per-provider setting
-/// rather than a rule baked in here. Every row below was produced by running the
-/// CLI's own normalizer over the exact bytes dux sends, so a new row is added, by
-/// pull request, only once someone has run the new CLI the same way.
+/// - Claude Code 2.1.220 and `OpenCode`: `bare`.
+/// - Codex (shlex 1.3.0): `single_quoted`.
+/// - Grok CLI and Copilot CLI: `bare`, not verified.
+/// - Any other provider: `bare`.
 ///
-/// | CLI                 | What it does to a pasted path                                           | Form it needs   |
-/// |---------------------|-------------------------------------------------------------------------|-----------------|
-/// | Claude Code 2.1.220 | Trims, strips ONE surrounding matching quote pair, unescapes `\X`, then  | `bare`          |
-/// |                     | matches the extension. Never splits on whitespace, so a space is        |                 |
-/// |                     | harmless bare.                                                          |                 |
-/// | Grok CLI            | Not measured separately; dux treats it like the Claude CLI and follows   | `bare` assumed  |
-/// |                     | Claude's measured form.                                                 |                 |
-/// | `OpenCode`            | Strips ALL leading and trailing quote characters, resolves `file://`,   | `bare`          |
-/// |                     | unescapes `\X`. No shell splitting, so a space is harmless bare.        |                 |
-/// | Codex (shlex 1.3.0) | Strips one matching quote pair, resolves `file://`, otherwise runs the   | `single_quoted` |
-/// |                     | text through POSIX shell lexing and accepts it ONLY if it comes out as  |                 |
-/// |                     | exactly one token. A bare path containing a space is silently ignored.  |                 |
-/// | Copilot CLI         | Closed source, not verified. Defaulted to `bare`, the do-nothing option.| `bare` (guess)  |
-///
-/// Anything dux does not ship, including a provider a user adds themselves, gets
-/// `bare` for the same reason.
-///
-/// Known failures, both properties of the receiving tool rather than bugs in dux,
-/// and neither to be worked around from this side:
-///
-/// - `single_quoted` on a path containing an apostrophe breaks Claude Code. POSIX
-///   writes an embedded apostrophe as close-escape-reopen, and Claude Code's
-///   unescape step collapses that into three consecutive apostrophes, naming
-///   nothing.
-/// - Any form carrying a backslash is mangled by Claude Code's unescape step, as
-///   is a path that simply has a backslash in its name, whatever form it is sent
-///   in.
-///
-/// Getting it wrong is not usually a breakage: the normal symptom is that the file
-/// is not attached automatically and its path is left in the prompt as ordinary
-/// text, which the user can still work with.
-///
-/// A new form is one more variant plus one more arm in
-/// [`WebDragDropPaste::parse`], [`WebDragDropPaste::as_str`] and the web's
-/// `pastePayload`, with no rework anywhere else. A `file://` URL is deliberately
-/// absent: Codex and `OpenCode` both resolve one, but whether Claude Code does on
-/// its paste path is unverified, and a form should not ship on an unmeasured
-/// assumption.
+/// Both known failures are properties of the receiving tool: `single_quoted` on a
+/// path containing an apostrophe breaks Claude Code, and a backslash in any form
+/// is mangled by its unescape step. A wrong form usually leaves the path in the
+/// prompt as plain text rather than breaking anything. A `file://` URL is not
+/// offered because whether Claude Code resolves one is unverified.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WebDragDropPaste {
     /// The path exactly as it is on disk: nothing added, nothing escaped.
     ///
-    /// What Claude Code and `OpenCode` want. Both take the whole pasted string and
-    /// never split on whitespace, so a space needs no protection. This is the
-    /// default for every provider not listed otherwise.
+    /// What Claude Code and `OpenCode` want: both take the whole pasted string and
+    /// never split on whitespace. The default.
     #[default]
     Bare,
     /// Wrapped in single quotes, with an embedded apostrophe escaped the POSIX way
@@ -1537,23 +1288,20 @@ pub enum WebDragDropPaste {
     /// escaped.
     ///
     /// Also lexes to one token for Codex, and both other CLIs strip a surrounding
-    /// pair. Offered because a future CLI may prefer it, and because a path full of
-    /// apostrophes is cleaner this way than through the close-escape-reopen dance.
+    /// pair.
     DoubleQuoted,
     /// No quotes, with shell-significant characters escaped by a backslash, so
     /// `My File.png` goes out as `My\ File.png`.
     ///
-    /// Codex accepts it (it lexes to one token) and `OpenCode` unescapes it back. It
-    /// is also what several real terminal emulators emit when you drop a file on
-    /// them, so it is the closest thing here to "what a normal terminal does".
-    /// Note the failure above: Claude Code's unescape step mangles it.
+    /// Codex accepts it (it lexes to one token) and `OpenCode` unescapes it back.
+    /// Several terminal emulators emit this form when you drop a file on them.
+    /// Claude Code's unescape step mangles it.
     BackslashEscaped,
 }
 
 impl WebDragDropPaste {
     /// Parse a config string into a mode, returning `None` for an unrecognized
-    /// value so the caller decides whether to warn. Never warns itself, so a
-    /// per-paste path can call it freely.
+    /// value so the caller decides whether to warn; never warns itself.
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "bare" => Some(Self::Bare),
@@ -1565,13 +1313,7 @@ impl WebDragDropPaste {
     }
 
     /// The warning text for one unrecognized value, or `None` when the value is a
-    /// form dux knows.
-    ///
-    /// Returned rather than logged so the message itself is testable: a warning
-    /// that only ever reaches a file cannot be asserted on without racing the
-    /// process-wide logger, and "warns once per load" is exactly the property
-    /// worth pinning.
-    /// `at` is the setting as printed, through the one formatter.
+    /// form dux knows. `at` is the setting as printed, through the one formatter.
     pub(crate) fn unknown_value_warning(at: &str, s: &str) -> Option<String> {
         if Self::parse(s).is_some() {
             return None;
@@ -1583,9 +1325,8 @@ impl WebDragDropPaste {
     }
 
     /// Parse a config string, falling back to [`WebDragDropPaste::Bare`] with a logged
-    /// warning on an unrecognized value. Call this at config load/reload (once),
-    /// not per paste, so a typo is surfaced without spamming the log; the paste
-    /// path uses the non-warning [`WebDragDropPaste::parse`].
+    /// warning on an unrecognized value. Called at config load and reload, not per
+    /// paste, which uses the non-warning [`WebDragDropPaste::parse`].
     pub fn from_config_str(provider: &str, s: &str) -> Self {
         let at = shown_path(
             "",
@@ -1612,40 +1353,26 @@ impl WebDragDropPaste {
 /// When the web UI's touch terminal puts up the mobile compose bar
 /// ([`UiConfig::compose_bar`]).
 ///
-/// Three-way rather than a boolean. [`Self::Auto`] asks the browser whether touch
-/// is the primary pointing device (`pointer: coarse`), which is the right
-/// question: the compose bar exists because a soft keyboard's autocorrect, swipe
-/// and IME have nothing to correct when keystrokes go straight into a terminal.
-///
-/// A capability gate cannot finish the job. Measured on an Android tablet, with
-/// and without a physical keyboard attached, every interaction media query is
-/// identical (`pointer: coarse` true, `any-pointer: fine` true, `any-hover: hover`
-/// false). A keyboard case is invisible to the browser, so the two situations that
-/// want opposite answers are indistinguishable and only the user can resolve them.
-/// Hence [`Self::Always`] and [`Self::Never`].
-///
-/// Do not build keyboard sniffing to close that gap. Also measured: focusing an
-/// input on an Android tablet while the on-screen keyboard opened and closed
-/// produced no observable change at all. Window height, visual viewport height and
-/// `navigator.virtualKeyboard.boundingRect` were identical across two full
-/// open-and-close cycles, so there is nothing to detect after the fact either.
+/// [`Self::Auto`] asks the browser whether touch is the primary pointer
+/// (`pointer: coarse`). A tablet with and without a physical keyboard reports the
+/// same media queries, and the on-screen keyboard opening and closing leaves no
+/// observable change, so [`Self::Always`] and [`Self::Never`] let the user decide.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ComposeBarMode {
     /// Show it when the browser reports touch as the primary pointer. The
-    /// default, and what the old `compose_bar = true` migrates to.
+    /// default.
     #[default]
     Auto,
-    /// Always show it, whatever the pointer says. For the tablet-with-keyboard
-    /// case the browser cannot see, when the user wants the box anyway.
+    /// Always show it, whatever the pointer says; for a tablet with a keyboard
+    /// the browser cannot see.
     Always,
-    /// Never show it; tapping the terminal types straight into it. What the old
-    /// `compose_bar = false` migrates to.
+    /// Never show it; tapping the terminal types straight into it.
     Never,
 }
 
 impl ComposeBarMode {
     /// Parse a config string into a mode, returning `None` for an unrecognized
-    /// value so the caller decides whether to warn. Never warns itself.
+    /// value so the caller decides whether to warn.
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "auto" => Some(Self::Auto),
@@ -1657,9 +1384,6 @@ impl ComposeBarMode {
 
     /// The warning text for one unrecognized value, or `None` when the value is
     /// a mode dux knows.
-    ///
-    /// Returned rather than logged so the message itself is testable, the same
-    /// reason [`WebDragDropPaste::unknown_value_warning`] gives.
     pub(crate) fn unknown_value_warning(s: &str) -> Option<String> {
         if Self::parse(s).is_some() {
             return None;
@@ -1680,9 +1404,8 @@ impl ComposeBarMode {
         Self::parse(s).unwrap_or(Self::Auto)
     }
 
-    /// The canonical lowercase name. This is what goes in `config.toml` and
-    /// what is projected into the web bootstrap document, so both surfaces
-    /// agree.
+    /// The canonical lowercase name, as written in `config.toml` and projected
+    /// into the web bootstrap document.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Auto => "auto",
@@ -1692,21 +1415,6 @@ impl ComposeBarMode {
     }
 }
 
-/// Accept BOTH the current `ui.compose_bar` string and the BOOLEAN form of this
-/// setting, so upgrading dux never fails to parse a config a user already
-/// has on disk.
-///
-/// The migration is the meaning-preserving one: `true` was "show the bar on the
-/// mobile surface", which is exactly what [`ComposeBarMode::Auto`] now decides,
-/// and `false` was "never show it". Nothing is rewritten on disk by reading it;
-/// the value is normalized here and the next config save writes the string
-/// form, so a user who never saves keeps a working boolean indefinitely.
-///
-/// An unrecognized STRING is passed through untouched rather than rejected or
-/// coerced here. That is deliberate and matches the rest of the string-valued
-/// settings: the warn-once-and-degrade happens at load
-/// ([`compose_bar_load_warning`]) and at use ([`ComposeBarMode::from_config_str`]),
-/// so one typo does not take the whole config file down with it.
 /// An optional text setting where an empty or blank value means unset.
 fn deserialize_blank_as_none<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
 where
@@ -1716,6 +1424,10 @@ where
     Ok(value.filter(|text| !text.trim().is_empty()))
 }
 
+/// Accepts the `ui.compose_bar` string or a legacy boolean: `true` is
+/// [`ComposeBarMode::Auto`] and `false` is [`ComposeBarMode::Never`]. An
+/// unrecognized string passes through, and [`compose_bar_load_warning`] degrades
+/// it at load.
 fn deserialize_compose_bar<'de, D>(deserializer: D) -> Result<String, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -1747,10 +1459,6 @@ where
 
 /// The one-line warning to log when `ui.compose_bar` names a mode dux does not
 /// know, or `None` when it is fine.
-///
-/// Split out from the parse so `load_config` can warn exactly once per load
-/// rather than once per render, the `upload_directory_load_warning` /
-/// `upload_pasted_text_chars_load_warning` precedent.
 pub(crate) fn compose_bar_load_warning(config: &Config) -> Option<String> {
     ComposeBarMode::unknown_value_warning(&config.ui.compose_bar)
 }
@@ -1760,7 +1468,7 @@ pub(crate) fn compose_bar_load_warning(config: &Config) -> Option<String> {
 ///
 /// [`Self::Auto`] asks the host terminal (and, inside tmux, reads tmux's own
 /// settings) before switching anything on; [`Self::On`] skips the question
-/// outside tmux; [`Self::Off`] is the behaviour before the setting existed.
+/// outside tmux; [`Self::Off`] reads keys as a classic terminal sends them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ExtendedKeysMode {
     /// Ask the host terminal and switch the Kitty keyboard protocol on when it
@@ -1778,7 +1486,7 @@ pub enum ExtendedKeysMode {
 
 impl ExtendedKeysMode {
     /// Parse a config string into a mode, returning `None` for an unrecognized
-    /// value so the caller decides whether to warn. Never warns itself.
+    /// value so the caller decides whether to warn.
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "auto" => Some(Self::Auto),
@@ -1883,25 +1591,20 @@ pub struct UiConfig {
     pub commit_pane_height_pct: u16,
     /// The most lines an embedded agent terminal keeps in its scrollback.
     pub agent_scrollback_lines: usize,
-    /// Maximum number of tabs a single agent may have, counting the session-slot tab
-    /// (so 20 means the session-slot tab plus up to 19 ephemeral extra tabs). The "+"
-    /// affordance disables at the cap. `0` means use the default (20); values
-    /// above the internal ceiling are clamped with a warning. Default 20.
+    /// Maximum number of tabs a single agent may have, counting the session-slot
+    /// tab. The "+" affordance disables at the cap. `0` means use the default;
+    /// values above the internal ceiling are clamped with a warning. Default 20.
     pub agent_tabs_max: u16,
-    /// Seconds before a transient status-line message (a success/info
+    /// Seconds before a transient status-line message (a success or info
     /// confirmation) auto-clears. The TUI has one status line, so confirmations
-    /// take turns on it: each gets this window to itself and the next one waits,
-    /// while a warning or an error jumps the queue and drops the confirmations
-    /// behind it. A busy message stays until its operation finishes and an error
-    /// until the next message arrives, so neither is governed by this number.
+    /// take turns on it, each getting this window while the next waits; a warning
+    /// or an error jumps the queue and drops the confirmations behind it. A busy
+    /// message stays until its operation finishes and an error until the next
+    /// message arrives. `0` disables auto-clear: the line stops queueing and shows
+    /// the most recent message until the next one arrives.
     ///
-    /// The web's toasts use this as a base for every tone (warning 3x, error 4x,
-    /// through `WARNING_DURATION_FACTOR` and `ERROR_DURATION_FACTOR` in
-    /// `crates/dux-web/web/src/lib/notify.ts`), because a toast you have to click
-    /// away is friction a status line is not. That grading is applied entirely in
-    /// the browser, and messages marked sticky ignore it. 0 disables auto-clear:
-    /// with no window to wait out, the TUI line stops queueing and shows the most
-    /// recent message until the next one arrives.
+    /// The web's toasts use this as a base, longer for warnings and errors,
+    /// entirely in the browser; messages marked sticky ignore it.
     pub status_clear_seconds: u16,
     /// Seconds between background syncs of git branch names; 0 disables them.
     pub branch_sync_interval: u16,
@@ -1911,18 +1614,16 @@ pub struct UiConfig {
     pub diff_tab_width: u16,
     /// Whether pull requests are tracked for agent branches through the `gh` CLI.
     pub github_integration: bool,
-    /// Seconds between blind GitHub PR-status safety polls. Some checks run on
-    /// events (focusing, creating or an agent exiting); this poll is what
-    /// notices a push or a change made on GitHub itself. `0` disables the blind poll
-    /// entirely (updates then come only from those events). Clamped to
+    /// Seconds between blind GitHub PR-status safety polls, which notice a push or
+    /// a change made on GitHub itself; other checks run on events. `0` disables
+    /// the blind poll (updates then come only from events). Clamped to
     /// [`MAX_PR_POLL_INTERVAL_SECONDS`].
     pub pr_poll_interval_seconds: u16,
     /// Seconds between blind GitHub PR-status polls for agents the sidebar puts
-    /// under Inactive (detached or exited). Nobody is working in one, so its
-    /// pull request is polled on a much slower clock than an active agent's.
-    /// `0` stops polling inactive agents entirely; they still refresh the
-    /// moment they become active again, and on the deliberate one-shot
-    /// triggers. Clamped to [`MAX_PR_POLL_INACTIVE_INTERVAL_SECONDS`].
+    /// under Inactive (detached or exited), on a much slower clock than an active
+    /// agent's. `0` stops polling inactive agents; they still refresh when they
+    /// become active again and on the one-shot triggers. Clamped to
+    /// [`MAX_PR_POLL_INACTIVE_INTERVAL_SECONDS`].
     pub pr_poll_inactive_interval_seconds: u32,
     /// How many of an agent's earlier branches each pull-request poll asks
     /// GitHub about, beside the branch it is on now. The rest wait their turn,
@@ -1936,52 +1637,40 @@ pub struct UiConfig {
     pub pr_settled_recheck_seconds: u32,
     /// Seconds between re-checks of the `gh` CLI while dux cannot use it.
     ///
-    /// dux asks `gh` once at startup. When that answer is anything but "installed
-    /// and logged in" (including a rate limit, an API error or a network fault,
-    /// none of which say anything about your login) it asks again on this
-    /// interval until `gh` works, then stops asking. `0` disables the periodic
+    /// dux asks `gh` once at startup. When the answer is anything but "installed
+    /// and logged in" (a rate limit, an API error or a network fault included) it
+    /// asks again on this interval until `gh` works. `0` disables the periodic
     /// re-check; the on-demand re-check stays available on both surfaces.
     /// Clamped to
     /// `[MIN_GITHUB_PROBE_INTERVAL_SECONDS, MAX_GITHUB_PROBE_INTERVAL_SECONDS]`.
     pub github_probe_interval_secs: u16,
     /// Whether selecting text in the web terminal auto-copies it to the
-    /// clipboard (X11-style "highlight to copy"). Covers both gestures: a mouse
-    /// drag, and the lift at the end of a touch press-and-hold selection.
-    /// Changing it from the web's Preferences dialog persists the new value
-    /// here. Web-only behavior.
+    /// clipboard, on a mouse drag or at the end of a touch press-and-hold
+    /// selection. Persisted from the web's Preferences dialog. Web-only behavior.
     pub copy_on_select: bool,
-    /// A font name installed on the VIEWING device, placed ahead of dux's
-    /// bundled web terminal font stack so the bundled faces still fill in
-    /// glyphs it lacks (box drawing, blocks, braille, arrows, powerline).
-    /// Empty (the default) means use the bundled stack only. Web UI only; the
-    /// TUI always uses the host terminal's own font. Changing it from the
-    /// web's Preferences dialog persists the new value here.
+    /// A font name installed on the viewing device, placed ahead of dux's bundled
+    /// web terminal font stack so the bundled faces still fill in glyphs it lacks.
+    /// Empty (the default) means the bundled stack only. Web UI only; the TUI
+    /// uses the host terminal's own font. Persisted from the web's Preferences
+    /// dialog.
     pub terminal_font_family: String,
-    /// The web terminal's font size in pixels. Valid range
-    /// [`MIN_TERMINAL_FONT_SIZE`, `MAX_TERMINAL_FONT_SIZE`]; a value outside
-    /// it is reset to [`DEFAULT_TERMINAL_FONT_SIZE`] (with a warning) when the
-    /// bootstrap document is built, so a bad config value can never reach the
-    /// browser's terminal. Web UI only. Changing it from the web's
-    /// Preferences dialog persists the new value here.
+    /// The web terminal's font size in pixels, within
+    /// [`MIN_TERMINAL_FONT_SIZE`, `MAX_TERMINAL_FONT_SIZE`]; a value outside it is
+    /// reset to [`DEFAULT_TERMINAL_FONT_SIZE`] (with a warning) when the bootstrap
+    /// document is built. Web UI only. Persisted from the web's Preferences
+    /// dialog.
     pub terminal_font_size: u16,
-    /// WHEN the web UI's touch terminal shows the compose bar: a buffered text
-    /// box below the accessory-bar keys where the phone keyboard's
-    /// autocorrect/swipe input work, with a Send button that delivers the message
-    /// plus a submitting Enter in one write. While it is up, tapping the terminal
-    /// focuses the compose box instead of the raw terminal input; when it is not,
-    /// a tap types directly into the terminal.
+    /// When the web UI's touch terminal shows the compose bar, a buffered text
+    /// box whose Send button delivers the message plus a submitting Enter in one
+    /// write. While it is up, tapping the terminal focuses the compose box; when it
+    /// is not, a tap types directly into the terminal.
     ///
     /// The raw config string, parsed at use through [`ComposeBarMode`] so a typo
-    /// degrades gracefully (warn once at load and fall back) instead of failing
-    /// the whole config load, mirroring the
-    /// `pr_banner_position`/`agent_sort`/[`WebDragDropPaste`] convention. `"auto"`
-    /// (the default) lets the browser decide from the pointer, and
-    /// `"always"`/`"never"` are the manual overrides; see [`ComposeBarMode`] for
-    /// why the manual pair has to exist at all.
-    ///
-    /// A config holding the older BOOLEAN spelling still loads: see
-    /// [`deserialize_compose_bar`]. Changing it from the web's Preferences dialog
-    /// persists the new value here. Web-only behavior.
+    /// degrades (warn once at load, fall back) instead of failing the config load.
+    /// `"auto"` (the default) lets the browser decide from the pointer;
+    /// `"always"` and `"never"` override it. The older boolean spelling still
+    /// loads (see [`deserialize_compose_bar`]). Persisted from the web's
+    /// Preferences dialog. Web-only behavior.
     #[serde(deserialize_with = "deserialize_compose_bar")]
     pub compose_bar: String,
     /// Whether the web UI's mobile terminal screens show the terminal-keys
@@ -1991,57 +1680,38 @@ pub struct UiConfig {
     /// group of the pane's top `⋯` menu on a computer, or from the web UI's
     /// Preferences dialog. Web-only behavior.
     pub mobile_accessory_bar: bool,
-    /// Directory, RELATIVE to the agent's worktree, that a file dropped or pasted
-    /// onto an AGENT pane is saved into. An absolute path, a `..` traversal, or an
+    /// Directory, relative to the agent's worktree, that a file dropped or pasted
+    /// onto an agent pane is saved into. An absolute path, a `..` traversal, or an
     /// empty value degrades to [`DEFAULT_UPLOAD_DIRECTORY`] with one warning at
     /// load (see [`upload_directory_load_warning`]).
     ///
-    /// A TERMINAL pane is deliberately not covered: a file dropped on a terminal
-    /// lands in the directory that terminal is actually in, because a shell that
-    /// has been `cd`'d somewhere is showing the user where they are working.
-    ///
-    /// This pair lives on `[ui]` rather than a section of its own because a
-    /// top-level `[uploads]` section would imply the feature exists in the TUI
-    /// too, and it does not. Web-only behavior.
+    /// A terminal pane is not covered: a file dropped on a terminal lands in the
+    /// directory that terminal is in. Web-only behavior.
     pub upload_directory: String,
     /// Keep a `.gitignore` holding a single `*` in the upload directory, so the
     /// uploads (and that file itself) are invisible to git. Attempted on every
-    /// upload rather than only on the creation of the directory: it costs one
-    /// exclusive-create syscall, and it puts the file back for a directory that
-    /// was created while this setting was off, or whose ignore file was
-    /// deleted. An existing `.gitignore` is never touched, whatever it holds,
-    /// and dux never writes to `.git/info/exclude`. Web-only behavior, as
-    /// `upload_directory` is.
+    /// upload, which also restores it for a directory created while this setting
+    /// was off or whose ignore file was deleted. An existing `.gitignore` is never
+    /// touched, and dux never writes to `.git/info/exclude`. Web-only behavior.
     pub upload_write_gitignore: bool,
-    /// How many CHARACTERS a text paste onto an AGENT pane may run to before
-    /// the web UI saves it as a `.txt` file in [`UiConfig::upload_directory`]
-    /// and pastes that file's path instead of typing the text.
-    ///
-    /// The reason is the agent's context window: a wall of pasted text spends it
-    /// whether the agent needed all of it or not, while a path costs almost
-    /// nothing.
+    /// How many characters a text paste onto an agent pane may run to before the
+    /// web UI saves it as a `.txt` file in [`UiConfig::upload_directory`] and
+    /// pastes that file's path instead of typing the text.
     ///
     /// `0` switches the behaviour off. A value below
     /// [`MIN_UPLOAD_PASTED_TEXT_CHARS`] or above
     /// [`MAX_UPLOAD_PASTED_TEXT_CHARS`] is clamped with one warning at load
     /// (see [`upload_pasted_text_chars_load_warning`]).
     ///
-    /// A TERMINAL pane never consults this, structurally: a long paste into a
-    /// shell is a command or a heredoc, and turning that into a file would
-    /// destroy what the user meant. The mobile compose bar IS in scope: a paste
-    /// that large is a document whichever surface receives it, and the user can
-    /// write around the path before pressing Send. Web-only behavior, as its
-    /// `upload_` companions are.
+    /// A terminal pane never consults this, as a long paste into a shell is a
+    /// command or a heredoc. The mobile compose bar is in scope. Web-only behavior.
     pub upload_pasted_text_chars: usize,
     /// Seconds the attention indicators stay visible after dux regains your
-    /// attention, before the focused agent's needs-attention flag clears.
-    /// Applies when you return to the dux browser tab (web UI) and when your
-    /// terminal window regains focus (TUI). Gives you time to see which
-    /// agent(s) wanted you before the indicator vanishes. `0` clears
-    /// immediately (the pre-grace behavior). TUI note: requires a terminal
-    /// that reports focus; under tmux, set `focus-events on`. Without focus
-    /// reports the grace never applies: the focused agent's indicator clears
-    /// right away.
+    /// attention, before the focused agent's needs-attention flag clears. Applies
+    /// when you return to the dux browser tab (web UI) and when your terminal
+    /// window regains focus (TUI). `0` clears immediately. The TUI needs a
+    /// terminal that reports focus (under tmux, set `focus-events on`); without
+    /// focus reports the indicator clears right away.
     pub attention_grace_seconds: u64,
     /// Whether agents still running when dux last exited are reopened at startup.
     pub auto_reopen_agents: bool,
@@ -2054,23 +1724,21 @@ pub struct UiConfig {
     /// even when a session has only one tab. Default false shows them only once
     /// the agent has two or more tabs or two or more terminals. In the terminal
     /// UI it also covers a project or standalone terminal row's strip, which
-    /// otherwise shows only once the row has two or more tabs. Changing it from the TUI's command palette or the web's
-    /// Preferences dialog persists the new value here immediately; it is a
-    /// shared preference, not a per-session override.
+    /// otherwise shows only once the row has two or more tabs. Persisted
+    /// immediately from the TUI's command palette or the web's Preferences dialog;
+    /// a shared preference, not a per-session override.
     pub always_show_tab_strip: bool,
     /// Hand `Tab` and `Shift-Tab` to a live agent in the typeable center pane
-    /// instead of cycling panes with them. Default false, because Tab moves
-    /// between panes by default. The pane chords bound to
+    /// instead of cycling panes with them. Default false. The pane chords bound to
     /// `focus_next`/`focus_prev` move panes whatever this is set to.
     pub tab_reaches_agent: bool,
     /// Whether the terminal UI asks its host terminal for extended keys (the
     /// Kitty keyboard protocol, or tmux's own extended keys inside tmux) so dux
     /// can tell apart keys a classic terminal sends identically. The raw config
     /// string, parsed at use through [`ExtendedKeysMode`] so a typo degrades
-    /// (warn once at load, fall back to `"auto"`) instead of failing the load,
-    /// the `compose_bar` precedent. Read once when the terminal UI starts.
-    /// Programs inside dux receive classic keys whatever it holds. Terminal UI
-    /// only.
+    /// (warn once at load, fall back to `"auto"`). Read once when the terminal UI
+    /// starts. Programs inside dux receive classic keys whatever it holds.
+    /// Terminal UI only.
     pub extended_keys: String,
     /// Show an indicator when an agent asks for attention (a permission prompt,
     /// a finished turn). Detected from the agent's terminal notifications and
@@ -2082,16 +1750,14 @@ pub struct UiConfig {
     /// `terminal_bell` mode) but can occasionally ring for mundane reasons, so this
     /// switch turns it off independently of `attention_indicator`. Default true.
     pub attention_on_bell: bool,
-    /// Suppress the AUTOMATIC first-run welcome screen. Default false (the
-    /// screen shows once, on the very first launch of a fresh install). Opening
-    /// the welcome screen deliberately still works when this is true: the flag
-    /// governs what dux does on its own, not what the user asks for.
+    /// Suppress the automatic first-run welcome screen. Default false (it shows
+    /// once, on the very first launch of a fresh install). Opening it by hand
+    /// still works when this is true.
     pub disable_automated_welcome_screen: bool,
-    /// Suppress the AUTOMATIC what's-new screen after an upgrade, AND the
-    /// startup fetch of the release notes that feeds it (so nothing touches the
-    /// network on launch). Default false. Opening the release notes deliberately
-    /// still works and ALWAYS fetches: this flag governs the automatic screen,
-    /// not what that screen is allowed to contain.
+    /// Suppress the automatic what's-new screen after an upgrade, and the startup
+    /// fetch of the release notes that feeds it, so nothing touches the network on
+    /// launch. Default false. Opening the release notes by hand still works and
+    /// always fetches.
     pub disable_release_notes: bool,
     /// Where the pull-request banner sits in the agent pane: `top` or `bottom`.
     pub pr_banner_position: String,
@@ -2105,21 +1771,20 @@ pub struct UiConfig {
     /// "name", "`name_desc`", or "manual" (the raw persisted order, which
     /// hand-placing a row stamps).
     ///
-    /// One setting for both surfaces. The TUI orders its sidebar by it and has
-    /// three writers: the `sort-agents` palette command, and the
-    /// `move-agent-*` and `move-terminal-*` commands, which hand-place a row and
-    /// stamp "manual". The web writes it from its sidebar sort control, where a
-    /// drag stamps "manual" the same way. Each surface offers its own subset of
-    /// the modes and displays whatever value the other one set.
+    /// One setting for both surfaces. The TUI writes it from the `sort-agents`
+    /// palette command and from the `move-agent-*` and `move-terminal-*` commands,
+    /// which hand-place a row and stamp "manual"; the web writes it from its
+    /// sidebar sort control, where a drag stamps "manual" the same way. Each
+    /// surface offers its own subset of the modes and displays whatever value the
+    /// other one set.
     pub agent_sort: String,
     /// The color theme's name: a built-in theme or a file stem under the themes directory.
     pub theme: String,
-    /// Draw the terminal UI's icons from a Nerd Font (the project folder, the
-    /// standalone star, the pull-request mark, warnings, disclosure chevrons,
-    /// the header chips) instead of the plain Unicode set. Default false: the
-    /// glyphs only render in a terminal whose font is Nerd Font patched. The
-    /// web UI draws its own icons and is unaffected. Toggling it from the TUI's
-    /// command palette or the web's Preferences dialog persists it here.
+    /// Draw the terminal UI's icons from a Nerd Font instead of the plain Unicode
+    /// set. Default false: the glyphs only render in a terminal whose font is Nerd
+    /// Font patched. The web UI draws its own icons and is unaffected. Toggling it
+    /// from the TUI's command palette or the web's Preferences dialog persists it
+    /// here.
     pub nerd_font_icons: bool,
 }
 
@@ -2128,8 +1793,8 @@ pub struct UiConfig {
 /// clipboard, hyperlinks) dux forwards to the host terminal or the browser.
 ///
 /// `terminal_identity` and `clipboard_passthrough` are stored as strings and
-/// parsed at use so a typo degrades gracefully (warn and fall back) instead of
-/// failing the whole config load, mirroring the theme/color-config convention.
+/// parsed at use, so a typo degrades (warn and fall back) instead of failing the
+/// config load.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CapabilitiesConfig {
@@ -2174,36 +1839,19 @@ impl Default for CapabilitiesConfig {
 /// reads to its workspace can still open the file), and self-ignoring.
 pub(crate) const DEFAULT_UPLOAD_DIRECTORY: &str = ".dux/uploads";
 
-/// The most a configured `ui.upload_directory` may measure, in bytes.
-///
-/// This is the platform's own `PATH_MAX` (4096 on Linux, 1024 on macOS), and it
-/// is a conservative bound rather than an exact one: the value is only the
-/// RELATIVE tail of a path that also carries a worktree in front of it, so a
-/// relative tail that already fills `PATH_MAX` cannot fit under any worktree
-/// whatsoever. How much of the remaining room a particular worktree leaves is
-/// not knowable at load, and is left to the syscall.
+/// The most a configured `ui.upload_directory` may measure, in bytes: the
+/// platform's `PATH_MAX`. A conservative bound, as the value is only the relative
+/// tail of a path that also carries a worktree in front of it.
 #[expect(
     clippy::as_conversions,
     reason = "PATH_MAX is a small positive constant, and no From or TryFrom runs in a const"
 )]
 pub(crate) const MAX_UPLOAD_DIRECTORY_BYTES: usize = libc::PATH_MAX as usize;
 
-/// Why a configured `ui.upload_directory` cannot be used, or `None` when it is
-/// usable. Pure, and phrased as a sentence fragment the warning completes.
-///
-/// **This is a check on the SHAPE of the path and nothing else.** It proves the
-/// path is relative and walks downward through named components only, so no value
-/// dux accepts can NAME somewhere outside the worktree. It cannot prove where the
-/// path RESOLVES to: a symlinked component could still point out of the tree, and
-/// no string inspection would see it. That is enforced at creation time instead,
-/// by walking the path one component at a time from a pinned worktree handle with
-/// `O_NOFOLLOW` (see [`crate::file_drop::DropDir::open_uploads`]).
-///
-/// The control-character, NUL and length refusals are a different kind: they name
-/// a shape the FILESYSTEM will refuse. Such a directory can be created and then
-/// fail every drop into it, once per drop, with a message about the wrong subject
-/// (`Invalid argument` for a NUL, `File name too long` for an over-long path).
-/// Refusing them at load is what the warn-once-and-degrade design exists to do.
+/// Why a configured `ui.upload_directory` cannot be used, or `None` when usable,
+/// as a sentence fragment the warning completes. Checks the shape only: a
+/// symlinked component that resolves out of the worktree is refused at creation
+/// (see [`crate::file_drop::DropDir::open_uploads`]).
 pub(crate) fn upload_directory_rejection(configured: &str) -> Option<&'static str> {
     let trimmed = configured.trim();
     if trimmed.is_empty() {
@@ -2239,13 +1887,8 @@ pub(crate) fn upload_directory_rejection(configured: &str) -> Option<&'static st
             std::path::Component::ParentDir => {
                 return Some("it contains a \"..\" component, which would leave the worktree");
             }
-            // `.` names the directory it sits in, so it changes nothing and is
-            // simply dropped. Refusing it was inconsistent as well as useless:
-            // MEASURED, `Path::components()` preserves a CurDir only in LEADING
-            // position, so `uploads/./x` was already accepted and normalized
-            // while `./uploads`, an ordinary way to write a relative path, was
-            // turned away. A value that is NOTHING but `.` still falls to the
-            // "names no directory" refusal below.
+            // `.` names the directory it sits in, so it is dropped. A value that
+            // is only `.` falls to the "names no directory" refusal below.
             std::path::Component::CurDir => {}
         }
     }
@@ -2255,47 +1898,23 @@ pub(crate) fn upload_directory_rejection(configured: &str) -> Option<&'static st
     None
 }
 
-/// Default `ui.upload_pasted_text_chars`, chosen from what the measured CLIs
-/// actually do with a long paste rather than from caution about it.
-///
-/// Claude Code collapses a long paste in its composer at around 800 characters,
-/// but the collapse is VISUAL and LOSSLESS: the whole text still reaches the
-/// agent. Codex accepts a paste up to its request-size cap, orders of magnitude
-/// above any prompt someone types. Neither measured CLI truncates text at a low
-/// four-figure count.
-///
-/// 4000 characters is roughly a long page of prose: ordinary instructions, however
-/// wordy, still arrive inline as text, while an error log, a stack trace or a diff
-/// runs well past it and becomes a file the agent can read on demand. It stays a
-/// preference: a user running an unmeasured CLI that handles long pastes worse
-/// lowers it, and one who wants everything typed out sets `0`.
+/// Default `ui.upload_pasted_text_chars`: roughly a long page of prose, so
+/// ordinary instructions stay inline while a log, stack trace or diff becomes a
+/// file. Neither Claude Code nor Codex truncates a long paste at a low count.
 pub(crate) const DEFAULT_UPLOAD_PASTED_TEXT_CHARS: usize = 4_000;
 
-/// Floor on a *nonzero* `ui.upload_pasted_text_chars`.
-///
-/// A typical multi-sentence prompt runs a few hundred characters, so a mistyped
-/// tiny value would turn ordinary instructions into files and make the agent
-/// feel broken in a way that names nothing. `0` remains the way to switch the
-/// behaviour off, and the warning says so.
+/// Floor on a nonzero `ui.upload_pasted_text_chars`: a mistyped tiny value would
+/// turn ordinary prompts into files. `0` switches the behaviour off.
 pub(crate) const MIN_UPLOAD_PASTED_TEXT_CHARS: usize = 200;
 
-/// Ceiling on `ui.upload_pasted_text_chars`.
-///
-/// Well over an order of magnitude above the default. A value up here is not a
-/// preference anyone could have arrived at from how the CLIs behave; it is a
-/// byte figure or an extra zero,
-/// and clamping it with a warning is what the warn-once-and-degrade convention
-/// is for. Switching the behaviour off has its own value, and it is `0`.
+/// Ceiling on `ui.upload_pasted_text_chars`: a value above it is a byte figure or
+/// an extra zero, not a preference. `0` switches the behaviour off.
 pub(crate) const MAX_UPLOAD_PASTED_TEXT_CHARS: usize = 100_000;
 
-/// Normalize a configured `ui.upload_pasted_text_chars`: `0` is the valid
-/// "switch it off" value and is preserved; anything else is clamped into
-/// [`MIN_UPLOAD_PASTED_TEXT_CHARS`, `MAX_UPLOAD_PASTED_TEXT_CHARS`].
-///
-/// Deliberately PURE: it does not log. The on-disk value is warned about and
-/// corrected exactly once, at load, in [`load_config`]; this is then called
-/// from read paths (the bootstrap projection) that run far more often than the
-/// config loads. Same split as [`effective_upload_directory`].
+/// Normalize a configured `ui.upload_pasted_text_chars`: `0` (switched off) is
+/// preserved, anything else is clamped into
+/// [`MIN_UPLOAD_PASTED_TEXT_CHARS`, `MAX_UPLOAD_PASTED_TEXT_CHARS`]. Does not log:
+/// read paths call it often, and [`load_config`] warns once.
 pub fn normalized_upload_pasted_text_chars(configured: usize) -> usize {
     if configured == 0 {
         return 0;
@@ -2305,10 +1924,6 @@ pub fn normalized_upload_pasted_text_chars(configured: usize) -> usize {
 
 /// The warning [`load_config`] emits for an out-of-range
 /// `ui.upload_pasted_text_chars`, or `None` for a usable one.
-///
-/// It names the way to switch the behaviour off as well as the clamp, because
-/// somebody typing a very small number is usually reaching for "never do this"
-/// and would otherwise keep lowering it and keep being clamped.
 pub(crate) fn upload_pasted_text_chars_load_warning(configured: usize) -> Option<String> {
     let normalized = normalized_upload_pasted_text_chars(configured);
     if normalized == configured {
@@ -2322,8 +1937,7 @@ pub(crate) fn upload_pasted_text_chars_load_warning(configured: usize) -> Option
 }
 
 /// The warning [`load_config`] emits for an unusable `ui.upload_directory`, or
-/// `None` for a usable one. Split out from the logging so the message can be
-/// asserted directly, mirroring [`terminal_font_size_load_warning`].
+/// `None` for a usable one.
 pub(crate) fn upload_directory_load_warning(configured: &str) -> Option<String> {
     let reason = upload_directory_rejection(configured)?;
     Some(format!(
@@ -2332,10 +1946,9 @@ pub(crate) fn upload_directory_load_warning(configured: &str) -> Option<String> 
     ))
 }
 
-/// The parsed form of `capabilities.clipboard_passthrough`. Stored as a string in
-/// config (so a typo degrades gracefully rather than failing the whole load) and
-/// parsed at use, mirroring [`crate::term_identity::TerminalIdentityMode`]. Both
-/// surfaces normalize through this so the TUI host forward and the web browser
+/// The parsed form of `capabilities.clipboard_passthrough`: stored as a string in
+/// config and parsed at use, so a typo degrades instead of failing the load. Both
+/// surfaces normalize through it, so the TUI host forward and the web browser
 /// write agree on the mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ClipboardPassthroughMode {
@@ -2349,8 +1962,7 @@ pub(crate) enum ClipboardPassthroughMode {
 
 impl ClipboardPassthroughMode {
     /// Parse a config string into a mode, returning `None` for an unrecognized
-    /// value so the caller can decide whether to warn. Never warns itself, so the
-    /// per-tick forward path can call it freely.
+    /// value so the caller can decide whether to warn.
     pub(crate) fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "focused" => Some(Self::Focused),
@@ -2417,9 +2029,8 @@ impl ProviderCommandConfig {
     }
 
     /// The effective [`WebDragDropPaste`] for this provider: the configured value when
-    /// it names a form dux knows, and [`WebDragDropPaste::Bare`] when the key is absent
-    /// or misspelled. Silent, because a warning belongs at config load and not on
-    /// every paste; `load_config` emits it once (see `warn_on_unknown_web_dragdrop_paste_forms`).
+    /// it names a form dux knows, else [`WebDragDropPaste::Bare`]. Silent; `load_config`
+    /// warns once (see `warn_on_unknown_web_dragdrop_paste_forms`).
     pub fn resolved_web_dragdrop_paste(&self) -> WebDragDropPaste {
         self.web_dragdrop_paste
             .as_deref()
@@ -2448,27 +2059,10 @@ impl ProviderCommandConfig {
         }
     }
 
-    /// The FILE NAME of the command this provider runs, which is the only thing
-    /// in a `[providers.<name>]` block that identifies which CLI is on the other
-    /// end of a paste.
-    ///
-    /// The block's NAME does not: it is free text the user chooses, so
-    /// `[providers.myagent] command = "codex"` is a real Codex and
-    /// `[providers.codex] command = "something-else"` is not. Anything keyed by
-    /// the name answers for the wrong CLI in both directions at once, so the web's
-    /// per-CLI paste-length table is keyed by this instead.
-    ///
-    /// The FILE NAME rather than the whole string, because `command` may be a full
-    /// path (`/usr/local/bin/codex`), a `~`-relative one, or a bare name found on
-    /// `PATH`, and all three name the same CLI. Argument-carrying wrappers
-    /// (`command = "npx"`, `command = "mise"`) are deliberately NOT unwrapped: what
-    /// they finally exec is not knowable from config, so they resolve to the
-    /// wrapper and fall into the "no entry, no limit" case, which withholds
-    /// nothing.
-    ///
-    /// Falls back to the whole string when there is no file name to take (an empty
-    /// command, or one that is nothing but separators), so the answer is never
-    /// silently empty.
+    /// The file name of the command, the only part of a `[providers.<name>]` block
+    /// that identifies which CLI is on the other end of a paste (the block's name
+    /// is free text). Wrappers such as `npx` are not unwrapped. Falls back to the
+    /// whole `command` when it has no file name.
     pub(crate) fn command_file_name(&self) -> String {
         std::path::Path::new(&self.command).file_name().map_or_else(
             || self.command.clone(),
@@ -2660,18 +2254,14 @@ pub(crate) fn default_terminal_command() -> String {
 }
 
 pub(crate) fn default_terminal_args() -> Vec<String> {
-    // Launch as a login shell so the user's profile, aliases, and prompt
-    // are loaded. The -l flag is supported by bash, zsh, fish, dash, and
-    // all POSIX shells.
+    // A login shell loads the user's profile, aliases and prompt; bash, zsh, fish
+    // and dash all accept `-l`.
     vec!["-l".to_string()]
 }
 
-/// The providers dux ships, and every default that goes with them.
-///
-/// `web_dragdrop_paste` here is the MEASURED result of running each CLI's own path
-/// normalizer over the bytes dux sends. The table of what each one does, and the
-/// caveat that Copilot's and Grok's values are assumptions rather than measurements, lives on
-/// [`WebDragDropPaste`]. Read it before changing a value here.
+/// The providers dux ships, and every default that goes with them. The
+/// `web_dragdrop_paste` values are per-CLI measurements, listed on
+/// [`WebDragDropPaste`]; Copilot's and Grok's are assumptions.
 pub fn default_provider_commands() -> [(&'static str, ProviderCommandConfig); 5] {
     [
         (
@@ -2720,16 +2310,14 @@ pub fn default_provider_commands() -> [(&'static str, ProviderCommandConfig); 5]
             ProviderCommandConfig {
                 command: "copilot".to_string(),
                 args: Vec::new(),
-                // Copilot's --continue resumes the most recent session
-                // globally, not scoped to the current working directory.
-                // Unlike claude/codex/opencode, there is no flag
-                // to limit resume to the CWD, so we disable it.
+                // Copilot's --continue resumes the most recent session globally,
+                // with no flag to limit it to the CWD, so resume is disabled.
                 resume_args: None,
                 resume_wait_timeout_ms: None,
                 install_hint: Some("curl -fsSL https://gh.io/copilot-install | bash".to_string()),
                 forward_scroll: None,
-                // NOT measured: Copilot CLI is closed source. `bare` is the
-                // do-nothing option and what two of the three verified CLIs want.
+                // Not measured: Copilot CLI is closed source. `bare` is the
+                // do-nothing form.
                 web_dragdrop_paste: Some(WebDragDropPaste::Bare.as_str().to_string()),
             },
         ),
@@ -2744,18 +2332,13 @@ pub fn default_provider_commands() -> [(&'static str, ProviderCommandConfig); 5]
                 resume_wait_timeout_ms: Some(3_000),
                 install_hint: Some("curl -fsSL https://x.ai/cli/install.sh | bash".to_string()),
                 forward_scroll: None,
-                // NOT measured: assumed to read a pasted path like the Claude
-                // CLI, which it behaves like. `bare` is also the do-nothing
-                // option.
+                // Not measured: assumed to read a pasted path like the Claude
+                // CLI. `bare` is also the do-nothing form.
                 web_dragdrop_paste: Some(WebDragDropPaste::Bare.as_str().to_string()),
             },
         ),
     ]
 }
-
-// ---------------------------------------------------------------------------
-// DuxPaths: canonical locations for runtime files
-// ---------------------------------------------------------------------------
 
 /// Where dux keeps its files: the config directory and everything it holds.
 #[derive(Clone, Debug)]
@@ -2808,25 +2391,11 @@ impl DuxPaths {
         self
     }
 
-    /// Create the config root and the worktrees directory.
-    ///
-    /// The ROOT is owner-only (`0700`), and that is the load-bearing part of
-    /// dux's file permissions rather than a nicety: it holds `config.toml`,
-    /// `sessions.sqlite3` (which mirrors the same per-project `env` map that
-    /// made the config file `0600`), the sqlite sidecars SQLite creates itself
-    /// at runtime with no mode dux can choose, and `dux.log`. A directory
-    /// another local user cannot search settles all of them at once.
-    ///
-    /// It TIGHTENS on every startup, not only on first creation, so an existing
-    /// installation's `0755` root is fixed too. The tightening only clears group
-    /// and other bits, so it is idempotent and cannot lock the owner out.
-    ///
-    /// The WORKTREES directory is deliberately left at the umask default: those
-    /// are the user's own checkouts, opened in their own editor, and the mode dux
-    /// found is the mode dux leaves. They sit inside a `0700` root, so another
-    /// local user cannot search their way in whatever the worktrees directory
-    /// itself says; sharing a worktree with another local account means putting
-    /// the worktrees outside the config root, never loosening the root.
+    /// Create the config root and the worktrees directory. The root is owner-only
+    /// (`0700`) and tightened on every startup, clearing group and other bits only,
+    /// as it holds the config, the database with its sidecars, and the log. The
+    /// worktrees directory keeps the umask default: those are the user's own
+    /// checkouts.
     ///
     /// # Errors
     ///
@@ -2834,13 +2403,9 @@ impl DuxPaths {
     pub fn ensure_dirs(&self) -> Result<()> {
         crate::file_modes::create_private_dir_all(&self.root)
             .with_context(|| format!("failed to create {}", self.root.display()))?;
-        // `config.toml` too, the file this matters most for since it holds `[env]`
-        // tokens. Without this pass it reaches `0600` only when
-        // `write_config_atomic` creates its temp at `0600` and renames over the
-        // original, so a config chmod'd to `0644` by hand would stay `0644` while
-        // the log and the database were corrected on every open. A missing file is
-        // not an error here and is not created, and the pass only ever clears group
-        // and other bits, so a deliberate `0400` survives.
+        // `config.toml` holds `[env]` tokens, so it is restricted too: a config
+        // chmod'd to `0644` by hand would otherwise stay so. A missing file is not
+        // created, and only group and other bits are cleared, so a `0400` survives.
         crate::file_modes::restrict_to_owner_best_effort(&self.config_path, "config file");
         fs::create_dir_all(&self.worktrees_root)
             .with_context(|| format!("failed to create {}", self.worktrees_root.display()))?;
@@ -2938,10 +2503,6 @@ pub(crate) fn discover_root(home: &Path, xdg_config_home: Option<&std::ffi::OsSt
         home.join(".config").join("dux")
     }
 }
-
-// ---------------------------------------------------------------------------
-// Env/path helpers
-// ---------------------------------------------------------------------------
 
 /// What a variable reads in this process's environment, `None` when it is
 /// unset or not Unicode.
@@ -3202,10 +2763,6 @@ fn is_valid_var_name(name: &str) -> bool {
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-// ---------------------------------------------------------------------------
-// Top-level Config and KeysConfig
-// ---------------------------------------------------------------------------
-
 /// The whole of `config.toml`, as dux reads and writes it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -3214,25 +2771,18 @@ pub struct Config {
     /// SIGTERM when quitting, before force-killing (SIGKILL) any stragglers.
     /// `0` skips the wait and force-kills immediately; values above
     /// [`MAX_SHUTDOWN_TIMEOUT_SECONDS`] are clamped (the unit is seconds, not
-    /// milliseconds). A second Ctrl-c/SIGTERM during the wait cuts it short. A
-    /// top-level (not `[ui]`/`[server]`) key because it is a global lifecycle
-    /// knob. This governs the plain TUI quit; once the TUI is flipped into server
-    /// mode, that shutdown uses `[server].shutdown_timeout_seconds` instead (even
-    /// though you started in the TUI).
+    /// milliseconds). A second Ctrl-c/SIGTERM during the wait cuts it short. Once
+    /// the TUI is flipped into server mode, `[server].shutdown_timeout_seconds`
+    /// governs the shutdown instead.
     ///
-    /// It also governs the per-agent DETACH grace on both surfaces, server mode
-    /// included: `Engine::begin_detach_session` reads it through
-    /// [`shutdown_grace`], so the wait quoted in the detach confirmation and the
-    /// wait the background reaper actually gives are this one number, whether
-    /// the request came from the terminal UI's palette or a browser's row menu.
-    /// The `[server]` key stays about quitting `dux server`, not about detaching
-    /// one agent while it runs.
+    /// It also governs the per-agent detach grace on both surfaces, server mode
+    /// included, through [`shutdown_grace`]; the `[server]` key is only about
+    /// quitting `dux server`.
     pub shutdown_timeout_seconds: u16,
     /// Seconds a worktree removal (deleting an agent with its worktree,
     /// deleting a project, or the worktree manager) waits for operations still
     /// running in that worktree to finish, and a project deletion waits for an
-    /// agent still being created in it, before giving up out loud. The removal
-    /// runs on a background worker, so the wait never blocks either surface.
+    /// agent still being created in it, before giving up out loud.
     pub removal_wait_seconds: u16,
     /// The `[defaults]` table.
     pub defaults: Defaults,
@@ -3270,10 +2820,9 @@ pub struct Config {
     pub macros: MacrosConfig,
     /// The exact text of the file this config was read from, or that dux
     /// wrote from it, when there is one. Never serialized. The config
-    /// writer's three-way saves start from it: a config READ from the text is
-    /// re-parsed from it as written, while for a config dux WROTE the base is
-    /// that config itself, never a re-parse of the text (which, through the
-    /// three-way patch, can carry another writer's change dux never had).
+    /// writer's three-way saves start from it: a config read from the text is
+    /// re-parsed from it, while for a config dux wrote the base is that config
+    /// itself.
     #[serde(skip)]
     pub source_text: SourceText,
     /// Unconfigured `[defaults] provider` replaced on load, surfaced once on startup/reload.
@@ -3329,8 +2878,8 @@ impl SourceText {
 
     /// A text dux wrote, with `base`, the config that write is known to have
     /// put in the file. `text` is what dux has seen of the file (the text it
-    /// read plus what it wrote). `base` is never a re-parse of the written
-    /// text, which can carry another writer's change dux never had.
+    /// read plus what it wrote). `base` is the config itself, not a re-parse of
+    /// the written text, which can carry another writer's change dux never had.
     pub fn written(text: &str, mut base: Config) -> Self {
         // The base's own source is dropped, so bases never nest one inside
         // the other across saves.
@@ -3385,14 +2934,9 @@ pub struct KeysConfig {
 }
 
 impl Default for KeysConfig {
-    /// Returns a `KeysConfig` with no explicit bindings.
-    ///
-    /// The empty `bindings` map is intentional: default key assignments are
-    /// resolved at runtime by `RuntimeBindings::from_keys_config` (in the TUI
-    /// crate), which falls back to `BINDING_DEFS` for any action not present
-    /// here. `dux-core` cannot reference `BINDING_DEFS` (it is `crokey`/
-    /// `crossterm`-coupled, binary-only), so the defaults are deliberately
-    /// omitted from this impl rather than duplicated.
+    /// No explicit bindings: the TUI crate resolves default key assignments at
+    /// runtime from `BINDING_DEFS`, which `dux-core` cannot reference, so they are
+    /// not duplicated here.
     fn default() -> Self {
         Self {
             show_terminal_keys: true,
@@ -3566,13 +3110,9 @@ pub fn provider_config(
 }
 
 /// Parse and validate `s` as a complete [`Config`] (the same `toml::from_str`
-/// check [`load_config`] performs), returning the parsed value on success or a
-/// user-facing error message on failure. The web's raw config editor calls this
-/// to reject invalid TOML before it overwrites `config.toml`; it also uses the
-/// returned value to compare security-sensitive sections against the running
-/// config. Note the returned value is the raw parse (no provider defaults
-/// applied); callers that want to *adopt* the config should reload from disk via
-/// [`load_config`] so provider defaults are reapplied consistently.
+/// check [`load_config`] performs), returning the parsed value or a user-facing
+/// error message. The value is the raw parse, with no provider defaults applied;
+/// callers that adopt the config reload it through [`load_config`].
 ///
 /// # Errors
 ///
@@ -3630,14 +3170,10 @@ pub fn dangling_link_target(path: &Path) -> Option<PathBuf> {
     }
 }
 
-/// A config parse or type error, described without any of the file's text.
-///
-/// The parser's own errors quote the offending line, and a type error repeats
-/// the value it found; either can be an API token under `[env]` or a password
-/// hash, and these messages reach the status line, toasts, dialogs and
-/// dux.log. So only the position and the kind of problem are kept: `line 2,
-/// column 16: string values must be quoted`. Not even the key name: a
-/// multi-line string or array can make any of its own lines look like one.
+/// A config parse or type error, described without any of the file's text: only
+/// the position and the kind of problem are kept (`line 2, column 16: string
+/// values must be quoted`), since the parser's own errors can quote a token or a
+/// password hash. The key name is dropped too, as a multi-line value can mimic one.
 pub fn describe_toml_error(raw: &str, error: &toml::de::Error) -> String {
     describe_config_error(raw, error.message(), error.span())
 }
@@ -3693,10 +3229,9 @@ pub(crate) fn problem_kind(message: &str) -> String {
             None => "unknown value".to_string(),
         };
     }
-    // Anything else (a duplicate key, an unknown field, a parser complaint):
-    // whatever it quotes before ", expected" came from the file (a key name,
-    // and a key name can be a value pasted in the wrong place), so it goes.
-    // What follows ", expected" is dux's own vocabulary and stays.
+    // Anything else quotes file content before ", expected" (a key name can be a
+    // value pasted in the wrong place), so it goes; what follows is dux's own
+    // vocabulary and stays.
     match message.find(", expected ") {
         Some(at) => format!(
             "{}, expected {}",
@@ -3810,26 +3345,19 @@ impl std::fmt::Display for ConfigLoadError {
 impl std::error::Error for ConfigLoadError {}
 
 /// Deserialize `raw` into a [`Config`], recovering from a bad field or section
-/// instead of discarding the entire file. A full-document parse success is used
-/// directly; otherwise the offending key(s) are pruned (at FIELD granularity
-/// where a single field can be isolated, else the whole top-level section), reset
-/// to their defaults, warned to the log, and the rest is kept. This means one bad
-/// value (e.g. `agent_tabs_max = -1`) can never silently discard every other
-/// setting the user configured.
-///
-/// `[server.auth]` is the exception, and it fails closed: it is taken out and
-/// read on its own BEFORE any recovery, and a problem there (or a file that is
-/// not TOML at all, where the section cannot be found) is an error rather than
-/// a reset, because its default is "no password".
+/// instead of discarding the file: the offending keys (one field where it can be
+/// isolated, else the whole top-level section) are reset to their defaults and
+/// warned to the log. `[server.auth]` fails closed: it is read on its own before
+/// any recovery, and a problem there, or a file that is not TOML, is an error,
+/// because its default is "no password".
 #[cfg(test)]
 fn recover_config(raw: &str) -> Result<Config, ConfigLoadProblem> {
     recover_config_with(raw, raw, Report::Log)
 }
 
-/// Whether a read of the config logs what its recovery and corrections do.
-/// The load that dux then runs with does, once; a check, a `get`, or the
-/// base of a save reads the same text again and says nothing, so one load is
-/// one set of log lines.
+/// Whether a read of the config logs what its recovery and corrections do: the
+/// load dux runs with does, once; a check, a `get` or the base of a save reads the
+/// same text quietly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Report {
     Log,
@@ -3873,8 +3401,7 @@ fn take_auth_section(doc: &mut toml::Table) -> Result<ServerAuthConfig, ConfigLo
 
 /// The one form auth key names are matched in: lowercased, with `-` and `_`
 /// removed, so `password_hash`, `password-hash`, `passwordHash` and
-/// `PASSWORD_HASH` are one name. The stray-hash rule, the misplaced-setting
-/// rule and the auth-like table rule all compare through it.
+/// `PASSWORD_HASH` are one name.
 fn auth_key_form(name: &str) -> String {
     name.chars()
         .filter(|c| !matches!(c, '-' | '_'))
@@ -3924,48 +3451,26 @@ fn is_exact_auth_setting(name: &str) -> bool {
             .any(|known| known == name)
 }
 
-/// Every setting `[server.auth]` has, written anywhere dux does not read it,
-/// as one structural rule over the whole parsed file. dux would start
-/// without what the user meant to set (a password, `require`,
-/// `blocked_addresses`), reading a mistake as less protection, so each is a
-/// problem that stops the start, named by where it is (never its value),
-/// saying where it belongs, and attributed to that place.
+/// Every setting `[server.auth]` has, written anywhere dux does not read it, as
+/// one structural rule over the whole parsed file. Each is a problem that stops
+/// the start, named by where it is (never its value) and saying where it belongs.
 ///
-/// Every key path is walked in every form the file can write it in: tables,
-/// arrays of tables, inline tables, inline arrays and dotted keys (which the
-/// parse makes one shape), and a quoted key holding dots (`"auth.require"`,
-/// `["server.auth"]`), split into its parts for this check only. Every
-/// segment is compared in [`auth_key_form`], so `password-hash`,
-/// `passwordHash` and `Require` are the settings they look like. A key that
-/// names an auth setting is misplaced unless its path is exactly
-/// `server` > `auth` > the setting, spelled as dux reads it, with no array
-/// and no quoted dotted key on the way: `[Server.auth]`, `[[server.auth]]`,
-/// `["server.auth"]`, `[server.auths]`, `require` directly under `[server]`
-/// or at the top level all hold misplaced settings.
+/// Every key path is walked in every form the file can write it, a quoted key
+/// holding dots split into its parts for this check only, each segment compared
+/// in [`auth_key_form`]. A key naming an auth setting is misplaced unless its
+/// path is exactly `server` > `auth` > the setting, spelled as dux reads it, with
+/// no array and no quoted dotted key on the way. A plaintext `password` is never
+/// read from the file, so it stops the start wherever it is written. A key
+/// reached through an array is never a chosen name, except in the top-level
+/// `[[projects]]` list.
 ///
-/// A plaintext `password` (the setting the command line takes and stores only
-/// as its hash) is never read from the file, so it stops the start wherever
-/// it is written, `[server.auth]` included, saying how to set one.
-///
-/// Two places are exempt. A NAME the user chose (an `[env]` variable, a
-/// provider, a macro, a variable in a project's `env` inside the
-/// `[[projects]]` list) is just a name: a provider called `password_hash` is
-/// not a password hash, though a field inside it is a field of dux's schema
-/// like anywhere else. It is a name only when its value has the shape that
-/// map's entries have (a string for a variable, a table for a provider or a
-/// macro): `password = "…"` under `[macros]`, where a line added at the end
-/// of a file ending in `[macros]` lands, is no macro. A `[keys]` name is no
-/// name the user chose but one of dux's bindable actions, so only an action
-/// dux has, bound to a key or a list of keys, is exempt there.
-/// A key reached through an array is never such a name (the top-level
-/// `[[projects]]` list aside, whose entries are projects): a map of names
-/// written as an array (`[[env]]`, `[[providers]]`, `macros = [{…}]`) is no
-/// map of names, so an auth setting in it is misplaced like anywhere else.
-/// And the top-level `[auth]` the retired HTTP basic-auth feature wrote,
-/// which real configs still carry (`username = "…"`), is left alone while it
-/// holds nothing `[server.auth]` has; the documentation restore cleans it up.
-/// A table merely named like "auth" (`[path]`, `[oauth]`) and holding no
-/// auth setting is the user's own, as it always was.
+/// Exempt:
+/// - a name the user chose (an `[env]` variable, a provider, a macro, a variable
+///   in a project's `env`), when its value has the shape that map's entries have;
+/// - a `[keys]` name that is one of dux's bindable actions;
+/// - the retired top-level `[auth]` table, while it holds nothing `[server.auth]`
+///   has;
+/// - a table merely named like "auth" that holds no auth setting.
 pub(crate) fn misplaced_auth_problem_list(raw: &str) -> Vec<crate::config_auth::Problem> {
     misplaced_auth_problems_tagged(raw)
         .into_iter()
@@ -4016,11 +3521,10 @@ pub(crate) struct PlaintextPassword {
     pub lines: std::ops::RangeInclusive<usize>,
 }
 
-/// THE answer to "is this a plaintext password": every plaintext password
-/// the start check finds in the file `raw` (the problems
-/// [`plaintext_password_problems`] gives), each with where it is. Every
-/// printer hides what this names and decides nothing of its own. Empty when
-/// `raw` is not TOML: a printer then prints none of the file's text.
+/// Every plaintext password the start check finds in the file `raw` (the
+/// problems [`plaintext_password_problems`] gives), each with where it is: what
+/// every printer hides. Empty when `raw` is not TOML, as a printer then prints
+/// none of the file's text.
 pub(crate) fn plaintext_passwords(raw: &str) -> Vec<PlaintextPassword> {
     let Ok(file) = toml::from_str::<toml::Table>(raw) else {
         return Vec::new();
@@ -4210,11 +3714,8 @@ struct AuthWalk {
     parts: Vec<String>,
     /// Whether an array was passed on the way.
     through_array: bool,
-    /// Whether an array other than the top-level `[[projects]]` list (the
-    /// one array of tables the schema has, whose entries are projects) was
-    /// passed on the way. Past one, no key is a name the user chose: a map
-    /// of names written as an array (`[[env]]`, `[[providers]]`,
-    /// `macros = [{…}]`) is no map of names at all.
+    /// Whether an array other than the top-level `[[projects]]` list was passed
+    /// on the way. Past one, no key is a name the user chose.
     through_other_array: bool,
     /// Whether a quoted key holding dots was passed on the way.
     through_split: bool,
@@ -4243,12 +3744,9 @@ fn misplaced_auth_settings(
                 let pieces: Vec<&str> = key.split('.').collect();
                 let split = pieces.len() > 1;
                 // The name position of a map of user-chosen names, reached
-                // without a quoted dotted key: the key is the name the user
-                // chose, never a setting.
-                // A project's `env` holds names only inside the `[[projects]]`
-                // list: a `[projects]` table is no list of projects. A value
-                // without the shape that map's entries have is no entry of
-                // it, whatever it is called.
+                // without a quoted dotted key. A project's `env` holds names only
+                // inside the `[[projects]]` list, and a value without the shape of
+                // that map's entries is no entry of it.
                 let a_name = !walk.through_split
                     && !walk.through_other_array
                     && (walk.through_array
@@ -4311,15 +3809,11 @@ fn misplaced_auth_settings(
     }
 }
 
-/// Whether a key directly under `parent` (a path of keys, array entries
-/// left out) holding `value` is a name the user chose: an entry of a map of
-/// user-chosen names (`[env]`, `[providers]`, `[macros]`, `[keys]`) or of a
-/// project's `env`, with the shape that map's entries have (see
-/// [`NameRule::entry_fits`]). `[[projects]]` is a list, so a key directly in
-/// a project is one of a project's fields, never a name. A key whose value
-/// has another shape is no entry of the map at all (a string is never a
-/// macro), so it is judged like any other key: a password written at the
-/// end of a file whose last table is `[macros]` is a password.
+/// Whether a key directly under `parent` (a path of keys, array entries left
+/// out) holding `value` is a name the user chose: an entry of `[env]`,
+/// `[providers]`, `[macros]`, `[keys]` or a project's `env`, with the shape that
+/// map's entries have (see [`NameRule::entry_fits`]). A key directly in a project
+/// is one of its fields, never a name.
 fn names_a_user_entry(parent: &[String], name: &str, value: &toml::Value) -> bool {
     let rule = match parent {
         [section] => user_name_rule(section),
@@ -4338,11 +3832,8 @@ pub fn misplaced_auth_problems(raw: &str) -> Vec<String> {
 }
 
 /// The `[server.auth]` section of a whole config file's text, read exactly as
-/// [`load_config`] reads it. A writer checks a candidate file with this
-/// before it lands, so nothing it writes can stop dux from starting.
-///
-/// Read from the user's own text, so an error quotes their file with its real
-/// line numbers rather than a re-serialized copy of the section.
+/// [`load_config`] reads it, from the user's own text so an error carries their
+/// real line numbers. A writer checks a candidate file with this before it lands.
 ///
 /// # Errors
 ///
@@ -4409,16 +3900,6 @@ fn is_auth_section_header(line: &str) -> bool {
         .is_some_and(|auth| !auth.is_implicit())
 }
 
-// ---------------------------------------------------------------------------
-// Start checks: the one list of what stops dux starting with a config file
-// ---------------------------------------------------------------------------
-//
-// Every check either surface makes at start or on reload is here, tagged
-// with the surfaces it stops. The terminal UI's `ensure_config`, `dux
-// server`'s bootstrap, both reload workers and `dux config get`/`set` all
-// ask [`check_start`], so a check cannot exist for one of them and not the
-// others.
-
 /// A surface a start check can stop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Surface {
@@ -4434,10 +3915,9 @@ pub enum Surface {
 pub struct StartProblem {
     /// What it is about; two problems are the same when their ids are.
     pub id: String,
-    /// The sentence shown: which surfaces will not start, and why. It quotes
-    /// no value from the file except `[server] host`, which a sentence about
-    /// an address it cannot bind has to name; a value that may be a secret,
-    /// and a name that may be a value pasted in the wrong place, never.
+    /// The sentence shown: which surfaces will not start, and why. It quotes no
+    /// value from the file except `[server] host`; never a value that may be a
+    /// secret, nor a name that may be a value pasted in the wrong place.
     pub message: String,
     /// Why, without which surfaces it stops: what a caller that words the
     /// surfaces itself lists.
@@ -4634,9 +4114,8 @@ fn contains_binding(bound: &toml::Value, value: &toml::Value) -> bool {
 /// The terminal UI's own resolution of `[keys]` for a whole config file: every
 /// action's binding as it runs (the file's, after its key migrations, or the
 /// action's default), by action name, and `show_terminal_keys`. Installed by
-/// the terminal UI, which alone knows its actions and their defaults, so
-/// `dux config get` reports what it uses by running that resolution, never a
-/// copy of it. `None` for a `[keys]` it cannot read.
+/// the terminal UI, which alone knows its actions and their defaults. `None` for
+/// a `[keys]` it cannot read.
 pub(crate) type TerminalUiKeyResolution = fn(&str) -> Option<toml::Table>;
 
 static TERMINAL_UI_KEYS: std::sync::OnceLock<TerminalUiKeyResolution> = std::sync::OnceLock::new();
@@ -4679,20 +4158,9 @@ pub fn terminal_ui_keys(raw: &str) -> Option<toml::Table> {
 
 /// Every problem that stops dux starting with the whole config file `raw`,
 /// each listed once, field by field, and each check run on its own so no
-/// problem hides another:
-///
-/// - the file is not TOML (both surfaces);
-/// - a password hash or an auth table where dux does not read one (both);
-/// - `[server.auth]`, key by key, and its rules (both);
-/// - a setting of the wrong type, each field on its own: the terminal UI
-///   reads the file strictly, while `dux server` resets it to its default;
-/// - `[server] host` not an IP literal (both; `--bind` overrides it for
-///   `dux server`);
-/// - `[server] port` 0 (`dux server`, overridable by `--port`/`--bind`; the
-///   terminal UI starts, and its background server takes any free port);
-/// - an environment variable dux cannot use (the terminal UI);
-/// - project records that conflict, such as duplicate ids (both);
-/// - the terminal UI's own `[keys]` check, when installed (the terminal UI).
+/// problem hides another. The terminal UI's `ensure_config`, `dux server`'s
+/// bootstrap, both reload workers and `dux config get`/`set` all ask this, and
+/// each problem says which surfaces it stops.
 pub fn check_start(raw: &str) -> StartCheck {
     use crate::config_auth::Problem;
     let mut check = StartCheck::default();
@@ -4742,9 +4210,8 @@ pub fn check_start(raw: &str) -> StartCheck {
     // it dropped with it.
     let plan = recovery_plan(&rest);
     // Wrong types stop the terminal UI, so they are judged as its start reads
-    // the file: after its own `[keys]` migrations, which drop a retired
-    // action whatever its value (where they reach it: a `[keys]` written as
-    // an inline table they leave as it is, and so does its start).
+    // the file: after its own `[keys]` migrations, which leave a `[keys]` written
+    // as an inline table as it is.
     for (place, key, kind) in wrong_typed_settings(&terminal_ui, raw) {
         let what = Recovery::covering(&plan, &key).map_or_else(
             || "dux server reads it as its default".to_string(),
@@ -4792,17 +4259,12 @@ pub fn start_refusal(raw: &str, surface: Surface) -> Option<String> {
         .map(|problem| problem.message)
 }
 
-/// The problems a set of the setting `key` would add to a file: the
-/// problems in `after` it is answerable for, judged against `before`.
-///
-/// A set is answerable for a problem with its own value (a value of the
-/// wrong type or out of its range), and for a rule spanning its key that
-/// the file satisfied before. A rule that could not be judged before was
-/// not satisfied, so breaking it is not new. A list value's entries are
-/// known by their own text: an entry is new only when no entry of the old
-/// list had its text. Problems about other settings never block a set. A
-/// problem about no setting at all is answerable whenever it is new, known
-/// by its id, so no problem is ever invisible to a set.
+/// The problems a set of the setting `key` would add to a file: those in `after`
+/// it is answerable for, judged against `before`. A set is answerable for a
+/// problem with its own value and for a rule spanning its key that the file
+/// satisfied before; a rule that could not be judged before was not satisfied. A
+/// list entry is new only when no old entry had its text, and a problem about no
+/// setting is answerable whenever its id is new.
 pub(crate) fn problems_added_by_set<'a>(
     before: &StartCheck,
     after: &'a StartCheck,
@@ -4837,16 +4299,10 @@ pub(crate) fn problems_added_by_set<'a>(
 /// the sentence the terminal UI's start refuses it with.
 type MigrationFailures = Vec<(Vec<String>, String)>;
 
-/// The rest of the file beside `[server.auth]` (judged on its own) as each
-/// surface's start reads it, and every deprecated key the migrations could
-/// not carry over, each with the sentence the terminal UI's start refuses it
-/// with.
-///
-/// Each read is the surface's own pipeline, on the representation it runs on:
-/// the file parsed as the `toml_edit` document it is written as, through the
-/// same migration functions in the same order, and only then read as a table.
-/// Never a re-print of the file: re-printing turns an inline table into a
-/// `[section]`, which the migrations then act on where a start's do not.
+/// The rest of the file beside `[server.auth]` as each surface's start reads it,
+/// with every deprecated key the migrations could not carry over. Each read runs
+/// the surface's own pipeline on the `toml_edit` document, not a re-print, which
+/// would turn an inline table into a `[section]` the migrations then act on.
 struct StartReads {
     /// `dux server`'s load ([`config_from_text`]): the load migrations, or
     /// the file as written when they fail.
@@ -4887,14 +4343,10 @@ fn start_reads(raw: &str) -> Option<StartReads> {
     })
 }
 
-/// Every setting of the wrong type in `table`, each judged on its own down
-/// to the field that is wrong, inside a provider or any other table:
-/// (where it is, its dotted key, the kind of problem). A table that fails
-/// although none of its entries does on its own is listed whole.
-///
-/// An entry of `[env]` whose name is not a variable name is placed by its
-/// line in `raw` rather than named: such a name may be a value pasted in
-/// the wrong place.
+/// Every setting of the wrong type in `table`, each judged down to the field that
+/// is wrong: (where it is, its dotted key, the kind of problem). A table that
+/// fails although none of its entries does alone is listed whole. An `[env]`
+/// entry whose name is not a variable name is placed by its line, not named.
 fn wrong_typed_settings(table: &toml::Table, raw: &str) -> Vec<(String, Vec<String>, String)> {
     let mut found = Vec::new();
     for (section, value) in table {
@@ -4907,21 +4359,6 @@ fn wrong_typed_settings(table: &toml::Table, raw: &str) -> Vec<(String, Vec<Stri
         .map(|(segments, kind)| (shown_place(raw, &segments), segments, kind))
         .collect()
 }
-
-// ---------------------------------------------------------------------------
-// Printing a setting's path
-// ---------------------------------------------------------------------------
-//
-// Every path dux prints (a problem, a correction, a table `get` prints, the
-// setting a command names, a log line, `dux config diff`) goes through the
-// formatter below, and the formatter decides from the SCHEMA. A segment the
-// file wrote is printed as itself only when the schema knows a key of that
-// name at that position (`ui.left_width_pct`, a `[server.auth]` setting), or
-// when it is an entry of a map of user-chosen names and follows that map's
-// naming rule. Anything else (an unknown key in a fixed table, a key under a
-// value that is not a table, a name that breaks its rule) may be a value
-// pasted in the wrong place, a token above all: it is never printed, and the
-// entry is placed by its line in the file instead.
 
 /// The rule a name in a map of user-chosen names must follow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4937,12 +4374,10 @@ enum NameRule {
 }
 
 impl NameRule {
-    /// Whether `name` holding `value` is an entry of a map named by this
-    /// rule: a variable's value is a string, a provider or a macro is a
-    /// table, and a list has no named entries. `[keys]` names are no names
-    /// the user chose but dux's own bindable actions, so a binding is an
-    /// action dux has (see [`is_key_action`]) bound to a key or a list of
-    /// keys.
+    /// Whether `name` holding `value` is an entry of a map named by this rule: a
+    /// variable's value is a string, a provider or a macro is a table, a list has
+    /// no named entries, and a `[keys]` binding is an action dux has (see
+    /// [`is_key_action`]) bound to a key or a list of keys.
     fn entry_fits(self, name: &str, value: &toml::Value) -> bool {
         match self {
             Self::Variable => value.is_str(),
@@ -4971,8 +4406,8 @@ impl NameRule {
 }
 
 /// The tables whose keys are names the user chose, each with the rule a name
-/// there follows. The ONE list: the formatter's schema and the
-/// misplaced-password rule both read it, so they cannot drift apart.
+/// there follows; shared by the formatter's schema and the misplaced-password
+/// rule.
 const USER_NAMED_MAPS: &[(&str, NameRule)] = &[
     ("env", NameRule::Variable),
     ("providers", NameRule::Plain),
@@ -5099,12 +4534,10 @@ fn first_hidden(segments: &[String]) -> Option<(usize, bool)> {
     first_hidden_part(&parts)
 }
 
-/// [`first_hidden`] for a path that may run through arrays, giving the
-/// index among `parts` of the first key it may not print. A key of an
-/// array's element is judged against the schema's element type: an entry of
-/// `[[projects]]` against a project's fields, and an element of any other
-/// array (a list setting, or an array where the schema has a table or a
-/// value) has no keys in the schema, so each of its keys is unknown.
+/// [`first_hidden`] for a path that may run through arrays, giving the index
+/// among `parts` of the first key it may not print. A key of an array's element
+/// is judged against the schema's element type: `[[projects]]` against a
+/// project's fields; any other array's elements have no keys in the schema.
 fn first_hidden_part(parts: &[PathPart<'_>]) -> Option<(usize, bool)> {
     let mut parent: Vec<String> = Vec::new();
     // Whether the next key is a key of an array's element, and if so
@@ -5158,8 +4591,10 @@ fn line_placeholder(raw: &str, steps: &[KeyStep<'_>], within: Option<&str>) -> S
 
 /// A setting's path as dux prints it, from its segments: `ui.left_width_pct`,
 /// or `the entry on line 2 of [env]` (`args of the entry on line 3 of
-/// [providers]`) where a segment may not be repeated (see the schema rule
-/// above).
+/// [providers]`) where a segment may not be repeated. A segment is printed as
+/// written only when the schema knows a key of that name at that position, or it
+/// is an entry of a map of user-chosen names that follows its naming rule;
+/// anything else may be a pasted token and is placed by its line instead.
 pub fn shown_path(raw: &str, segments: &[String]) -> String {
     let parts: Vec<PathPart<'_>> = segments.iter().map(|s| PathPart::Key(s)).collect();
     shown_parts(raw, &parts)
@@ -5173,11 +4608,8 @@ pub(crate) enum PathPart<'a> {
     Index(usize),
 }
 
-/// [`shown_path`] for a path that may run through arrays. The keys of an
-/// element are judged against the schema's element type (see
-/// [`first_hidden_part`]): `[[projects]]` against a project's fields, and
-/// any other array's elements have no keys in the schema, so each is placed
-/// by its line.
+/// [`shown_path`] for a path that may run through arrays, its element keys
+/// judged as in [`first_hidden_part`].
 pub(crate) fn shown_parts(raw: &str, parts: &[PathPart<'_>]) -> String {
     let printed = |parts: &[PathPart<'_>]| {
         let mut out = String::new();
@@ -5370,12 +4802,10 @@ fn wrong_typed_inside(
     if let toml::Value::Table(entries) = value {
         for (key, entry) in entries {
             inner.push(key.clone());
-            // A field missing from the table holding `entry` makes `entry`
-            // fail alone too, but it is the table's problem, never its
-            // sibling's. A value that is not a table has no fields to miss,
-            // so one failing only that way is not descended into, and the
-            // table holding it is reported below; a table is descended into,
-            // where the same holds of its own values.
+            // A missing field of the table holding `entry` fails `entry` alone
+            // too, but that is the table's problem: a non-table value failing only
+            // that way is not descended into, and the table holding it is reported
+            // below.
             let alone_entry = alone(inner, entry);
             if !section_solo_ok(section, alone_entry.clone())
                 && (entry.is_table()
@@ -5396,9 +4826,8 @@ fn wrong_typed_inside(
 
 /// The checks a start makes on the config it read: the server host and
 /// port, the environment variables, and the project records. `raw` is the
-/// file's text, which places a variable whose name is not a variable name
-/// by its line (the name itself may be a value pasted in the wrong place,
-/// so it is never repeated).
+/// file's text, which places a variable whose name is not a variable name by
+/// its line, as the name may be a pasted value.
 fn config_start_problems(config: &Config, raw: Option<&str>) -> Vec<StartProblem> {
     use crate::config_auth::Problem;
     let mut problems = Vec::new();
@@ -5410,11 +4839,10 @@ fn config_start_problems(config: &Config, raw: Option<&str>) -> Vec<StartProblem
         problem.dux_server_override = Some(ServerFileSetting::Host);
         problems.push(problem);
     }
-    // Port 0 never stops the terminal UI's start, whatever `serve_while_tui`
-    // says: its background server binds loopback on port 0, which the system
-    // turns into a free port, and shows the address it got. Whether it is a problem depends on the port alone (the
-    // host only words it), so it is known by the port, and changing the host
-    // or `serve_while_tui` beside a port of 0 is not a new problem.
+    // Port 0 never stops the terminal UI's start: its background server binds
+    // loopback on port 0, which the system turns into a free port. The problem
+    // is known by the port alone, so changing the host or `serve_while_tui`
+    // beside a port of 0 is not a new problem.
     if let Some(detail) = port_zero_problem(&config.server.host, config.server.port) {
         let mut problem = StartProblem::new(
             Problem {
@@ -5641,12 +5069,11 @@ pub fn effective_config_from_text(raw: &str) -> std::result::Result<Config, Conf
     config_from_text(raw, Report::Quiet).map(|config| load_corrections(config).0)
 }
 
-/// Every problem the `[server.auth]` section of a whole config file's text
-/// has, each described without positions (the same problem reads the same
-/// before and after an unrelated edit) and without values. Empty when the
-/// section loads. A `server` or `server.auth` that is not a table, or a
-/// value of the wrong type, is one problem; otherwise every rule the
-/// section breaks is listed.
+/// Every problem the `[server.auth]` section of a whole config file's text has,
+/// described without positions or values, so the same problem reads the same
+/// before and after an unrelated edit. Empty when the section loads. A `server`
+/// or `server.auth` that is not a table, or a value of the wrong type, is one
+/// problem; otherwise every rule the section breaks is listed.
 pub(crate) fn auth_problems_of(raw: &str) -> Vec<crate::config_auth::Problem> {
     let file: toml::Table = match toml::from_str(raw) {
         Ok(file) => file,
@@ -5783,10 +5210,9 @@ fn recovery_plan(doc: &toml::Table) -> Vec<Recovery> {
     if table_into_config(doc).is_ok() {
         return Vec::new();
     }
-    // A section that deserializes in isolation is fine (missing sections use
-    // serde defaults, so a single-section document is always structurally
-    // ok). For a bad section, drop only the offending FIELDS where each can be
-    // isolated; otherwise reset the whole section.
+    // A section that deserializes in isolation is fine. For a bad section, drop
+    // only the offending fields where each can be isolated, else reset the whole
+    // section.
     let mut plan = Vec::new();
     for (section, value) in doc {
         if section_solo_ok(section, value.clone()) {
@@ -5920,23 +5346,22 @@ fn section_solo_problem(section: &str, value: toml::Value) -> String {
     }
 }
 
-/// Deserialize a `toml::Table` into a `Config`, round-tripping through a string so
-/// this uses the exact same path as `toml::from_str` everywhere else (no reliance
-/// on a `Value::try_into` API that varies across toml versions).
+/// Deserialize a `toml::Table` into a `Config` through a string, the same path as
+/// `toml::from_str` everywhere else.
 fn table_into_config(table: &toml::Table) -> Result<Config, String> {
     let s = toml::to_string(table).map_err(|e| e.to_string())?;
     toml::from_str::<Config>(&s).map_err(|e| e.to_string())
 }
 
-/// Load config for a read-only consumer (the web server, and every reload).
-/// Reads `config.toml` if present; a missing file is the defaults. Always
-/// applies provider defaults. Unlike the TUI's `ensure_config`, this never
-/// creates, migrates, or writes the config file.
+/// Load config for a read-only consumer (the web server, and every reload):
+/// `config.toml` if present, a missing file being the defaults, with provider
+/// defaults applied. Unlike the TUI's `ensure_config`, it never creates,
+/// migrates or writes the file.
 ///
-/// Fails closed on `[server.auth]`: a file that cannot be read, is not TOML,
-/// or carries an invalid auth section is a [`ConfigLoadError`], never a
-/// silent fallback to defaults, because the default is "no password". A
-/// start then refuses to run and a reload keeps the running config.
+/// Fails closed on `[server.auth]`: a file that cannot be read, is not TOML, or
+/// carries an invalid auth section is a [`ConfigLoadError`], never a fallback to
+/// the defaults, which mean "no password". A start then refuses to run and a
+/// reload keeps the running config.
 ///
 /// # Errors
 ///
@@ -5947,12 +5372,10 @@ pub fn load_config(paths: &DuxPaths) -> std::result::Result<Config, ConfigLoadEr
 }
 
 /// [`load_config`] for a reload: a file that has disappeared since dux started
-/// is an error ([`ConfigLoadProblem::Missing`]) rather than the defaults,
-/// because the defaults would quietly drop a password the running dux has.
-/// A file that is empty or only whitespace ([`ConfigLoadProblem::Empty`]) is
-/// refused for the same reason: it is what an editor leaves mid-save. The
-/// emptiness is judged on the very text that is then parsed, so a file
-/// truncated between two reads cannot slip through as the defaults.
+/// is an error ([`ConfigLoadProblem::Missing`]) rather than the defaults, which
+/// would drop a password the running dux has. An empty or whitespace-only file
+/// ([`ConfigLoadProblem::Empty`]) is refused for the same reason, judged on the
+/// very text that is then parsed.
 ///
 /// # Errors
 ///
@@ -6021,10 +5444,8 @@ fn config_from_read_text(
     raw: &str,
     config_path: &Path,
 ) -> std::result::Result<Config, ConfigLoadError> {
-    // One-time migration notice: the single `[server] max_websocket_connections`
-    // cap was split into three per-class caps. The unknown key is ignored on
-    // load (ServerConfig has no deny_unknown_fields), so warn once so the
-    // operator knows their old value is no longer in effect.
+    // The removed `max_websocket_connections` key is otherwise ignored on load,
+    // so it is warned about here.
     warn_on_removed_max_websocket_connections(raw);
     config_from_text_as_written(raw).map_err(|problem| ConfigLoadError {
         path: config_path.to_path_buf(),
@@ -6093,13 +5514,9 @@ fn config_from_text(raw: &str, report: Report) -> std::result::Result<Config, Co
     // it names the line in the file they have to fix: the migrations below
     // rewrite other keys, which moves the lines after them.
     auth_section_of(raw)?;
-    // Apply load-time config migrations IN MEMORY at every entrypoint
-    // (deprecated `[server] bind` -> host/port, `prompt_for_name`, and
-    // retired-provider pruning), so `dux serve` honors deprecated keys
-    // instead of silently dropping them. The TUI's `ensure_config`
-    // additionally PERSISTS the migrated document; here it is memory-only.
-    // A parse or migration failure falls through to the normal recovery
-    // path on the raw text (best effort, never fatal at load).
+    // Load migrations run in memory at every entrypoint, so deprecated keys are
+    // honored; the TUI's `ensure_config` also persists them. A parse or migration
+    // failure falls through to recovery on the raw text.
     let migrated = raw
         .parse::<toml_edit::DocumentMut>()
         .ok()
@@ -6121,10 +5538,9 @@ fn apply_load_corrections(config: Config) -> Config {
     for (_, warning) in corrections {
         crate::logger::warn(&warning);
     }
-    // Every value dux reads as another where it is used (a level it does not
-    // know, a ceiling, `0` meaning the default, an editor it does not know),
-    // said ONCE here, so the readers themselves stay silent: several of them
-    // run every engine tick or on every bootstrap fetch.
+    // Every value dux reads as another where it is used (an unknown level, a
+    // ceiling, `0` meaning the default) is said once here, as several readers run
+    // every engine tick or bootstrap fetch.
     let raw = config.source_text.as_str().unwrap_or_default();
     for correction in crate::config_effective::use_time_corrections(&config) {
         crate::logger::warn(&format!(
@@ -6272,39 +5688,36 @@ pub(crate) fn load_corrections_with_sources(raw: &str) -> Vec<LoadCorrection> {
 /// and each correction's path and warning.
 fn load_corrections(mut config: Config) -> (Config, Vec<(Vec<String>, String)>) {
     let mut corrections: Vec<(Vec<String>, String)> = Vec::new();
-    // Same idea again for an out-of-range terminal_font_size: warn ONCE here and
-    // correct it IN MEMORY, rather than letting `normalized_terminal_font_size`
-    // (now pure, see its doc comment) warn on every bootstrap read. Correcting it
-    // here also fixes on-disk persistence: a later save writes back the
-    // already-valid in-memory value instead of re-persisting the bad one.
+    // An out-of-range terminal_font_size is warned about once here and corrected
+    // in memory, so a later save writes back the valid value, not the bad one.
     if let Some(warning) = terminal_font_size_load_warning(config.ui.terminal_font_size) {
         corrections.push((key_path(&["ui", "terminal_font_size"]), warning));
         config.ui.terminal_font_size = DEFAULT_TERMINAL_FONT_SIZE;
     }
-    // And once more for an upload directory that names somewhere dux will not
-    // write (absolute, traversing, or empty). Corrected in memory here so every
-    // later upload resolves the default silently rather than warning per file.
+    // Corrected in memory, so every later paste resolves the clamped value
+    // silently.
     if let Some(warning) = upload_pasted_text_chars_load_warning(config.ui.upload_pasted_text_chars)
     {
         corrections.push((key_path(&["ui", "upload_pasted_text_chars"]), warning));
         config.ui.upload_pasted_text_chars =
             normalized_upload_pasted_text_chars(config.ui.upload_pasted_text_chars);
     }
-    // And once more for the `gh` re-check interval, whose read path is an engine
-    // tick rather than a bootstrap projection: correcting it here is what keeps a
-    // mistyped value from warning tens of times a second for the whole run.
+    // The `gh` re-check interval is read on an engine tick, so it is corrected
+    // here rather than warned about on every read.
     if let Some(warning) = github_probe_interval_load_warning(config.ui.github_probe_interval_secs)
     {
         corrections.push((key_path(&["ui", "github_probe_interval_secs"]), warning));
         config.ui.github_probe_interval_secs =
             normalized_github_probe_interval(config.ui.github_probe_interval_secs);
     }
+    // A path that names somewhere dux will not write (absolute, traversing or
+    // empty) is corrected in memory, so every later upload resolves the default
+    // silently.
     if let Some(warning) = upload_directory_load_warning(&config.ui.upload_directory) {
         corrections.push((key_path(&["ui", "upload_directory"]), warning));
         config.ui.upload_directory = DEFAULT_UPLOAD_DIRECTORY.to_string();
     }
-    // And once more for an agents folder dux would read against wherever it
-    // was started.
+    // An agents folder dux would read against wherever it was started.
     if let Some(warning) = standalone_agents_directory_load_warning(
         config.defaults.standalone_agents_directory.as_deref(),
     ) {
@@ -6314,21 +5727,19 @@ fn load_corrections(mut config: Config) -> (Config, Vec<(Vec<String>, String)>) 
         ));
         config.defaults.standalone_agents_directory = None;
     }
-    // And once more for a `ui.compose_bar` naming a mode dux does not know.
-    // Corrected in memory so the bootstrap projection publishes a mode the
-    // browser can act on rather than passing the typo through to it.
+    // A `ui.compose_bar` naming a mode dux does not know, corrected in memory so
+    // the bootstrap projection publishes a mode the browser can act on.
     if let Some(warning) = compose_bar_load_warning(&config) {
         corrections.push((key_path(&["ui", "compose_bar"]), warning));
         config.ui.compose_bar = ComposeBarMode::Auto.as_str().to_string();
     }
-    // And once more for a `ui.extended_keys` naming a mode dux does not know.
+    // A `ui.extended_keys` naming a mode dux does not know.
     if let Some(warning) = extended_keys_load_warning(&config) {
         corrections.push((key_path(&["ui", "extended_keys"]), warning));
         config.ui.extended_keys = ExtendedKeysMode::Auto.as_str().to_string();
     }
-    // And once more for a `[server] tailscale` naming a mode dux does not know.
-    // Corrected in memory so the serve path reads a real mode rather than
-    // silently treating a typo as the default on every question it asks.
+    // A `[server] tailscale` naming a mode dux does not know, corrected in memory
+    // so the serve path reads a real mode.
     if let Some(warning) = tailscale_load_warning(&config) {
         corrections.push((key_path(&["server", "tailscale"]), warning));
         config.server.tailscale = TailscaleMode::Auto.as_str().to_string();
@@ -6361,8 +5772,7 @@ fn default_provider_load_warning(config: &Config) -> Option<String> {
 
 /// The warning [`load_config`] emits when `ui.terminal_font_size` is outside
 /// [`MIN_TERMINAL_FONT_SIZE`, `MAX_TERMINAL_FONT_SIZE`], or `None` for a value
-/// already in range. Split out from the logging so the message can be asserted
-/// directly, mirroring [`web_dragdrop_paste_warnings`].
+/// already in range.
 fn terminal_font_size_load_warning(size: u16) -> Option<String> {
     if (MIN_TERMINAL_FONT_SIZE..=MAX_TERMINAL_FONT_SIZE).contains(&size) {
         return None;
@@ -6376,15 +5786,9 @@ fn terminal_font_size_load_warning(size: u16) -> Option<String> {
 
 /// Every warning a load would emit for an unrecognized
 /// `providers.<name>.web_dragdrop_paste`, in config order: exactly one per
-/// misspelled provider, and none at all for a config that is clean.
-///
-/// Split out from the logging so the messages can be asserted directly. The
-/// per-paste resolution ([`ProviderCommandConfig::resolved_web_dragdrop_paste`])
-/// deliberately does not go through this, which is what keeps the warning to once
-/// per load rather than once per dropped file.
-///
-/// Each names its setting through the one formatter against the file's text
-/// `raw`, so a provider name that breaks the naming rule is placed by its line.
+/// misspelled provider, and none at all for a config that is clean. Each names
+/// its setting through the one formatter against the file's text `raw`, so a
+/// provider name that breaks the naming rule is placed by its line.
 pub fn web_dragdrop_paste_warnings(providers: &ProvidersConfig, raw: &str) -> Vec<String> {
     providers
         .commands
@@ -6397,11 +5801,8 @@ pub fn web_dragdrop_paste_warnings(providers: &ProvidersConfig, raw: &str) -> Ve
 }
 
 /// Warn once when a `config.toml` still carries the removed
-/// `[server] max_websocket_connections` key. Parses the raw TOML generically so a
-/// commented-out line never trips the warning, then logs the three replacements
-/// and the `=0` semantics change. The key itself is silently ignored on load (no
-/// `deny_unknown_fields`), so this is the only place the operator learns their old
-/// value stopped taking effect.
+/// `[server] max_websocket_connections` key, which is otherwise ignored on load.
+/// A commented-out line never trips the warning.
 fn warn_on_removed_max_websocket_connections(raw: &str) {
     if raw_has_removed_max_websocket_connections(raw) {
         crate::logger::warn(
@@ -6414,13 +5815,10 @@ fn warn_on_removed_max_websocket_connections(raw: &str) {
     }
 }
 
-/// Pure predicate behind the migration warning: true when the raw TOML has a
-/// `[server] max_websocket_connections` key. Parses generically so a commented-out
-/// line is not detected; a parse failure returns false (the loader surfaces the
-/// real parse error separately).
-///
-/// `pub(crate)` so `config_write` can check the same condition on the write/strip
-/// path (where the TUI saves config) and emit the warning there too.
+/// True when the raw TOML has a `[server] max_websocket_connections` key. Parses
+/// generically so a commented-out line is not detected; a parse failure returns
+/// false (the loader surfaces the real parse error). Also used by `config_write`
+/// on the save path.
 pub(crate) fn raw_has_removed_max_websocket_connections(raw: &str) -> bool {
     toml::from_str::<toml::Value>(raw)
         .ok()
@@ -6490,20 +5888,15 @@ fn is_executable_file(path: &Path) -> bool {
     metadata.permissions().mode() & 0o111 != 0
 }
 
-/// One address in a [`ServerPlan`], tagged with whether binding it is REQUIRED or
-/// merely BEST-EFFORT.
+/// One address in a [`ServerPlan`], tagged required or best-effort.
 ///
-/// - `required: true`: a deliberate listener (the configured `host:port` or an
-///   explicit `--bind`). A bind failure here is FATAL: the operator asked for
-///   this address, so refusing to serve it silently would hide their intent.
-/// - `required: false`: an opportunistic add-on. Today this is ONLY the
-///   Tailscale leg of LOCAL MODE: it is auto-added when a Tailscale address is
-///   detected, mirroring how tailscale-NOT-detected already degrades to loopback
-///   with a warning. A bind failure here must NOT block the server: it warns
-///   loudly and serves on the remaining (bound) addresses.
+/// - Required: a deliberate listener (the configured `host:port` or an explicit
+///   `--bind`); a bind failure is fatal.
+/// - Best-effort: today only the Tailscale leg of local mode; a bind failure
+///   warns and the server serves on the remaining addresses.
 ///
-/// The IPv6 loopback leg ([`PlanAddr::ipv6_loopback`]) is required too, with one
-/// exception: a machine with no IPv6 at all skips it silently.
+/// The IPv6 loopback leg ([`PlanAddr::ipv6_loopback`]) is required too, except
+/// that a machine with no IPv6 at all skips it silently.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlanAddr {
     addr: std::net::SocketAddr,
@@ -6532,10 +5925,8 @@ impl PlanAddr {
     }
 
     /// `[::1]:port`, served beside `127.0.0.1:port` because `localhost` resolves
-    /// to both and browsers try `::1` first: without it, another program on
-    /// `[::1]:port` answers `http://localhost:port` while dux says it serves
-    /// there. Required, so that program stops the start, except on a machine
-    /// without IPv6, where it is skipped (see [`Self::skips_bind_failure`]).
+    /// to both and browsers try `::1` first. Required, except on a machine without
+    /// IPv6, where it is skipped (see [`Self::skips_bind_failure`]).
     pub fn ipv6_loopback(port: u16) -> Self {
         Self {
             addr: std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port)),
@@ -6557,8 +5948,7 @@ impl PlanAddr {
     }
 
     /// Whether a bind failure on this address is fatal. `false` is only
-    /// constructible via [`PlanAddr::best_effort`], so the best-effort invariant
-    /// is enforced by the type rather than by call-site discipline.
+    /// constructible via [`PlanAddr::best_effort`].
     pub fn is_required(&self) -> bool {
         self.required
     }
@@ -6575,33 +5965,26 @@ pub fn ipv6_unavailable(err: &std::io::Error) -> bool {
     )
 }
 
-/// The fully-resolved listening plan for `dux server`, the single source of
-/// truth the binary hands to dux-web. Lives in dux-core because both server entry
-/// points and the resolver rules belong in the crate the binary and TUI share;
-/// keeping the plan type here avoids a dux-web dependency from the resolver and
-/// keeps the bind rules in one place.
-///
-/// The addresses are deduplicated and listed in a stable order, each tagged
-/// [`PlanAddr::required`] (the configured/`--bind` primary, whose bind failure is
-/// fatal) or [`PlanAddr::best_effort`] (the Tailscale leg, whose bind failure
-/// degrades to a warning and serves the remaining addresses).
+/// The fully-resolved listening plan for `dux server`, which the binary hands to
+/// dux-web. The addresses are deduplicated and listed in a stable order, each
+/// [`PlanAddr::required`] (the configured or `--bind` primary) or
+/// [`PlanAddr::best_effort`] (the Tailscale leg).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServerPlan {
     /// Every address to bind, deduplicated, in a stable order.
     pub addrs: Vec<PlanAddr>,
-    /// The one REQUIRED address (the configured `host:port` or `--bind`). Kept
-    /// beside `addrs` because the Tailscale watcher has to know what the primary
-    /// listener already covers: a wildcard primary, or a primary that IS the
-    /// Tailscale address, needs no separate leg and must never grow one later.
+    /// The one required address (the configured `host:port` or `--bind`). Kept
+    /// beside `addrs` because the Tailscale watcher needs to know what the primary
+    /// already covers: a wildcard primary, or one that is the Tailscale address,
+    /// needs no separate leg.
     pub primary: std::net::SocketAddr,
     /// The mode this run serves under, after `--no-tailscale` is applied. The
-    /// serve path reads it to decide whether to watch the interface at all, so
-    /// the flag cannot be honored at plan time and forgotten at serve time.
+    /// serve path reads it to decide whether to watch the interface at all.
     pub tailscale: TailscaleMode,
     /// Whether `--no-tailscale` is what produced [`Self::tailscale`], rather than
-    /// the configured value. A live mode change is REFUSED for this run when it
-    /// is set, so the two have to stay distinguishable: a configured `"no"` is a
-    /// preference the user may change while dux runs, a flagged one is not.
+    /// the configured value. A live mode change is refused for this run when it
+    /// is set: a configured `"no"` is a preference the user may change while dux
+    /// runs, a flagged one is not.
     pub forced_no: bool,
 }
 
@@ -6634,9 +6017,8 @@ impl ServerFlag {
 }
 
 /// A `[server]` setting whose file value a `dux server` flag can take the
-/// place of. The one statement of which flag does that for which setting:
-/// [`resolve_server_plan`] decides with it, and the start checks name the
-/// same flags in what they say.
+/// place of. The one statement of which flag replaces which setting, used by
+/// [`resolve_server_plan`] and named by the start checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServerFileSetting {
     /// `[server] host`, which only `--bind` replaces.
@@ -6683,11 +6065,9 @@ pub struct ServerCliOverrides {
 }
 
 /// Parse a `[server] host` value into an [`std::net::IpAddr`], trimming
-/// surrounding whitespace first. The SINGLE server-host parser, shared by
-/// [`resolve_server_plan`] (the `dux server` bind path) and the TUI's early
-/// `validate_server_host`, so a whitespaced host parses the same way at both.
-/// Hostnames are not resolved; the value must be an IP literal such as
-/// `127.0.0.1` or `0.0.0.0`.
+/// surrounding whitespace first; shared by [`resolve_server_plan`] and the TUI's
+/// early `validate_server_host`. Hostnames are not resolved; the value must be an
+/// IP literal such as `127.0.0.1` or `0.0.0.0`.
 pub(crate) fn parse_server_host(host: &str) -> Result<std::net::IpAddr, String> {
     use std::str::FromStr;
     let trimmed = host.trim();
@@ -6716,17 +6096,14 @@ fn port_zero_problem(host: &str, port: u16) -> Option<String> {
     })
 }
 
-/// Resolve the complete `dux server` listening plan from config + CLI overrides +
-/// the detected Tailscale address. This is the single source of truth for the
-/// bind rules; the binary reads the returned [`ServerPlan`]'s addresses.
+/// Resolve the complete `dux server` listening plan from config, CLI overrides
+/// and the detected Tailscale address.
 ///
-/// dux is trusted-local: the primary listener is always the configured
-/// `host:port` (loopback by default) or an explicit `--bind`. There is no
-/// public-bind refusal; the operator chooses the host directly, the optional
-/// `[server.auth]` password decides who may sign in, and the host guard (config
-/// `allowed_hosts`) governs which `Host` headers are accepted. `tailscale_ip` is the detected Tailscale address (or `None` when
-/// disabled / not detected); when present and not already covered by the primary
-/// bind it is added as a BEST-EFFORT leg.
+/// The primary listener is always the configured `host:port` (loopback by
+/// default) or an explicit `--bind`; there is no public-bind refusal.
+/// `tailscale_ip` is the detected Tailscale address, or `None` when disabled or
+/// not detected; unless the primary bind already covers it, it becomes a
+/// best-effort leg.
 ///
 /// # Errors
 ///
@@ -6780,12 +6157,11 @@ pub fn resolve_server_plan(
     })
 }
 
-/// Primary address (REQUIRED), the IPv6 loopback beside a `127.0.0.1` primary,
-/// plus the Tailscale leg (BEST-EFFORT) when detected and not already covered. A
-/// wildcard primary (0.0.0.0 / ::) already binds the Tailscale interface, and an
-/// explicit bind to the Tailscale address is already in the list, so both cases
-/// skip the extra leg. Any other primary is the operator's own address and gets
-/// no IPv6 loopback beside it.
+/// Primary address (required), the IPv6 loopback beside a `127.0.0.1` primary,
+/// plus the Tailscale leg (best-effort) when detected and not already covered: a
+/// wildcard primary already binds the Tailscale interface, and an explicit bind
+/// to the Tailscale address is already listed. Any other primary gets no IPv6
+/// loopback beside it.
 pub(crate) fn plan_addrs(
     bind: std::net::SocketAddr,
     tailscale_ip: Option<std::net::IpAddr>,
@@ -6804,9 +6180,8 @@ pub(crate) fn plan_addrs(
     addrs
 }
 
-/// LOCAL MODE bind addresses for the TUI palette flip: loopback on both families
-/// (REQUIRED) plus the Tailscale leg. A thin wrapper over `plan_addrs` so the flip can never open a
-/// non-loopback primary listener.
+/// Bind addresses for the TUI palette flip: loopback on both families (required)
+/// plus the Tailscale leg; the flip never opens a non-loopback primary.
 pub fn local_addrs(port: u16, tailscale_ip: Option<std::net::IpAddr>) -> Vec<PlanAddr> {
     plan_addrs(
         std::net::SocketAddr::from(([127, 0, 0, 1], port)),
@@ -7361,8 +6736,8 @@ mod tests {
         // nothing left to warn about. Without it the pure normalizer would
         // silently degrade on every single upload instead.
         //
-        // It deliberately does NOT observe the log line, and the name no longer
-        // claims to. `logger::warn` writes through a process-wide `OnceLock`
+        // It deliberately does NOT observe the log line. `logger::warn` writes
+        // through a process-wide `OnceLock`
         // that any other test may already have set, so watching it from here
         // would be order-dependent. The line itself is asserted directly, from
         // the pure `upload_directory_load_warning`, by
@@ -7997,7 +7372,6 @@ mod tests {
 
     #[test]
     fn expand_path_rejects_tilde_user() {
-        // `~otheruser/foo` is not supported.
         assert!(expand_path("~otheruser/foo").is_none());
     }
 
@@ -8105,8 +7479,6 @@ mod tests {
         );
     }
 
-    /// The header found for a rule error is exactly `[server.auth]`, never a
-    /// table whose name merely contains it.
     /// A written source keeps the config its write put in the file, without
     /// that config's own source: bases never nest, however many saves run.
     #[test]
@@ -8780,7 +8152,7 @@ auth = { minimum_password_score = 9 }
         );
     }
 
-    /// #4: a deprecated `[server] bind` with a NON-loopback address must be
+    /// A deprecated `[server] bind` with a NON-loopback address must be
     /// migrated IN MEMORY by `load_config` (host + port), so every entrypoint,
     /// including `dux serve`, honors it instead of silently binding loopback.
     #[test]
@@ -8973,7 +8345,6 @@ github_integration = false
             !config.ui.github_integration,
             "ui.github_integration should be false per config.toml"
         );
-        // Provider defaults must still be populated (e.g. codex should exist).
         assert!(
             config.providers.commands.contains_key("codex"),
             "ensure_defaults should add missing default providers"
@@ -8988,7 +8359,6 @@ github_integration = false
 
         let config = load_config(&paths).expect("config loads");
 
-        // Provider defaults must be present.
         assert!(
             config.providers.commands.contains_key("claude"),
             "claude provider should be present via defaults"
