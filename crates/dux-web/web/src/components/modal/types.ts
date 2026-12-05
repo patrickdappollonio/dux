@@ -171,7 +171,6 @@ export interface ConfirmModalProps extends ModalBase {
 export interface FormModalProps extends ModalBase, ModalFrame {
   kind: "form"
   submit: ModalAction
-  secondary?: ModalAction
   cancelLabel?: string
   footerNote?: ReactNode
   unsavedEdits?: ModalUnsavedEdits | null
