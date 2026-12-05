@@ -69,7 +69,7 @@ environment) do not need dux running; [see below](#resources-kept-in-configtoml)
 | [`dux agents stop <agent>`](/docs/cli-reference#dux-agents-stop), `start <agent>` | Stops everything an agent runs, or starts it again. A stop asks its programs to shut down and waits the configured grace for them; `--force` ends them at once, cutting off whatever they were doing, and the question says so. A start picks the conversation back up when the provider can; `start --force` ends a running provider and starts it fresh, without its conversation, and the question says that too. |
 | [`dux agents recreate <agent>`](/docs/cli-reference#dux-agents-recreate) | Checks the agent's branch out again at the path of its working copy once dux has seen that folder go missing, as **Recreate working copy…** does. It asks first, naming the agent, the folder and the branch, and prints how the checkout ended. `--restart-tabs` also stops the running tabs whose program cannot follow the recreated folder and starts them again once it is back; the question names them. |
 | [`dux agents startup rerun <agent>`](/docs/cli-reference#dux-agents-startup-rerun) | Runs the project's startup command again in the agent's worktree. It asks first, naming the agent, its worktree and the project, and prints how the run ended; a run that failed exits 1. |
-| [`dux agents startup logs <agent>`](/docs/cli-reference#dux-agents-startup-logs) | Prints the newest log of the startup command in the agent's worktree. `--list` prints every log's name and time, newest first, and `--name <log>` prints that one. There is no follow mode: run it again once the command has ended. |
+| [`dux agents startup logs <agent>`](/docs/cli-reference#dux-agents-startup-logs) | Prints the newest log of the startup command in the agent's worktree. `--list` prints every log's name and time, newest first, and `--name <log>` prints that one. There is no follow mode: run it again once the command has ended. A standalone agent has no startup command, so it has no logs, and the command says so. |
 | [`dux agents tabs ls <agent>`](/docs/cli-reference#dux-agents-tabs-ls) | The agent's provider tabs and whether each is running. |
 | [`dux agents tabs add <agent>`](/docs/cli-reference#dux-agents-tabs-add) | Adds a tab, running the project's provider unless `--provider` names another. |
 | [`dux agents tabs rm`](/docs/cli-reference#dux-agents-tabs-rm), `start`, `stop` `<agent> <tab>` | Closes, starts or stops one tab. Stopping keeps the tab, closing removes it. |
@@ -247,7 +247,8 @@ like any other change; with `--rename-branch` the branch moves on a worker after
 accepts it, so the command waits for git's outcome and offers the same two flags. So do
 `dux projects set-base`, `dux agents recreate` and `dux agents startup rerun`: each waits
 for the checkout or the run itself, not for dux to accept it. With `--no-wait`, a rerun
-still running says it started and how to read its log, then prints its id. `dux reload`
+still running prints only its id on standard output, like every other change, and says on
+standard error that it started and how to read its log. `dux reload`
 waits for the running dux's verdict on the file and takes the same two flags, but asks
 nothing first.
 

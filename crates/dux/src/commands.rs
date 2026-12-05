@@ -928,15 +928,16 @@ impl RecreateArgs {
 pub(crate) enum AgentStartupSub {
     /// Run the project's startup command again in an agent's worktree, and
     /// print how the run ended. Its output goes to the agent's startup command
-    /// logs. With --no-wait it says the run started and how to read its log,
-    /// then prints the operation id.
+    /// logs. With --no-wait it prints the operation id, and says on standard
+    /// error that the run started and how to read its log.
     Rerun {
         /// An agent's id or name; a name two agents share is refused with both ids.
         agent: String,
         #[command(flatten)]
         guarded: GuardedChangeFlags,
     },
-    /// Print the newest log of the startup command in an agent's worktree.
+    /// Print the newest log of the startup command in an agent's worktree. A
+    /// standalone agent has no startup command, so it has no logs.
     Logs {
         /// An agent's id or name; a name two agents share is refused with both ids.
         agent: String,

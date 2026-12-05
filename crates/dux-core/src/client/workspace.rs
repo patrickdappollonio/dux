@@ -1249,8 +1249,8 @@ pub struct Planned {
     method: Method,
     path: String,
     body: Option<Value>,
-    /// The sentence printed before the operation's id when the command does not
-    /// wait and the change is still running.
+    /// The sentence printed on stderr when the command does not wait and the
+    /// change is still running; stdout then carries only the operation's id.
     started: Option<String>,
 }
 
@@ -1319,7 +1319,8 @@ impl AnsweredChange {
 const CREATE_RETRY_PAUSE: Duration = Duration::from_millis(500);
 
 /// Send a planned change and, unless `wait` is `None`, wait for its outcome. A finished change
-/// prints its sentence, each part, then the ids it created, last; with no wait, the operation's id.
+/// prints its sentence, each part, then the ids it created, last; with no wait, the operation's id,
+/// with a change that says how it started saying so on stderr.
 ///
 /// A create refused only because another create is running waits for that one and is sent again,
 /// all within the one `wait`, saying so on stderr; with no wait it is refused like any other change.
@@ -1347,7 +1348,10 @@ pub fn perform(
     let Some(deadline) = deadline else {
         return match &planned.started {
             Some(_) if record.state.is_final() => report(&record),
-            Some(started) => Ok(format!("{started}\n{}\n", record.id)),
+            Some(started) => {
+                let _ = writeln!(std::io::stderr().lock(), "{started}");
+                Ok(format!("{}\n", record.id))
+            }
             None => Ok(format!("{}\n", record.id)),
         };
     };
@@ -3067,13 +3071,27 @@ struct StartupLog {
 /// # Errors
 ///
 /// Fails when the dux cannot be reached or refuses, `query` names no single
-/// agent, or the log asked for is not there.
+/// agent, the agent is standalone, or the log asked for is not there.
 pub fn agents_startup_logs(
     client: &Client,
     query: &str,
     pick: LogPick<'_>,
 ) -> Result<String, CliError> {
     let agent = find_agent(client, query)?;
+    match &agent.workspace {
+        Workspace::Managed { .. } => {}
+        Workspace::Folder { .. } => {
+            return Err(CliError::new(
+                Exit::Usage,
+                crate::engine::standalone_agent_refusal(
+                    &agent.name(),
+                    "read startup command logs of",
+                    "A startup command runs only in a worktree dux makes for a project's agent, \
+                     so this agent has no startup command and no logs.",
+                ),
+            ));
+        }
+    }
     startup_logs(
         client,
         &format!("/api/v1/sessions/{}/startup-logs", segment(&agent.id)),
@@ -6677,6 +6695,16 @@ mod repair_tests {
                  with \"dux projects set bare --startup-command <command>\"."
                     .to_string(),
             ),
+            (
+                agents_startup_logs(c, "notes", LogPick::Newest).unwrap_err(),
+                Exit::Usage,
+                crate::engine::standalone_agent_refusal(
+                    "notes",
+                    "read startup command logs of",
+                    "A startup command runs only in a worktree dux makes for a project's agent, \
+                     so this agent has no startup command and no logs.",
+                ),
+            ),
         ];
         for (error, exit, message) in refusals {
             assert_eq!((error.exit, error.message), (exit, message));
@@ -6694,10 +6722,11 @@ mod repair_tests {
         )
     }
 
-    /// Not waiting, a rerun still running says it started and where its log is
-    /// read, its id last; one that already ended is reported as it ended.
+    /// Not waiting, a rerun still running prints only its id on standard
+    /// output, as every other change does; one that already ended is reported
+    /// as it ended.
     #[test]
-    fn a_rerun_not_waited_for_says_it_started_and_where_its_log_is() {
+    fn a_rerun_not_waited_for_prints_only_its_id() {
         let running = dux(|seen| match seen.path.as_str() {
             "/api/v1/sessions/a2/rerun-startup-command?operation=1" => {
                 Reply::json(202, &record("running", ""))
@@ -6708,11 +6737,7 @@ mod repair_tests {
             _ => Reply::json(404, "{}"),
         });
         let planned = agents_startup_rerun(&running.client, "here", IfAttached::Refuse).unwrap();
-        assert_eq!(
-            perform(&running.client, &planned, None).unwrap(),
-            "The startup command of project hello is running in agent here's worktree. Read its \
-             log with \"dux agents startup logs a2\" once it ends.\nop-7\n"
-        );
+        assert_eq!(perform(&running.client, &planned, None).unwrap(), "op-7\n");
 
         let ended = dux(|seen| match seen.path.as_str() {
             "/api/v1/sessions/a2/rerun-startup-command?operation=1" => {
