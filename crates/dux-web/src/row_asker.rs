@@ -9,6 +9,7 @@ use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
+use dux_core::client::stated::{Failure, Stated};
 use dux_core::pty_owners::PageId;
 
 use crate::rest_common::{ForceConnectedQuery, RouteRejection};
@@ -32,6 +33,9 @@ pub(crate) struct RowAsker {
     /// Whether the request said to go ahead over everybody.
     force: bool,
     refused: Arc<Mutex<Option<String>>>,
+    /// The failure the request's reply states to a program, when it is not an
+    /// ordinary refusal.
+    unanswered: Arc<Mutex<Option<Failure>>>,
 }
 
 impl RowAsker {
@@ -83,6 +87,17 @@ impl RowAsker {
         }
     }
 
+    /// The change this request made failed as `failure`, which the reply states
+    /// in its headers whatever its status and body are.
+    pub(crate) fn state_failure(&self, failure: Failure) {
+        if failure != Failure::Refused {
+            *self
+                .unanswered
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(failure);
+        }
+    }
+
     fn refusal(&self) -> std::sync::MutexGuard<'_, Option<String>> {
         self.refused
             .lock()
@@ -119,12 +134,26 @@ pub(crate) async fn identify(request: Request, next: Next) -> Response {
         force: axum::extract::Query::<ForceConnectedQuery>::try_from_uri(request.uri())
             .is_ok_and(|axum::extract::Query(force)| force.over_everybody()),
         refused: Arc::default(),
+        unanswered: Arc::default(),
     };
     let answered = asker.clone();
     let response = ASKING.scope(asker, next.run(request)).await;
     let refusal = answered.refusal().clone();
-    match refusal {
-        Some(sentence) => driven_refusal(&sentence).into_response(),
-        None => response,
+    let unanswered = *answered
+        .unanswered
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match (refusal, unanswered) {
+        (Some(sentence), _) => driven_refusal(&sentence).into_response(),
+        (None, Some(failure)) => crate::rest_common::with_stated(
+            response,
+            &Stated {
+                failure,
+                field: None,
+                done: Vec::new(),
+                not_tried: Vec::new(),
+            },
+        ),
+        (None, None) => response,
     }
 }

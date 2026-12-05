@@ -449,11 +449,14 @@ async fn dispatch_under_guard(
             record: outcome.operation.as_deref().cloned(),
             outcome,
         })),
-        Err(crate::engine_actor::WireError {
+        Err(crate::engine_actor::WireFailure::Refused(crate::engine_actor::WireError {
             attached: Some(blockers),
             ..
-        }) => Err(attached_refusal(&blockers).into()),
-        Err(error) => Ok(Err(error.message)),
+        })) => Err(attached_refusal(&blockers).into()),
+        Err(failure) => {
+            crate::row_asker::RowAsker::current().state_failure(failure.failure());
+            Ok(Err(crate::engine_actor::WireError::from(failure).message))
+        }
     }
 }
 

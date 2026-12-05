@@ -4151,6 +4151,58 @@ mod tests {
         );
     }
 
+    /// A followed rename the engine never answered keeps the browser's 400 and
+    /// sentence, and a program reads that its outcome is unknown.
+    #[tokio::test]
+    async fn followed_rename_the_engine_never_answers_is_unknown_to_a_program() {
+        use crate::engine_actor::{EngineRequest, Pass, passing_through};
+        let tmp = tempfile::tempdir().unwrap();
+        let handle = passing_through(seeded_engine_handle(tmp.path()), |request| match request {
+            EngineRequest::ApplyWire(
+                dux_core::wire::WireCommand::RenameSession { .. },
+                ..,
+            ) => Pass::Drop,
+            _ => Pass::Forward,
+        });
+
+        let reply = patch_as_a_program(
+            router(handle),
+            "/api/v1/sessions/s1?operation=1",
+            r#"{"title":"renamed"}"#,
+        )
+        .await;
+
+        assert_eq!(reply.status, 400);
+        assert_eq!(String::from_utf8_lossy(&reply.body), "engine reply dropped");
+        assert_eq!(
+            Stated::read(&reply).map(|stated| stated.failure),
+            Some(Failure::NoAnswer)
+        );
+    }
+
+    /// A followed rename that never reached the engine keeps the browser's 400
+    /// and sentence, and a program reads that nothing was changed.
+    #[tokio::test]
+    async fn followed_rename_never_handed_to_the_engine_is_not_sent() {
+        use crate::engine_actor::{Pass, passing_through};
+        let tmp = tempfile::tempdir().unwrap();
+        let handle = passing_through(seeded_engine_handle(tmp.path()), |_| Pass::ForwardThenClose);
+
+        let reply = patch_as_a_program(
+            router(handle),
+            "/api/v1/sessions/s1?operation=1",
+            r#"{"title":"renamed"}"#,
+        )
+        .await;
+
+        assert_eq!(reply.status, 400);
+        assert_eq!(String::from_utf8_lossy(&reply.body), "engine thread gone");
+        assert_eq!(
+            Stated::read(&reply).map(|stated| stated.failure),
+            Some(Failure::NotSent)
+        );
+    }
+
     /// A tab change the engine never answered keeps the browser's 400 and
     /// sentence, and a program reads that its outcome is unknown.
     #[tokio::test]

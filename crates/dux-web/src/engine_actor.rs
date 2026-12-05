@@ -1326,7 +1326,7 @@ impl EngineHandle {
         command: WireCommand,
         origin: StatusScope,
         followed: Followed,
-    ) -> Result<WireCommandOutcome, WireError> {
+    ) -> Result<WireCommandOutcome, WireFailure> {
         let (tx, rx) = oneshot::channel();
         self.req_tx
             .send(EngineRequest::ApplyWire(
@@ -1337,9 +1337,10 @@ impl EngineHandle {
                 RowAsker::current(),
             ))
             .await
-            .map_err(|_| WireError::from("engine thread gone".to_string()))?;
+            .map_err(|_| WireFailure::NotSent)?;
         rx.await
-            .map_err(|_| WireError::from("engine reply dropped".to_string()))?
+            .map_err(|_| WireFailure::NoAnswer)?
+            .map_err(WireFailure::Refused)
     }
 
     /// Whether this request's asker may make `change`; `423` while another device
