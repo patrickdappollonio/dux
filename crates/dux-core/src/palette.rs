@@ -1,24 +1,6 @@
-//! The command-palette registry: the single source of truth for every command
-//! the TUI's command palette can run.
-//!
-//! Each [`PaletteCommand`] carries the action it dispatches plus the dashed
-//! command name and description shown in the palette. Keybindings remain
-//! TUI-side (`keybindings.rs`), because they are a TUI concern; this table is
-//! transport-agnostic.
-//!
-//! ## Scope: this table is the TUI palette, and only the TUI palette
-//!
-//! The web UI has no command palette. Its equivalent surface is the cog app
-//! menu, defined client-side in `crates/dux-web/web/src/lib/appMenu.ts`, which
-//! does not read this table: there is no projection and no cross-language pin
-//! holding the two surfaces together.
-//!
-//! When you add a command here, decide explicitly whether it also warrants an
-//! entry in the web app menu (see `AGENTS.md`); nothing will fail if you skip it.
-//! Commands that are per-project, per-session or per-terminal live on the web as
-//! parameterized row, menu or dialog actions rather than global menu entries.
-//! The exhaustiveness test in `keybindings.rs` guarantees every command in this
-//! table is listed by the TUI palette exactly once.
+//! The command-palette registry: every command the TUI's command palette can
+//! run, with the action it dispatches and its dashed name and description.
+//! Keybindings stay TUI-side; the web's independent app menu does not read it.
 
 pub mod search;
 
@@ -36,24 +18,16 @@ pub struct PaletteCommand {
     pub description: &'static str,
 }
 
-/// The palette registry. Order mirrors `keybindings::BINDING_DEFS` so the TUI
-/// palette listing renders in a stable, canonical order.
-///
-/// Every entry here joins 1:1 to a `BINDING_DEFS` entry by [`Action`] (the TUI
-/// attaches keybindings and dispatches through that join). The exhaustiveness
-/// pin lives in `keybindings.rs` (`palette_listing_matches_core_registry`).
+/// The palette registry, in `keybindings::BINDING_DEFS` order so the palette
+/// listing is stable. Every entry joins 1:1 to a binding by [`Action`].
 pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
     // ── Projects pane ─────────────────────────────────────────────
     PaletteCommand {
         action: Action::ToggleProject,
         name: "toggle-project",
         description: "Collapse or expand the selected project's agents",
-        // TUI-only: the web sidebar has no project grouping to collapse. It
-        // replaced the project -> agents tree with one flat, ordered agent list
-        // (`lib/flatList.ts`), so there is no project header and no per-project
-        // expand state; its collapsible sections are Terminals and the quiet
-        // tail. The older "web collapses/expands projects in the sidebar" note
-        // was false.
+        // TUI-only: the web's flat agent list has no project grouping to
+        // collapse; its collapsible sections are Terminals and the quiet tail.
     },
     PaletteCommand {
         action: Action::NewAgent,
@@ -77,19 +51,15 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         action: Action::ManageProjects,
         name: "manage-projects",
         description: "Manage a project: its actions, settings and base branch",
-        // Global (chooser): lists every project, orphaned groups included, and
-        // opens the pick's action list. The web's equivalent is the app menu's
-        // "Projects…" list, which holds the same project `⋯` menu per row.
+        // Global (chooser): lists every project and opens the pick's action
+        // list, the same `⋯` menu the web's "Projects…" list holds per row.
     },
     PaletteCommand {
         action: Action::ManageWorktrees,
         name: "manage-worktrees",
         description: "Remove a worktree dux manages for a project, and optionally its branch",
-        // Per-project: the web has this surface already, as the Worktrees
-        // dialog reached from a project row. Both are the MANUAL OVERRIDE for
-        // deleting a branch that deleting an agent will not touch, and both
-        // drive `dux_core::worktree_manager`. No app-menu entry: the command
-        // acts on one chosen project, not on the workspace.
+        // Per-project: the web has this as the project row's Worktrees dialog,
+        // the manual override for deleting a branch; no app-menu entry.
     },
     PaletteCommand {
         action: Action::FilterAgents,
@@ -131,9 +101,8 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         action: Action::MakeTabFirst,
         name: "make-first-tab",
         description: "Make the focused tab the selected agent's first tab, the one that starts and resumes it",
-        // Per-tab: the web has it as "Make first tab" in the menu of each tab
-        // that is not the first, and the command line as
-        // `dux agents tabs make-first`.
+        // Per-tab: the web has it as "Make first tab" in each non-first tab's
+        // menu, and the command line as `dux agents tabs make-first`.
     },
     PaletteCommand {
         action: Action::MoveTabLeft,
@@ -152,11 +121,8 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         action: Action::ChangeDefaultProvider,
         name: "change-default-provider",
         description: "Change the global default provider for new agents in projects without a project-specific override",
-        // GLOBAL: the web has it as the "Default provider for new agents" row in
-        // the Preferences dialog (`settingsDescriptors.ts`, key
-        // `defaults.provider`), written through the settings PATCH in
-        // `config_routes.rs`. The older "the web has no wire command or UI for
-        // this" note was false in both halves.
+        // GLOBAL: the web has it as the `defaults.provider` preference row,
+        // written through the same config PATCH.
     },
     PaletteCommand {
         action: Action::ChangeProjectDefaultProvider,
@@ -189,16 +155,15 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         action: Action::StartBackgroundServer,
         name: "start-background-server",
         description: "Serve the dux web UI in the background and keep using the TUI",
-        // TUI-only, and for the same reason as start-web-server: it is a way INTO
-        // the web UI. Named distinctly from it on purpose, because the two do
-        // different things to this terminal, and the flip is unaffected by it.
+        // TUI-only, and for the same reason as start-web-server: it is a way
+        // into the web UI, named distinctly because the two act differently.
     },
     PaletteCommand {
         action: Action::StopBackgroundServer,
         name: "stop-background-server",
         description: "Stop serving the web UI in the background; your agents keep running",
-        // TUI-only: stopping the server from inside the server would be sawing
-        // off the branch. Closing the browser tab is the web-side equivalent.
+        // TUI-only: the web has no way to stop the server it runs in; closing
+        // the browser tab is its equivalent.
     },
     PaletteCommand {
         action: Action::ViewServerLog,
@@ -211,9 +176,8 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         action: Action::SetTailscaleMode,
         name: "set-tailscale-mode",
         description: "Choose whether dux binds your Tailscale address, and apply it now",
-        // GLOBAL: it is a workspace-wide server setting with no target. The web
-        // counterpart is the Preferences dialog's Tailscale row, not an app-menu
-        // entry, because a preference is a row and never a menu item.
+        // GLOBAL: the web has it as the Preferences dialog's Tailscale row, not
+        // an app-menu entry, because a preference is a row and never a menu item.
     },
     PaletteCommand {
         action: Action::ToggleProjectAutoReopenAgents,
@@ -250,28 +214,22 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         action: Action::RerunStartupCommandOnAgent,
         name: "rerun-startup-command-on-agent",
         description: "Rerun the selected agent's startup command",
-        // Per-session: the web has it as "Rerun startup command" in the agent's ⋯
-        // menu (`POST /api/v1/sessions/:id/rerun-startup-command`). Not a GLOBAL
-        // web command, which is all the older note meant, but it read as "absent".
+        // Per-session: the web has it as "Rerun startup command" in the agent's
+        // ⋯ menu (`POST /api/v1/sessions/:id/rerun-startup-command`).
     },
     PaletteCommand {
         action: Action::ReadStartupCommandLogs,
         name: "read-startup-command-logs",
         description: "Read startup command logs for the selected agent or project",
-        // Both scopes exist on the web too, as row-menu actions rather than one
-        // command: the agent scope in the agent row's menu, the project scope in
-        // the project row's menu (they read the same files over
-        // `GET /api/v1/{sessions,projects}/:id/startup-logs`). The older
-        // "TUI-only, no remote log viewer" note here was already false for the
-        // agent scope and is now false for both.
+        // Both scopes exist on the web as row-menu actions: the agent scope in
+        // the agent row's menu, the project scope in the project row's menu.
     },
     PaletteCommand {
         action: Action::FocusAgent,
         name: "show-agent",
         description: "Show and focus the selected agent",
-        // Per-session: on the web an agent is selected by clicking its sidebar or
-        // mobile-hub row (`selectSession` in `store.ts`), including from the
-        // collapsed icon rail. There is no named session-switching group there.
+        // Per-session: the web selects an agent by clicking its sidebar or
+        // mobile-hub row, there is no named session-switching group.
     },
     PaletteCommand {
         action: Action::OpenProjectBrowser,
@@ -291,38 +249,22 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         action: Action::CopyPath,
         name: "copy-path",
         description: "Copy the selected agent's directory",
-        // Per-session: the web has it as "Copy local path" in the agent's ⋯ menu
-        // (`FlatAgentList.tsx`), copying `session.worktree_path` off the spine.
-        // The older "TUI-only, a server-side path is meaningless in a remote
-        // browser" note was false: the common case is a browser on the same
-        // machine, where the path is exactly what the user wants to paste into a
-        // terminal.
+        // Per-session: the web has it as "Copy local path" in the agent's ⋯
+        // menu, copying the session's worktree path.
     },
     PaletteCommand {
         action: Action::OpenWorktreeInEditor,
         name: "open-worktree",
         description: "Open the selected agent's directory in the configured editor",
-        // NEAR-EQUIVALENT, not absent: the web DOES spawn an editor on the server
-        // host, from the code editor's "Open editor" control
-        // (`EditorOverlay.tsx` -> `POST /api/v1/sessions/:id/files/open-in-editor`
-        // -> `editor::launch_editor`). Two real differences, so this is not the
-        // same command: it opens the CURRENTLY OPEN FILE, never the worktree root
-        // (the handler requires the path to exist in the worktree), and the
-        // control appears only while a file tab is open, disabled with an
-        // explanatory tooltip unless `window.location.hostname` is a local
-        // address (`lib/localAccess.ts`), since spawning a GUI editor only helps
-        // when the server is the user's own machine. The older "TUI-only, nothing
-        // the browser can do" note was false.
+        // Near-equivalent, not the same command: the web's "Open editor" opens
+        // the currently open file, not the worktree root, and only on local access.
     },
     PaletteCommand {
         action: Action::ChooseWorktreeEditor,
         name: "open-worktree-with",
         description: "Choose which editor should open the selected agent's directory",
-        // NEAR-EQUIVALENT, same shape as `open-worktree` above: the web's "Open
-        // editor" control IS an editor picker (`lib/editors.ts` lists the
-        // choices, and the handler honors an explicit pick or falls back to the
-        // configured editor). Same two differences: it targets the open FILE
-        // rather than the worktree root, and it is local-access gated.
+        // Near-equivalent, same shape as `open-worktree`: the web's editor picker
+        // targets the open file rather than the worktree root, and is local-only.
     },
     PaletteCommand {
         action: Action::RefreshProject,
@@ -394,11 +336,8 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         action: Action::ToggleSidebar,
         name: "toggle-sidebar",
         description: "Collapse or expand the projects sidebar",
-        // GLOBAL: the web collapses its sidebar too, via the `SidebarTrigger`
-        // button and a Cmd/Ctrl-B chord (`components/ui/sidebar.tsx`); collapsed
-        // it renders an icon rail rather than nothing. Desktop only, since the
-        // mobile shell mounts no sidebar. The older "web layout is responsive, no
-        // manual pane collapse" note was false.
+        // GLOBAL: the web collapses its sidebar to an icon rail, desktop only,
+        // via `SidebarTrigger` and a chord.
     },
     PaletteCommand {
         action: Action::ToggleGitPane,
@@ -424,16 +363,8 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         action: Action::KillRunning,
         name: "kill-running",
         description: "Open a modal to kill running agents and companion terminals",
-        // GLOBAL: acts on every running agent/terminal; no target. Web
-        // equivalent: the app menu's "Task Manager…" opens TaskManagerDialog,
-        // which lists dux itself, every running agent tab, and every
-        // companion terminal with live CPU/RSS numbers. Every control there
-        // is an immediate one and CONFIRMS before acting: a row's "Force
-        // stop" ends an agent at once (WireCommand::DetachAgent with force),
-        // closes an extra tab, or deletes a terminal, and "Force stop
-        // everything…" confirms once and does the same to all of them. The
-        // polite, waited shutdown is the agent menu's "Detach agent…" and
-        // the detach-agent palette command below.
+        // GLOBAL: the web's app menu opens Task Manager, which lists dux, every
+        // agent tab and every terminal, with confirmed immediate stops.
     },
     PaletteCommand {
         action: Action::ClearStatusLine,
@@ -448,11 +379,8 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         description: "Ask the selected agent to shut down and wait the configured \
                       shutdown timeout before forcing it; it stays listed as Detached \
                       and can be resumed",
-        // Per-session, so the web counterpart is a ROW action rather than an
-        // app-menu entry: "Detach agent…" in the agent's ⋯ menu
-        // (`AgentActionsMenu.tsx`), behind the same confirmation the Task
-        // Manager's Stop on an agent row opens. Both surfaces reach the same
-        // engine entry point and quote the same configured wait.
+        // Per-session: the web has "Detach agent…" in the agent's ⋯ menu, behind
+        // the same confirmation and quoting the same configured wait.
     },
     PaletteCommand {
         action: Action::RecreateWorkingCopy,
@@ -460,10 +388,8 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         description: "Check the selected agent's branch out again at the path its \
                       working copy used to occupy, for an agent whose working copy is \
                       gone from disk",
-        // Per-session, and offered only in the one state it exists for, so the
-        // web counterpart is a ROW action rather than an app-menu entry:
-        // "Recreate working copy…" in the agent's ⋯ menu
-        // (`AgentActionsMenu.tsx`), behind the same confirmation.
+        // Per-session and offered only when the working copy is gone: "Recreate
+        // working copy…" in the agent's ⋯ menu, behind a confirmation.
     },
     PaletteCommand {
         action: Action::NewTerminal,
@@ -481,19 +407,14 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         action: Action::NewStandaloneAgent,
         name: "new-standalone-agent",
         description: "Start an agent in a new folder dux creates, or in a folder you have",
-        // Global and parameter-free (it asks for a name and needs
-        // nothing selected), so it also earns a row in the web's creation menu
-        // (see `crates/dux-web/web/src/lib/creationMenus.ts`). It sits beside
-        // new-standalone-terminal on purpose: both are the "belongs to nothing"
-        // shape, and naming them alike is how a user finds the second one.
+        // Global and parameter-free: also a row in the web's creation menu,
+        // beside new-standalone-terminal.
     },
     PaletteCommand {
         action: Action::NewStandaloneTerminal,
         name: "new-standalone-terminal",
         description: "Open a standalone terminal in your home directory",
-        // Global and parameter-free: it needs no agent, no project, and nothing
-        // selected, so it also earns a row in the web app menu (see
-        // `crates/dux-web/web/src/lib/appMenu.ts`).
+        // Global and parameter-free: also a row in the web app menu.
     },
     PaletteCommand {
         action: Action::NewTerminalRowTab,
@@ -525,28 +446,22 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         action: Action::ShowWelcomeScreen,
         name: "show-welcome-screen",
         description: "Show the dux welcome screen and getting-started steps",
-        // GLOBAL and parameter-free. It also has no default keybinding: a
-        // read-once screen is not worth a hotkey. The web shows the same screen
-        // automatically on a first load and reaches it from its app menu.
+        // GLOBAL and parameter-free, with no default keybinding: the web shows
+        // the screen on a first load and reaches it from its app menu.
     },
     PaletteCommand {
         action: Action::ShowReleaseNotes,
         name: "show-release-notes",
         description: "Show what's new in the running dux version",
-        // GLOBAL and parameter-free, and no default keybinding for the same
-        // reason as show-welcome-screen. May fetch from GitHub, because the user
-        // asked for it; the automatic showing is what the `[ui]
-        // disable_release_notes` flag suppresses.
+        // GLOBAL and parameter-free, with no default keybinding for the same
+        // reason; the `[ui] disable_release_notes` flag suppresses its auto-show.
     },
     PaletteCommand {
         action: Action::DeleteProject,
         name: "delete-project",
         description: "Remove the selected project and its sessions",
-        // Per-project: the web offers BOTH, as separate items in the project's ⋯
-        // menu (`ProjectMenuItems.tsx`) with separate confirmations: "Remove
-        // project…" keeps the files, "Delete project…" is this destructive
-        // cascade (`DELETE /api/v1/projects/:id?delete_worktrees=true`). The
-        // older "web offers remove-only" note was false.
+        // Per-project: the web offers both in the project's ⋯ menu, separately
+        // confirmed: "Remove project…" keeps files, "Delete project…" cascades.
     },
     PaletteCommand {
         action: Action::RemoveProject,
@@ -558,33 +473,22 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         action: Action::SortAgents,
         name: "sort-agents",
         description: "Cycle the agent-list sort mode (active, updated, created, name)",
-        // GLOBAL: a display-only sort over the shared `config.ui.agent_sort`; no
-        // target. Cycles the five TUI modes (active, updated, created, name A to Z,
-        // name Z to A); it never reorders the stored order. Web near-equivalent:
-        // the APP MENU's "Sort agents by" group (`appMenu.ts`), not a sidebar
-        // control, and it is a different thing in two ways: it offers three keys
-        // (recently updated, created, name) rather than these five, and it is a
-        // ONE-SHOT reorder that computes an order and POSTs it as the user's
-        // manual drag order, so there is no persisted sort key and no selectable
-        // "manual" mode to offer.
+        // GLOBAL and display-only. The web's "Sort agents by" app-menu group
+        // offers three keys as a one-shot reorder, not the TUI's five states.
     },
     PaletteCommand {
         action: Action::RemoveGitPane,
         name: "toggle-remove-git-pane",
         description: "Remove or restore the git pane entirely",
-        // The web mirrors this as hide/show of its Changes pane, but as a
-        // PREFERENCE (ui.show_changes_pane in the Preferences dialog) plus a
-        // live toggle in the Changes actions menu, not as an app-menu entry.
+        // The web mirrors this as the `ui.show_changes_pane` preference plus a
+        // live toggle in the Changes actions menu, not an app-menu entry.
     },
     PaletteCommand {
         action: Action::EditMacros,
         name: "edit-macros",
         description: "Edit text macros for interactive mode",
-        // GLOBAL: editing macros is config-wide (the whole `[macros]` map), not a
-        // per-target action. Web equivalent: the app menu's Configuration submenu
-        // opens the macro-editor dialog (list/add/edit/delete; saves wholesale via
-        // `update_macros`). Running a macro is the per-target action and stays off
-        // both surfaces' global menus (it lives in the terminal-pane popover).
+        // GLOBAL: editing macros is config-wide. The web's Configuration submenu
+        // opens the macro editor, which saves the whole `[macros]` map.
     },
     PaletteCommand {
         action: Action::DebugInput,
@@ -603,31 +507,22 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         action: Action::ResourceMonitor,
         name: "resource-monitor",
         description: "Show CPU and memory usage for dux and all running agents",
-        // GLOBAL: the web has it as the app menu's "Task Manager…"
-        // (`appMenu.ts` -> `TaskManagerDialog.tsx`), reading the same per-process
-        // CPU/RSS rows over `GET /api/v1/resources`. The older "not built for
-        // web" note was false, and contradicted the `kill-running` note below,
-        // which already described this same dialog.
+        // GLOBAL: the web's Task Manager reads the same per-process CPU and RSS
+        // rows over `GET /api/v1/resources`.
     },
     PaletteCommand {
         action: Action::ToggleGithubIntegration,
         name: "toggle-github-integration",
         description: "Toggle GitHub PR integration",
-        // The web exposes this as a PREFERENCE row (ui.github_integration in the
-        // Preferences dialog), not an app-menu entry. That row still writes through
-        // WireCommand::ToggleGithubIntegration, which flips the flag AND drives the
-        // engine's PR-sync side effects.
+        // The web exposes this as the `ui.github_integration` preference row,
+        // which still writes through the same wire command.
     },
     PaletteCommand {
         action: Action::RecheckGithub,
         name: "recheck-github",
         description: "Re-check whether the gh CLI can be used, without restarting dux",
-        // GLOBAL and parameter-free, so the web gets a counterpart: the app
-        // menu's "Re-check GitHub" under Configuration (`appMenu.ts`), which
-        // reaches the same engine entry point. Restarting dux to clear a
-        // momentary `gh` failure would take every running agent with it, which is
-        // exactly why this exists on both surfaces rather than only where the
-        // person happens to be sitting.
+        // GLOBAL and parameter-free: the web's app menu has "Re-check GitHub"
+        // under Configuration, reaching the same engine entry point.
     },
     PaletteCommand {
         action: Action::ToggleAlwaysShowTabs,
@@ -647,35 +542,29 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         action: Action::ToggleTabReachesAgent,
         name: "toggle-tab-to-agent",
         description: "Toggle whether Tab reaches the agent instead of moving between panes",
-        // The web exposes this as a PREFERENCE row (ui.tab_reaches_agent in the
-        // Preferences dialog), not an app-menu entry. Only the TUI acts on the
-        // value; the row is there so it can be changed from a browser.
+        // The web exposes this as the `ui.tab_reaches_agent` preference row;
+        // only the TUI acts on it.
     },
     PaletteCommand {
         action: Action::ToggleNerdFontIcons,
         name: "toggle-nerd-font-icons",
         description: "Toggle Nerd Font icons (needs a patched Nerd Font)",
-        // TUI-only: the web draws its own icons, so the web app menu gets no
-        // entry. The web exposes the value as a PREFERENCE row
-        // (ui.nerd_font_icons in the Preferences dialog's terminal-UI group) so
-        // it can still be changed from a browser.
+        // TUI-only, but the web exposes the value as the `ui.nerd_font_icons`
+        // preference row so it can be changed from a browser.
     },
     PaletteCommand {
         action: Action::ToggleRandomizedPetNameDefault,
         name: "toggle-randomized-pet-name-default",
         description: "Toggle whether new agent prompts start with a random pet name",
-        // The web exposes this as a PREFERENCE row
-        // (defaults.enable_randomized_pet_name_by_default in the Preferences
-        // dialog), not an app-menu entry. The web new-agent dialog still has its
-        // own per-open randomize checkbox, seeded from this default.
+        // The web exposes this as the `defaults.enable_randomized_pet_name_by_default`
+        // preference row; the new-agent dialog's checkbox is seeded from it.
     },
     PaletteCommand {
         action: Action::TogglePrBannerPosition,
         name: "toggle-pr-banner-position",
         description: "Move PR banner between top and bottom of agent pane",
-        // The web exposes this as a PREFERENCE row (ui.pr_banner_position in the
-        // Preferences dialog), not an app-menu entry. Mobile always pins the
-        // banner to the top regardless.
+        // The web exposes this as the `ui.pr_banner_position` preference row;
+        // mobile always pins the banner to the top.
     },
     PaletteCommand {
         action: Action::ForceReconnectAgent,
@@ -688,15 +577,11 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         action: Action::RefreshChanges,
         name: "refresh-changes",
         description: "Recompute the selected agent's changed files right now",
-        // Per-session, and the web has the same action in the Changes pane's
-        // `⋯` menu rather than in the app menu, since it acts on whichever
-        // agent that pane is showing.
+        // Per-session: the web has the same action in the Changes pane's `⋯`
+        // menu rather than the app menu, since it acts on the shown agent.
     },
     // ── Manual reordering ─────────────────────────────────────────
-    // The TUI equivalent of the web's drag-to-reorder. The web has no palette; it
-    // reorders by dragging, over one flat agent list rather than within project
-    // groups (`lib/flatList.ts`), with terminals dragged inside their own
-    // section. So these have no web counterpart.
+    // The TUI equivalent of the web's drag-to-reorder; no web counterpart.
     PaletteCommand {
         action: Action::MoveAgentUp,
         name: "move-agent-up",
@@ -796,10 +681,4 @@ mod tests {
             );
         }
     }
-
-    // NOTE: this registry deliberately has NO cross-language pin to the web: the
-    // web app menu (`crates/dux-web/web/src/lib/appMenu.ts`) is an independent,
-    // client-owned surface with its own titles, its own item set, and submenus,
-    // so a pin claiming a relationship between the two would be a false record.
-    // Keeping the surfaces in step is a human step; see `AGENTS.md`.
 }

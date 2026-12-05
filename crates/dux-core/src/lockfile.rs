@@ -1,19 +1,7 @@
-//! Single-instance enforcement for dux.
-//!
-//! dux keeps all per-user state (config, session database, worktree registry)
-//! in a single directory resolved by [`crate::config::DuxPaths`]. Running two
-//! dux processes against the same directory produces silently divergent
-//! in-memory state: each process only sees sessions it created itself, while
-//! the shared SQLite database and git worktrees on disk end up as the union
-//! of both processes' activity.
-//!
-//! This module enforces a hard invariant: exactly one dux instance per config
-//! directory. The guarantee comes from an OS-level advisory lock
-//! ([`flock(2)`]) on a well-known lockfile. Users who want multiple concurrent
-//! workspaces can point `DUX_HOME` at different directories.
-//!
-//! The lockfile also contains the holder's PID, written after the lock is
-//! acquired, so a colliding launch can tell the user which process to close.
+//! Single-instance enforcement for dux: exactly one dux per config directory,
+//! guaranteed by an OS advisory `flock` on a well-known lockfile. The file also
+//! holds the holder's PID, so a colliding launch can name the process to close;
+//! `DUX_HOME` selects a different directory for a separate workspace.
 
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
@@ -30,7 +18,6 @@ use crate::io_retry::retry_on_interrupt_errno;
 
 /// Exclusive single-instance lock on the dux config directory, held while this
 /// value lives; the kernel releases it on any exit, so a stale file never blocks.
-///
 /// It owns the control socket once [`Self::open_control_socket`] binds it.
 #[derive(Debug)]
 pub struct SingleInstanceLock {
@@ -57,10 +44,8 @@ impl Drop for SingleInstanceLock {
             self.control_socket = ControlSocketState::NotOpened;
             self.rewrite();
         }
-        // The kernel also releases the advisory lock when the file
-        // descriptor closes, but explicitly unlocking here makes the
-        // handoff point deterministic for tests and avoids depending on
-        // close-side timing alone.
+        // The kernel also releases the advisory lock when the file descriptor
+        // closes; unlocking here makes the handoff deterministic for tests.
         let _ = retry_on_interrupt_errno(|| flock(&self.file, FlockOperation::Unlock));
     }
 }
@@ -91,9 +76,8 @@ impl SingleInstanceLock {
         }
     }
 
-    /// Say in the lock file that a command-line edit of `config.toml` holds
-    /// it, not a dux, so other commands can say so instead of waiting for a
-    /// control socket that will never open.
+    /// Say in the lock file that a command-line edit of `config.toml` holds it,
+    /// so other commands can say so instead of waiting for a control socket.
     pub fn mark_config_edit(&mut self) {
         self.config_edit = true;
         self.rewrite();
@@ -125,9 +109,8 @@ impl SingleInstanceLock {
 /// Result of attempting to acquire the single-instance lock.
 #[derive(Debug)]
 pub enum AcquireError {
-    /// Another live dux process already holds the lock. `pid` is the holder's
-    /// PID as read from the lockfile. `None` if the file was empty or its
-    /// contents could not be parsed.
+    /// Another live dux process already holds the lock; `pid` is the holder's
+    /// PID from the lockfile, `None` when it was empty or unparseable.
     AlreadyRunning {
         /// The holder's pid, or `None` when the file was empty or unreadable.
         pid: Option<u32>,
@@ -147,11 +130,6 @@ impl std::fmt::Display for AcquireError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::AlreadyRunning { pid, path } => {
-                // Each line is written independently so the output is
-                // unambiguously left-aligned. Earlier iterations used a single
-                // string literal with `\<newline>` continuations; that renders
-                // correctly today, but separate writes remove any chance of a
-                // stray leading space sneaking in on a reformat.
                 match pid {
                     Some(pid) => {
                         writeln!(f, "Another dux instance is already running (PID {pid}).")?;
@@ -177,19 +155,8 @@ impl std::fmt::Display for AcquireError {
 
 impl std::error::Error for AcquireError {}
 
-/// Bounded retry parameters for reading the holder's PID on contention.
-///
-/// Two race windows the retry loop must absorb:
-///
-/// 1. **Empty file** - the winner's `flock()` returned but its PID write has not
-///    landed yet, so the file is empty or truncated.
-/// 2. **Stale PID** - the lockfile held a PID from a now-dead process and the
-///    winner is mid-overwrite, so the loser reads the old bytes.
-///
-/// The loop therefore waits for two consecutive reads returning the SAME PID; a
-/// changing value means the winner is still writing. If the budget runs out
-/// without two reads agreeing, the last observed PID is returned as a best-effort
-/// fallback. The cost is one extra 2ms sleep when the winner already wrote.
+/// Bounded retry parameters for reading the holder's PID on contention: two
+/// consecutive identical reads, then the last parsed PID as a fallback.
 const PID_READ_ATTEMPTS: usize = 5;
 const PID_READ_RETRY_DELAY: Duration = Duration::from_millis(2);
 
@@ -205,8 +172,8 @@ impl SingleInstanceLock {
     /// Fails with [`AcquireError::AlreadyRunning`] when another process holds the lock, or
     /// [`AcquireError::Io`] when the file cannot be opened, locked or written.
     pub fn acquire(path: &Path) -> Result<Self, AcquireError> {
-        // Opens for read+write so we can both rewrite the PID after acquiring
-        // and read the PID of the holder if we lose the race.
+        // Open for read+write so we can rewrite the PID after acquiring and
+        // read the holder's PID if we lose the race.
         let mut file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -218,18 +185,15 @@ impl SingleInstanceLock {
                 err,
             })?;
 
-        // `flock(2)` is normally fast when paired with `LOCK_NB`, but it can
-        // still return `EINTR` if a signal is delivered during the syscall.
-        // Retry transparently on `EINTR`; contention (`EWOULDBLOCK`/`EAGAIN`)
-        // and real errors flow through unchanged.
+        // `flock(2)` can return `EINTR` if a signal arrives during the syscall;
+        // retry on `EINTR`, while contention and real errors flow through.
         let outcome =
             retry_on_interrupt_errno(|| flock(&file, FlockOperation::NonBlockingLockExclusive));
 
         match outcome {
             Ok(()) => {
-                // We won the race. Replace whatever PID was in the file with
-                // our own. Writes here are best-effort: the lock itself comes
-                // from flock(), and the PID is diagnostic for colliders.
+                // We won the race. Replace whatever PID was in the file with ours;
+                // the write is best-effort, since the lock itself is the flock.
                 let _ = file.set_len(0);
                 let _ = file.seek(SeekFrom::Start(0));
                 let _ = file.write_all(lock_file_text(std::process::id()).as_bytes());
@@ -241,9 +205,8 @@ impl SingleInstanceLock {
                 })
             }
             Err(err) if err == Errno::WOULDBLOCK || err == Errno::AGAIN => {
-                // Someone else owns the lock. Read their PID so the caller
-                // can show an actionable error. The holder may be mid-write,
-                // so retry briefly before giving up and reporting "unknown".
+                // Someone else owns the lock. Read their PID so the caller can
+                // show an actionable error; the holder may be mid-write.
                 Err(AcquireError::AlreadyRunning {
                     pid: read_holder_pid_with_retry(&mut file),
                     path: path.to_path_buf(),
@@ -263,20 +226,9 @@ fn read_holder_pid_with_retry(file: &mut File) -> Option<u32> {
     read_holder_pid(file, PID_READ_ATTEMPTS, PID_READ_RETRY_DELAY)
 }
 
-/// Read the holder's PID from `file`, preferring a value confirmed by two
-/// consecutive identical reads. This absorbs both the "empty file" window
-/// (winner hasn't written yet) and the "stale PID" window (winner is
-/// mid-overwrite of a leftover PID from a dead process).
-///
-/// If two consecutive reads agree within `attempts`, that value is returned
-/// immediately. If the budget is exhausted without agreement, the last
-/// successfully parsed PID is returned as a best-effort fallback:
-/// reporting a potentially-stale PID is more useful than `None`. Returns
-/// `None` only if no attempt produced a parseable value at all.
-///
-/// The retry parameters are explicit so tests can use generous budgets that stay
-/// deterministic under load; production uses [`PID_READ_ATTEMPTS`] and
-/// [`PID_READ_RETRY_DELAY`].
+/// Read the holder's PID from `file`, preferring two consecutive identical
+/// reads; an exhausted budget returns the last parsed PID, and only a run with no
+/// parseable value at all returns `None`.
 fn read_holder_pid(file: &mut File, attempts: usize, delay: Duration) -> Option<u32> {
     let mut last_pid: Option<u32> = None;
     for attempt in 0..attempts {
@@ -307,10 +259,8 @@ fn read_holder_pid_once(file: &mut File) -> Option<u32> {
 /// is in place, so `kill -USR1` reloads it instead of ending it.
 pub(crate) const RELOAD_SIGNAL_MARKER: &str = "reload-signal=usr1";
 
-/// What this process writes into the lock file it holds: its PID on the
-/// first line, as every reader expects, then the reload-signal marker when
-/// the reload handler is already installed (never before: a marker the
-/// process cannot yet honour would invite the signal that kills it).
+/// What this process writes: its PID on the first line, then the reload-signal
+/// marker once the handler is installed, never before it could be honoured.
 fn lock_file_text(pid: u32) -> String {
     if crate::reload_signal::is_installed() {
         format!("{pid}\n{RELOAD_SIGNAL_MARKER}\n")

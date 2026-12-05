@@ -12,16 +12,14 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 use chrono::Utc;
 
 use crate::config::{DuxPaths, LoggingConfig, ServerConfig};
-// The level type and its parser belong to `[logging] level`, so they live with
-// the setting: `config_effective::effective_log_level` is the one rule for what
-// a value means.
+// The level type and its parser live with the `[logging] level` setting, whose
+// `effective_log_level` is the one rule for what a value means.
 use crate::config_effective::LogLevel;
 
 static LOGGER: OnceLock<Logger> = OnceLock::new();
 
 /// The rotation settings the process-global logger reads, published separately
-/// from [`LOGGER`] so a reload can retune them through [`set_rotation`] whether
-/// or not a log file was ever opened.
+/// from [`LOGGER`] so a reload can retune them through [`set_rotation`].
 static ROTATION: LazyLock<Arc<RotationCell>> = LazyLock::new(|| {
     Arc::new(RotationCell::new(RotationSettings::from_config(
         &LoggingConfig::default(),
@@ -29,8 +27,7 @@ static ROTATION: LazyLock<Arc<RotationCell>> = LazyLock::new(|| {
 });
 
 /// The threshold [`log`] gates on, kept outside [`LOGGER`] because the file is
-/// opened once for the process while the level moves with the config: a reload
-/// retunes it through [`set_level`].
+/// opened once while the level moves with the config; [`set_level`] retunes it.
 static LEVEL: AtomicU8 = AtomicU8::new(LogLevel::Info.as_u8());
 
 struct Logger {
@@ -54,11 +51,8 @@ pub fn init(config: &LoggingConfig, paths: &DuxPaths) {
 }
 
 /// Route every panic through the log file before the default hook prints it to
-/// stderr: the engine runs on a dedicated OS thread, where a panic would
-/// otherwise leave its message on a stderr nobody captured. Records the thread,
-/// message and location, then runs the previous hook, so terminal users and
-/// `RUST_BACKTRACE` behavior are unchanged. Installed once, only after the logger
-/// has a file to write to.
+/// stderr; the engine's own thread would otherwise lose the message, and the
+/// previous hook still runs. Installed once, only with a log file.
 fn install_panic_hook() {
     static INSTALLED: OnceLock<()> = OnceLock::new();
     INSTALLED.get_or_init(|| {
@@ -84,29 +78,24 @@ fn install_panic_hook() {
     });
 }
 
-/// Logs `message` at warn level.
 pub fn warn(message: &str) {
     log(LogLevel::Warn, message);
 }
 
-/// Logs `message` at info level.
 pub fn info(message: &str) {
     log(LogLevel::Info, message);
 }
 
-/// Logs `message` at debug level.
 pub fn debug(message: &str) {
     log(LogLevel::Debug, message);
 }
 
-/// Logs `message` at error level.
 pub fn error(message: &str) {
     log(LogLevel::Error, message);
 }
 
-/// Adopt a new `logging.level`. Takes effect on the next line written; the log
-/// FILE is opened once for the process, so `logging.path` is startup-only and a
-/// reload cannot move it.
+/// Adopt a new `logging.level`; it takes effect on the next line written. The log
+/// file itself is opened once, so `logging.path` is startup-only.
 pub(crate) fn set_level(level: &str) {
     LEVEL.store(
         crate::config_effective::effective_log_level(level).as_u8(),
@@ -114,20 +103,14 @@ pub(crate) fn set_level(level: &str) {
     );
 }
 
-/// Adopt new rotation settings. They are read afresh on every line written, so
-/// a reload takes effect at the next write; the log FILE stays the one opened at
-/// startup, exactly as `logging.path` does.
+/// Adopt new rotation settings; they are read afresh on every line, while the log
+/// file stays the one opened at startup, exactly as `logging.path` does.
 pub(crate) fn set_rotation(config: &LoggingConfig) {
     ROTATION.store(RotationSettings::from_config(config));
 }
 
 /// The rotation settings the logger would read right now, as `(max_bytes, keep,
-/// compress)`.
-///
-/// This is the cell the real logger reads on every line, so a test can watch a
-/// config reload reach it. Held under
-/// [`level_test_guard`][crate::logger::level_test_guard], like every other test
-/// that moves process-global logger state.
+/// compress)`. Hold `level_test_guard` like every test that moves logger state.
 #[cfg(test)]
 pub(crate) fn rotation_for_test() -> (u64, u32, bool) {
     let settings = ROTATION.load();
@@ -145,9 +128,8 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Run `f` and return every line it logged on THIS thread, as `"LEVEL message"`,
-/// whatever the configured level. Thread-local, so tests running in parallel
-/// never see each other's lines and none of them moves global logger state.
+/// Run `f` and return every line it logged on this thread, as `"LEVEL message"`,
+/// whatever the configured level; thread-local, so parallel tests never mix.
 #[cfg(test)]
 pub(crate) fn capture_for_test<R>(f: impl FnOnce() -> R) -> (R, Vec<String>) {
     CAPTURED.with(|cell| *cell.borrow_mut() = Some(Vec::new()));
@@ -235,10 +217,9 @@ struct LogState {
     /// Tracked rather than stat'd per line, since dux is the only writer.
     size: u64,
     compressing: bool,
-    /// Set when a rotation could not complete. Rotation is never attempted
-    /// again for the life of the process, because a size that stays over the
-    /// limit would otherwise re-run the sweep on every single line and empty
-    /// the directory in `keep` of them.
+    /// Set when a rotation could not complete; it is never attempted again, since a
+    /// size over the limit would re-run the sweep on every line and empty the
+    /// directory in `keep` of them.
     rotation_broken: bool,
 }
 
@@ -256,9 +237,8 @@ fn lock_state(state: &Mutex<LogState>) -> MutexGuard<'_, LogState> {
 }
 
 thread_local! {
-    /// Set while this thread is inside [`RotatingLog::write_line`]. The panic
-    /// hook logs, and a panic raised under the write lock would otherwise
-    /// re-enter and deadlock on it.
+    /// Set while this thread is inside [`RotatingLog::write_line`]: the panic hook
+    /// logs, and a panic under the write lock would otherwise re-enter and deadlock.
     static WRITING: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -284,11 +264,8 @@ impl Drop for WriteGuard {
     }
 }
 
-/// An append-only log that rotates itself by size.
-///
-/// dux rotates rather than leaving it to logrotate, because the log lives in the
-/// user's config directory on a laptop rather than in `/var/log` on a machine
-/// with a cron. Rotation happens on a write and only on a write.
+/// An append-only log that rotates itself by size on a write, because the log
+/// lives in the user's config directory rather than under a system logrotate.
 struct RotatingLog {
     path: PathBuf,
     state: Arc<Mutex<LogState>>,
@@ -310,14 +287,12 @@ fn resolve_link(path: PathBuf) -> PathBuf {
 
 impl RotatingLog {
     fn open(path: PathBuf, rotation: Arc<RotationCell>) -> std::io::Result<Self> {
-        // Rotation renames the log, which for a symlinked `logging.path` would
-        // move the LINK and orphan the file the user pointed it at, so the link
-        // is resolved once here and the numbered copies land beside the target.
+        // Rotation would move a symlinked log's LINK and orphan its target, so
+        // the link is resolved once here and copies land beside the target.
         let path = resolve_link(path);
         let file = open_log_file(&path)?;
-        // Seeded from the file on disk, so a log that grew past the limit under
-        // an older dux rotates on the first line rather than after another
-        // whole limit's worth.
+        // Seeded from the file on disk, so a log already past the limit rotates on
+        // the first line rather than after another whole limit's worth.
         let size = fs::metadata(&path).map_or(0, |meta| meta.len());
         Ok(Self {
             path,
@@ -333,10 +308,8 @@ impl RotatingLog {
         })
     }
 
-    /// Append one line, rotating first if it would not fit.
-    ///
-    /// The whole line is written under one lock, so a rotation can never land
-    /// between two halves of a line and concurrent writers cannot interleave.
+    /// Append one line, rotating first if it would not fit: the whole line goes
+    /// under one lock, so a rotation never splits it and writers cannot interleave.
     fn write_line(&self, line: &str) {
         let Some(_guard) = WriteGuard::acquire() else {
             return;
@@ -345,8 +318,7 @@ impl RotatingLog {
         let mut state = lock_state(&self.state);
         let settings = self.rotation.load();
         // A line longer than the whole limit is written where it is: rotating an
-        // empty file would push a real copy out of the keep window to make room
-        // for nothing.
+        // empty file would push a real copy out of the keep window for nothing.
         if settings.max_bytes > 0
             && !state.rotation_broken
             && state.size > 0
@@ -358,9 +330,8 @@ impl RotatingLog {
             self.rotate(&mut state, settings);
         }
 
-        // Counted by what actually reached the file: a short write would
-        // otherwise leave the tracked size ahead of or behind the real one, and
-        // every later rotation decision is made from it.
+        // Counted by what actually reached the file: a short write would leave the
+        // tracked size wrong, and every later rotation decision is made from it.
         let mut written = 0usize;
         while written < bytes.len() {
             match state.file.write(&bytes[written..]) {
@@ -390,13 +361,8 @@ impl RotatingLog {
         PathBuf::from(name)
     }
 
-    /// The positions actually on disk, ascending, and the abandoned temporary
-    /// files found alongside them.
-    ///
-    /// Read from the directory rather than probed position by position: a set
-    /// with a hole in it would leave everything above the hole orphaned, and
-    /// probing costs one syscall per position, which a large `keep` turns into a
-    /// stall on every line.
+    /// The positions on disk, ascending, and the abandoned temporary files beside
+    /// them; read from the directory, since a hole would orphan what is above it.
     fn scan(&self) -> (Vec<u32>, Vec<PathBuf>) {
         scan_copies(&self.path)
     }
@@ -407,8 +373,8 @@ impl RotatingLog {
         let keep = settings.keep;
         let (mut positions, temps) = self.scan();
 
-        // A temporary left behind by a killed process is dead weight, and the
-        // name is reused, so it goes now rather than blocking the next gzip.
+        // A temporary left by a killed process is dead weight and its name is
+        // reused, so it goes now rather than blocking the next gzip.
         for temp in temps {
             let _ = fs::remove_file(temp);
         }
@@ -425,9 +391,8 @@ impl RotatingLog {
             false
         });
 
-        // Highest first, or a shift would land on a name still in use. A copy
-        // may be plain (not compressed yet, or compression off) or gzipped, so
-        // both spellings move or a mixed set loses its ordering.
+        // Highest first, or a shift lands on a name still in use. A copy may be
+        // plain or gzipped, so both spellings move to keep the ordering.
         for &n in positions.iter().rev() {
             let _ = fs::rename(self.numbered(n), self.numbered(n + 1));
             let _ = fs::rename(self.compressed(n), self.compressed(n + 1));
@@ -439,9 +404,8 @@ impl RotatingLog {
             fs::rename(&self.path, self.numbered(1))
         };
         if let Err(err) = moved {
-            // Nothing is lost: the old handle is still open on the old file and
-            // the caller appends to it. Stderr rather than the log, because the
-            // log is the thing that just misbehaved.
+            // Nothing is lost: the old handle is still open on the old file and the
+            // caller appends to it. Stderr, because the log just misbehaved.
             static REPORTED: std::sync::Once = std::sync::Once::new();
             report_rotation_failure(
                 &REPORTED,
@@ -463,8 +427,7 @@ impl RotatingLog {
                 static REPORTED: std::sync::Once = std::sync::Once::new();
 
                 // The handle still points at the file that was just renamed, so
-                // putting it back under the live name keeps later lines where a
-                // reader expects them.
+                // putting it back keeps later lines where a reader expects them.
                 let restored = fs::rename(self.numbered(1), &self.path).is_ok();
                 report_rotation_failure(
                     &REPORTED,
@@ -577,10 +540,8 @@ pub fn rotated_copies_of(path: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// Gzip each plain rotated copy on a thread of its own, then release the claim.
-///
-/// One thread at a time: a rotation while this runs queues nothing, because the
-/// next rotation's own sweep picks up whatever is still plain.
+/// Gzip each plain rotated copy on its own thread, then release the claim; one at
+/// a time, since the next rotation's sweep picks up anything left plain.
 fn spawn_compression(
     pending: Vec<PathBuf>,
     state: Arc<Mutex<LogState>>,
@@ -610,15 +571,9 @@ fn compress_file(source: &Path, target: &Path, state: &Mutex<LogState>) -> std::
     compress_open_file(source, input, id, target, state)
 }
 
-/// The body of [`compress_file`], entered with the source already open so its
-/// identity is fixed before anything else can touch the name.
-///
-/// The gzip runs with no lock held, and the tightening and the caller's failure
-/// warning can themselves write a log line and so rotate. That is safe only
-/// because the rename and the delete happen inside the same lock a rotation
-/// holds, keyed on the source's device and inode: a name that now points at a
-/// different file is somebody else's, and touching it would delete a copy the
-/// rotation just put there.
+/// The body of [`compress_file`], with the source open so its identity is fixed.
+/// The rename and delete run under the lock, keyed on device and inode, so a name
+/// that now points at another file is left alone.
 fn compress_open_file(
     source: &Path,
     mut input: fs::File,
@@ -667,9 +622,7 @@ fn create_private_temp(path: &Path) -> std::io::Result<fs::File> {
         .open(path)
 }
 
-/// Say once, on stderr, that rotation is not working. Once per call site, since
-/// a rename failure must not silence the worse reopen message, and on stderr
-/// because the log file is exactly what is in doubt. `writeln!` rather than
+/// Say once, on stderr, that rotation is not working. `writeln!` rather than
 /// `eprintln!`, which panics on a closed stderr while the write lock is held.
 fn report_rotation_failure(reported: &'static std::sync::Once, message: &str) {
     reported.call_once(|| {
@@ -677,21 +630,9 @@ fn report_rotation_failure(reported: &'static std::sync::Once, message: &str) {
     });
 }
 
-/// Open the log for appending, creating it if absent, and restrict it to its
-/// owner. The log records the user's project paths, agent names, and error text,
-/// so it gets the same treatment as the rest of the config directory; see
-/// [`crate::file_modes`] for why the directory's own mode is what really settles
-/// this. Tightening runs on every open, so a log left `0644` by an older
-/// installation is corrected rather than left as it was.
-///
-/// The tightening is best effort and its failure is not this function's failure.
-/// `logging.path` accepts any absolute path, so a log under `/var/log` owned by
-/// an admin, on a Windows mount under WSL2, or on a FAT or NFS volume is a path
-/// dux can append to but cannot `chmod`, and a slightly loose log beats no log
-/// at all. [`crate::storage`] does the same for the database.
-///
-/// Separate from [`init`] because `init` installs a process-global logger and a
-/// panic hook, neither of which a test can do twice.
+/// Open the log for appending, creating it if absent, and restrict it to its owner
+/// from the first instant; the tightening is best-effort, since `logging.path` may
+/// name a file dux cannot `chmod`.
 fn open_log_file(path: &PathBuf) -> std::io::Result<std::fs::File> {
     // Private from the first instant: through a dangling symlink this creates the
     // target, which the later tightening never follows a link to reach.
@@ -787,13 +728,8 @@ pub fn open_server_log(config: &ServerConfig, paths: &DuxPaths) -> std::io::Resu
 #[cfg(test)]
 static LEVEL_TEST_LOCK: Mutex<()> = Mutex::new(());
 
-/// Claim the process-wide log level for the duration of a test.
-///
-/// EVERY test that moves the level must hold this, including the ones that move
-/// it only as a side effect of `Engine::apply_reloaded_config`: cargo runs tests
-/// in parallel threads and the level is one static, so an unguarded reload
-/// storing its own config's level lands in the middle of another test's
-/// assertion window.
+/// Claim the process-wide log level for a test. Every test that moves the level
+/// must hold it, since cargo runs tests in parallel and the level is one static.
 #[cfg(test)]
 pub(crate) fn level_test_guard() -> std::sync::MutexGuard<'static, ()> {
     LEVEL_TEST_LOCK
