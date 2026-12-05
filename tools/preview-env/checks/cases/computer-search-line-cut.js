@@ -177,7 +177,7 @@ module.exports = {
     H.expect(fix, "the seeded workspace should have fix-login-redirect; it does not")
     await ensurePullRequest(ctx, H, fix)
 
-    // 1. Seeded pull request at narrow (244px) and wide (400px) sidebar widths.
+    // Seeded pull request at narrow (244px) and wide (400px) sidebar widths.
     const dev = await H.device(ctx, "computer")
     await H.goto(dev, "")
     await dragSidebarTo(dev, 244, H)
@@ -226,7 +226,7 @@ module.exports = {
       `wide "#77" should show the full uncut line; got "${wideStart.text}"`,
     )
 
-    // 2. Long repository name: middle match cuts both sides, end match cuts left, start cuts right.
+    // Long repository name: middle match cuts both sides, end match cuts left, start cuts right.
     const longDev = await H.device(ctx, "computer")
     await installLongRepoRewrite(longDev.page, LONG_REPO)
     await H.goto(longDev, "")

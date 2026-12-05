@@ -36,7 +36,6 @@ module.exports = {
     await sleep(900)
     // A click that lands wrong opens nothing, or opens the menu and lets it
     // close again; either way the crop below still finds something to frame.
-    // This picture went out once with the menu shut and the take-over card up.
     await expectNoCover(page)
     await expectPanePainted(page)
     await expectMenuOpen(page, "Attach a file")
@@ -45,9 +44,8 @@ module.exports = {
     // opens upwards, so the menu's own extent is the only stable frame. The
     // sidebar comes along because the crop starts at the window's left edge.
     //
-    // Measured once it has stopped moving: this menu re-positions itself about a
-    // second after it opens, and a rect read before that framed it with forty
-    // pixels of dead black where the twelve asked for below were meant to go.
+    // Measured once it has stopped moving: the menu re-positions itself about a
+    // second after it opens, so a rect read earlier frames the wrong box.
     const menu = await steadyBox(() => boxOf(page, ['[role="menu"]']), {
       what: "the row's actions menu",
     })

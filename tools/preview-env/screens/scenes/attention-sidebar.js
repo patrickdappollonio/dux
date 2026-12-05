@@ -26,7 +26,7 @@ module.exports = {
     await sleep(1500)
     await clearToasts(page)
     // Every row the crop will contain, and the word the caption is entirely
-    // about. This picture came back blank once, with nothing to say so.
+    // about: without this, a blank sidebar crops as well as a full one.
     await expectRows(page, SIDEBAR_ORDER)
     await expectStateWord(page, ATTENTION_AGENT, ATTENTION_WORD)
     const side = await boxOf(page, ["[data-slot=sidebar], aside, nav"])

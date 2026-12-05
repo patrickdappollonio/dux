@@ -56,8 +56,8 @@ function list() {
   }
 }
 
-// Reject if the scene has not produced a clip in time, naming the scene: a
-// bare hang says nothing about which of forty-one is stuck.
+// Reject if the scene has not produced a clip in time, naming the scene: a bare
+// hang says nothing about which scene is stuck.
 function withTimeout(promise, name) {
   let timer
   const bell = new Promise((_, reject) => {
@@ -69,20 +69,14 @@ function withTimeout(promise, name) {
   return Promise.race([promise, bell]).finally(() => clearTimeout(timer))
 }
 
-// Park the working cue on one chosen frame before the shutter opens.
+// Park the working cue on one chosen frame before the shutter opens: a still
+// cannot show an animation, and left alone every capture lands on the same
+// unlucky frame, the zero-dot step with an empty slot beside the state word.
 //
-// A still cannot show an animation, so it has to stand for one, and left alone
-// every capture lands on the same unlucky frame: the animations start when the
-// page mounts and the tool shoots at a fixed offset after that, so the docs all
-// came back on the zero-dot step, showing a bare state word with an empty slot
-// beside it that reads as a spacing bug rather than as a cue mid-cycle.
-//
-// The frame chosen is three dots with the glyph and word at full brightness.
-// That pairing is deliberately NOT a real frame of the live cue, where the dots
-// and the dip share one clock and three dots arrive while the word is halfway
-// down: a dimmed word in a still reads as a rendering fault, and what the
-// picture is for is showing the reader what the row says. Applied to every web
-// scene here rather than scene by scene, so a new one cannot forget.
+// The frame chosen is three dots with the glyph and word at full brightness, a
+// deliberately impossible real frame: the live cue dims the word as the third dot
+// arrives, and a dimmed word in a still reads as a rendering fault. Applied to
+// every web scene here, so a new one cannot forget.
 async function freezeWorkingCue(page) {
   await page.addStyleTag({
     content: `
@@ -149,9 +143,8 @@ async function shootOne(scene) {
     await reassert()
     await freezeWorkingCue(page)
     // Again here, whatever the scene did: a toast is never part of a picture,
-    // and the ones that matter arrive on their own schedule. A scene that swept
-    // them before it settled can still be handed one while it waits, and a
-    // GitHub retry notice landed in the middle of a file-drop picture that way.
+    // and the ones that matter arrive on their own schedule, so a scene that
+    // swept them before it settled can still be handed one while it waits.
     await lib.clearToasts(page)
     // The frame is known now, so "on screen" means inside the crop from here on.
     lib.setCaptureClip(clip)
