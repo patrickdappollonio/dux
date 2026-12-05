@@ -431,9 +431,26 @@ pub fn send(
                 )
             });
     }
+    if reply.status == 409 && answered_changed(&reply) {
+        return Err(CliError::new(
+            Exit::Refused,
+            "The provider list changed after this command read it, so nothing was saved.\nRun \
+             the command again to make the change on the list as it is now.",
+        ));
+    }
     Err(client
         .server_error(&reply)
         .unwrap_or_else(|| client.refusal(&reply)))
+}
+
+/// Whether `reply` states that the set changed after it was read; its sentence
+/// is the browser dialog's.
+fn answered_changed(reply: &super::transport::Response) -> bool {
+    #[derive(Deserialize)]
+    struct Refusal {
+        error: String,
+    }
+    serde_json::from_slice::<Refusal>(&reply.body).is_ok_and(|refusal| refusal.error == "changed")
 }
 
 /// Save `planned` in the file while no dux runs, under the running dux's rules.
@@ -654,7 +671,17 @@ mod tests {
             (
                 Reply::json(409, changed),
                 Exit::Refused,
-                "The provider list changed",
+                "The provider list changed after this command read it, so nothing was saved.\n\
+                 Run the command again to make the change on the list as it is now.",
+            ),
+            (
+                Reply::with_headers(
+                    400,
+                    &[(FAILURE_HEADER, Failure::InTheWay.token().to_string())],
+                    "dux is in the middle of another change.",
+                ),
+                Exit::Refused,
+                "dux is in the middle of another change.",
             ),
             (
                 Reply::with_headers(423, &[], "Another device is driving agent feat."),
@@ -701,6 +728,7 @@ mod tests {
             let refused = send(&client, &planned, IfAttached::Refuse).unwrap_err();
             assert_eq!(refused.exit, exit, "{}", refused.message);
             assert!(refused.message.contains(said), "{}", refused.message);
+            assert!(!refused.message.contains("dialog"), "{}", refused.message);
         }
     }
 }

@@ -247,6 +247,37 @@ async fn put_json(app: &axum::Router, uri: &str, payload: &Value) -> (StatusCode
     (status, value)
 }
 
+/// [`put_json`], with the reply's failure header.
+async fn put_json_stated(
+    app: &axum::Router,
+    uri: &str,
+    payload: &Value,
+) -> (StatusCode, Value, Option<String>) {
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(uri)
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::to_vec(payload).expect("serialize PUT body")))
+                .expect("build PUT request"),
+        )
+        .await
+        .expect("execute PUT");
+    let status = resp.status();
+    let failure = resp
+        .headers()
+        .get(dux_core::client::stated::FAILURE_HEADER)
+        .map(|value| value.to_str().expect("a text header").to_string());
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .expect("read PUT body");
+    let value = serde_json::from_slice(&bytes)
+        .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()));
+    (status, value, failure)
+}
+
 fn save_payload_from_get(view: &Value) -> Value {
     let entries: Vec<Value> = view["providers"]
         .as_array()
@@ -2499,8 +2530,13 @@ async fn put_providers_config_write_failure_returns_500_full_sentence_and_rolls_
     );
 }
 
-fn assert_busy_refusal(status: StatusCode, body: &Value, what: &str) {
+fn assert_busy_refusal(status: StatusCode, body: &Value, failure: Option<&str>, what: &str) {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{what}: {body}");
+    assert_eq!(
+        failure,
+        Some(dux_core::client::stated::Failure::InTheWay.token()),
+        "{what}: a program reads that the change was in the way"
+    );
     let msg = body.as_str().unwrap_or_default();
     assert_eq!(
         msg,
@@ -2570,16 +2606,16 @@ async fn put_providers_refuses_a_rename_or_delete_while_agent_tab_or_project_wor
                 entry["renamed_from"] = json!("mytool");
             }
         }
-        let (status, body) = put_json(&h.app, "/api/v1/providers", &rename).await;
-        assert_busy_refusal(status, &body, what);
+        let (status, body, failure) = put_json_stated(&h.app, "/api/v1/providers", &rename).await;
+        assert_busy_refusal(status, &body, failure.as_deref(), what);
 
         let mut delete = save_payload_from_get(&initial);
         delete["providers"]
             .as_array_mut()
             .expect("providers")
             .retain(|p| p["name"] != "mytool");
-        let (status, body) = put_json(&h.app, "/api/v1/providers", &delete).await;
-        assert_busy_refusal(status, &body, what);
+        let (status, body, failure) = put_json_stated(&h.app, "/api/v1/providers", &delete).await;
+        assert_busy_refusal(status, &body, failure.as_deref(), what);
         let raw = std::fs::read_to_string(&h.paths.config_path).expect("read config");
         assert!(raw.contains("[providers.mytool]"), "{what}: {raw}");
 
@@ -2592,6 +2628,30 @@ async fn put_providers_refuses_a_rename_or_delete_while_agent_tab_or_project_wor
         let (status, body) = put_json(&h.app, "/api/v1/providers", &edit).await;
         assert_eq!(status, StatusCode::OK, "{what}: an edit goes ahead: {body}");
     }
+}
+
+/// A save while the configuration reloads is refused with its own sentence,
+/// stated as in the way so a program knows to try again shortly.
+#[tokio::test]
+async fn put_providers_while_the_configuration_reloads_is_stated_as_in_the_way() {
+    let h = harness_with(
+        "[providers.mytool]\ncommand = \"sh\"\n",
+        |_, _| {},
+        |engine| engine.reloading = true,
+    );
+    let (_, initial) = get_json(&h.app, "/api/v1/providers").await;
+    let (status, body, failure) =
+        put_json_stated(&h.app, "/api/v1/providers", &save_payload_from_get(&initial)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body.as_str().unwrap_or_default(),
+        "Configuration is reloading right now, so providers were not saved. Wait for the reload \
+         to finish and try again."
+    );
+    assert_eq!(
+        failure.as_deref(),
+        Some(dux_core::client::stated::Failure::InTheWay.token())
+    );
 }
 
 async fn patch_json(app: &axum::Router, uri: &str, payload: &Value) -> (StatusCode, Value) {

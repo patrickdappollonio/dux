@@ -400,6 +400,15 @@ async fn save_providers(
         Err(WireFailure::Refused(e)) if e.internal => {
             (StatusCode::INTERNAL_SERVER_ERROR, e.message).into_response()
         }
+        Err(WireFailure::Refused(e)) if e.busy => crate::rest_common::with_stated(
+            config_refusal(e.message),
+            &dux_core::client::stated::Stated {
+                failure: dux_core::client::stated::Failure::InTheWay,
+                field: None,
+                done: Vec::new(),
+                not_tried: Vec::new(),
+            },
+        ),
         Err(WireFailure::Refused(e)) => config_refusal(e.message),
         Err(failure) => {
             let stated = dux_core::client::stated::Stated {

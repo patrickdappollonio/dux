@@ -955,6 +955,19 @@ impl std::fmt::Display for StaleSet {
 
 impl std::error::Error for StaleSet {}
 
+/// A change refused because another change is in the way: nothing was written,
+/// and the same change can succeed shortly.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BusyRefusal(pub String);
+
+impl std::fmt::Display for BusyRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for BusyRefusal {}
+
 /// Persistence (config file or SQLite) failure surfaced as HTTP 500 instead of 400.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PersistenceError(pub String);

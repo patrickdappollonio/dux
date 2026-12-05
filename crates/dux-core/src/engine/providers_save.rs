@@ -14,7 +14,7 @@ use crate::ids::{TabId, TabIdRef};
 use crate::model::ProviderKind;
 use crate::status_text::StatusText;
 use crate::wire::{
-    PersistenceError, StaleSet, WireProviderEntry, WireProviderSettings, WireStatus,
+    BusyRefusal, PersistenceError, StaleSet, WireProviderEntry, WireProviderSettings, WireStatus,
     providers_version,
 };
 
@@ -27,6 +27,10 @@ const MAX_NAMED_IN_SUMMARY: usize = 3;
 pub(crate) const PROVIDER_SAVE_BUSY: &str = "dux is in the middle of another change to an agent, a \
      tab or a project, so the provider settings were not saved. Nothing was lost: save again in a \
      moment.";
+
+/// The refusal of a save while the configuration reloads.
+const PROVIDER_SAVE_RELOADING: &str = "Configuration is reloading right now, so providers were \
+     not saved. Wait for the reload to finish and try again.";
 
 fn build_provider_config(
     name: &str,
@@ -649,7 +653,7 @@ impl Engine {
             return Ok(());
         }
         if self.agent_work_in_flight() {
-            anyhow::bail!("{PROVIDER_SAVE_BUSY}");
+            return Err(BusyRefusal(PROVIDER_SAVE_BUSY.to_string()).into());
         }
         Ok(())
     }
@@ -697,10 +701,7 @@ impl Engine {
         version: Option<&str>,
     ) -> anyhow::Result<()> {
         if self.reloading {
-            anyhow::bail!(
-                "Configuration is reloading right now, so providers were not saved. \
-                 Wait for the reload to finish and try again."
-            );
+            return Err(BusyRefusal(PROVIDER_SAVE_RELOADING.to_string()).into());
         }
         if version.is_some_and(|read| read != providers_version(&self.config)) {
             return Err(StaleSet::Providers.into());
@@ -720,10 +721,7 @@ impl Engine {
         version: Option<&str>,
     ) -> anyhow::Result<WireStatus> {
         if self.reloading {
-            anyhow::bail!(
-                "Configuration is reloading right now, so providers were not saved. \
-                 Wait for the reload to finish and try again."
-            );
+            return Err(BusyRefusal(PROVIDER_SAVE_RELOADING.to_string()).into());
         }
         if version.is_some_and(|read| read != providers_version(&self.config)) {
             return Err(StaleSet::Providers.into());

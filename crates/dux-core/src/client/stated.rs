@@ -28,14 +28,18 @@ pub enum Failure {
     NoAnswer,
     /// The request never reached the engine, so the field was not changed.
     NotSent,
+    /// Refused because another change is in the way: nothing was changed, and
+    /// the same request can succeed shortly; the body says why.
+    InTheWay,
 }
 
 impl Failure {
-    const ALL: [Failure; 4] = [
+    const ALL: [Failure; 5] = [
         Failure::Refused,
         Failure::HalfSaved,
         Failure::NoAnswer,
         Failure::NotSent,
+        Failure::InTheWay,
     ];
 
     /// The value of [`FAILURE_HEADER`] that names it.
@@ -45,6 +49,7 @@ impl Failure {
             Failure::HalfSaved => "half-saved",
             Failure::NoAnswer => "no-answer",
             Failure::NotSent => "not-sent",
+            Failure::InTheWay => "in-the-way",
         }
     }
 }
@@ -108,7 +113,7 @@ impl Stated {
     pub(crate) fn sentence(&self, target: &str) -> Option<String> {
         let field = self.field.as_deref().map_or("the change", field_words);
         let mut sentence = match self.failure {
-            Failure::Refused | Failure::HalfSaved => return None,
+            Failure::Refused | Failure::HalfSaved | Failure::InTheWay => return None,
             Failure::NoAnswer => format!(
                 "{target} stopped answering before it said whether {field} was changed, so it \
                  may or may not have been."

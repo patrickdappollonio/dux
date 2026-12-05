@@ -101,6 +101,8 @@ pub(crate) struct WireError {
     pub(crate) message: String,
     pub(crate) attached: Option<Vec<dux_core::attachments::Blocker>>,
     pub(crate) internal: bool,
+    /// Another change is in the way; the same change can succeed shortly.
+    pub(crate) busy: bool,
 }
 
 impl From<String> for WireError {
@@ -109,6 +111,7 @@ impl From<String> for WireError {
             message,
             attached: None,
             internal: false,
+            busy: false,
         }
     }
 }
@@ -4488,6 +4491,7 @@ fn handle_apply_wire_request(
             internal: e
                 .downcast_ref::<dux_core::wire::PersistenceError>()
                 .is_some(),
+            busy: e.downcast_ref::<dux_core::wire::BusyRefusal>().is_some(),
             message: e.to_string(),
         }
     });
