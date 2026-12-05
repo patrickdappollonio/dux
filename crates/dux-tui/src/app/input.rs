@@ -7525,6 +7525,7 @@ impl App {
         } else {
             self.set_info(format!("Macro \"{name}\" saved."));
         }
+        self.notify_companion(&dux_core::engine::EventReaction::SettingsChanged);
     }
 
     fn handle_confirm_delete_macro_key(&mut self, key: KeyEvent) -> bool {
@@ -7597,6 +7598,7 @@ impl App {
         } else {
             self.set_info(format!("Macro \"{name}\" deleted."));
         }
+        self.notify_companion(&dux_core::engine::EventReaction::SettingsChanged);
         false
     }
 
@@ -12888,6 +12890,7 @@ impl App {
         self.engine
             .config_writer
             .save_lazy(self.engine.config.clone());
+        self.notify_companion(&dux_core::engine::EventReaction::SettingsChanged);
     }
 
     /// Flip `ui.always_show_tab_strip` and persist it to `config.toml`, as the
@@ -12898,6 +12901,7 @@ impl App {
         self.engine
             .config_writer
             .save_lazy(self.engine.config.clone());
+        self.notify_companion(&dux_core::engine::EventReaction::SettingsChanged);
         let state = if next { "enabled" } else { "disabled" };
         let palette_key = self.bindings.label_for(Action::OpenPalette);
         self.set_ui_hint(format!(
@@ -12914,6 +12918,7 @@ impl App {
         self.engine
             .config_writer
             .save_lazy(self.engine.config.clone());
+        self.notify_companion(&dux_core::engine::EventReaction::SettingsChanged);
         let palette_key = self.bindings.label_for(Action::OpenPalette);
         let message = if next {
             format!(
@@ -12937,6 +12942,7 @@ impl App {
         self.engine
             .config_writer
             .save_lazy(self.engine.config.clone());
+        self.notify_companion(&dux_core::engine::EventReaction::SettingsChanged);
         let palette_key = self.bindings.label_for(Action::OpenPalette);
         if !next {
             self.set_ui_hint(format!(

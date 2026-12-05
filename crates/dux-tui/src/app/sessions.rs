@@ -4044,6 +4044,12 @@ impl App {
         // (success or rollback error); surface that and do NOT set a trailing Busy,
         // which would never clear (the work already completed).
         let reaction = self.engine.apply(Command::PersistGlobalEnv { env })?;
+        if matches!(
+            &reaction,
+            dux_core::engine::EventReaction::Status(status) if status.tone == StatusTone::Info
+        ) {
+            self.notify_companion(&dux_core::engine::EventReaction::SettingsChanged);
+        }
         self.apply_reaction(reaction);
         Ok(())
     }
