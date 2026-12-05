@@ -22,14 +22,6 @@ pub enum ScrollHint {
     AtBottom,
 }
 
-impl ScrollHint {
-    /// Whether the surface can be scrolled at all.
-    #[must_use]
-    pub fn is_scrollable(self) -> bool {
-        !matches!(self, Self::NotScrollable)
-    }
-}
-
 /// Classify a scrollable surface from `offset`, `viewport` and `total`, all in
 /// one unit: wrapped visual lines for paragraph surfaces, whole items for lists.
 /// An offset past the last position reads as [`ScrollHint::AtBottom`].
@@ -124,18 +116,6 @@ mod tests {
         assert_eq!(scroll_hint(7, 4, 10), ScrollHint::AtBottom);
         assert_eq!(scroll_hint(1_000, 4, 10), ScrollHint::AtBottom);
         assert_eq!(scroll_hint(usize::MAX, 4, 10), ScrollHint::AtBottom);
-    }
-
-    #[test]
-    fn is_scrollable_agrees_with_the_classification() {
-        assert!(!ScrollHint::NotScrollable.is_scrollable());
-        for hint in [
-            ScrollHint::MoreBelow,
-            ScrollHint::BothWays,
-            ScrollHint::AtBottom,
-        ] {
-            assert!(hint.is_scrollable(), "{hint:?} means content is off-screen");
-        }
     }
 
     #[test]

@@ -442,13 +442,8 @@ impl CaseRule {
 }
 
 /// A key two spellings of one relative path share under [`spelled_same`]'s
-/// comparison, for names read from disk against paths git reports.
-pub fn case_key(path: &Path) -> PathBuf {
-    case_key_with(path, CaseRule::of_this_platform())
-}
-
-/// [`case_key`] with the case rule spelled out, so it can be tested on either
-/// platform.
+/// comparison, for names read from disk against paths git reports, with the
+/// case rule spelled out so it can be tested on either platform.
 pub(crate) fn case_key_with(path: &Path, case: CaseRule) -> PathBuf {
     if case == CaseRule::Exact {
         return path.to_path_buf();
@@ -550,11 +545,6 @@ impl WorktreeOps {
         if released {
             self.inner.changed.notify_all();
         }
-    }
-
-    /// The path `owner` holds, when it holds one.
-    pub fn owner_path(&self, owner: &HoldOwner) -> Option<PathBuf> {
-        self.lock().owners.get(owner).cloned()
     }
 
     /// Record that `old` was renamed to `new` for the worktree `owner` holds;

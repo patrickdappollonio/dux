@@ -58,11 +58,6 @@ impl QuietSurfaces {
         tui: true,
     };
 
-    /// Whether this status is shown everywhere.
-    pub fn is_loud(&self) -> bool {
-        !self.web && !self.tui
-    }
-
     /// Whether the web shows this status; the wire omits the `quiet` field when
     /// it does.
     #[expect(

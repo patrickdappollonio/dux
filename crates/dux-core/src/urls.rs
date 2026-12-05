@@ -21,12 +21,6 @@ pub const RELEASES: &str = "https://github.com/patrickdappollonio/dux/releases";
 /// server instead of the network.
 pub const GITHUB_API_BASE: &str = "https://api.github.com";
 
-/// The web page for one release tag, e.g. `v0.6.0`; prefer the API's `html_url`
-/// when you have it, as this needs only the version string.
-pub fn release_tag(version: &str) -> String {
-    format!("{RELEASES}/tag/{version}")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -43,13 +37,5 @@ mod tests {
     fn repo_urls_are_built_from_the_one_slug() {
         assert!(REPO.ends_with(REPO_SLUG), "{REPO} must name {REPO_SLUG}");
         assert_eq!(RELEASES, format!("{REPO}/releases"));
-    }
-
-    #[test]
-    fn release_tag_points_at_the_versions_own_page() {
-        assert_eq!(
-            release_tag("v0.6.0"),
-            "https://github.com/patrickdappollonio/dux/releases/tag/v0.6.0"
-        );
     }
 }

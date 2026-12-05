@@ -91,16 +91,6 @@ impl ScratchDirs {
     pub fn push(&mut self, dir: impl Into<ScratchDir>) {
         self.0.push(dir.into());
     }
-
-    /// How many directories are held.
-    pub fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    /// Whether none are held.
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
 }
 
 impl<D: Into<ScratchDir>> From<D> for ScratchDirs {
