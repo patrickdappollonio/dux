@@ -2352,9 +2352,7 @@ impl Engine {
             } => {
                 // A removed project takes its terminals with it, or they would be
                 // orphaned with no sidebar row and no owner to route through.
-                self.begin_close_project_terminals(project_id);
-                self.projects.retain(|p| p.id != *project_id);
-                self.sync_missing_provider_warning();
+                self.remove_project_from_runtime(project_id);
                 ProjectPersistenceView::Removed {
                     project_name: project_name.clone(),
                 }
@@ -2363,9 +2361,7 @@ impl Engine {
                 project_id,
                 project_name,
             } => {
-                self.begin_close_project_terminals(project_id);
-                self.projects.retain(|p| p.id != *project_id);
-                self.sync_missing_provider_warning();
+                self.remove_project_from_runtime(project_id);
                 ProjectPersistenceView::Deleted {
                     project_name: project_name.clone(),
                 }
