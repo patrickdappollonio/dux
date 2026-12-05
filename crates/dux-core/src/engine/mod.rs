@@ -6203,6 +6203,19 @@ impl Engine {
         self.sessions.iter().find(|s| s.id == session_id)
     }
 
+    /// The display label of `session_id`, or `None` for an unknown id.
+    pub(crate) fn session_label(&self, session_id: &str) -> Option<String> {
+        self.session_by_id(session_id)
+            .map(crate::model::AgentSession::display_label)
+    }
+
+    /// The display label of `session_id`, falling back to the id itself when no
+    /// such agent exists.
+    pub(crate) fn session_label_or_id(&self, session_id: &str) -> String {
+        self.session_label(session_id)
+            .unwrap_or_else(|| session_id.to_string())
+    }
+
     /// Whether `tab_id` names `session`'s session-slot tab; the engine-side spelling
     /// of the session's own check, so no call site compares a tab id inline.
     pub fn is_slot_tab(&self, session: &AgentSession, tab_id: &TabIdRef) -> bool {

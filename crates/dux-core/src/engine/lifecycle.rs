@@ -1076,10 +1076,7 @@ impl Engine {
             return (None, tab_id.as_str().to_string());
         };
         let session = self.sessions.iter().find(|s| s.id == sid);
-        let branch = session.map_or_else(
-            || sid.to_string(),
-            crate::model::AgentSession::display_label,
-        );
+        let branch = self.session_label_or_id(sid);
         let label = if self.is_slot_tab_of(SessionIdRef::new(sid), tab_id) {
             branch
         } else {
@@ -1383,12 +1380,7 @@ impl Engine {
     /// Ask one agent to shut down from outside its own app, leaving it in the list
     /// as `Detached`; every live tab is `SIGTERMed` and the reaper force-kills the rest.
     pub fn begin_detach_session(&mut self, session_id: &str) -> DetachSessionOutcome {
-        let Some(label) = self
-            .sessions
-            .iter()
-            .find(|s| s.id == session_id)
-            .map(super::super::model::AgentSession::display_label)
-        else {
+        let Some(label) = self.session_label(session_id) else {
             return DetachSessionOutcome::UnknownSession;
         };
         // Tabs a working-copy recreate is restarting are dormant while their old
@@ -1444,12 +1436,7 @@ impl Engine {
     /// End every one of an agent's provider processes AT ONCE and leave it Detached:
     /// the panic button's path, with no grace; an in-flight polite detach is overtaken.
     pub(crate) fn force_detach_session(&mut self, session_id: &str) -> ForceDetachOutcome {
-        let Some(label) = self
-            .sessions
-            .iter()
-            .find(|s| s.id == session_id)
-            .map(super::super::model::AgentSession::display_label)
-        else {
+        let Some(label) = self.session_label(session_id) else {
             return ForceDetachOutcome::UnknownSession;
         };
         let tabs = self.tab_ids_for_session(session_id);
@@ -2229,10 +2216,7 @@ impl Engine {
                 })
                 .into_reaction();
         }
-        let label = self.session_by_id(session_id).map_or_else(
-            || session_id.to_string(),
-            super::super::model::AgentSession::display_label,
-        );
+        let label = self.session_label_or_id(session_id);
         for (id, _) in &tabs {
             let owner = self.terminating_owner_for_tab(session_id, id.as_ref_id());
             self.begin_close_provider(id, label.clone(), Some(owner));
@@ -2511,10 +2495,7 @@ impl Engine {
     ) -> Option<crate::status_text::StatusText> {
         let restart = self.restart_awaiting(tab_id)?;
         let (_, provider) = restart.tabs.iter().find(|(id, _)| id == tab_id)?;
-        let label = self.session_by_id(&restart.session_id).map_or_else(
-            || restart.session_id.clone(),
-            super::super::model::AgentSession::display_label,
-        );
+        let label = self.session_label_or_id(&restart.session_id);
         Some(crate::working_copy::restart_pending_launch_refusal(
             &label,
             provider.as_str(),
