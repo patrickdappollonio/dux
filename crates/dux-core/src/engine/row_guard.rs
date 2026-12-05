@@ -32,6 +32,9 @@ pub enum RowChange {
     /// A new order for every terminal: the row of each agent whose own
     /// terminals would change places.
     TerminalOrder(Vec<String>),
+    /// A whole sidebar order: as [`Self::TerminalOrder`] for its terminals,
+    /// unless its lists are stale, which the order's own check refuses first.
+    SidebarOrder(Box<crate::wire::SidebarOrder>),
     /// Starting this agent: its row, and the row of every agent running in
     /// its folder, which a start stops.
     StartAgent(String),
@@ -192,7 +195,7 @@ pub fn row_change(command: &WireCommand) -> RowChange {
         // Placing a project or standalone row, like `PlaceTerminalInList`, changes
         // no row; only an agent's own terminals changing places does.
         WireCommand::ApplySidebarOrder { order } => {
-            RowChange::TerminalOrder(order.terminal_ids.clone())
+            RowChange::SidebarOrder(Box::new(order.clone()))
         }
         // Ends every agent and terminal of the project.
         WireCommand::RemoveProject { project_id } | WireCommand::DeleteProject { project_id } => {
@@ -373,6 +376,15 @@ impl Engine {
                 .into_iter()
                 .map(|row| (row, Reach::Named))
                 .collect(),
+            RowChange::SidebarOrder(order) => {
+                if self.check_sidebar_order_is_current(order).is_err() {
+                    return Vec::new();
+                }
+                self.agents_reordered_by(&order.terminal_ids)
+                    .into_iter()
+                    .map(|row| (row, Reach::Named))
+                    .collect()
+            }
             RowChange::StartAgent(session_id) => {
                 let mut rows = named(RowKey::Agent(session_id.clone()));
                 rows.extend(self.agents_a_start_would_stop(session_id));

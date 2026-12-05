@@ -3216,10 +3216,7 @@ fn session_model(agent: &Agent) -> AgentSession {
 fn list_terminals(terminals: &[Terminal]) -> Vec<ListTerminal> {
     let mut folded: Vec<ListTerminal> = Vec::new();
     for terminal in terminals {
-        if matches!(terminal.owner, Owner::Session { .. }) {
-            continue;
-        }
-        // Every project and standalone terminal gets a row when it opens.
+        // Only a project or standalone terminal is a tab of a row.
         let Some(row) = &terminal.row else {
             continue;
         };
@@ -6203,6 +6200,36 @@ mod ordering_tests {
             agent("a2", "beta", "a2-slot", &["a2-slot"]),
         ];
         dux_that_takes(vec![sessions(&stored)], &[], "manual")
+    }
+
+    #[test]
+    fn a_stopped_agent_with_a_terminal_keeps_its_place_among_the_running_rows() {
+        let mut idle: Value = serde_json::from_str(&agent_with_status(
+            "ai",
+            "idle",
+            "ai-slot",
+            &["ai-slot"],
+            "exited",
+        ))
+        .unwrap();
+        idle["terminals"] = json!([{
+            "id": "t9",
+            "owner": { "kind": "session", "session_id": "ai" },
+            "label": "Docked",
+        }]);
+        let stored = vec![
+            agent("a1", "alpha", "a1-slot", &["a1-slot"]),
+            idle.to_string(),
+            agent("a2", "beta", "a2-slot", &["a2-slot"]),
+        ];
+        let dux = dux_that_takes(vec![sessions(&stored)], &[], "manual");
+        let planned = agents_move(&dux.client, "alpha", MoveTo::Bottom).unwrap();
+        assert_eq!(
+            apply(&dux, &planned).unwrap(),
+            "Moved agent alpha to position 3 of 3 in the sidebar. The sidebar is now in your own manual order.\n"
+        );
+        let posts = posts(&dux);
+        assert_eq!(body(&posts[0])["session_ids"], json!(["ai", "a2", "a1"]));
     }
 
     #[test]

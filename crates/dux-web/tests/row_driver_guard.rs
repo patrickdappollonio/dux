@@ -701,14 +701,15 @@ fn sidebar_order_request(terminals: &Terminals) -> Ask {
         standalone,
         ..
     } = terminals;
+    let before = json!([docked, docked_too, of_project, standalone]);
     let order = json!([docked_too, docked, of_project, standalone]);
     post(
         "apply_sidebar_order",
         "/api/v1/sidebar/order".into(),
         json!({
             "expected_session_ids": ["s1"],
-            "expected_terminal_ids": order,
-            "expected_sort": "manual",
+            "expected_terminal_ids": before,
+            "expected_sort": "active",
             "session_ids": ["s1"],
             "terminal_ids": order,
             "placements": [],
@@ -1269,6 +1270,38 @@ async fn placing_a_driven_terminal_row_is_not_a_change_to_it() {
     )
     .await;
     assert_eq!(answer.0, 200, "a sidebar order placing it: {}", answer.1);
+}
+
+/// A sidebar order the command read before the agent's terminals changed is
+/// refused as a changed list, not as a driven agent.
+#[tokio::test]
+async fn a_stale_sidebar_order_is_refused_as_changed_over_a_driven_agent() {
+    let (addr, _tmp) = boot().await;
+    let docked = create_terminal(addr, "/api/v1/sessions/s1/terminals").await;
+    let mut driver = Page::open(addr, FIREFOX).await;
+    let socket = driver.show(addr, "/ws/sessions/s1/pty").await;
+    driver.type_into(socket).await;
+    wait_until_driving(addr, &driver.events, 1).await;
+
+    let stale = json!({
+        "expected_session_ids": ["s1"],
+        "expected_terminal_ids": [],
+        "expected_sort": "active",
+        "session_ids": ["s1"],
+        "terminal_ids": [],
+        "placements": [],
+        "sort": "manual",
+    });
+    let (status, body) = send(
+        addr,
+        &Method::POST,
+        "/api/v1/sidebar/order?operation=1",
+        Some(&stale),
+        As::Nobody,
+    )
+    .await;
+    assert_eq!(status, 409, "{docked}: {body}");
+    assert!(body.contains("\"changed\""), "{body}");
 }
 
 /// The driver's own requests go through, one per way a change reaches the

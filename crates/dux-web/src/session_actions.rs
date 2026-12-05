@@ -1832,6 +1832,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_command_line_sidebar_order_refuses_a_stale_agent_or_terminal_list_as_changed() {
+        let (_tmp, app) = router_no_auth();
+        let sort = {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/api/v1/bootstrap")
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            body["agent_sort"].clone()
+        };
+        for (sessions, terminals) in [(vec!["gone"], vec![]), (vec![], vec!["gone"])] {
+            let body = serde_json::json!({
+                "expected_session_ids": sessions,
+                "expected_terminal_ids": terminals,
+                "expected_sort": sort,
+                "session_ids": sessions,
+                "terminal_ids": terminals,
+                "placements": [],
+                "sort": "manual",
+            });
+            let request = Request::builder()
+                .method("POST")
+                .uri("/api/v1/sidebar/order?operation=1")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap();
+            let resp = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::CONFLICT);
+            let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["error"], "changed", "{body}");
+        }
+    }
+
+    #[tokio::test]
     async fn rerun_startup_command_404_for_unknown_session() {
         let (_tmp, app) = router_no_auth();
         let resp = app

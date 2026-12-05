@@ -2137,6 +2137,34 @@ impl Engine {
         self.reorder_agent_tabs(session_id, tab_ids)
     }
 
+    fn current_agent_sort_name(&self) -> String {
+        crate::config_effective::agent_sort_name(crate::config_effective::effective_agent_sort(
+            &self.config.ui.agent_sort,
+        ))
+        .to_string()
+    }
+
+    /// Whether every list the order was computed from is still the engine's.
+    pub(crate) fn check_sidebar_order_is_current(
+        &self,
+        order: &crate::wire::SidebarOrder,
+    ) -> anyhow::Result<()> {
+        use crate::wire::StaleOrder;
+        let sessions: Vec<String> = self.sessions.iter().map(|s| s.id.clone()).collect();
+        let terminals: Vec<String> = self
+            .terminal_views()
+            .into_iter()
+            .map(|terminal| terminal.id)
+            .collect();
+        if sessions != order.expected_session_ids
+            || terminals != order.expected_terminal_ids
+            || self.current_agent_sort_name() != order.expected_sort
+        {
+            anyhow::bail!(StaleOrder);
+        }
+        Ok(())
+    }
+
     /// [`Command::ApplySidebarOrder`]'s one step: check that every list is still
     /// the one the command read, validate the whole new order, and only then
     /// apply it.
@@ -2147,25 +2175,14 @@ impl Engine {
         use crate::model::TerminalOwnerRef;
         use crate::wire::StaleOrder;
 
+        self.check_sidebar_order_is_current(&order)?;
         let current_sessions: Vec<String> = self.sessions.iter().map(|s| s.id.clone()).collect();
-        if current_sessions != order.expected_session_ids {
-            anyhow::bail!(StaleOrder);
-        }
         let current_terminals: Vec<String> = self
             .terminal_views()
             .into_iter()
             .map(|terminal| terminal.id)
             .collect();
-        if current_terminals != order.expected_terminal_ids {
-            anyhow::bail!(StaleOrder);
-        }
-        let current_sort = crate::config_effective::agent_sort_name(
-            crate::config_effective::effective_agent_sort(&self.config.ui.agent_sort),
-        )
-        .to_string();
-        if current_sort != order.expected_sort {
-            anyhow::bail!(StaleOrder);
-        }
+        let current_sort = self.current_agent_sort_name();
         if crate::config_effective::parse_agent_sort(&order.sort).is_none() {
             let known: Vec<&str> = crate::config_effective::AGENT_SORTS
                 .iter()

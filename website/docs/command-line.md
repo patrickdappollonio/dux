@@ -291,7 +291,7 @@ The command line cannot take over. Add --dangerously-ignore-connected to make th
 ```
 
 That covers `dux agents start`, `stop` and `rm`, `dux agents tabs add`, `start`, `stop`,
-`make-first` and `rm`, `dux terminals add --agent` and `--row`, and `dux terminals rm`,
+`make-first`, `move` and `rm`, `dux terminals add --agent` and `--row`, and `dux terminals rm`,
 with or without `--row`. It also covers a command that would
 reach a driven agent without naming it: `dux projects rm` on the project it is in, and
 `dux agents start` on another agent that runs in the same folder, which would stop it;
