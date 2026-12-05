@@ -1782,8 +1782,6 @@ impl Engine {
     /// Snapshot the running provider configuration, shipped defaults for
     /// built-ins, current usage across projects/agents/tabs, and save version.
     pub fn providers_view(&self) -> ProvidersView {
-        let default_provider = self.config.default_provider().as_str().to_string();
-        let version = crate::wire::providers_version(&self.config);
         let mut sorted_tabs: Vec<&crate::model::AgentTab> = self.agent_tabs.values().collect();
         sorted_tabs.sort_by(|a, b| {
             a.session_id
@@ -1792,73 +1790,85 @@ impl Engine {
                 .then_with(|| a.id.cmp(&b.id))
         });
 
-        let providers = self
-            .config
-            .providers
-            .commands
-            .iter()
-            .map(|(name, cfg)| {
-                let shipped = crate::config::shipped_provider_config(name)
-                    .map(|stock| ProviderSettingsView::from_config(&stock));
-                let built_in = shipped.is_some();
-                let projects = self
-                    .projects
-                    .iter()
-                    .filter(|p| {
-                        p.explicit_default_provider
-                            .as_ref()
-                            .is_some_and(|explicit| explicit.as_str() == name)
-                    })
-                    .map(|p| ProviderProjectUseView {
-                        id: p.id.clone(),
-                        name: p.name.clone(),
-                    })
-                    .collect();
-                let agents = self
-                    .sessions
-                    .iter()
-                    .filter(|s| s.provider.as_str() == name)
-                    .map(|s| ProviderAgentUseView {
-                        id: s.id.clone(),
-                        name: s.display_label(),
-                        running: self.tab_is_live(s.slot_tab_id()),
-                    })
-                    .collect();
-                let tabs = sorted_tabs
-                    .iter()
-                    .filter(|tab| tab.provider.as_str() == name)
-                    .map(|tab| {
-                        let agent_name = self
-                            .session_by_id(&tab.session_id)
-                            .map_or_else(|| tab.session_id.clone(), AgentSession::display_label);
-                        ProviderTabUseView {
-                            id: tab.id.clone(),
-                            session_id: tab.session_id.clone(),
-                            agent_name,
-                            running: self.tab_is_live(TabIdRef::new(&tab.id)),
-                        }
-                    })
-                    .collect();
-                ProviderEntryView {
-                    name: name.clone(),
-                    built_in,
-                    settings: ProviderSettingsView::from_config(cfg),
-                    shipped,
-                    usage: ProviderUsageView {
-                        is_default: default_provider == *name,
-                        projects,
-                        agents,
-                        tabs,
-                    },
-                }
-            })
-            .collect();
+        providers_view_of(&self.config, |name| {
+            let projects = self
+                .projects
+                .iter()
+                .filter(|p| {
+                    p.explicit_default_provider
+                        .as_ref()
+                        .is_some_and(|explicit| explicit.as_str() == name)
+                })
+                .map(|p| ProviderProjectUseView {
+                    id: p.id.clone(),
+                    name: p.name.clone(),
+                })
+                .collect();
+            let agents = self
+                .sessions
+                .iter()
+                .filter(|s| s.provider.as_str() == name)
+                .map(|s| ProviderAgentUseView {
+                    id: s.id.clone(),
+                    name: s.display_label(),
+                    running: self.tab_is_live(s.slot_tab_id()),
+                })
+                .collect();
+            let tabs = sorted_tabs
+                .iter()
+                .filter(|tab| tab.provider.as_str() == name)
+                .map(|tab| {
+                    let agent_name = self
+                        .session_by_id(&tab.session_id)
+                        .map_or_else(|| tab.session_id.clone(), AgentSession::display_label);
+                    ProviderTabUseView {
+                        id: tab.id.clone(),
+                        session_id: tab.session_id.clone(),
+                        agent_name,
+                        running: self.tab_is_live(TabIdRef::new(&tab.id)),
+                    }
+                })
+                .collect();
+            ProviderUsageView {
+                is_default: false,
+                projects,
+                agents,
+                tabs,
+            }
+        })
+    }
+}
 
-        ProvidersView {
-            default_provider,
-            version,
-            providers,
-        }
+/// The provider set of `config` with its save version, each entry's uses as
+/// `uses_of` finds them for its name; `is_default` is filled in here.
+pub(crate) fn providers_view_of(
+    config: &crate::config::Config,
+    mut uses_of: impl FnMut(&str) -> ProviderUsageView,
+) -> ProvidersView {
+    let default_provider = config.default_provider().as_str().to_string();
+    let providers = config
+        .providers
+        .commands
+        .iter()
+        .map(|(name, cfg)| {
+            let shipped = crate::config::shipped_provider_config(name)
+                .map(|stock| ProviderSettingsView::from_config(&stock));
+            ProviderEntryView {
+                name: name.clone(),
+                built_in: shipped.is_some(),
+                settings: ProviderSettingsView::from_config(cfg),
+                shipped,
+                usage: ProviderUsageView {
+                    is_default: default_provider == *name,
+                    ..uses_of(name)
+                },
+            }
+        })
+        .collect();
+    ProvidersView {
+        version: crate::wire::providers_version(config),
+        default_provider,
+        providers,
     }
 }
 
@@ -2126,6 +2136,49 @@ mod tests {
         assert_eq!(boot.macros[0].name, "fresh");
         assert_eq!(boot.macros[0].text, "reloaded");
         assert_eq!(boot.macros[0].surface, "both");
+    }
+
+    /// The listing a stopped dux builds from `config.toml` is the running dux's
+    /// own for the same file, but for the agents and tabs only the running one knows.
+    #[test]
+    fn the_file_s_provider_listing_is_the_running_dux_s() {
+        use crate::model::ProviderKind;
+
+        let (mut engine, _tmp) = test_engine();
+        engine.config.providers.commands.insert(
+            "mytool".to_string(),
+            crate::config::ProviderCommandConfig {
+                command: "my-cli".to_string(),
+                install_hint: Some("brew install my-cli".to_string()),
+                ..Default::default()
+            },
+        );
+        engine.config.defaults.provider = "mytool".to_string();
+        engine.config.projects.push(crate::config::ProjectConfig {
+            id: "p1".to_string(),
+            path: "/repo".to_string(),
+            name: Some("p1-name".to_string()),
+            default_provider: Some("mytool".to_string()),
+            leading_branch: None,
+            auto_reopen_agents: None,
+            startup_command: None,
+            env: BTreeMap::new(),
+        });
+        let mut project = sample_project("p1", "/repo");
+        project.explicit_default_provider = Some(ProviderKind::new("mytool"));
+        engine.projects.push(project);
+
+        let from_file = crate::config_resources::providers_view(&crate::config_resources::ConfigFile {
+            raw: String::new(),
+            config: engine.config.clone(),
+        });
+        assert_eq!(from_file, engine.providers_view());
+        let mytool = from_file
+            .providers
+            .iter()
+            .find(|entry| entry.name == "mytool")
+            .expect("mytool is listed");
+        assert!(mytool.usage.is_default && mytool.usage.projects.len() == 1);
     }
 
     #[test]

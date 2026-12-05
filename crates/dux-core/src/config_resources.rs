@@ -237,52 +237,25 @@ pub fn providers(file: &ConfigFile) -> Vec<ProviderItem> {
 /// The providers of a loaded file as a provider change reads them: the projects that use
 /// each are known, its agents and tabs are not, as dux keeps those in its session database.
 pub fn providers_view(file: &ConfigFile) -> crate::viewmodel::ProvidersView {
-    use crate::viewmodel::{
-        ProviderEntryView, ProviderProjectUseView, ProviderSettingsView, ProviderUsageView,
-    };
     let config = &file.config;
-    let default_provider = config.default_provider().as_str().to_string();
-    let providers = config
-        .providers
-        .commands
-        .iter()
-        .map(|(name, settings)| {
-            let shipped = crate::config::shipped_provider_config(name)
-                .map(|stock| ProviderSettingsView::from_config(&stock));
-            let projects = config
-                .projects
-                .iter()
-                .filter(|project| project.default_provider.as_deref() == Some(name.as_str()))
-                .map(|project| ProviderProjectUseView {
-                    id: project.id.clone(),
-                    name: project.name.clone().unwrap_or_else(|| {
-                        Path::new(&project.path)
-                            .file_name()
-                            .and_then(|name| name.to_str())
-                            .unwrap_or("project")
-                            .to_string()
-                    }),
-                })
-                .collect();
-            ProviderEntryView {
-                name: name.clone(),
-                built_in: shipped.is_some(),
-                settings: ProviderSettingsView::from_config(settings),
-                shipped,
-                usage: ProviderUsageView {
-                    is_default: default_provider == *name,
-                    projects,
-                    agents: Vec::new(),
-                    tabs: Vec::new(),
-                },
-            }
-        })
-        .collect();
-    crate::viewmodel::ProvidersView {
-        version: crate::wire::providers_version(config),
-        default_provider,
-        providers,
-    }
+    crate::viewmodel::providers_view_of(config, |name| crate::viewmodel::ProviderUsageView {
+        projects: config
+            .projects
+            .iter()
+            .filter(|project| project.default_provider.as_deref() == Some(name))
+            .map(|project| crate::viewmodel::ProviderProjectUseView {
+                id: project.id.clone(),
+                name: project.name.clone().unwrap_or_else(|| {
+                    Path::new(&project.path)
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("project")
+                        .to_string()
+                }),
+            })
+            .collect(),
+        ..crate::viewmodel::ProviderUsageView::default()
+    })
 }
 
 /// Save `entries` as the whole provider set in the file, under the rules and with the
