@@ -22,6 +22,15 @@ use crate::worker::WorkerEvent;
 const QUIT_GIT_WAIT: Duration = Duration::from_secs(30);
 
 impl Engine {
+    /// The projects as `(name, path)` pairs, the shape the removal and checkout
+    /// guards ask their occupancy questions in.
+    fn project_name_paths(&self) -> Vec<(String, String)> {
+        self.projects
+            .iter()
+            .map(|project| (project.name.clone(), project.path.clone()))
+            .collect()
+    }
+
     /// What occupies `folder` or anything inside it, or `None` when it is free:
     /// the one occupancy question every removal path asks, so none can disagree.
     pub(crate) fn folder_occupant(
@@ -30,11 +39,7 @@ impl Engine {
         removing: Option<&str>,
         stopping: StoppingProcesses,
     ) -> Option<Occupant> {
-        let projects: Vec<(String, String)> = self
-            .projects
-            .iter()
-            .map(|project| (project.name.clone(), project.path.clone()))
-            .collect();
+        let projects: Vec<(String, String)> = self.project_name_paths();
         occupant_in(
             folder,
             removing,
@@ -808,10 +813,7 @@ impl Engine {
             self.paths.sessions_db_path.clone(),
             self.removal_coordination.ops.clone(),
             self.sessions.clone(),
-            self.projects
-                .iter()
-                .map(|project| (project.name.clone(), project.path.clone()))
-                .collect(),
+            self.project_name_paths(),
             self.pty_occupants(),
         )
     }
@@ -827,11 +829,7 @@ impl Engine {
         let occupant = if link {
             // A link: what is recorded at the link's own path or through it,
             // never what its target holds (that stays where it is).
-            let projects: Vec<(String, String)> = self
-                .projects
-                .iter()
-                .map(|project| (project.name.clone(), project.path.clone()))
-                .collect();
+            let projects: Vec<(String, String)> = self.project_name_paths();
             link_occupant_in(
                 target,
                 None,
