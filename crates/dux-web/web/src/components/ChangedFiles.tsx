@@ -308,10 +308,10 @@ interface FileRowProps {
   onEdit: (path: string) => void
   depth: number
   expanded: boolean
-  onToggleExpand?: (file: ChangedFileView) => void
+  onToggleExpand: (file: ChangedFileView) => void
   contentsId?: string
   refreshError?: string | null
-  onRetryFolder?: (file: ChangedFileView) => void
+  onRetryFolder: (file: ChangedFileView) => void
   // Passed as primitives rather than GridRowProps so memoized FileRow skips unchanged renders.
   rowIndex: number
   active: boolean
@@ -406,7 +406,7 @@ const FileRow = memo(function FileRow({
   }
 
   const folderCount = folderCountLabel(file)
-  const expandable = onToggleExpand !== undefined && isExpandable(file)
+  const expandable = isExpandable(file)
   const showEdit = kind !== "deleted" && folderCount === null
   const showStageAction = action === "unstage" || stageActsOn(file)
   const showDiscard = action === "stage" && discardActsOn(file)
@@ -446,7 +446,7 @@ const FileRow = memo(function FileRow({
         expanded={expanded}
         contentsId={contentsId}
         inTabOrder={inTabOrder}
-        onToggle={() => onToggleExpand?.(file)}
+        onToggle={() => onToggleExpand(file)}
         chevron={
           <ChevronRight
             aria-hidden
@@ -496,7 +496,7 @@ const FileRow = memo(function FileRow({
 
       {/* Cell pads 8px each side (16px with row gap) to keep clear of adjacent
         * click targets: the folder toggle on the left and the ⋯ trigger on the right. */}
-      {refreshError !== null && onRetryFolder && (
+      {refreshError !== null && (
         <div role="gridcell" className="shrink-0 px-2">
           <SimpleTooltip content={refreshError}>
             <RetryButton
