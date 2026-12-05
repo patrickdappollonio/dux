@@ -86,7 +86,9 @@ describe("the encoding menu's reasons", () => {
     expect(encodingBusyReason("save")).toBe(
       "This file is being saved. Choose an encoding once the save has finished.",
     )
-    expect(encodingBusyReason("convert")).toBe(encodingBusyReason("save"))
+    expect(encodingBusyReason("convert")).toBe(
+      "This file is being saved. Choose an encoding once the save has finished.",
+    )
     expect(encodingBusyReason("reopen")).toBe(
       "This file is being reopened in another encoding. Choose an encoding once it has finished.",
     )

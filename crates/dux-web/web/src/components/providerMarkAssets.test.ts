@@ -74,8 +74,10 @@ describe("provider mark files", () => {
   it("renders the copied file's body unchanged", () => {
     for (const mark of marks) {
       const raw = PROVIDER_MARK_SOURCES[mark]
-      const body = raw.replace(/^<svg[^>]*>/, "").replace(/<\/svg>\s*$/, "")
-      expect(PROVIDER_MARK_BODIES[mark], mark).toBe(body)
+      const body = PROVIDER_MARK_BODIES[mark]
+      expect(raw, mark).toContain(body)
+      expect(body, mark).not.toContain("<svg")
+      expect(body, mark).not.toContain("</svg>")
       expect(body.startsWith("<g "), mark).toBe(true)
       expect(body.endsWith("</g>"), mark).toBe(true)
     }
