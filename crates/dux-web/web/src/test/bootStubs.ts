@@ -30,3 +30,15 @@ export function installBootStubsAndMatchMedia() {
     })),
   )
 }
+
+export function installTerminalStubs() {
+  installBootStubsAndMatchMedia()
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  )
+}

@@ -5,6 +5,7 @@ import { cleanup, render } from "@testing-library/react"
 
 import type { DuxState } from "@/lib/store"
 import type { ConnState } from "@/lib/types"
+import { installTerminalStubs } from "@/test/bootStubs"
 
 // How many PTY sockets ONE pane mount opens. `main.tsx` wraps the app in
 // `<StrictMode>`, which double-invokes effects in development (setup, cleanup,
@@ -197,7 +198,7 @@ vi.mock("@/lib/store", async (importOriginal) => {
 })
 
 // The store reads `localStorage` at import time, transitively through the pane.
-installStubs()
+installTerminalStubs()
 const { TerminalPane } = await import("./TerminalPane")
 const { paneMacroTargetFor, resetPaneMacroTargets } = await import(
   "@/lib/paneMacroTarget"
@@ -267,41 +268,6 @@ function makeState(): DuxState {
   } as unknown as DuxState
 }
 
-function installStubs() {
-  const mem = new Map<string, string>()
-  vi.stubGlobal("localStorage", {
-    getItem: (k: string) => mem.get(k) ?? null,
-    setItem: (k: string, v: string) => void mem.set(k, String(v)),
-    removeItem: (k: string) => void mem.delete(k),
-    clear: () => mem.clear(),
-  })
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(() => Promise.reject(new Error("offline test"))),
-  )
-  vi.stubGlobal(
-    "matchMedia",
-    vi.fn((query: string) => ({
-      matches: false,
-      media: query,
-      onchange: null,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      addListener: () => {},
-      removeListener: () => {},
-      dispatchEvent: () => false,
-    })),
-  )
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  )
-}
-
 const paneProps = { kind: "agent", id: "s1", sessionId: "s1" } as const
 
 beforeEach(() => {
@@ -310,7 +276,7 @@ beforeEach(() => {
   TermStub.instances = []
   resetPaneMacroTargets()
   mockState = makeState()
-  installStubs()
+  installTerminalStubs()
 })
 
 afterEach(() => {
