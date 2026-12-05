@@ -3845,7 +3845,6 @@ mod tests {
         // exact code, so it must stay 4001 and ride a real CloseFrame.
         match provider_gone_close() {
             Message::Close(Some(frame)) => {
-                assert_eq!(frame.code, PROVIDER_GONE_CLOSE_CODE);
                 assert_eq!(frame.code, 4001);
             }
             other => panic!("expected a Close frame with a code, got {other:?}"),

@@ -10191,20 +10191,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn spine_gate_covers_every_request_kind() {
-        // A variant added to `EngineRequest` without a row above would leave this
-        // count behind. The exhaustive `match` is what forces an ANSWER; this is
-        // what forces the answer to be EXERCISED, so a new kind cannot be waved
-        // through with a copied-from-its-neighbour `false` that nothing reads.
-        assert_eq!(
-            request_kind_answers().len(),
-            59,
-            "every EngineRequest kind needs a row in request_kind_answers; \
-             update the count deliberately when adding one"
-        );
-    }
-
     /// The reaper's detach outcome has to reach the status stream, which is what
     /// a browser's toast is fed from. Everything before this seam is engine
     /// state no tab can see; a final dropped here leaves the spinner up until

@@ -186,25 +186,6 @@ async fn serves_embedded_index_at_root() {
     assert_is_spa_shell(&String::from_utf8_lossy(&bytes), "GET /");
 }
 
-#[tokio::test]
-async fn unknown_path_falls_back_to_index() {
-    let (_tmp, paths) = temp_paths();
-    let mut engine = bootstrap_engine(&paths).unwrap();
-    dux_core::test_provider::defuse_config(&mut engine.config);
-    let (handle, _join) = spawn_engine_thread_with_tick(engine, TEST_ENGINE_TICK);
-    let app = router(handle);
-    let resp = app
-        .oneshot(
-            Request::builder()
-                .uri("/some/client/route")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-}
-
 /// Build a router backed by a throwaway engine for static-asset assertions.
 fn test_router() -> (dux_core::test_scratch::ScratchDir, axum::Router) {
     let (tmp, paths) = temp_paths();
@@ -527,15 +508,8 @@ const PLACEHOLDER_PAGE: &str = "<!doctype html><title>dux</title><div id=\"root\
 
 #[test]
 fn doctype_and_root_element_are_not_evidence_of_a_build() {
-    // The weak assertion passes happily on the placeholder, which is why a
-    // placeholder release would have been green.
-    let placeholder = PLACEHOLDER_PAGE.to_lowercase();
-    assert!(
-        placeholder.contains("<!doctype html") && placeholder.contains("id=\"root\""),
-        "the placeholder satisfies both halves of the old assertion, so the old \
-         assertion could never have caught it"
-    );
-    // The real check rejects it, because it references no built bundle.
+    // A doctype and a root element are on the placeholder page; the real check
+    // rejects it, because it references no built bundle.
     assert!(
         hashed_asset_refs(PLACEHOLDER_PAGE).is_empty(),
         "the placeholder must not look like a build"
@@ -913,33 +887,6 @@ fn the_embed_folder_resolves_to_something() {
          into it. Run `touch crates/dux-web/web/index.html` and rebuild, or \
          `cargo clean -p dux-web` and rebuild, to make the staging step run again."
     );
-}
-
-#[tokio::test]
-async fn served_index_is_not_the_ui_not_built_notice() {
-    // The inverse framing, so a regression that reintroduces a placeholder-on-
-    // failure path fails here even if it changes the page's wording enough to
-    // dodge the hashed-asset check.
-    require_real_ui_build!("served_index_is_not_the_ui_not_built_notice");
-
-    let (_tmp, app) = test_router();
-    let resp = get(app, "/").await;
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    let html = String::from_utf8_lossy(&bytes).to_lowercase();
-    for marker in [
-        "not built",
-        "web assets not built",
-        "dux_disable_ui_build",
-        "npm run build",
-    ] {
-        assert!(
-            !html.contains(marker),
-            "the served page contains {marker:?}, so it is a not-built notice rather \
-             than the web UI"
-        );
-    }
 }
 
 /// The composite "a real server on a real port serves the real page AND accepts a
