@@ -1432,9 +1432,13 @@ impl Engine {
             .chain(extra_tabs.iter().map(|t| TabIdRef::new(&t.id)))
             .any(|id| self.tab_needs_attention(id.as_str()));
         let tabs = self.strip_tab_views(s, extra_tabs);
-        let conversation = ConversationResume::from_resumes(
-            crate::config::provider_config(&self.config, &s.provider).supports_session_resume(),
-        );
+        let conversation = if crate::config::provider_config(&self.config, &s.provider)
+            .supports_session_resume()
+        {
+            ConversationResume::Resumes
+        } else {
+            ConversationResume::StartsFresh
+        };
         let recreate = self
             .recreate_working_copy_inputs(&s.id)
             .map(|inputs| RecreateView {

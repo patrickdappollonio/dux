@@ -367,7 +367,7 @@ fn starting_a_dormant_tab_with_a_missing_provider_launches_fallback_and_warns() 
     let (mut engine, tmp) = test_engine();
     engine.config.defaults.provider = "gone-default".to_string();
 
-    let mut session = session_in(tmp.path(), "feat/tab-missing");
+    let session = session_in(tmp.path(), "feat/tab-missing");
     engine.sessions.push(session);
 
     let tab = AgentTab {

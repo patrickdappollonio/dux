@@ -633,8 +633,8 @@ impl Engine {
     ) -> StatusText {
         let owns_worktree = ownership == crate::agent_job::WorktreeOwnership::CreatedByThisJob;
         let label = session.display_label();
-        let owned = session.workspace.as_managed().filter(|_| owns_worktree);
-        let removal = match owned {
+        let taken_back = session.workspace.as_managed().filter(|_| owns_worktree);
+        let removal = match taken_back {
             Some(managed) => {
                 self.announce_session_removal(&session.id, &managed.worktree_path, label.clone());
                 Some(super::DeferredWorktreeRemoval {
@@ -658,7 +658,7 @@ impl Engine {
             _ => None,
         };
         let folder = crate::home_path::shorten_home(Path::new(session.directory()));
-        let branch_note = match owned {
+        let branch_note = match taken_back {
             Some(managed) if managed.branch_provenance.dux_may_delete_branch() => {
                 crate::status_text![
                     " and the branch ",

@@ -104,8 +104,9 @@ fn finish_tallies(
         .into_iter()
         .map(|(folder, tally)| {
             if tally.is_repository {
+                let common = common.get_or_insert_with(|| common_dir_of(worktree));
                 let dir = worktree.join(format!("{prefix}{folder}"));
-                let kind = match repository_kind_at(worktree, &mut common, &dir) {
+                let kind = match repository_kind(common.as_deref(), &dir) {
                     UntrackedDirectoryKind::LinkedWorktree => UntrackedFolder::LinkedWorktree,
                     UntrackedDirectoryKind::Repository | UntrackedDirectoryKind::Folder => {
                         UntrackedFolder::NestedRepository
@@ -130,11 +131,12 @@ fn finish_tallies(
             let mut repositories_inside = Vec::new();
             if !tally.repositories.is_empty() {
                 use std::os::unix::ffi::OsStrExt;
+                let common = common.get_or_insert_with(|| common_dir_of(worktree));
                 for record in &tally.repositories {
                     let bytes = record.strip_suffix(b"/").unwrap_or(record);
                     repositories_inside.push(String::from_utf8_lossy(bytes).into_owned());
                     let rel = std::ffi::OsStr::from_bytes(bytes);
-                    match repository_kind_at(worktree, &mut common, &worktree.join(rel)) {
+                    match repository_kind(common.as_deref(), &worktree.join(rel)) {
                         UntrackedDirectoryKind::LinkedWorktree => linked_worktrees += 1,
                         UntrackedDirectoryKind::Repository | UntrackedDirectoryKind::Folder => {
                             nested_repositories += 1;
@@ -655,7 +657,8 @@ fn staged_index(
         let Ok(path) = std::str::from_utf8(&record[tab + 1..]) else {
             continue;
         };
-        let kind = repository_kind_at(worktree, &mut common, &worktree.join(path));
+        let common = common.get_or_insert_with(|| common_dir_of(worktree));
+        let kind = repository_kind(common.as_deref(), &worktree.join(path));
         index.links.insert(path.to_string(), kind);
     }
     index.fingerprints = hashers
@@ -780,9 +783,9 @@ pub(crate) fn folder_inside(worktree: &Path, dir: &str) -> Result<FolderInside> 
             continue;
         }
         let rel = &record[..record.len() - 1];
-        let kind = repository_kind_at(
-            worktree,
-            &mut common,
+        let common = common.get_or_insert_with(|| common_dir_of(worktree));
+        let kind = repository_kind(
+            common.as_deref(),
             &worktree.join(std::ffi::OsStr::from_bytes(rel)),
         );
         inside.repositories.push((rel.to_vec(), kind));
@@ -960,17 +963,6 @@ fn repository_kind(common: Option<&Path>, dir: &Path) -> UntrackedDirectoryKind 
     } else {
         UntrackedDirectoryKind::Repository
     }
-}
-
-/// The kind of the repository at `dir`, reading this worktree's common git
-/// directory once and keeping it in `common`.
-fn repository_kind_at(
-    worktree: &Path,
-    common: &mut Option<Option<PathBuf>>,
-    dir: &Path,
-) -> UntrackedDirectoryKind {
-    let common = common.get_or_insert_with(|| common_dir_of(worktree));
-    repository_kind(common.as_deref(), dir)
 }
 
 /// True when `dir` holds a `.git` file pointing into this repository's

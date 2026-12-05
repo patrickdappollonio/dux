@@ -468,27 +468,6 @@ pub struct AgentLaunchReadyOutcome {
     pub view: AgentLaunchReadyView,
 }
 
-/// The outcome of a launch that detached no other agent; the two committed
-/// paths set `detached_session_id` on the result they build themselves.
-fn launch_ready_outcome(
-    session: AgentSession,
-    tab_id: String,
-    pty_size: (u16, u16),
-    wants_fullscreen: bool,
-    status_quiet: QuietSurfaces,
-    view: AgentLaunchReadyView,
-) -> AgentLaunchReadyOutcome {
-    AgentLaunchReadyOutcome {
-        session,
-        tab_id,
-        pty_size,
-        detached_session_id: None,
-        wants_fullscreen,
-        status_quiet,
-        view,
-    }
-}
-
 /// What a surface does once a provider launch came up.
 #[derive(Debug)]
 pub enum AgentLaunchReadyView {
@@ -1922,14 +1901,15 @@ impl Engine {
                 session.id,
             ));
             return (
-                launch_ready_outcome(
+                AgentLaunchReadyOutcome {
                     session,
-                    tab_id.as_str().to_string(),
+                    tab_id: tab_id.as_str().to_string(),
                     pty_size,
+                    detached_session_id: None,
                     wants_fullscreen,
                     status_quiet,
-                    AgentLaunchReadyView::SessionMissing,
-                ),
+                    view: AgentLaunchReadyView::SessionMissing,
+                },
                 None,
             );
         }
@@ -1944,14 +1924,15 @@ impl Engine {
                 session.id,
             ));
             return (
-                launch_ready_outcome(
+                AgentLaunchReadyOutcome {
                     session,
-                    tab_id.as_str().to_string(),
+                    tab_id: tab_id.as_str().to_string(),
                     pty_size,
+                    detached_session_id: None,
                     wants_fullscreen,
                     status_quiet,
-                    AgentLaunchReadyView::SessionMissing,
-                ),
+                    view: AgentLaunchReadyView::SessionMissing,
+                },
                 None,
             );
         }
@@ -2253,16 +2234,17 @@ impl Engine {
             },
         );
         (
-            launch_ready_outcome(
+            AgentLaunchReadyOutcome {
                 session,
-                request.tab_id.as_str().to_string(),
-                request.pty_size,
-                request.wants_fullscreen,
-                request.status_quiet,
-                AgentLaunchReadyView::CreatePersistFailed {
+                tab_id: request.tab_id.as_str().to_string(),
+                pty_size: request.pty_size,
+                detached_session_id: None,
+                wants_fullscreen: request.wants_fullscreen,
+                status_quiet: request.status_quiet,
+                view: AgentLaunchReadyView::CreatePersistFailed {
                     error: format!("{err:#}"),
                 },
-            ),
+            },
             create_final,
         )
     }
@@ -2307,16 +2289,17 @@ impl Engine {
             },
         );
         (
-            launch_ready_outcome(
+            AgentLaunchReadyOutcome {
                 session,
-                tab_id.as_str().to_string(),
+                tab_id: tab_id.as_str().to_string(),
                 pty_size,
+                detached_session_id: None,
                 wants_fullscreen,
                 status_quiet,
-                AgentLaunchReadyView::CreatePersistFailed {
+                view: AgentLaunchReadyView::CreatePersistFailed {
                     error: message.to_string(),
                 },
-            ),
+            },
             create_final,
         )
     }

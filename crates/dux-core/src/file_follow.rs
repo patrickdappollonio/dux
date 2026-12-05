@@ -330,7 +330,7 @@ fn kept_copy(
     let mut scanned = scan(&old, &Want::After { skip: line, cap })?;
     let lines = std::mem::take(&mut scanned.lines);
     let (end, more) = end_after(line, lines.len(), scanned.total);
-    Ok(Some(KeptRead { more, end, lines }))
+    Ok(Some(KeptRead { lines, end, more }))
 }
 
 /// Reads `server.log` from where it left off, finishing a rotated-away file

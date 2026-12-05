@@ -525,9 +525,11 @@ mod tests {
                     restartable: strings(&args["running"]["restartable"]),
                     left_running: strings(&args["running"]["left_running"]),
                 };
-                let resume = crate::working_copy::ConversationResume::from_resumes(
-                    args["conversation_resumes"].as_bool().expect("resumes"),
-                );
+                let resume = if args["conversation_resumes"].as_bool().expect("resumes") {
+                    crate::working_copy::ConversationResume::Resumes
+                } else {
+                    crate::working_copy::ConversationResume::StartsFresh
+                };
                 let (branch, source) = (s("branch_name"), s("source_branch"));
                 crate::working_copy::recreate_confirm_prose(
                     &worktree, &branch, &source, resume, &running,
