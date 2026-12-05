@@ -37,12 +37,6 @@ use crate::model::{
     AgentSession, ChangedFile, CompanionTerminalStatus, Project, ProviderKind, SessionSurface,
 };
 use components::FocusStep;
-// `Utc` and `SessionStatus` are now referenced only by the `#[cfg(test)]`
-// submodules (via their `use super::*`): the non-test call sites that used them
-// (the rename optimistic-title write and the exit-loop detach marking) moved
-// into dux-core with the branch-rename and prune convergences. Gating the
-// imports on `test` keeps them available to the tests without tripping the
-// unused-import lint in the production build.
 #[cfg(test)]
 use crate::model::SessionStatus;
 #[cfg(test)]
@@ -77,32 +71,23 @@ pub(crate) use dux_core::worker::{
     AgentLaunchReadyData, CreateAgentBranchInspection, ProcessInfo, PullTarget, ResourceKind,
 };
 
-/// Status key shared by every hint that describes what the interface is doing
-/// right now (a chrome toggle's new state, the palette opening, a redraw). One
-/// key, because there is only one current state to describe: see
-/// [`App::set_ui_hint`].
+/// The one status key for the interface's current-state hint: there is only one
+/// current state to describe. See [`App::set_ui_hint`].
 pub(crate) const UI_HINT_KEY: &str = "tui-ui-hint";
 
 /// Status key for the instruction an open modal puts on the line. See
 /// [`App::set_prompt_hint`].
 pub(crate) const PROMPT_HINT_KEY: &str = "tui-prompt-hint";
 
-/// Maximum agent-passthrough bytes written to the host terminal per tick. A
-/// larger burst is split, with the remainder carried to the next tick, so one
-/// oversized forward can never stall the single-threaded run loop on a blocking
-/// `write_all`.
+/// Maximum agent-passthrough bytes per tick; a larger burst is carried to the
+/// next tick so one forward cannot stall the run loop on a blocking `write_all`.
 const HOST_FORWARD_MAX_PER_TICK: usize = 32 * 1024;
 
-/// Minimum interval between logged host-forward write failures, so a persistently
-/// broken stdout logs at most once per interval instead of every tick.
+/// A persistently broken stdout logs at most once per interval, not every tick.
 const HOST_FORWARD_ERROR_LOG_INTERVAL: Duration = Duration::from_secs(5);
 
-/// How dux hands one address to the user's browser.
-///
-/// A seam rather than a direct call, for one reason: every surface that opens a
-/// URL (the pull-request key, the release-notes screen, a click on a linked cell
-/// in an agent's grid) must be testable without a browser window opening on the
-/// developer's desktop. Production always holds [`default_url_opener`].
+/// How dux opens an address: a seam so every URL-opening surface is testable
+/// without a browser window. Production holds [`default_url_opener`].
 pub(crate) type UrlOpener = Arc<dyn Fn(&str) -> anyhow::Result<()> + Send + Sync>;
 
 /// The production opener: the platform's URL launcher, spawned detached.
@@ -110,33 +95,22 @@ pub(crate) fn default_url_opener() -> UrlOpener {
     Arc::new(|url: &str| dux_core::browser::open_url(url))
 }
 
-/// What a startup-command rerun runs: the project, its command, and the
-/// environment it runs with.
 pub(crate) struct StartupRerunInputs {
-    /// The project the command belongs to.
     pub(crate) project: Project,
     /// The command, trimmed and non-empty.
     pub(crate) command: String,
-    /// The environment the command runs with.
     pub(crate) env: Vec<(String, String)>,
 }
 
-/// A left press dux took an interest in because it landed on an OSC 8 link.
-///
-/// One lifecycle shared by the windowed mouse path and the fullscreen raw-input
-/// path: the press DECIDES (what to withhold, and whether an open is still on
-/// the table) and the release ACTS. It carries the surface it was armed on, so
-/// a release that arrives after the pane changed under it is not mistaken for
-/// this one's; a new press, a lost focus, a resize and a surface switch retire
-/// it. Nothing ever waits forever for an Up that is not coming.
+/// A left press on an OSC 8 link: the press decides what to withhold, the
+/// release acts. A new press, focus loss, resize or surface switch retires it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PendingLinkClick {
     pub(crate) button: MouseButton,
-    /// The terminal surface that was selected when the press landed.
+    /// The surface selected when the press landed, so a release after a switch
+    /// is not this gesture's.
     pub(crate) surface: Option<String>,
-    /// The center part the press landed in.
     pub(crate) part: CenterPart,
-    /// The address under the pressed cell.
     pub(crate) uri: String,
     /// Withhold this gesture's press, drag and release from the child.
     pub(crate) suppress: bool,
@@ -154,7 +128,6 @@ enum RawScroll {
     /// It scrolls only while the pane is already scrolled back; otherwise the
     /// child gets the key.
     WhenScrolledBack,
-    /// It never scrolls dux's scrollback here.
     Never,
 }
 
@@ -186,9 +159,7 @@ struct DemotedInputPatterns {
 /// were normalized on the way, which counts as typing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NormalizedPaste {
-    /// It did.
     Forwarded,
-    /// It did not.
     None,
 }
 
@@ -313,7 +284,6 @@ struct PruneViewContext {
 pub(crate) enum WorkingCopy {
     /// Its directory is gone.
     Missing,
-    /// It is there.
     Present,
 }
 
@@ -331,7 +301,6 @@ pub(crate) enum FieldEngagement {
 pub(crate) enum StagedFiles {
     /// It does, so the staged list and the commit box are reachable.
     Present,
-    /// It does not.
     Absent,
 }
 
@@ -340,7 +309,6 @@ pub(crate) enum StagedFiles {
 pub(crate) enum Listing {
     /// The worker has not answered.
     Loading,
-    /// It has.
     Loaded,
 }
 
@@ -393,7 +361,6 @@ pub(crate) enum PaletteOpenedOver {
 }
 
 impl PaletteOpenedOver {
-    /// Record what the line is showing as the palette opens.
     fn from_line(shown: Option<dux_core::statusline::ShownStatus>) -> Self {
         shown.map_or(Self::EmptyLine, Self::Status)
     }
@@ -411,13 +378,10 @@ pub(crate) struct PaneFlags {
 #[derive(Default)]
 pub(crate) struct InactiveTailState {
     /// Whether the flat list's "Inactive" tail (detached/exited agents) is
-    /// collapsed. Starts collapsed, matching the web. Replaces the old
-    /// per-project collapse now that there are no project headers.
+    /// collapsed; starts collapsed.
     pub(crate) collapsed: bool,
-    /// Once the user toggles the Inactive section by hand, stop auto-managing its
-    /// collapsed state. Until then it auto-expands when every agent is inactive
-    /// (so a wholly-dormant workspace is not hidden) and collapses when any agent
-    /// is active. See `rebuild_left_items`.
+    /// Set once the user toggles the Inactive section by hand. Until then it
+    /// auto-expands when every agent is inactive and collapses when any is active.
     pub(crate) overridden: bool,
 }
 
@@ -438,34 +402,22 @@ pub(crate) enum TerminalReading {
 #[derive(Default)]
 pub(crate) struct RawPaste {
     /// True while processing bytes between bracket-paste markers
-    /// (`ESC[200~` … `ESC[201~`). Inside a paste, intercept matching is
-    /// skipped so pasted text doesn't trigger keybindings.
+    /// (`ESC[200~` … `ESC[201~`); intercept matching is skipped inside a paste.
     pub(crate) in_bracket: bool,
-    /// True while the current raw-path bracketed paste is being UNWRAPPED
-    /// for a child that never enabled DECSET 2004: dux enables host
-    /// bracketed paste globally, so every host paste arrives wrapped, and a
-    /// non-2004 child would otherwise get the literal `ESC[200~`/`ESC[201~`
-    /// markers typed at it plus LF line endings. While set, the markers are
-    /// stripped and the paste body's newlines are normalized to carriage
-    /// returns, mirroring `paste_to_center_pty`'s non-2004 arm. Decided
-    /// once, at the opening marker, from the focused surface's
-    /// `has_bracketed_paste()`.
+    /// Unwrap a paste for a child without DECSET 2004: strip the markers and
+    /// normalize newlines, decided at the opening marker.
     pub(crate) normalize: bool,
-    /// The open paste's newline normalizer, which carries a trailing CR
-    /// across read chunks so a CR-LF pair split over two reads still
-    /// collapses to one CR instead of doubling.
+    /// The open paste's newline normalizer, carrying a trailing CR across read
+    /// chunks so a CR-LF pair split over two reads collapses to one CR.
     pub(crate) newlines: crate::raw_input::PasteNewlines,
-    /// Whether the last paste marker the forwarding reader wrote to its
-    /// program opened a paste: the program then reads what it gets as pasted
-    /// text until it gets an end marker.
+    /// Whether the last paste marker written to the program opened a paste.
     pub(crate) program_in_paste: bool,
 }
 
 /// The rest of a paste that a hand-over cut off, being dropped.
 pub(crate) struct CutPaste {
     pub(crate) rest: crate::raw_input::PasteRemainder,
-    /// Whether the run loop's input poll has seen the hand-over that cut the
-    /// paste off.
+    /// Whether the run loop's input poll has seen the hand-over that cut it off.
     pub(crate) hand_over_seen: bool,
 }
 
@@ -504,41 +456,24 @@ pub(crate) struct ViewPrefs {
 /// In-flight guards and intent for the web server this surface starts.
 #[derive(Default)]
 pub(crate) struct ServingFlags {
-    /// In-flight guard for the server-flip pre-flight. `start_web_server` spawns a
-    /// worker that races to `bind` the LOCAL MODE ports; two quick invocations
-    /// would both spawn workers and the second would hit a confusing EADDRINUSE.
-    /// Set true when a worker is dispatched, cleared when its
-    /// `ServerFlipPreflightReady` event lands (BOTH the Ok and Err arms). While
-    /// set, or while `pending_server_flip` is already stashed, a repeat
-    /// invocation is refused with an actionable status instead of spawning a
-    /// second worker.
+    /// In-flight guard for the server-flip pre-flight: while set, a repeat
+    /// invocation is refused instead of spawning a second worker.
     pub(crate) flip_preflight_pending: bool,
-    /// In-flight guard for the background server's bind pre-flight, the same
-    /// shape and for the same reason as `flip_preflight_pending`: the
-    /// pre-flight races to bind the LOCAL MODE ports, so two quick invocations
-    /// would have the second report a confusing EADDRINUSE.
+    /// The background server's bind pre-flight guard, for the same reason.
     pub(crate) background_preflight_pending: bool,
-    /// Whether a background listener is currently WANTED.
-    ///
-    /// Distinct from `background_server_is_serving`, which cannot answer for the
-    /// window while the bind pre-flight is still on its worker thread. In that
-    /// window a stop command, or a reload that turns the setting off, would
-    /// otherwise be a no-op; the pre-flight would then land, start serving anyway,
-    /// and persist `serve_while_tui = true` over the value the user just chose.
-    /// The stop paths clear this and the pre-flight's apply consults it.
+    /// Whether a background listener is wanted, distinct from whether one is
+    /// serving: during the bind pre-flight a stop must still be honoured.
     pub(crate) background_wanted: bool,
 }
 
 /// Where the agent list's cursor stands relative to its rows.
 #[derive(Default)]
 pub(crate) struct LeftRowsState {
-    /// Whether the list has been built at least once: before that, the cursor
-    /// takes the first row as it always has, and after it an empty list is a
-    /// cursor on nothing.
+    /// Whether the list has been built at least once: before that the cursor
+    /// takes the first row, and after it an empty list is a cursor on nothing.
     pub(crate) built: bool,
-    /// The cursor is on no row: the row it was on was deleted or went away, or
-    /// the list was empty, and only this surface moves it onto a row. Held as
-    /// an index one past the end; this surface's next move puts it on a row.
+    /// The cursor is on no row, held as an index one past the end; this
+    /// surface's next move puts it on a row.
     pub(crate) cursor_parked: bool,
 }
 
@@ -546,31 +481,19 @@ pub(crate) struct LeftRowsState {
 #[derive(Default)]
 pub(crate) struct OneShotNotes {
     pub(crate) force_redraw: bool,
-    /// Set when a reaction drained this iteration was the COMPANION's to follow up
-    /// on, so this surface skipped its own arm for it.
-    ///
-    /// A web-owned follow-up mutates shared state this surface renders (the
-    /// inline project add writes `engine.projects` during the fanout), and the
-    /// change did not arrive through this surface's own event stream, so nothing
-    /// here would otherwise rebuild. Folded into the per-iteration mutated answer
-    /// and cleared there.
+    /// Set when a drained reaction was the companion's to follow up on: its
+    /// web-owned mutation of shared state forces this surface to rebuild.
     pub(crate) companion_followup_ran: bool,
-    /// Whether the agent create currently in flight was started HERE.
-    ///
-    /// A create mints its session id in a worker, so unlike every other launch
-    /// there is no id to record at dispatch. A boolean is enough because the
-    /// engine allows exactly one create at a time (`InFlightKey::CreateAgent`),
-    /// and it is spent by the create's own outcome, success or failure.
+    /// Whether the agent create in flight was started here. A create mints its
+    /// session id in a worker, so it is spent by the create's own outcome.
     pub(crate) create_agent_started_here: bool,
 }
 
 pub(crate) struct App {
     pub(crate) engine: Engine,
     pub(crate) bindings: RuntimeBindings,
-    /// Whether this run reads extended keys: `CSI … u` keys are decoded and
-    /// matched by meaning, each key reaches a child as its classic bytes, and
-    /// Shift-Enter as the soft newline. Set when the run starts; with it off,
-    /// keys are read and sent exactly as a classic terminal sends them.
+    /// Whether this run decodes extended keys by meaning and sends each child
+    /// classic bytes; set when the run starts.
     pub(crate) extended_keys: crate::keybindings::ExtendedKeys,
     /// The `[ui] extended_keys` value this run started with, its tmux probes
     /// and the keys typed while dux asked the host terminal about Kitty keys.
@@ -579,35 +502,29 @@ pub(crate) struct App {
     /// The terminal ids `LeftItem::Terminal` indexes into, built with the list:
     /// the first tab of each project or standalone terminal row.
     pub(crate) left_terminals: Vec<String>,
-    /// The engine's row id behind each entry of `left_terminals` as the list
-    /// was last built, so the cursor finds its row again after the row's first
-    /// tab closed or moved.
+    /// The engine's row id behind each `left_terminals` entry, so the cursor
+    /// finds its row after the row's first tab closed or moved.
     pub(crate) left_terminal_rows: HashMap<String, String>,
     /// The tab each project or standalone terminal row showed last, by row id.
     pub(crate) terminal_row_shown: HashMap<String, String>,
-    /// Each agent's center layout, by agent id: the agent alone, the split, or
-    /// its terminal dock alone. RUNTIME ONLY, so a restart opens every agent in
-    /// the split again.
+    /// Each agent's center layout, runtime only, so a restart opens every agent
+    /// in the split again.
     pub(crate) dock_layouts: HashMap<String, DockLayout>,
     /// The terminal each agent's dock showed last, by agent id.
     pub(crate) dock_active: HashMap<String, String>,
     /// The dock strip as it was last drawn, in order, so a terminal that ends
     /// on screen hands the dock to its neighbour in the strip the user saw.
     pub(crate) last_dock_strip: Option<Vec<String>>,
-    /// The layout of a stopped agent that is on screen, while it stays
-    /// stopped. Such an agent opens on its terminal whatever was remembered;
-    /// changing the layout from there changes this, and starting the agent
-    /// drops it, returning to the remembered one.
+    /// The layout of a stopped agent on screen: it opens on its terminal whatever
+    /// was remembered, and starting it returns to the remembered one.
     pub(crate) stopped_layout: Option<(String, DockLayout)>,
     pub(crate) right_section: RightSection,
     pub(crate) files_index: usize,
     pub(crate) files_search: TextInput,
     pub(crate) files_search_active: bool,
     pub(crate) commit_input: TextInput,
-    /// A commit running on a worker: its status key, and the message it
-    /// committed. Its success final clears `commit_input` only while the box
-    /// still holds exactly that message, so a message typed for the next
-    /// commit meanwhile is never wiped.
+    /// A commit running on a worker: its status key and the message it committed;
+    /// the final clears `commit_input` only while it still holds that message.
     pub(crate) pending_commit: Option<(String, String)>,
     pub(crate) left_width_pct: u16,
     pub(crate) right_width_pct: u16,
@@ -621,43 +538,28 @@ pub(crate) struct App {
     pub(crate) last_help_height: u16,
     pub(crate) last_help_lines: u16,
     /// Visible height and total line count of the first-load modal's content
-    /// pane, recorded at render so the scroll keys can clamp (the same shape as
-    /// `last_help_height`/`last_help_lines`, for the same reason: the extent
-    /// depends on the wrap width, which only the renderer knows).
+    /// pane, recorded at render so the scroll keys can clamp.
     pub(crate) last_first_load_height: u16,
     pub(crate) last_first_load_lines: u16,
-    /// Visible height and total wrapped-row count of the error dialogs'
-    /// (`ConfigReloadFailed`, `AddProjectFailed`) message pane, recorded at
-    /// render so the scroll keys can clamp. Same shape and same reason as
-    /// `last_help_height`/`last_help_lines`: the extent depends on the wrap
-    /// width, which only the renderer knows. Only one such dialog can be open at
-    /// a time, so the pair is shared.
+    /// Visible height and total wrapped-row count of the error dialogs' message
+    /// pane, recorded at render so the scroll keys can clamp.
     pub(crate) last_error_dialog_height: u16,
     pub(crate) last_error_dialog_lines: u16,
-    /// The startup gate's plan, held from the moment the release-notes fetch is
-    /// dispatched until the worker returns and
-    /// [`dux_core::first_load::after_fetch`] folds the outcome in. `None` once
-    /// consumed; a `Welcome` or `Nothing` plan never lands here because neither
-    /// needs the network.
+    /// The startup gate's plan, held while the release-notes fetch is out;
+    /// `None` once consumed.
     pub(crate) pending_first_load: Option<dux_core::first_load::FirstLoadPlan>,
-    /// The delete-agent dialog's pending unpushed-commit count. One-shot: set
-    /// when the dialog opens on branches its warning would say something about,
-    /// cleared by `drain_unpushed_count` when the answer lands.
+    /// The delete-agent dialog's pending unpushed-commit count, one-shot.
     pub(crate) unpushed_count_rx: Option<mpsc::Receiver<BranchOfferAnswer>>,
-    /// The delete-agent dialog's pending count of the files in a folder dux
-    /// created, tagged with the agent it was asked for. One-shot, cleared by
-    /// `drain_folder_files` when the answer lands.
+    /// The delete-agent dialog's pending file count for a folder dux created,
+    /// tagged with the agent asked for.
     pub(crate) folder_files_rx:
         Option<mpsc::Receiver<(String, dux_core::agent_folders::FolderFiles)>>,
-    /// The Delete Project dialog's uncommitted-file counter, one answer per
-    /// agent worktree as each lands. Set when the dialog opens, dropped (which
-    /// stops it) once that dialog is no longer on screen.
+    /// The Delete Project dialog's uncommitted-file counter; dropping it stops
+    /// the count.
     pub(crate) project_worktree_files: Option<ProjectWorktreeFilesJob>,
-    /// The rename dialog's pending "was this branch pushed?" answer, tagged
-    /// with the agent it was asked for. One-shot, like the count above.
+    /// The rename dialog's pending "was this branch pushed?" answer, one-shot.
     pub(crate) rename_pushed_rx: Option<mpsc::Receiver<(String, bool)>>,
-    /// The pull-request clone form's pending folder check. One-shot: set when
-    /// a check starts, cleared when its answer lands or the form is gone.
+    /// The pull-request clone form's pending folder check, one-shot.
     pub(crate) pr_clone_check_rx: Option<mpsc::Receiver<PrCloneFolderAnswer>>,
     /// Blocking work a key asked for, running on workers.
     pub(crate) ui_jobs: ui_jobs::UiJobs,
@@ -667,174 +569,88 @@ pub(crate) struct App {
     pub(crate) browser_add: BrowserAdd,
     /// The themes the open theme picker previews, read when it opened.
     pub(crate) theme_previews: Option<ThemePreviews>,
-    /// The diff wrap a worker is doing, for the diff, width and gutter it was
-    /// asked for (see `DIFF_WRAP_INLINE_LINES`).
+    /// The diff wrap a worker is doing for the diff, width and gutter asked for.
     pub(crate) diff_wrap_ask: Option<DiffWrapAsk>,
-    /// The pull request clone this surface last started, until a question
-    /// about it arrives or a bound passes.
+    /// The pull request clone this surface last started, until a question about
+    /// it arrives or a bound passes.
     pub(crate) pr_clone_awaiting: Option<PrCloneAwaiting>,
-    /// Payload channel for the in-flight release-notes worker. The keyed
-    /// busy→final status rides the engine's own worker channel; only the notes
-    /// themselves come back here. `Some` means a fetch is in flight, which is
-    /// what stops the palette command from starting a second one.
+    /// Payload channel for the in-flight release-notes worker; `Some` means a
+    /// fetch is in flight, which stops a second one from starting.
     pub(crate) notes_fetch_rx: Option<mpsc::Receiver<NotesFetched>>,
-    /// Notes that arrived while the user had a DIFFERENT modal open.
-    /// `PromptState` is a single slot, so showing the what's-new screen the
-    /// instant the fetch lands would discard whatever the user was typing. The
-    /// notes are parked here (with `pending_first_load` left un-consumed and the
-    /// version deliberately UNSTAMPED, per the stamp-on-dismissal contract) and
-    /// re-offered on a later tick once the prompt slot is free.
+    /// Notes that arrived while another modal was open, parked because
+    /// `PromptState` is a single slot, and re-offered once it is free.
     pub(crate) deferred_first_load_notes: Option<Box<dux_core::release_notes::ReleaseNotes>>,
-    /// "Someone is now explicitly waiting on the in-flight release-notes fetch."
-    ///
-    /// Shared with the worker thread, because the fetch's `NotesFetchPurpose` is
-    /// baked into its status closures by `move` at spawn time and cannot be
-    /// changed from here afterwards. `show-release-notes` sets it when it finds a
-    /// fetch already running, and both the failure closure and
-    /// `apply_notes_fetch` read it so the user's explicit request fails loudly
-    /// instead of being swallowed by the automatic path's silence. A fresh `Arc`
-    /// is minted per fetch, so the flag can never be stale.
+    /// Whether someone is explicitly waiting on the in-flight release-notes
+    /// fetch; shared with its worker, so an explicit request fails loudly.
     pub(crate) notes_fetch_explicit_request: Arc<AtomicBool>,
     pub(crate) fullscreen_overlay: FullscreenOverlay,
     pub(crate) startup_log_viewer: Option<StartupLogViewer>,
-    /// The server log, full-screen while `Some`: neither a modal nor a fullscreen
-    /// pane, it takes every key and the whole frame until it closes.
+    /// The server log, full-screen while `Some`: it takes every key and the whole
+    /// frame until it closes.
     pub(crate) server_log_viewer: Option<crate::server_screen::ServerLogViewer>,
     pub(crate) status: KeyedStatusController,
     /// The generation of the missing-project warning this App last wrote to the
-    /// anonymous status slot, so it can retire its own message when the
-    /// selection moves off the row and leave every other producer's alone.
-    ///
-    /// The check has to be by generation: `update_missing_project_warning` runs
-    /// on every selection move, the slot is shared, and several producers write
-    /// warnings to it, so "the line holds a warning" is true of the pinned
-    /// restart and theme warnings too.
+    /// shared status slot, so it retires only its own message.
     pub(crate) missing_project_warning_gen: Option<dux_core::statusline::Generation>,
-    /// The "Command palette opened." hint the palette last wrote, so clearing
-    /// the status line from the palette clears what was on screen before it
-    /// opened rather than the palette's own hint about itself.
+    /// The palette's own "opened" hint, so clearing the line clears what was
+    /// there before the palette opened.
     pub(crate) palette_hint_gen: Option<dux_core::statusline::Generation>,
-    /// What was on the status line when the palette last opened, which is what
-    /// clearing the line from it clears.
+    /// What was on the status line when the palette last opened.
     pub(crate) palette_opened_over: PaletteOpenedOver,
     pub(crate) prompt: PromptState,
     pub(crate) input_target: InputTarget,
     pub(crate) session_surface: SessionSurface,
     pub(crate) clipboard: Clipboard,
     pub(crate) active_terminal_id: Option<String>,
-    /// Which tab is focused in the center pane, per session (`session_id` →
-    /// `tab_id`). A missing or unusable entry resolves to the session's slot tab
-    /// (`AgentSession::resolved_focused_tab`). Only the center pane resolves the
-    /// focused tab; sidebar and session labels stay agent-scoped. Pruned when a
-    /// session is torn down.
+    /// Which tab is focused in the center pane, per session; a missing entry
+    /// resolves to the session's slot tab. Pruned when a session is torn down.
     pub(crate) focused_tabs: HashMap<String, String>,
-    /// Passthrough bytes captured but not yet written to the host terminal because
-    /// a single tick's forward exceeded [`HOST_FORWARD_MAX_PER_TICK`]. Carried to
-    /// the next tick so a burst is bounded without dropping data. The host stdout
-    /// is one continuous byte stream, so splitting a sequence across ticks is safe.
+    /// Passthrough bytes not yet written because a tick's forward exceeded
+    /// [`HOST_FORWARD_MAX_PER_TICK`], carried to the next tick.
     pub(crate) host_forward_carry: Vec<u8>,
-    /// When the last host-forward write error was logged, so a persistently failing
-    /// stdout logs at most once per [`HOST_FORWARD_ERROR_LOG_INTERVAL`] rather than
-    /// every tick. `None` until the first failure.
+    /// When the last host-forward write error was logged, so a broken stdout logs
+    /// at most once per [`HOST_FORWARD_ERROR_LOG_INTERVAL`].
     pub(crate) host_forward_error_logged_at: Option<Instant>,
-    /// Click regions for the agent tab strip, rebuilt each frame while the
-    /// strip is drawn: (`tab_id`, cell rect) for each tab. Kept out of
-    /// `MouseLayoutState` (which is `Copy`); reset by the strip renderer, empty
-    /// when the strip is hidden or in fullscreen.
+    /// Click regions for the agent tab strip (`tab_id`, cell rect), rebuilt each
+    /// frame while the strip is drawn; kept out of `MouseLayoutState`, which is `Copy`.
     pub(crate) agent_tab_regions: Vec<(String, Rect)>,
-    /// The geometry last sent to each pty, keyed by pty id, so a frame that
-    /// draws two parts resizes each child once and then leaves both alone.
+    /// The geometry last sent to each pty, keyed by pty id, so a frame that draws
+    /// more than one part resizes each child once.
     pub(crate) pty_sizes: HashMap<String, (u16, u16)>,
-    /// Which pty each center part drew last frame, so the resize dedupe is also
-    /// keyed by target and not by geometry alone.
-    ///
-    /// Keying on the size alone filters workspace-wide: select another agent
-    /// whose pane measures what this one measures now, the send is deduped away,
-    /// and that child keeps its pre-resize geometry for as long as it lives.
-    /// Comparing the target too makes every switch send once, which also covers
-    /// a target resized by some other surface (the web pane drives the same
-    /// PTYs) and cannot be defeated by a new switch site forgetting to reset
-    /// anything.
+    /// Which pty each center part drew last frame. The resize dedupe is keyed by
+    /// target as well as size, or a switch would keep stale geometry.
     pub(crate) part_targets: PartTargets,
-    /// A row this surface has been told to TAKE OVER, armed by the take-over
-    /// action and consumed by the next resize of any pty in that row.
-    ///
-    /// Armed rather than acted on directly, so there is exactly one place that
-    /// claims for sizing: the render site that measures a pane. That also gives
-    /// the take-over the surface's real geometry rather than a remembered one.
-    /// The action forgets the row's sent geometry alongside setting this, so a
-    /// take-over at a geometry that happens to match the last one still sends a
-    /// resize, which is what carries the claim.
-    ///
-    /// Only meaningful while a background server is serving; a row left here
-    /// when serving stops is cleared with the rest of the participation state.
+    /// A row this surface must take over, armed by the take-over action and
+    /// consumed by the next resize of any pty in it.
     pub(crate) pending_pty_takeover: Option<dux_core::pty_owners::RowKey>,
     /// The selected agent row's take-over card, asked once per pass.
     pub(crate) row_card_memo: row_card::RowCardMemo,
     /// The row the card covers (an agent's id, or `terminal:` and a project or
     /// standalone terminal's id) and the view held while it does.
     pub(crate) held_row_view: Option<(String, row_card::RowView)>,
-    /// The last resize this surface was REFUSED, as (pty id, rows, cols), so the
-    /// refusal is logged when it is news rather than on every frame.
-    ///
-    /// A refused resize deliberately does not record the sent geometry: it
-    /// never reached the child, and recording it made a stale geometry permanent.
-    /// The cost is that the render pass asks again every tick for as long as the
-    /// demoted pane is on screen, which without this would be tens of identical
-    /// debug lines a second in the log.
+    /// The last resize this surface was refused (pty id, rows, cols), so the
+    /// refusal is logged when it is news rather than every frame.
     pub(crate) last_refused_pty_resize: Option<(String, u16, u16)>,
-    /// PTYs this surface launched and has not yet claimed, keyed by pty id.
-    ///
-    /// Drawing a pane is not a claim, so the launch is what claims the child:
-    /// the id is recorded at dispatch and spent (or dropped, on a failed launch)
-    /// at the launch's outcome, because no child answers to it until then and a
-    /// claim against such an id is a phantom driver.
-    ///
-    /// Populated only by this surface's own launch paths, which is what leaves a
-    /// pty a browser asked for free for that browser's own attach.
+    /// PTYs this surface launched and has not yet claimed, keyed by pty id: the
+    /// launch claims the child, so a browser-launched pty stays free.
     pub(crate) tui_launched_ptys: std::collections::HashSet<String>,
-    /// The pull-request create this surface dispatched, until it succeeds or
-    /// fails for a reason other than a question. A refusal that asks for the
-    /// user's agreement to a review copy reopens the name prompt on this
-    /// request, so the typed name and the pull request stay filled in.
-    ///
-    /// Held with the key of the busy status the engine gave the create, which
-    /// is what its refusal comes back under, so a question that belongs to
-    /// another create (a browser's, the command line's) is not taken for it.
+    /// The pull-request create this surface dispatched, under the key of the
+    /// busy status the engine gave it, so its refusal reopens the name prompt.
     pub(crate) pull_request_create: Option<(String, CreateAgentRequest)>,
     /// The standalone create this surface dispatched, until its final: a
     /// refusal reopens the name step with what was typed.
     pub(crate) standalone_create: Option<StandaloneCreate>,
-    /// Refused standalone creates whose name steps wait for the open dialog
-    /// to close; the newest reopens first.
+    /// Refused standalone creates whose name steps wait for the open dialog to
+    /// close; the newest reopens first.
     pub(crate) standalone_refused: Vec<HeldStandaloneRefusal>,
-    /// What the clone form held when it last started a clone, until that
-    /// clone succeeds or another submit replaces it.
+    /// What the clone form held when it last started a clone, until that clone
+    /// succeeds or another submit replaces it.
     pub(crate) clone_draft: Option<CloneDraft>,
-    /// The macro list's version as the editor last saw it, on open and after each
-    /// of its own writes; a save is refused once the list has moved on since.
+    /// The macro list's version as the editor last saw it; a save is refused once
+    /// the list has moved on since.
     pub(crate) macro_editor_version: Option<String>,
-    /// Which terminal surfaces (focused tab ids, companion terminal ids) the
-    /// user has put into scroll mode. Empty means nobody is scrolled back.
-    ///
-    /// A set rather than one slot: the offset it mirrors lives in each PTY
-    /// client, so two surfaces can sit parked in their scrollback at once, and
-    /// every write here is scoped to the one surface it concerns.
-    ///
-    /// The mode is explicit, entered and left by the user, the way tmux's copy
-    /// mode is a property of the pane rather than of where the grid sits.
-    /// Nothing enters the mode from a sample of the grid, and everything that
-    /// gates on it (keystroke suppression, the cue, the badge) reads this state
-    /// rather than the offset. The offset is read only as a transition:
-    /// `note_user_scroll` decides whether the user's own gesture entered or left
-    /// the mode, and `reconcile_scroll_mode` notices the child yanking the view
-    /// back and ends the mode out loud.
-    ///
-    /// The mode cannot be derived as `offset > 0`: in the terminal library dux
-    /// pins, `ESC [ ? 1049 h` (alternate screen), `ESC [ 3 J` (erase scrollback)
-    /// and `ESC c` (full reset) each drop `scrollback_offset()` to 0 from a
-    /// scrolled-back grid, which would hand keystrokes back to the child while
-    /// the user believed they were still reading history.
+    /// The terminal surfaces the user has put into scroll mode. Not derivable
+    /// from `offset > 0`: reset escapes drop the offset to 0 mid-history.
     pub(crate) scroll_mode: std::collections::HashSet<String>,
     pub(crate) last_diff_height: u16,
     pub(crate) last_diff_visual_lines: usize,
@@ -843,29 +659,17 @@ pub(crate) struct App {
     pub(crate) diff_rows: Option<DiffRowCache>,
     pub(crate) theme: Theme,
     pub(crate) tick_count: u64,
-    /// Wall-clock reference for time-based animations (spinners). Using
-    /// elapsed time instead of `tick_count` keeps animation speed constant
-    /// regardless of how fast the event loop is running.
+    /// Wall-clock reference for time-based animations, so speed does not depend
+    /// on how fast the event loop runs.
     pub(crate) start_time: Instant,
-    /// The one-shot "this modal is refusing to close" cue, armed by an outside
-    /// click on a modal whose outside-click policy is
-    /// [`overlay_dismiss::OutsideClickPolicy::Blink`]. `None` means no cue is
-    /// running; see [`RefusalBlink`] for why it also remembers which modal
-    /// armed it.
+    /// The one-shot "this modal is refusing to close" cue; see [`RefusalBlink`].
     pub(crate) refusal_blink: Option<RefusalBlink>,
-    /// The normalized filter query under which the user explicitly collapsed a
-    /// search-expanded Inactive tail. While the agent filter has a hit inside
-    /// the tail, the tail renders open as DERIVED state (the collapse
-    /// preference is untouched); collapsing it during that query is an explicit
-    /// act recorded here, winning until the query changes (a changed or cleared
-    /// query expires it in `rebuild_left_items`). Mirrors the web `QuietTail`'s
-    /// `dismissedQuery`.
+    /// The filter query under which the user explicitly collapsed a search-
+    /// expanded Inactive tail; it expires when the query changes.
     pub(crate) inactive_search_dismissed: Option<String>,
     pub(crate) left_items_cache: Vec<LeftItem>,
-    /// Whether the live search shows the list in its usual order, as
-    /// `rebuild_left_items` last built it. Reordering is refused while it is
-    /// rearranged, because a move would be worked out against an order that is
-    /// not on screen.
+    /// Whether the live search left the list in its usual order. Reordering is
+    /// refused while it is rearranged, since a move would use an order not on screen.
     pub(crate) left_search_order: ListSearchOrder,
     pub(crate) mouse_layout: MouseLayoutState,
     pub(crate) overlay_layout: OverlayMouseLayoutState,
@@ -873,43 +677,25 @@ pub(crate) struct App {
     /// The split share when the dock divider was grabbed, which a drag the
     /// take-over card cuts off gives back.
     pub(crate) dock_drag_began_pct: u16,
-    /// The live drag-to-reorder gesture over a sidebar row (an agent's or a
-    /// terminal's), or `None` when no row is being dragged. Armed by a left press
-    /// on a reorderable row and retired on release, on a host resize, on focus
-    /// loss, on any keystroke, and by the next press. See [`RowDragState`] for
-    /// the click/drag threshold.
+    /// The live drag-to-reorder gesture over a sidebar row, or `None`.
     pub(crate) row_drag: Option<RowDragState>,
-    /// The live drag-to-reorder gesture over a pill of the agent tab strip, or
-    /// `None`. Armed by a left press on a pill and retired on release, on a host
-    /// resize, on focus loss, on any keystroke, and by the next press.
+    /// The live drag-to-reorder gesture over a tab-strip pill, or `None`.
     pub(crate) tab_drag: Option<TabDragState>,
-    /// The selected agent's strip as it was last drawn. A tab another screen closes is already gone from the engine by the
-    /// time this surface notices, so the strip the user was looking at is the only
-    /// place the tab's neighbours are still written down.
+    /// The selected agent's strip as it was last drawn, so a tab another screen
+    /// closed still has its neighbours written down here.
     pub(crate) last_tab_strip: Option<DrawnTabStrip>,
-    /// A mouse button pressed inside the WINDOWED center pane that is being
-    /// forwarded to a mouse-aware child: holds the SGR button
-    /// code of the pressed button (0 left, 1 middle, 2 right) from press to
-    /// release, so the drag's motion reports and the final release reach the
-    /// child even when the pointer leaves the pane. `None` when no forwarded
-    /// button is held.
+    /// A forwarded button held from press to release: its SGR code (0 left, 1
+    /// middle, 2 right), so motion and release reach a mouse-aware child.
     pub(crate) center_mouse_forward: Option<u16>,
     pub(crate) last_mouse_click: Option<RecentMouseClick>,
-    /// Tracks an in-flight modal-button press: which button received
-    /// mouse-down and whether the cursor is still inside it. Set on
-    /// `MouseEventKind::Down(Left)` over a button, updated on `Drag`,
-    /// cleared on `Up` (firing the button's action only when the cursor
-    /// is still inside) and on any keystroke or modal-close event.
+    /// An in-flight modal-button press, cleared on release, any keystroke or a
+    /// modal close; the button fires only when the cursor is still inside.
     pub(crate) pressed_button: Option<components::PressedButton>,
-    /// The take-over card's own in-flight press, separate from
-    /// `pressed_button` because the card is not a modal: the modal press is
-    /// wiped on every non-prompt mouse event (a watchdog for a dialog closed by
-    /// some other path), and the card's button lives on exactly such events.
+    /// The take-over card's own press: the card is not a modal, so its button
+    /// lives on the mouse events the modal press machinery wipes.
     pub(crate) takeover_press: Option<components::PressedButton>,
-    /// The dormant-tab card's own in-flight press, kept apart from
-    /// `pressed_button` for the same reason as `takeover_press`: the card is a
-    /// state of the pane rather than a modal, so its button lives on exactly the
-    /// mouse events the modal press machinery wipes.
+    /// The dormant-tab card's own press, kept apart from `pressed_button` for the
+    /// same reason as `takeover_press`.
     pub(crate) dormant_tab_press: Option<components::PressedButton>,
     pub(crate) interactive_patterns: InteractiveBytePatterns,
     pub(crate) raw_input_parser: crate::raw_input::RawInputParser,
@@ -919,44 +705,32 @@ pub(crate) struct App {
     /// The input debugger's own raw reader, apart from the forwarding path's.
     pub(crate) debug_raw_input: debug_input::DebugRawInput,
     pub(crate) raw_input_buf: Vec<u8>,
-    /// The pty the forwarding reader's state (`raw_input_parser`,
-    /// `raw_input_buf`, `raw_paste`) was read for, or
-    /// none when that reader did not take the last poll's input.
+    /// The pty the forwarding reader's state was read for, or none when that
+    /// reader did not take the last poll's input.
     pub(crate) forwarding_reader_pty: Option<String>,
-    /// Whether the forwarding reader read input while its program was still
-    /// loading, since it last ended.
+    /// Whether the forwarding reader read input while its program was loading.
     pub(crate) raw_input_read_while_loading: bool,
     /// The reader that took the last poll's input.
     pub(crate) last_input_reader: RunInputReader,
-    /// The rest of a paste whose reader ended before the paste did, dropped
-    /// from the terminal's reads as it arrives.
+    /// The rest of a paste whose reader ended first, dropped as it arrives.
     pub(crate) paste_remainder: Option<CutPaste>,
     /// Where the windowed interface's keys went when the last poll ended.
     pub(crate) keys_went_to: Option<KeyDestination>,
-    /// Host terminal-window focus, tracked via DEC mode 1004 focus reports.
-    /// Gates the per-tick "viewed" stamp so an unfocused window stops
-    /// suppressing the focused agent's attention flag. Fails open until the
-    /// first focus event of the run is observed.
+    /// Host terminal-window focus from DEC mode 1004 reports; fails open until
+    /// the first focus event of the run.
     pub(crate) terminal_focus: crate::focus::TerminalFocus,
     pub(crate) macro_bar: Option<MacroBarState>,
     pub(crate) sigwinch_flag: Arc<AtomicBool>,
-    /// Registration id for the SIGWINCH handler, unregistered when the App is
-    /// consumed by the TUI→server flip so repeated flip cycles don't accumulate
-    /// orphaned signal-hook registrations. `None` only in tests that build the
-    /// App directly without registering a real handler.
+    /// Registration id for the SIGWINCH handler, unregistered on the TUI→server
+    /// flip so repeated flips do not accumulate orphaned registrations.
     pub(crate) sigwinch_sig_id: Option<signal_hook::SigId>,
-    /// Readable once a resize lands, so a wait for input ends at once. `None`
-    /// only in tests that build the App without real handlers.
+    /// Readable once a resize lands, so a wait for input ends at once.
     pub(crate) resize_wake: Option<crate::resize_wake::ResizeWake>,
-    /// Set by the SIGTERM/SIGINT/SIGHUP handlers so the run loop can break with
-    /// [`RunExit::Quit`] and wind the agents down gracefully (SIGTERM + grace)
-    /// instead of letting the process die straight to the hard SIGKILL in
-    /// `PtyClient::drop`. Mirrors the server's signal-triggered `shutdown_ptys`.
+    /// Set by the shutdown-signal handlers so the run loop can wind agents down
+    /// gracefully instead of letting `PtyClient::drop` hard-kill them.
     pub(crate) shutdown_flag: Arc<AtomicBool>,
     /// Registration ids for the shutdown-signal handlers, unregistered in
-    /// `into_engine` so the TUI→server flip doesn't leave the TUI's handlers
-    /// firing alongside the server's own. Empty only in tests that build the App
-    /// directly without registering real handlers.
+    /// `into_engine` so they do not fire alongside the server's own.
     pub(crate) shutdown_sig_ids: Vec<signal_hook::SigId>,
     /// The run loop's draw gate: poll cadence and draw cadence are separate
     /// questions (see [`redraw`]).
@@ -964,301 +738,142 @@ pub(crate) struct App {
     pub(crate) welcome_tip_index: usize,
     /// The left-pane selection index when the logo last rendered a tip.
     pub(crate) welcome_tip_selection: usize,
-    /// Cached syntax highlighting resources shared across diff computations.
-    /// Shared by `Arc` because every computation runs on a worker thread.
+    /// Cached syntax highlighting resources shared across diff computations,
+    /// by `Arc` because every computation runs on a worker thread.
     pub(crate) syntax_cache: Arc<SyntaxCache>,
-    /// The in-flight diff computation, if any. One slot: the center pane shows
-    /// one diff, so a new request supersedes the old one rather than queueing
-    /// behind it.
+    /// The in-flight diff computation: one slot, so a new request supersedes the
+    /// old one rather than queueing behind it.
     pub(crate) pending_diff: Option<PendingDiff>,
     /// Expanded folders in the changes pane and the work in flight for them.
     pub(crate) changes_tree: ChangesTreeState,
     /// Monotonic request counter, stamped into every [`crate::diff::DiffRequestKey`]
     /// so two requests that agree on file and settings are still told apart.
     pub(crate) diff_request_seq: u64,
-    /// Each center part's grid as last snapshotted, one per part so drawing two
-    /// terminals in one frame neither rebuilds one buffer twice nor wipes a
-    /// selection stamped against the other part.
+    /// Each center part's grid as last snapshotted, one per part, so drawing more
+    /// than one terminal in a frame rebuilds no buffer twice.
     pub(crate) part_snapshots: PartSnapshots,
     /// Active text selection in the terminal viewport, if any.
     pub(crate) terminal_selection: Option<TerminalSelection>,
     /// A press dux took an interest in, awaiting the release that acts on it.
     pub(crate) pending_link_click: Option<PendingLinkClick>,
-    /// A left press on the pull-request banner's band, waiting for its release.
-    ///
-    /// The band the press claimed, so a release only opens while that same band
-    /// is still the one on screen: the lane can move (the position setting), go
-    /// away (the pane starts taking input, a surface is maximized) or belong to
-    /// another agent by the time the button comes up.
-    ///
-    /// Not a second lifecycle: this rides the link lane's
-    /// retirement triggers through [`App::retire_pending_link_click`], so a
-    /// resize, a lost focus or a surface change drops it exactly where it drops
-    /// a withheld link press.
+    /// The pull-request banner band a press claimed, so a release opens only
+    /// while that same band is still on screen.
     pub(crate) pending_pr_banner_press: Option<Rect>,
-    /// Which of each agent's pull requests the band shows, by key, once the
-    /// user stepped with the next-pull-request key. Display-only: it writes
-    /// nothing, the row badge and every other surface keep showing the first
-    /// in the agent's order, and a key that left the list falls back to it.
+    /// Which pull request each agent's band shows, by key, once the user stepped
+    /// with the next-pull-request key. Display only.
     pub(crate) pr_cursors: HashMap<String, crate::model::PrKey>,
-    /// When and where the last link was opened, so the second click of a
-    /// double click (the select-a-word gesture over a URL) does not open the
-    /// same address a second time. The terminal UI's twin of the web's
-    /// `detail > 1` refusal.
+    /// When and where the last link was opened, so the second click of a double
+    /// click over a URL does not open it again.
     pub(crate) last_link_open: Option<(Instant, u16, u16)>,
-    /// How this surface opens an address in the user's browser. Injected in
-    /// tests; [`default_url_opener`] everywhere else.
+    /// How this surface opens an address; injected in tests.
     pub(crate) url_opener: UrlOpener,
     /// Active text selection in the startup command log output pane, if any.
     pub(crate) startup_log_selection: Option<TerminalSelection>,
     /// When set, the run loop exits with [`RunExit::FlipToServer`], handing the
-    /// pre-bound listeners and their display URLs to the binary so the web server
-    /// can take over the same process (PTYs keep running). Populated by the
-    /// `StartWebServer` palette action only after its (worker) pre-flight
-    /// succeeds. LOCAL MODE may bind more than one address (loopback + Tailscale).
+    /// pre-bound listeners and their URLs to the web server in the same process.
     pub(crate) pending_server_flip: Option<PendingServerFlip>,
     /// The terminals the frame being drawn shows, in the attachment registry's
-    /// terms. Filled while a frame renders; see `attachment_presence`.
+    /// terms; filled while a frame renders.
     pub(crate) drawn_ptys: Vec<dux_core::attachments::Target>,
     /// What this surface last published to the attachment registry, with its
     /// ownership seat then, so an unchanged frame publishes nothing.
     pub(crate) published_ptys: Option<(Vec<dux_core::attachments::Target>, Option<u64>)>,
-    /// The web server serving in this TUI's background, when one is installed.
-    ///
-    /// A trait object, and deliberately opaque: this crate depends only on
-    /// `dux-core`, so it never learns that a web layer exists. The `dux` binary
-    /// installs an implementation over `dux-web`'s serving machinery, and is the
-    /// only place the two surfaces meet. `None` means nobody installed one (a
-    /// dux-tui-only build, or a test), and every call site short-circuits.
-    ///
-    /// Whether a listener is actually up is the companion's own question
-    /// ([`dux_core::background_serve::BackgroundServeCompanion::is_serving`]):
-    /// installed and serving are different states, because the mode is toggled at
-    /// runtime.
+    /// The background web server, when one is installed: opaque because this
+    /// crate depends only on `dux-core`, and `None` short-circuits every call.
     pub(crate) companion: Option<Box<dyn dux_core::background_serve::BackgroundServeCompanion>>,
-    /// What each row of `left_items_cache` is, by identity, built with it. The
-    /// cursor is an index into the list as this surface last built it, so the
-    /// row it names here is what this surface is on, whatever a browser, the
-    /// command line or a reloaded config has since done to the sessions the
-    /// cached indexes point into. Every rebuild finds that row again by id.
+    /// What each row of `left_items_cache` is, by identity, so every rebuild
+    /// finds the cursor's row again by id.
     pub(crate) left_rows: Vec<LeftRow>,
-    /// Tabs whose last launch this surface started and that may still fall
-    /// back to a fresh start: the engine re-launches such a tab itself, so the
-    /// fallback carries this surface's claim to it only through this set.
+    /// Tabs whose last launch this surface started and that may still fall back
+    /// to a fresh start.
     pub(crate) tui_fallback_tabs: std::collections::HashSet<String>,
-    /// The background-server start in flight, held from the moment the pre-flight
-    /// is dispatched until its result lands. `Option` rather than a map because
-    /// the pre-flight is in-flight-guarded, so there is only ever one.
+    /// The background-server start in flight, from dispatch until its result
+    /// lands. `Option` because the pre-flight is guarded, so there is only one.
     pub(crate) pending_background_server_start: Option<PendingBackgroundServerStart>,
-    /// The keyed status op for a live `[server] tailscale` change, held from the
-    /// moment the background server is asked until its outcome lands on the
-    /// worker lane. `Option` rather than a map: the serve loop answers every
-    /// request, and a superseded one resolves as such, so at most one is open.
+    /// The keyed status op for a live `[server] tailscale` change, until its
+    /// outcome lands; at most one is open because the serve loop answers each.
     pub(crate) pending_tailscale_mode_op:
         Option<dux_core::engine::HandlerStatusOp<dux_core::config::TailscaleModeOutcome>>,
     /// Where the answer to the open Tailscale mode request can still come from.
     pub(crate) tailscale_answer_from: TailscaleAnswerFrom,
-    /// Which listener changes a config reload set off are still running, so the
-    /// reload is not reported over until they have ended.
+    /// Listener changes a config reload set off that are still running.
     pub(crate) reload_listener_changes: background_server::ReloadListenerChanges,
-    /// In-flight project-persistence status ops whose final is decided in the
-    /// completion handler. Each non-`Add` persistence dispatch mints a
-    /// [`dux_core::engine::HandlerStatusOp`] (its own opaque id), shows its
-    /// pending busy, and stashes it here keyed by that id. The matching
-    /// `ProjectPersistenceOutcome` carries the id back; the handler removes the
-    /// op, builds a [`PersistFinalOutcome`] (Saved / `DbFailed` / `ConfigWriteFailed`)
-    /// and resolves it into the keyed final. The op encapsulates the per-action
-    /// success and db-failure message text declared at dispatch, so the handler
-    /// only supplies which branch fired and any error string.
+    /// In-flight project-persistence status ops, keyed by their op id; the
+    /// completion handler decides the final.
     pub(crate) pending_persist_ops:
         HashMap<String, dux_core::engine::HandlerStatusOp<PersistFinalOutcome>>,
-    /// In-flight worktree-picker load ops whose final is decided in the
-    /// completion handler. The picker dispatch mints a
-    /// [`dux_core::engine::HandlerStatusOp`] (its own opaque id), shows its
-    /// pending busy, and stashes it here keyed by that id. The matching
-    /// [`dux_core::engine::EventReaction::ProjectWorktreesArrived`] carries the
-    /// id back; the handler pops the op and resolves it against the
-    /// handler-computed [`WorktreesFinalOutcome`] (the final depends on whether
-    /// the picker is still open and matching, which the worker can't see).
+    /// In-flight worktree-picker load ops, keyed by their op id; the completion
+    /// handler decides the final from whether the picker is still open.
     pub(crate) pending_worktree_ops:
         HashMap<String, dux_core::engine::HandlerStatusOp<WorktreesFinalOutcome>>,
-    /// In-flight PR-lookup status ops (the "Resolving PR for project…" busy).
-    /// The lookup dispatch mints a [`dux_core::engine::HandlerStatusOp`] (its own
-    /// opaque id), shows its pending busy, stashes it here keyed by that id, and
-    /// threads the id through the lookup worker. Both terminal outcomes resolve
-    /// the op to a [`dux_core::engine::Final::Clear`] in `drain_events` when the
-    /// `PullRequestResolved` event returns (keyed off the id it carries back):
-    /// the SUCCESS path then opens the name prompt and shows its own `set_info`,
-    /// and the FAILURE path lets the engine's error `Status` show, so the op
-    /// only needs to DISMISS its keyed busy, never author a message. The opaque
-    /// correlation guarantees the spinner is replaced instead of stranding to the
-    /// busy timeout, even though the visible final comes from elsewhere.
+    /// In-flight PR-lookup status ops, keyed by their op id; both outcomes clear
+    /// the keyed busy, and the visible final comes from the downstream path.
     pub(crate) pending_pr_lookup_ops:
         HashMap<String, dux_core::engine::HandlerStatusOp<PrLookupFinalOutcome>>,
     /// The pull-request reference the user typed, held across a trip through the
-    /// project chooser so the chosen project can be handed straight to the
-    /// lookup. Set by the resolution completion when the answer was "several"
-    /// or "none", taken by [`ProjectChooserIntent::FromPrReference`], and
-    /// cleared whenever the chooser is abandoned so a later, unrelated pick
-    /// cannot inherit it.
+    /// project chooser so the chosen project can be handed to the lookup.
     pub(crate) pending_pr_reference: Option<String>,
-    /// The id of the ONE reference resolution whose answer this screen is still
-    /// waiting for, or `None` when it is waiting for none.
-    ///
-    /// The generation guard: a resolution is a git call per project and cannot
-    /// be recalled, so a reply acts on state only while its id is still the
-    /// current one and is discarded otherwise. Checking that some pull-request
-    /// modal is open is not enough, since the open one may be asking about a
-    /// different reference.
-    ///
-    /// Stamped by [`App::dispatch_pull_request_reference`], dropped by
-    /// [`App::invalidate_pull_request_resolution`] on every close, retarget and
-    /// resubmit.
+    /// The id of the one reference resolution this screen waits for. A reply
+    /// acts only while its id is current, since a resolution cannot be recalled.
     pub(crate) pending_pr_reference_op: Option<String>,
-    /// Every `(project id, reference)` this screen has handed to the pull
-    /// request lookup, in order.
-    ///
-    /// A test seam, and it exists because the interesting assertions were
-    /// otherwise unwritable: `dispatch_pull_request_lookup` clears the prompt
-    /// and spawns a worker, so a test could only observe that the prompt went
-    /// away, which a cancel does too. What matters is WHICH project and WHICH
-    /// reference were dispatched, and this is the only place that is visible
-    /// without a live `gh`.
+    /// Every `(project id, reference)` handed to the pull request lookup, so a
+    /// test can see what was dispatched without a live `gh`.
     #[cfg(test)]
     pub(crate) dispatched_pr_lookups: Vec<(String, String)>,
-    /// In-flight async worktree-deletion status ops (the "Removing worktree for
-    /// agent …" busy). When `begin_delete_session` takes the async path the TUI
-    /// mints a [`dux_core::engine::HandlerStatusOp`] (its own opaque id), shows
-    /// its pending busy, and stashes it here keyed by the **session id** (not the
-    /// op id: the completion event carries `session_id`, so that is the natural
-    /// correlation handle). The matching
-    /// [`dux_core::engine::EventReaction::WorktreeRemoveSucceeded`] /
-    /// [`WorktreeRemoveFailed`] pops the op and resolves it against the
-    /// handler-computed [`TuiDeleteOutcome`]. The resolver, declared at dispatch,
-    /// captures the provider / project name / branch name / display name then in
-    /// scope (the session is still present at dispatch, because cleanup is deferred
-    /// until git succeeds) and reproduces the surface's exact wording.
+    /// In-flight async worktree-deletion status ops, keyed by session id, the
+    /// handle its completion event carries.
     pub(crate) pending_delete_ops:
         HashMap<String, dux_core::engine::HandlerStatusOp<TuiDeleteOutcome>>,
-    /// In-flight reconnect / fresh-restart status ops, keyed by session id: the
-    /// correlation handle the `AgentLaunchReadyView` and
-    /// `AgentLaunchFailedOutcome` reactions that produce the final all carry.
-    ///
-    /// The matching ready or failed view pops the op and resolves it against the
-    /// handler-computed [`dux_core::engine::LaunchOutcome`], reproducing the
-    /// exact final wording. Create-kind launches are not routed here: their busy
-    /// and final ride the engine-side create op (`Engine::pending_create_ops`),
-    /// resolved to a keyed `Status` that both surfaces apply.
+    /// In-flight reconnect and fresh-restart status ops, keyed by session id;
+    /// create launches ride the engine's own create op instead.
     pub(crate) pending_reconnect_ops:
         HashMap<String, dux_core::engine::HandlerStatusOp<dux_core::engine::LaunchOutcome>>,
-    /// In-flight checkout / branch-inspection status ops, keyed by their op's own
-    /// opaque id.
-    ///
-    /// Every dispatch that feeds this map resolves to a
-    /// [`dux_core::engine::Final::Clear`], so the op only dismisses its keyed
-    /// busy and never strands to the busy timeout; the visible final comes from
-    /// the engine's unkeyed `Status` or from the view handler. Each id is
-    /// threaded through its worker and resolved when that worker's completion
-    /// reaction returns carrying it. `checkout_selected_project_default_branch`
-    /// is the one that can span two workers: on the Known case its id is
-    /// re-emitted as a progress busy and forwarded into the switch worker, so
-    /// one op (one spinner, changing text) covers inspect and switch alike.
+    /// In-flight checkout and branch-inspection status ops, keyed by op id; each
+    /// resolves to a clear, and the visible final comes from elsewhere.
     pub(crate) pending_checkout_inspect_ops:
         HashMap<String, dux_core::engine::HandlerStatusOp<TuiCheckoutInspectOutcome>>,
-    /// The one in-flight `refresh-changes` command, if any. The command hands
-    /// the git read to [`dux_core::engine::Engine::spawn_changed_files_refresh`]
-    /// (git must never run on the interface thread) and its keyed busy is
-    /// resolved when that worker's `ChangedFilesReady` drains. A second
-    /// invocation replaces this: the older answer then finds no pending record
-    /// and resolves nothing, which is right, its status entry was already
-    /// overwritten by the newer busy on the same key.
+    /// The one in-flight `refresh-changes` command; a second invocation replaces
+    /// it, and the older answer then resolves nothing.
     pub(crate) pending_changed_files_refresh: Option<PendingChangedFilesRefresh>,
-    /// In-flight server-flip status op (the "Starting the web server …" busy). A
-    /// flip is terminal, guarded so only one can be in flight, so a single
-    /// `Option` is the natural home rather than a map. `start_web_server` mints a
-    /// [`dux_core::engine::HandlerStatusOp`], shows its keyed busy, and stashes it
-    /// here. When `ServerFlipPreflightReady` lands: the plain-success arm re-emits
-    /// the busy text (now carrying the serve URLs) via [`progress`] on the SAME id
-    /// and LEAVES the op stashed. There is no success final, the spinner simply
-    /// shows until the run loop tears the TUI down for the flip; the
-    /// success-with-warning arm resolves the op to a warning final; the error arm
-    /// resolves it to an error final.
-    ///
-    /// [`progress`]: dux_core::engine::HandlerStatusOp::progress
+    /// In-flight server-flip status op: a flip is terminal and guarded, so only
+    /// one can be in flight.
     pub(crate) pending_server_flip_op:
         Option<dux_core::engine::HandlerStatusOp<TuiServerFlipOutcome>>,
-    /// In-flight config-reload status op (the "Reloading config.toml." busy).
-    /// `reload_config_from_disk` mints a [`dux_core::engine::HandlerStatusOp`]
-    /// only when a reload worker actually spawned, shows its keyed busy, and
-    /// stashes it here (a reload is terminal, so an `Option` suffices). The
-    /// matching `ApplyReloadedConfig` (applied, or adopted with a failed step),
-    /// `ConfigAdopted` (adopted with a failed step) or
-    /// `OpenConfigReloadFailedModal` (refused) handler pops the op and resolves
-    /// it against the handler-computed [`TuiConfigReloadOutcome`].
-    /// The shared engine `ConfigReloadReady`/`ApplyReloadedConfig` logic (which
-    /// also drives the web and replays deferred commands) is untouched: only the
-    /// TUI's view-handler final is routed through the op.
+    /// In-flight config-reload status op; a reload is terminal, so an `Option`
+    /// suffices.
     pub(crate) pending_config_reload_op:
         Option<dux_core::engine::HandlerStatusOp<TuiConfigReloadOutcome>>,
-    /// The Change base branch picker's in-flight branch listing: the channel
-    /// its worker answers on and the keyed busy spinning until then. `None`
-    /// when no listing is running.
+    /// The Change base branch picker's in-flight branch listing, if any.
     pub(crate) pending_branch_listing: Option<PendingBranchListing>,
-    /// The live agent-list filter, mirroring the web sidebar/hub search box.
-    /// `Some` means filter mode is active: a one-line search input renders at the
-    /// top of the left pane and printable keys type into this query, live-filtering
-    /// the flat list via `dux_core::agent_search::match_agent`. `None` means the
-    /// full, unfiltered list is shown. This is a DISPLAY filter only: it never
-    /// mutates `engine.sessions`, never persists, and composes with the sort mode.
+    /// The live agent-list filter: `Some` while filter mode is active. This is a
+    /// display filter only; it never mutates sessions or persists.
     pub(crate) agent_filter: Option<TextInput>,
-    /// Test builds only: the scratch directories this app's paths point into
-    /// (its config root, and any repository a test hands it). Holding the
-    /// guards here removes them when the app drops, so a test run leaves
-    /// nothing behind in the temp directory; each guard retries while a worker
-    /// thread the test never joined is still writing inside it. Declared last
-    /// so it drops after every field that may still hold a file inside it open.
+    /// Test builds only: scratch directories removed when the app drops, declared
+    /// last so they drop after fields still holding files inside them.
     #[cfg(test)]
     pub(crate) test_scratch_dirs: dux_core::test_scratch::ScratchDirs,
-    /// Which side panes are collapsed or hidden.
     pub(crate) panes: PaneFlags,
-    /// How the agent list's Inactive tail is folded.
     pub(crate) inactive_tail: InactiveTailState,
-    /// The bracketed paste being read from raw input, if any.
     pub(crate) raw_paste: RawPaste,
-    /// The tips screen's logo, as last drawn.
     pub(crate) welcome_logo: WelcomeLogo,
-    /// Display settings read from config at startup and on reload.
     pub(crate) view_prefs: ViewPrefs,
-    /// In-flight guards and intent for the web server this surface starts.
     pub(crate) serving: ServingFlags,
-    /// Where the agent list's cursor stands relative to its rows.
     pub(crate) left_list: LeftRowsState,
-    /// One-shot facts this surface records for itself and spends later.
     pub(crate) notes: OneShotNotes,
 }
 
-/// Handler-resolved outcome for the server-flip op (see
-/// [`App::pending_server_flip_op`]). The plain-success case never resolves the op
-/// (it re-emits `progress` and lets the spinner ride until the flip), so only the
-/// two terminal-with-message cases are represented here.
+/// Handler-resolved outcome for the server-flip op: only the two
+/// terminal-with-message cases, since plain success keeps the spinner.
 pub(crate) enum TuiServerFlipOutcome {
-    /// Pre-flight succeeded but carried a non-fatal warning (e.g. Tailscale not
-    /// detected, serving loopback-only). Resolves to a warning final whose text is
-    /// byte-identical to the legacy `set_warning`.
+    /// Pre-flight succeeded with a non-fatal warning (for example Tailscale not
+    /// detected, serving loopback-only).
     Warned(String),
-    /// Pre-flight failed; resolves to an error final whose text is byte-identical
-    /// to the legacy `set_error`.
+    /// Pre-flight failed.
     Failed(String),
 }
 
-/// A background-server start whose bind pre-flight is still on its worker
-/// thread (see [`App::pending_background_server_start`]).
-///
-/// The trigger travels with the status op rather than beside it, because the
-/// place the pre-flight lands is where it decides what the start does beyond
-/// serving: a start somebody at this keyboard asked for claims every running
-/// pty, and the startup autostart claims none. Held together, the two cannot
-/// disagree about which start they belong to.
+/// A background-server start whose bind pre-flight is still running. The trigger
+/// travels with the op so they cannot disagree about which start they are.
 pub(crate) struct PendingBackgroundServerStart {
     pub(crate) op: dux_core::engine::HandlerStatusOp<BackgroundServerOutcome>,
     pub(crate) trigger: BackgroundServerStart,
@@ -1272,10 +887,8 @@ pub(crate) struct PendingBackgroundServerStart {
 pub(crate) enum TailscaleAnswerFrom {
     /// The serve it was asked of, which is still up.
     Serve,
-    /// Only the worker lane: the serve retired on its own with the request
-    /// queued and its runtime is gone, so any answer it gave is already on
-    /// the lane. The next service, after the lane has drained, answers the
-    /// request for it if no answer came.
+    /// Only the worker lane: the serve retired with the request queued, so any
+    /// answer it gave is already there.
     RetiredServesLane,
 }
 
@@ -1286,80 +899,58 @@ pub(crate) struct BackgroundBindSettings {
     pub(crate) tailscale: dux_core::config::TailscaleMode,
 }
 
-/// Handler-resolved outcome for a background-server start (see
-/// [`App::pending_background_server_start`]).
-///
-/// Every arm is terminal, unlike the flip's: the flip's busy rides on until the
-/// process changes surface, while this one has an answer either way and the TUI
-/// stays exactly where it was.
+/// Handler-resolved outcome for a background-server start; every arm is terminal,
+/// unlike the flip's.
 pub(crate) enum BackgroundServerOutcome {
     /// Serving, on these addresses.
     Serving {
         urls: Vec<String>,
-        /// A non-fatal degradation from the pre-flight (Tailscale not detected, or
-        /// its port already taken), appended so the user learns that serving is
-        /// loopback-only rather than discovering it from a phone that cannot
-        /// connect.
+        /// A non-fatal degradation from the pre-flight (Tailscale not detected,
+        /// or its port taken), so the user learns serving is loopback-only.
         warning: Option<String>,
     },
     /// Nothing is serving and the TUI is untouched.
     Failed(String),
-    /// The start was abandoned while its bind pre-flight was still running: a stop
-    /// command, or a config reload that turned the setting off. The bound
-    /// addresses are released and nothing was written to config.
+    /// The start was abandoned while its pre-flight ran; the bound addresses are
+    /// released and nothing was written to config.
     Cancelled,
 }
 
-/// Handler-resolved outcome for the config-reload op (see
-/// [`App::pending_config_reload_op`]). The two apply outcomes are answered on
-/// the worker lane so both surfaces read one sentence; a validation failure is
-/// this surface's alone and carries its own line.
+/// Handler-resolved outcome for the config-reload op.
 pub(crate) enum TuiConfigReloadOutcome {
-    /// The reloaded config applied cleanly. Dismisses the spinner; the sentence
-    /// comes from [`dux_core::config_reload_status::applied`].
+    /// The reloaded config applied cleanly.
     Applied,
-    /// Validation passed but applying the config failed. Dismisses the spinner;
-    /// the sentence comes from [`dux_core::config_reload_status::adopted_but_apply_failed`].
+    /// Validation passed but applying the config failed.
     ApplyFailed(String),
-    /// Validation failed; the reload-failed modal is opened. Resolves to the
-    /// review-the-modal error line.
+    /// Validation failed; the reload-failed modal is opened.
     ValidationFailed,
 }
 
-/// Handler-resolved outcome for a checkout / branch-inspection op (see
-/// [`App::pending_checkout_inspect_ops`]). The single `Done` variant resolves to a
-/// clear: every visible final message is authored elsewhere (the engine's unkeyed
-/// `Status`, or a TUI `set_info`/`set_error` in the view handler), so the op's only
-/// job is to dismiss its keyed busy once that final is in place.
+/// Handler-resolved outcome for a checkout or branch-inspection op: it only
+/// dismisses its keyed busy, since every visible final is authored elsewhere.
 pub(crate) enum TuiCheckoutInspectOutcome {
     Done,
 }
 
-/// The one in-flight `refresh-changes` command (see
-/// [`App::pending_changed_files_refresh`]). It carries what the final status
-/// needs, and the `worktree` the read was asked for, which is both what tells
-/// this refresh's answer apart from any other `ChangedFilesReady` and what has
-/// to still be watched for the answer to have been applied at all.
+/// The one in-flight `refresh-changes` command. Its `worktree` tells this
+/// refresh's answer apart from any other `ChangedFilesReady`.
 pub(crate) struct PendingChangedFilesRefresh {
     pub key: String,
     pub label: String,
     pub worktree: PathBuf,
     pub voice: ChangedFilesReadVoice,
-    /// When the busy is still owed to the status line, and from when. `None`
-    /// once it has been shown (or for a read that never shows one).
+    /// When the busy is still owed to the status line, and from when; `None`
+    /// once shown.
     pub announce_at: Option<Instant>,
 }
 
 /// How a changed-files read announces itself on the TUI's one status line.
 pub(crate) enum ChangedFilesReadVoice {
-    /// The `refresh-changes` command. It was asked for in words, so it answers
-    /// in words: a busy straight away and the counts when the read lands.
+    /// The `refresh-changes` command: a busy straight away and the counts when
+    /// the read lands.
     Spoken,
-    /// A selection move. Its answer is the file list filling in, and a status
-    /// line naming counts on every move would write over whatever the line was
-    /// already saying, pinned warnings included. So it says nothing at all
-    /// unless the read outlasts [`SLOW_CHANGED_FILES_READ`], and even then only
-    /// a spinner, retired with no message once the pane has the answer.
+    /// A selection move: silent unless the read outlasts
+    /// [`SLOW_CHANGED_FILES_READ`], and then only a spinner.
     QuietUnlessSlow,
 }
 
@@ -1370,31 +961,26 @@ fn changed_files_read_busy(label: &str) -> String {
 }
 
 /// How long a selection-driven changed-files read may take before the status
-/// line explains the empty pane. Below this the read is not a wait anyone needs
-/// narrated; above it the user is looking at an empty Changes pane and deserves
-/// to know why.
+/// line explains the empty pane.
 pub(crate) const SLOW_CHANGED_FILES_READ: Duration = Duration::from_millis(300);
 
-/// The in-flight diff computation: the request it is for, the channel its
-/// answer arrives on, and whether the status line still owes the user a
-/// spinner.
+/// The in-flight diff computation: its request, answer channel, and whether the
+/// status line still owes the user a spinner.
 pub(crate) struct PendingDiff {
     pub key: crate::diff::DiffRequestKey,
     pub rx: mpsc::Receiver<crate::diff::DiffAnswer>,
     /// The file the diff is for, for the status messages.
     pub label: String,
     /// Where the pane was scrolled to when the request went out, restored when
-    /// the answer lands so a re-render (a line-numbers toggle, a config reload)
-    /// does not throw the user back to the top of the file.
+    /// the answer lands so a re-render does not jump to the top.
     pub scroll: usize,
     /// When the busy is still owed to the status line, and from when. `None`
     /// once it has been shown.
     pub announce_at: Option<Instant>,
 }
 
-/// The status key every diff computation shares. One slot in the app means one
-/// key: a new request retires the previous one's spinner rather than leaving
-/// two open at once.
+/// The status key every diff computation shares: one slot, so a new request
+/// retires the previous spinner instead of leaving two open.
 pub(crate) const DIFF_STATUS_KEY: &str = "diff-file";
 
 /// Which folded folders the changes pane has expanded, and the work in flight
@@ -1410,23 +996,17 @@ pub(crate) struct ChangesTreeState {
     pub(crate) pending_ops: Vec<PendingFolderOp>,
     /// Stamped into every listing request so a superseded answer is dropped.
     pub(crate) listing_seq: u64,
-    /// Which listing (by its `listing_seq`) raised the busy now on each
-    /// listing status key. Two listings of one folder share a key, so only
-    /// the owner may finish or clear it.
+    /// Which listing raised the busy now on each listing status key; listings of
+    /// one folder share a key, so only the owner may finish it.
     pub(crate) listing_status_owner: HashMap<String, u64>,
     /// Bumped by every change to an expanded folder's entry, so the cached row
     /// layout below knows to rebuild.
     pub(crate) generation: u64,
     /// The row layout of each half of the pane while folders are expanded,
-    /// rebuilt only when the lists, the expansions or the agent change: every
-    /// frame and keystroke asks for rows, and building all of them each time
-    /// is what made a long list slower to draw.
+    /// rebuilt only when the lists, the expansions or the agent change.
     pub(crate) rows_cache: std::cell::RefCell<HashMap<git::ChangesSide, changes_tree::RowsLayout>>,
-    /// The agent whose changed-files lists the engine holds right now, or
-    /// `None` while an agent switch has emptied them and the new read has not
-    /// landed. Expanded folders are only reconciled against lists that are
-    /// really that agent's: empty lists mid-switch would read as "every folder
-    /// is gone" and forget what the user had expanded.
+    /// The agent whose changed-files lists the engine holds, or `None` mid-switch;
+    /// expanded folders are reconciled only against lists that are really its own.
     pub(crate) lists_for: Option<String>,
 }
 
@@ -1445,11 +1025,8 @@ pub(crate) struct FolderListing {
     pub(crate) pending_seq: Option<u64>,
     /// Why the last listing failed, shown in place of the contents.
     pub(crate) error: Option<String>,
-    /// What the folder's row said it held (count, nested repositories and
-    /// fingerprint) when the listing was asked for, so a later read of the pane
-    /// can tell the folder changed and list it again. The fingerprint is what
-    /// catches an edit to a file already inside; a folder too large to carry
-    /// one is followed by its counts alone.
+    /// What the folder's row said it held when listing was asked for, so a later
+    /// read can tell it changed and list it again.
     pub(crate) seen: dux_core::model::FolderContents,
 }
 
@@ -1459,8 +1036,7 @@ pub(crate) struct PendingFolderListing {
     pub(crate) side: git::ChangesSide,
     pub(crate) dir: String,
     pub(crate) seq: u64,
-    /// The keyed busy this listing owes a final to, or `None` for a quiet
-    /// refresh of a folder that is already on screen.
+    /// The keyed busy this listing owes a final to, or `None` for a quiet refresh.
     pub(crate) status_key: Option<String>,
     pub(crate) rx: mpsc::Receiver<Result<Vec<ChangedFile>, String>>,
 }
@@ -1488,18 +1064,16 @@ pub(crate) struct PendingFolderOp {
     pub(crate) rx: mpsc::Receiver<Result<FolderOpDone, String>>,
 }
 
-/// What a finished folder operation did: a stage says what it left out, and
-/// a delete how many files actually went, which the final line reports
-/// rather than the count the dialog showed.
+/// What a finished folder operation did: a stage says what it left out, a delete
+/// how many files actually went.
 #[derive(Debug, Default)]
 pub(crate) struct FolderOpDone {
     pub(crate) report: git::StageReport,
     pub(crate) deleted_files: usize,
 }
 
-/// How long a diff may take before the status line explains the empty pane.
-/// The same judgement as [`SLOW_CHANGED_FILES_READ`], and deliberately the same
-/// number: both are "the pane is blank and the user is looking at it".
+/// How long a diff may take before the status line explains the empty pane; the
+/// same judgement, and number, as [`SLOW_CHANGED_FILES_READ`].
 pub(crate) const SLOW_DIFF_READ: Duration = Duration::from_millis(300);
 
 /// The one busy wording for a diff computation.
@@ -1507,56 +1081,34 @@ fn diff_read_busy(label: &str) -> String {
     format!("Computing the diff for \"{label}\"\u{2026}")
 }
 
-// The reconnect / fresh-restart status-op outcome is the CORE-owned
-// `dux_core::engine::LaunchOutcome`, and its message mapping is the core-owned
-// `dux_core::engine::launch_outcome_final`, shared byte-for-byte with the web
-// (the TUI's own reconnect-outcome enum and `reconnect_final` mapper were
-// deleted in favor of that single source).
-
-/// Handler-computed outcome for an async worktree-deletion op (see
-/// [`App::pending_delete_ops`]). The completion event only knows whether the git
-/// removal succeeded and (on success) whether the branch was already gone; the
-/// handler additionally observes whether the session record is still present.
-/// The resolver (declared at dispatch, where the session was in scope) maps this
-/// to the final user message.
+/// Handler-computed outcome for an async worktree-deletion op: the completion
+/// event knows whether git succeeded, the handler whether the session remains.
 pub(crate) enum TuiDeleteOutcome {
-    /// Git removal succeeded and the session record is still present (the normal
-    /// case, where cleanup runs now). `branches` selects the message, and carries
-    /// the birth branch's fate as well when the agent had drifted.
+    /// Git removal succeeded and the session record is still present.
     SucceededPresent {
         branches: dux_core::engine::RemovedBranches,
     },
-    /// Git removal succeeded but the session was already removed by another path
-    /// (e.g. its project was deleted) before the worker reported back. Resolve to
-    /// the legacy "Worktree removal finished." line when our busy was still
-    /// showing, else a clear (no message) to preserve the old suppression.
+    /// Git removal succeeded but the session was already removed another way; the
+    /// flag shows the "finished" line only while our busy still shows.
     SucceededGone { our_busy_still_showing: bool },
-    /// Git removal failed and the session record is still present at completion,
-    /// so the message can name the agent.
+    /// Git removal failed and the session record is still present, so the message
+    /// can name the agent.
     FailedNamed { message: String },
-    /// Git removal failed and the session was already gone at completion, so the
-    /// message cannot name the agent.
+    /// Git removal failed and the session was already gone, so it cannot.
     FailedBare { message: String },
 }
 
-/// Handler-resolved outcome for a PR-lookup op (see [`App::pending_pr_lookup_ops`]).
-/// Both variants resolve to a clear: the user-visible message is produced by the
-/// downstream path (the name prompt's `set_info` on success, the engine's error
-/// `Status` on failure), so the op's only job is to dismiss its keyed busy.
+/// Handler-resolved outcome for a PR-lookup op; both arms only dismiss the keyed
+/// busy, because the visible message comes from downstream.
 pub(crate) enum PrLookupFinalOutcome {
-    /// The lookup resolved; the TUI opens the name prompt (whose `set_info` is the
-    /// visible final), so this op's busy is dismissed with no replacement message.
+    /// The lookup resolved and the name prompt opens.
     HandedOff,
-    /// The lookup failed; the engine already emitted the error `Status`, so this
-    /// op's busy is dismissed with no replacement message.
+    /// The lookup failed; the engine already emitted the error.
     Failed,
 }
 
-/// Handler-computed outcome for a worktree-picker load op (see
-/// [`App::pending_worktree_ops`]). Which final fires depends on whether the
-/// picker is still open and matching when the worktrees arrive, a fact the
-/// worker never sees. The op's resolver (declared at dispatch) maps this to the
-/// final user message.
+/// Handler-computed outcome for a worktree-picker load op: the final depends on
+/// whether the picker is still open, a fact the worker never sees.
 pub(crate) enum WorktreesFinalOutcome {
     /// The picker is still open and the worktrees loaded successfully.
     Loaded,
@@ -1567,11 +1119,8 @@ pub(crate) enum WorktreesFinalOutcome {
     Dismissed,
 }
 
-/// Handler-computed outcome for a project-persistence op (see
-/// [`App::pending_persist_ops`]). The worker writes only SQLite; the TUI handler
-/// then runs the fallible config write, producing one of three results the
-/// worker never sees. The op's resolver (declared at dispatch) maps this to the
-/// final user message.
+/// Handler-computed outcome for a project-persistence op: the worker writes only
+/// SQLite, and the handler then runs the fallible config write.
 pub(crate) enum PersistFinalOutcome {
     /// SQLite write succeeded and the post-worker config.toml write succeeded.
     Saved,
@@ -1602,19 +1151,15 @@ pub(crate) enum RunExit {
     },
 }
 
-/// Whether the shared App constructor should relaunch prior sessions. First
-/// boot restores them from the database; a resume after the web server stops
-/// skips restoration because the providers are already live.
+/// Whether the shared App constructor should relaunch prior sessions: first boot
+/// restores them, and a resume after the web server stops does not.
 enum SessionRestore {
     Restore,
     Skip,
 }
 
-/// Signal wiring handed to `App::assemble`: the flags the run loop polls plus
-/// the signal-hook registration ids, all unregistered in `into_engine` so flip
-/// cycles don't accumulate handlers. `sigwinch_sig_id` is `None` (and
-/// `shutdown_sig_ids` empty) only in tests that build the App directly without
-/// registering real handlers.
+/// Signal wiring handed to `App::assemble`: the flags the run loop polls and the
+/// registration ids, unregistered in `into_engine`.
 struct SignalHandles {
     sigwinch_flag: Arc<AtomicBool>,
     sigwinch_sig_id: Option<signal_hook::SigId>,
@@ -1623,17 +1168,8 @@ struct SignalHandles {
     shutdown_sig_ids: Vec<signal_hook::SigId>,
 }
 
-/// Register the SIGWINCH handler (terminal resize) plus the shutdown handlers
-/// (SIGTERM/SIGINT/SIGHUP) that let the TUI wind agents down gracefully before
-/// exit. SIGINT is included for an external `kill -INT`; an interactive Ctrl-c
-/// is delivered as a key event in raw mode, not as SIGINT. Each handler only
-/// sets its atomic flag (async-signal-safe); the run loop polls both flags.
-///
-/// Also called from `App::resume` after a flip back from the server. The TUI and
-/// the server's `tokio::signal` register through the same process-global
-/// `signal-hook-registry`, so re-registering re-arms graceful shutdown provided
-/// the server does not reset the disposition to `SIG_DFL` on hand-back, which it
-/// does not (see the `ReturnToTui` branch of `serve_with_engine`).
+/// Register the SIGWINCH and shutdown handlers (SIGTERM/SIGINT/SIGHUP): each only
+/// sets its atomic flag, and the run loop polls both. Ctrl-c in raw mode is a key.
 fn register_signal_handles() -> Result<SignalHandles> {
     register_signal_handles_with(crate::resize_wake::ResizeWake::register)
 }
@@ -1710,8 +1246,8 @@ pub(crate) enum RightSection {
 }
 
 impl RightSection {
-    /// Returns the next section, or `None` to exit the pane.
-    /// Order: Unstaged → Staged → `CommitInput`.
+    /// Returns the next section, or `None` to exit the pane: Unstaged → Staged →
+    /// `CommitInput`.
     pub(crate) fn next(self, staged: StagedFiles) -> Option<Self> {
         match self {
             Self::Unstaged if (staged == StagedFiles::Present) => Some(Self::Staged),
@@ -1770,7 +1306,7 @@ pub(crate) enum OnDormant {
     Leave,
 }
 
-/// One of the two terminals the center pane can draw at once.
+/// One terminal part of the center pane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum CenterPart {
     /// The agent: its focused tab.
@@ -1819,10 +1355,8 @@ pub(crate) struct PartSnapshot {
     /// The pty that last filled `buf`, so a switch to another pty rebuilds it
     /// and retires what was stamped against the old one.
     pub(crate) last_id: Option<String>,
-    /// How many times this part's grid has been REBUILT. Not a clock and not
-    /// a line count: it only answers "has the grid moved since I looked?",
-    /// which is the one question `drop_drifted_selection` needs and the one the
-    /// scroll numbers cannot answer once the history ring is full.
+    /// How many times this part's grid has been rebuilt, answering "has the grid
+    /// moved since I looked?" even once the history ring is full.
     pub(crate) generation: u64,
 }
 
@@ -1836,7 +1370,7 @@ impl Default for PartSnapshot {
     }
 }
 
-/// The two parts' snapshots.
+/// The part snapshots.
 #[derive(Default)]
 pub(crate) struct PartSnapshots {
     pub(crate) main: PartSnapshot,
@@ -1904,18 +1438,8 @@ pub(crate) enum CenterMode {
     },
 }
 
-/// One diff's lines wrapped for one pane width, kept between frames.
-///
-/// Wrapping is per line of the whole file, so doing it every frame made a large
-/// diff cost tens of milliseconds a frame to draw forty rows. The three things
-/// that can change the rows are the diff itself (compared by `Arc` identity, so
-/// a re-computed diff of the same file is a different one), the pane width, and
-/// whether the gutter is on.
-///
-/// The trade is memory for time, and it is a real one: a wrapped 200,000-line
-/// diff is a second copy of the whole thing, styled spans and all. It is held
-/// only while a diff is actually on screen, and the center pane's render
-/// releases it the first frame one is not.
+/// One diff's lines wrapped for one pane width, kept between frames: wrapping the
+/// whole file every frame is too slow. The rows change with the diff, width or gutter.
 #[derive(Clone, Debug)]
 pub(crate) struct DiffWrapAsk {
     pub(crate) lines: Arc<Vec<Line<'static>>>,
@@ -1956,9 +1480,8 @@ impl KillableRuntimeKind {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum RuntimeTargetId {
     Agent(String),
-    /// An extra tab's provider process (keyed by tab id). Killing it stops the
-    /// process but keeps the tab row, so the tab becomes dormant (unlike
-    /// `Agent`, which detaches the whole session).
+    /// An extra tab's provider process. Killing it makes the tab dormant, unlike
+    /// `Agent`, which detaches the whole session.
     Tab(String),
     Terminal(String),
 }
@@ -2025,15 +1548,12 @@ pub(crate) enum KillRunningFocus {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ChangeAgentProviderMode {
-    /// The ctrl+p retarget of an existing focused tab (`change_tab_provider`).
+    /// Retarget the focused existing tab.
     Retarget,
-    /// The new-agent-tab picker: create a fresh tab with the chosen provider
-    /// (`create_tab`). There is no existing tab to retarget yet, so `tab_id` on
-    /// the prompt is unused in this mode.
+    /// The new-agent-tab picker: create a fresh tab with the chosen provider.
     NewTab,
-    /// The standalone agent's last step: create it in `folder`, named `name`
-    /// as typed, running the chosen provider. There is no agent yet, so
-    /// `session_id` and `tab_id` on the prompt are unused in this mode.
+    /// The standalone agent's last step: create it in `folder`, named `name`,
+    /// running the chosen provider.
     NewStandaloneAgent {
         folder: StandaloneFolder,
         name: String,
@@ -2046,8 +1566,7 @@ pub(crate) enum ChangeAgentProviderMode {
 #[derive(Clone, Debug)]
 pub(crate) struct KillRunningPrompt {
     pub(crate) runtimes: Vec<KillableRuntime>,
-    /// Search + hovered-row state. `list.selected` is the hovered visible index;
-    /// multi-select (`selected_ids`) and `focus` stay separate.
+    /// Search and hovered-row state; multi-select and `focus` stay separate.
     pub(crate) list: SearchableList,
     pub(crate) selected_ids: HashSet<RuntimeTargetId>,
     pub(crate) focus: KillRunningFocus,
@@ -2068,11 +1587,8 @@ pub(crate) struct ChangeAgentProviderOption {
 #[derive(Clone, Debug)]
 pub(crate) struct ChangeAgentProviderPrompt {
     pub(crate) session_id: String,
-    /// The tab being retargeted. Equals `session_id` for the session-slot tab (which
-    /// delegates to the session-level provider change); an extra tab id
-    /// otherwise. Lets `ctrl+p` retarget the focused tab, not just the agent.
-    /// Unused (set equal to `session_id` as a harmless placeholder) when
-    /// `mode == ChangeAgentProviderMode::NewTab`, since there is no tab yet.
+    /// The tab being retargeted; equals `session_id` for the session-slot tab.
+    /// A placeholder when `mode` is `NewTab`, since there is no tab yet.
     pub(crate) tab_id: String,
     pub(crate) session_label: String,
     pub(crate) worktree_path: String,
@@ -2109,43 +1625,33 @@ pub(crate) struct ChangeProjectDefaultProviderPrompt {
     pub(crate) inherits_global_default: bool,
     pub(crate) options: Vec<ChangeProjectDefaultProviderOption>,
     pub(crate) selected: usize,
-    /// The project action list this was opened from, which closing it (by
-    /// any way out, a save included) steps back to. `None` when nothing is
-    /// behind it.
+    /// The project action list this was opened from, which closing it steps back
+    /// to; `None` when nothing is behind it.
     pub(crate) return_to: Option<Box<ProjectActionsPrompt>>,
 }
 
-/// Semantic tone of an Agent Info body line, computed once at build time so the
-/// renderer styles by the tag rather than re-parsing the prose. Only the drift
-/// note carries [`AgentInfoTone::Warning`]; everything else is neutral.
+/// Semantic tone of an Agent Info body line, so the renderer styles by the tag
+/// rather than re-parsing the prose; only the drift note is a warning.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum AgentInfoTone {
     Neutral,
     Warning,
 }
 
-/// Read-only Agent Info modal state: a display label plus the prebuilt body
-/// lines (name, provider, branch lineage, worktree, created, status), each
-/// tagged with its [`AgentInfoTone`]. Built once on open by [`agent_info_lines`];
-/// the renderer only styles (by tag) and frames them.
+/// Read-only Agent Info modal state: a label and the prebuilt body lines, each
+/// tagged with its [`AgentInfoTone`].
 #[derive(Clone, Debug)]
 pub(crate) struct AgentInfoPrompt {
     pub(crate) session_label: String,
     pub(crate) lines: Vec<(String, AgentInfoTone)>,
 }
 
-// The branch-drift predicate is the core-owned `dux_core::agent_tabs::branch_drifted`
-// (cross-language twin of the web's `branchDrift`, pinned by shared vectors).
+// The branch-drift predicate is core's `agent_tabs::branch_drifted`, the web's
+// `branchDrift` twin, pinned by shared vectors.
 pub(crate) use dux_core::agent_tabs::branch_drifted;
 
-/// The attention glyph's blink rhythm as a pure function of elapsed wall-clock
-/// milliseconds: exactly two quick blinks (two hides), then steady until the
-/// cycle restarts. Deliberately NO separator hide at the end of the cycle: a
-/// hold bounded by hides on both sides reads as a third blink. Mirrors the web
-/// dot's double-pulse-then-hold animation (`--animate-attention-pulse` in the
-/// web `index.css`). Every window is a multiple of 200ms, two full event-loop
-/// ticks at the 100ms poll cadence, so no phase can fall between redraws and
-/// get swallowed.
+/// The attention glyph's blink rhythm: two quick hides, then steady until the
+/// cycle restarts. Deliberately no separator hide at the end.
 pub(crate) fn attention_blink_phase(elapsed_ms: u128) -> bool {
     match elapsed_ms % 2000 {
         200..=399 | 600..=799 => false, // blinks 1 and 2: hide
@@ -2153,19 +1659,8 @@ pub(crate) fn attention_blink_phase(elapsed_ms: u128) -> bool {
     }
 }
 
-/// A running "this modal is refusing to close" cue.
-///
-/// Wall-clock only: the phase is a function of `started.elapsed()`, never of
-/// `tick_count`, so the cue runs at the same speed whatever the frame cadence
-/// is. It expires by itself once the elapsed time passes
-/// [`overlay_dismiss::REFUSAL_BLINK_MS`], which is what guarantees it ends
-/// at rest instead of freezing mid-cycle.
-///
-/// `prompt` records which modal armed the cue, so a blink armed on one modal
-/// cannot flash a different modal opened within the cue's lifetime. The two
-/// `EditMacros` arms share a discriminant, so a blink on the macro editor can
-/// bleed onto the delete-confirm raised out of it; that is deliberate, since the
-/// user only gets there by opening the confirm themselves.
+/// A running "this modal is refusing to close" cue. Wall-clock only, so it runs
+/// at one speed whatever the frame cadence, and `prompt` keeps it on its modal.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RefusalBlink {
     pub(crate) started: Instant,
@@ -2178,11 +1673,8 @@ pub(crate) fn pr_state_word(state: &crate::model::PrState) -> &'static str {
     state.word()
 }
 
-/// The LOCATION field an agent row shows and its search matches: the project's
-/// name for a managed agent, the home-collapsed folder for a standalone one.
-///
-/// One helper for the filter and the highlight, so a query can never match a
-/// field the row does not display, or highlight one it does not match on.
+/// The location field an agent row shows and its search matches, shared by the
+/// filter and the highlight so a query can never match an undisplayed field.
 pub(crate) fn agent_search_location(
     engine: &dux_core::engine::Engine,
     session: &AgentSession,
@@ -2199,12 +1691,8 @@ pub(crate) fn agent_search_location(
     }
 }
 
-/// Build the body lines of the Agent Info modal from a session: name, provider,
-/// the current/original/forked-from branches, a drift note when the current
-/// branch differs from the branch the agent was created on, then the worktree,
-/// creation time, status, and one line per pull request in `prs` (each with
-/// the label it goes by), naming the attached ones. Each line carries its semantic tone so the renderer
-/// never has to substring-match prose. Pure and unit-tested.
+/// Build the body lines of the Agent Info modal from a session, each with its
+/// semantic tone so the renderer never substring-matches prose.
 pub(crate) fn agent_info_lines(
     session: &AgentSession,
     project_default: Option<ProviderKind>,
@@ -2212,8 +1700,7 @@ pub(crate) fn agent_info_lines(
     working_copy: WorkingCopy,
 ) -> Vec<(String, AgentInfoTone)> {
     let name = session.display_label();
-    // Mirror the header's "current provider" note: when the agent runs a provider
-    // other than its project's default, spell out the divergence here too.
+    // Mirror the header's "current provider" note by spelling out the divergence.
     let provider_line = match project_default {
         Some(default) if default != session.provider => format!(
             "Provider:     {} (project default: {})",
@@ -2226,9 +1713,8 @@ pub(crate) fn agent_info_lines(
         (format!("Name:         {name}"), AgentInfoTone::Neutral),
         (provider_line, AgentInfoTone::Neutral),
     ];
-    // The branch rows exist only for a managed agent. A standalone agent gets
-    // the one thing that is true of it instead: what it is and where it runs.
-    // Rendering "Current:" with an empty value would be worse than no row.
+    // Branch rows exist only for a managed agent; a standalone agent gets its
+    // kind and folder instead of a "Current:" row with an empty value.
     match &session.workspace {
         dux_core::model::AgentWorkspace::Managed(managed) => {
             lines.push((
@@ -2294,10 +1780,8 @@ pub(crate) fn agent_info_lines(
         format!("Status:       {}", session.status.as_str()),
         AgentInfoTone::Neutral,
     ));
-    // These lines are the ONLY terminal UI cue in Agent Info that a pull
-    // request was attached, so every one renders and an attachment says so.
-    // Several pull requests get a heading line of their own, so each one
-    // starts in the same column as every other label's value.
+    // Several pull requests get a heading, so each starts in the same column as
+    // every other label's value; an attachment says so on its line.
     let value_column = "Pull request: ".len();
     if prs.len() > 1 {
         lines.push(("Pull requests:".to_string(), AgentInfoTone::Neutral));
@@ -2324,15 +1808,14 @@ pub(crate) struct SetTailscaleModeOption {
     pub(crate) is_current: bool,
 }
 
-/// The `[server] tailscale` picker: three rows, the saved one marked.
+/// The `[server] tailscale` picker, the saved mode marked.
 #[derive(Clone, Debug)]
 pub(crate) struct SetTailscaleModePrompt {
     pub(crate) current: dux_core::config::TailscaleMode,
     pub(crate) options: Vec<SetTailscaleModeOption>,
     pub(crate) selected: usize,
     /// Whether a listener is up right now, which decides whether picking a mode
-    /// moves anything or only saves it. Captured when the picker opens so the
-    /// footer and the eventual status agree about what the gesture did.
+    /// moves anything or only saves it.
     pub(crate) serving: bool,
 }
 
@@ -2343,18 +1826,8 @@ pub(crate) struct ChangeThemePrompt {
     pub(crate) current: String,
 }
 
-/// The startup-log picker's focus ring.
-///
-/// A two-stop ring over the list and the footer button, following
-/// [`KillRunningFocus`] rather than inventing a second pattern: search is a mode
-/// layered over the list rather than a stop of its own (see
-/// `set_kill_running_search_cursor_from_mouse`).
-///
-/// The filter and the Output pane are deliberately not stops. This is a Picker,
-/// so the vertical keys always move the selection and the paging keys always
-/// scroll the Output whichever stop holds focus; a stop that changes nothing
-/// would only cost a press on the way to the control that needs focus to be
-/// operable at all.
+/// The startup-log picker's focus ring. The filter and Output pane are
+/// deliberately not stops: the movement and paging keys always act regardless.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StartupCommandLogFocus {
     List,
@@ -2362,9 +1835,7 @@ pub(crate) enum StartupCommandLogFocus {
 }
 
 impl StartupCommandLogFocus {
-    /// The declared ring, in visual order, for `components::focus_ring`. Both
-    /// stops are always present: the Runs list is drawn even when it is empty
-    /// (it says so), and the Close button is never conditional.
+    /// The declared ring, in visual order; every stop is present.
     pub(crate) const RING: [(Self, bool); 2] = [(Self::List, true), (Self::Close, true)];
 }
 
@@ -2377,16 +1848,12 @@ pub(crate) struct StartupCommandLogPrompt {
     pub(crate) searching: bool,
     pub(crate) content: String,
     pub(crate) scroll_offset: u16,
-    /// The body width `scroll_offset` (and any live selection) was computed at.
-    /// Zero until the overlay has been laid out once. See
-    /// [`App::reconcile_startup_log_wrap_width`]: every index this surface keeps
-    /// is an index into text WRAPPED at one width, so a width change invalidates
-    /// them all.
+    /// The body width `scroll_offset` and any live selection were computed at,
+    /// zero until laid out once; every index is into text wrapped at that width.
     pub(crate) wrap_width: u16,
     pub(crate) focus: StartupCommandLogFocus,
-    /// The project action list this was opened from, which closing it (by
-    /// any way out, a save included) steps back to. `None` when nothing is
-    /// behind it.
+    /// The project action list this was opened from, which closing it steps back
+    /// to; `None` when nothing is behind it.
     pub(crate) return_to: Option<Box<ProjectActionsPrompt>>,
 }
 
@@ -2397,28 +1864,18 @@ pub(crate) struct StartupLogViewer {
     pub(crate) display_name: String,
     pub(crate) content: String,
     pub(crate) scroll_offset: u16,
-    /// The pane width `scroll_offset` (and any live selection) was computed at.
-    /// Zero until the viewer has been laid out once. See
-    /// [`App::reconcile_startup_log_wrap_width`].
+    /// The pane width `scroll_offset` and any live selection were computed at,
+    /// zero until laid out once.
     pub(crate) wrap_width: u16,
     pub(crate) search: TextInput,
     pub(crate) searching: bool,
-    /// The picker this viewer was PROMOTED from, to be restored when the
-    /// viewer closes, so finishing one run lands back on the run list with the
-    /// selection, filter and scroll the user left there.
-    ///
-    /// A return ticket the promotion issues, not an inference about the
-    /// caller: `None` means nobody promoted this viewer and closing it closes
-    /// outright. Today `promote_startup_command_log_to_fullscreen` is the only
-    /// production path that opens the viewer at all, but encoding that as an
-    /// assumption would silently conjure a picker for the next caller that
-    /// opens the viewer directly.
+    /// The picker this viewer was promoted from, restored when it closes;
+    /// `None` means closing it closes outright.
     pub(crate) return_to: Option<Box<StartupCommandLogPrompt>>,
 }
 
-/// One rendered row of the worktree MANAGER's list. Same shape as the adopt
-/// picker's rows and deliberately a separate type: the two lists group by
-/// different questions (adoptable vs removable) and share no entries.
+/// One rendered row of the worktree manager's list, deliberately separate from
+/// the adopt picker's rows: the two group by different questions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ManageWorktreeVisualRow {
     Header(&'static str),
@@ -2440,8 +1897,7 @@ impl ManageWorktreeVisualRow {
 }
 
 /// A row of the worktree manager the cursor can rest on: a removable worktree
-/// or a left-over folder. Rows an agent holds and rows being removed are never
-/// one.
+/// or a left-over folder, never a held or being-removed row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ManagerSelection {
     /// A removable worktree, by index into the manager's `entries`.
@@ -2458,22 +1914,15 @@ pub(crate) enum ProjectWorktreeVisualRow {
 }
 
 /// Why the project chooser modal is open. A flat agent list has no project
-/// header to select, so every project-scoped creation entry point, the
-/// palette's `manage-projects`, and every project command run with no agent
-/// selected route through the chooser, which lists ALL projects (agent-less
-/// included). The intent decides what confirming a project does.
+/// header, so project-scoped entries route through it; the intent decides the action.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProjectChooserIntent {
     /// Create a new agent in the chosen project.
     NewAgent,
     /// Create a new agent from a GitHub PR in the chosen project.
     FromPr,
-    /// Look up a pull request reference the user has ALREADY typed against the
-    /// chosen project. Reached two ways: the reference matched several projects
-    /// (one repository checked out twice), or it matched none and the picker is
-    /// being offered so the user can point at a checkout they already have. The
-    /// reference itself rides on [`App::pending_pr_reference`] rather than in
-    /// this enum, which stays `Copy`.
+    /// Look up an already-typed reference against the chosen project; the
+    /// reference rides on [`App::pending_pr_reference`], so this enum stays `Copy`.
     FromPrReference,
     /// Create a new agent from an existing worktree of the chosen project.
     FromWorktree,
@@ -2504,9 +1953,7 @@ impl ProjectChooserIntent {
         }
     }
 
-    /// Whether the list carries orphaned groups (agents whose project record
-    /// is gone). Only where a pick can do something with one: manage it, whose
-    /// action list offers Remove project…, or remove it outright.
+    /// Whether the list carries orphaned groups, only where a pick can act on one.
     pub(crate) fn lists_orphans(self) -> bool {
         matches!(
             self,
@@ -2515,31 +1962,24 @@ impl ProjectChooserIntent {
     }
 }
 
-/// One row in the project chooser: a project plus derived, display-only facts
-/// (its agent count and whether its path is missing). Built from the live
-/// `engine.projects` + `engine.sessions`; never persisted.
+/// One row in the project chooser: a project plus derived, display-only facts.
 #[derive(Clone, Debug)]
 pub(crate) struct ProjectChooserEntry {
     pub(crate) id: String,
     pub(crate) name: String,
     pub(crate) path: String,
-    /// The folder as the row prints it, which is also what a search is
-    /// matched against: the path shortened the way this chooser shortens it,
-    /// or core's home-collapsed label for a folder shortcut. Empty for an
-    /// orphaned group, whose row prints no folder.
+    /// The folder as the row prints it and a search matches it, shortened the way
+    /// this chooser shortens it; empty for an orphaned group.
     pub(crate) shown_folder: String,
     pub(crate) agent_count: usize,
     pub(crate) path_missing: bool,
     /// The branch new agents start from, `None` when the project has no base
     /// recorded yet. Always `None` for an orphaned group, which has no record.
     pub(crate) base_branch: Option<String>,
-    /// The row is an orphaned group (agents whose project record is gone), not
-    /// a project: `name` is the short id both surfaces show for one, and the
-    /// only thing it offers is Remove project….
+    /// The row is an orphaned group, not a project: `name` is its short id and it
+    /// offers only Remove project….
     pub(crate) orphaned: bool,
-    /// Set for a row of the standalone picker's project chooser, where the row
-    /// is a folder shortcut: what is known of its folder, in core's terms
-    /// (`dux_core::standalone_shortcuts`). `None` in every other chooser.
+    /// Set where the row is a folder shortcut: what is known of its folder.
     pub(crate) shortcut: Option<dux_core::standalone_shortcuts::ShortcutCheck>,
 }
 
@@ -2565,15 +2005,8 @@ impl ProjectChooserEntry {
     }
 }
 
-/// The project chooser at the top of the standalone picker: the user's
-/// projects as folder shortcuts, with the project chooser's own search and
-/// movement, over the folder explorer.
-///
-/// Empty (and so not drawn) in the add-project browser and when there are no
-/// projects. Otherwise it is filled the moment the picker opens, from what the
-/// engine already knows, and has the keys from the first frame; what each
-/// folder turns out to be arrives from a worker a moment later and only fills
-/// in the rows' states.
+/// The project chooser at the top of the standalone picker: the user's projects
+/// as folder shortcuts. Empty, and so not drawn, in the add-project browser.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct StandaloneProjectChooser {
     /// One row per project, in core's order.
@@ -2604,10 +2037,8 @@ impl StandaloneProjectChooser {
             .and_then(|&index| self.entries.get(index))
     }
 
-    /// Move the cursor one visible row down or up. It visits every row, the
-    /// greyed-out ones included, so each can be scrolled into view and read.
-    /// False when there is no row that way, which going down is the caller's
-    /// cue to hand the keys to the explorer.
+    /// Move the cursor one visible row, greyed-out rows included. False when
+    /// there is no row that way, which going down hands the keys to the explorer.
     pub(crate) fn move_cursor(&mut self, direction: ScrollDirection) -> bool {
         let before = self.list.selected;
         match direction {
@@ -2628,14 +2059,8 @@ impl StandaloneProjectChooser {
     }
 }
 
-/// One action a project's action list offers, and what a pick from the project
-/// list runs when a project palette command was started with no agent selected.
-///
-/// The rows follow the browser's project `⋯` menu in the same order and words,
-/// with two differences where the terminal UI has no such screen: "Project
-/// settings…" is the four settings commands as rows of their own, and "Project
-/// info…" is the read-only [`PromptState::ProjectInfo`] screen. The two lists
-/// are kept in step by hand; each surface's tests pin its own order.
+/// One action a project's action list offers. The rows follow the browser's
+/// project `⋯` menu in order and words, except where the TUI has no such screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProjectAction {
     NewAgent,
@@ -2659,9 +2084,8 @@ pub(crate) enum ProjectAction {
 }
 
 impl ProjectAction {
-    /// Every row of a real project's action list, in order. "New agent from
-    /// PR…" is dropped where GitHub is unavailable (see
-    /// [`App::project_action_rows`]).
+    /// Every row of a real project's action list, in order; "New agent from PR…"
+    /// is dropped where GitHub is unavailable.
     pub(crate) const ROWS: [ProjectAction; 15] = [
         ProjectAction::NewAgent,
         ProjectAction::NewAgentFromPr,
@@ -2680,10 +2104,8 @@ impl ProjectAction {
         ProjectAction::Remove,
     ];
 
-    /// The row's words. A trailing `…` marks a row that opens a dialog or asks
-    /// first, the browser menu's rule. The auto-reopen row is the one whose
-    /// words depend on the project, so its label comes from
-    /// [`App::project_action_rows`] instead.
+    /// The row's words; a trailing `…` marks a row that opens a dialog or asks
+    /// first. The auto-reopen row's label comes from [`App::project_action_rows`].
     pub(crate) fn label(self) -> &'static str {
         match self {
             ProjectAction::NewAgent => "New agent…",
@@ -2729,9 +2151,7 @@ impl ProjectAction {
     }
 
     /// Whether the action is shown unavailable while the project's folder is
-    /// missing: there is no folder to branch a new agent from, no root to open
-    /// a shell at, and no folder to list or switch branches in.
-    /// The other rows stay available and answer for themselves when run.
+    /// missing; the other rows answer for themselves when run.
     pub(crate) fn needs_folder(self) -> bool {
         match self {
             ProjectAction::NewAgent
@@ -2754,8 +2174,7 @@ impl ProjectAction {
     }
 }
 
-/// What a project's action list is about: a project, or an orphaned group
-/// (agents whose project record is gone), which offers only Remove project….
+/// What a project's action list is about: a project or an orphaned group.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ProjectActionsTarget {
     Project { id: String },
@@ -2771,16 +2190,13 @@ pub(crate) struct ProjectActionRow {
     pub(crate) unavailable: Option<String>,
 }
 
-/// `manage-projects`' second step: one project's actions. The rows are derived
-/// from the live project on every paint and key (see
-/// [`App::project_action_rows`]), so only the target and the cursor are kept.
+/// `manage-projects`' second step: one project's actions, derived from the live
+/// project on every paint, so only the target and the cursor are kept.
 #[derive(Clone, Debug)]
 pub(crate) struct ProjectActionsPrompt {
     pub(crate) target: ProjectActionsTarget,
-    /// Index into the rows [`App::project_action_rows`] returns, as last
-    /// placed. The rows can change under it (GitHub integration going away
-    /// drops a row), so the cursor is resolved through `action` first; see
-    /// [`App::project_actions_cursor`].
+    /// Index into the rows as last placed. The rows can change under it, so the
+    /// cursor is resolved through `action` first.
     pub(crate) selected: usize,
     /// The action the cursor is on, so a row set that changes keeps the cursor
     /// on the same action and Enter runs what is highlighted.
@@ -2790,8 +2206,8 @@ pub(crate) struct ProjectActionsPrompt {
     pub(crate) return_to: Option<SearchableList>,
 }
 
-/// The read-only Project info screen: the facts the browser's Project info
-/// dialog shows, built once on open, and the action list to go back to.
+/// The read-only Project info screen: the facts the browser's dialog shows and
+/// the action list to go back to.
 #[derive(Clone, Debug)]
 pub(crate) struct ProjectInfoPrompt {
     pub(crate) project_name: String,
@@ -2810,8 +2226,8 @@ pub(crate) struct ProjectInfoRow {
     pub(crate) is_name: bool,
 }
 
-/// The Change base branch picker: every branch the project folder can be
-/// switched to, loaded in a worker after one bounded fetch of origin.
+/// The Change base branch picker: every branch the project folder can switch to,
+/// loaded in a worker after one bounded fetch of origin.
 #[derive(Clone, Debug)]
 pub(crate) struct ChangeBaseBranchPrompt {
     pub(crate) project_id: String,
@@ -2821,8 +2237,8 @@ pub(crate) struct ChangeBaseBranchPrompt {
     /// The listing worker has not answered yet.
     pub(crate) loading: bool,
     pub(crate) branches: Vec<dux_core::git::BranchChoice>,
-    /// Who holds each held branch, by branch name, resolved by the listing
-    /// worker so no paint touches the filesystem.
+    /// Who holds each held branch, resolved by the listing worker so no paint
+    /// touches the filesystem.
     pub(crate) holders: HashMap<String, BranchHolder>,
     /// Why origin's branches are shown as last fetched, when they are.
     pub(crate) fetch_note: Option<String>,
@@ -2833,8 +2249,7 @@ pub(crate) struct ChangeBaseBranchPrompt {
     pub(crate) return_to: Option<Box<ProjectActionsPrompt>>,
 }
 
-/// "Change base branch?" over the picker it was raised from, which a cancel
-/// steps back to (the kill-running idiom).
+/// "Change base branch?" over the picker it was raised from.
 #[derive(Clone, Debug)]
 pub(crate) struct ConfirmChangeBaseBranchPrompt {
     pub(crate) previous: ChangeBaseBranchPrompt,
@@ -2876,19 +2291,8 @@ pub(crate) struct PendingBranchListing {
     pub(crate) op: dux_core::engine::HandlerStatusOp<BranchListingOutcome>,
 }
 
-/// Leave a search row, discarding whatever was typed into it.
-///
-/// The one Escape semantics every filterable modal in dux shares: the close key
-/// leaves search mode and clears the query in the same press, so the list comes
-/// back whole and the next close key shuts the modal.
-///
-/// Returns `true` when there was something to leave, which is exactly the
-/// caller's "stay open" signal; `false` means the search row was already empty
-/// and idle, so the press belongs to the modal and should close it.
-///
-/// Callers holding a [`SearchableList`] reach this through
-/// [`SearchableList::exit_search_clearing_filter`]; callers that keep their
-/// `searching` flag and their query in separate fields call it directly.
+/// Leave a search row and clear the query in one press, the Escape semantics every
+/// filterable modal shares. True when there was something to leave.
 pub(crate) fn exit_search_clearing_filter(searching: &mut bool, filter: &mut TextInput) -> bool {
     let had_something = *searching || !filter.is_empty();
     *searching = false;
@@ -2896,12 +2300,8 @@ pub(crate) fn exit_search_clearing_filter(searching: &mut bool, filter: &mut Tex
     had_something
 }
 
-/// Shared search + selection state for filterable list modals (the project
-/// chooser, the kill-running dialog, …). Owns the `/` query, whether search mode
-/// is active, and the selection index INTO THE VISIBLE (filtered) list. Each
-/// modal supplies its own per-item match predicate, so field semantics stay
-/// modal-specific while the fiddly filter/clamp/toggle mechanics live in one
-/// place. `selected` always indexes the visible list, never the full item list.
+/// Shared search and selection state for filterable list modals. `selected`
+/// always indexes the visible, filtered list, never the full item list.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SearchableList {
     pub(crate) filter: TextInput,
@@ -2920,9 +2320,8 @@ impl SearchableList {
         self.searching || !self.filter.is_empty()
     }
 
-    /// Indices of `items` matching the current query. `matches(item, needle)` is
-    /// the modal's predicate; `needle` is trimmed and lowercased. An empty query
-    /// matches everything and preserves order.
+    /// Indices of `items` matching the current query; `needle` is trimmed and
+    /// lowercased, and an empty query matches everything in order.
     pub(crate) fn visible_indices<T>(
         &self,
         items: &[T],
@@ -2943,11 +2342,8 @@ impl SearchableList {
         self.searching = true;
     }
 
-    /// Leave search mode AND drop the query, resetting the selection to the top
-    /// of the restored list (`selected` indexes the VISIBLE list, so the index
-    /// it held meant something different a moment ago).
-    ///
-    /// See [`exit_search_clearing_filter`] for why this is one press.
+    /// Leave search mode, drop the query and reset the selection to the top of
+    /// the restored list.
     pub(crate) fn exit_search_clearing_filter(&mut self) -> bool {
         let left = exit_search_clearing_filter(&mut self.searching, &mut self.filter);
         if left {
@@ -2966,11 +2362,8 @@ impl SearchableList {
         }
     }
 
-    /// Apply `edit` to the query (a key, a paste) and return what it returned.
-    /// When the query's text changed, the highlight goes back to the first
-    /// match, so Enter right after typing picks the top row rather than
-    /// whichever row the old index now happens to land on. A caret move leaves
-    /// the highlight where it is.
+    /// Apply `edit` to the query. A text change moves the highlight to the first
+    /// match, so Enter after typing picks the top row; a caret move leaves it.
     pub(crate) fn edit_filter(&mut self, edit: impl FnOnce(&mut TextInput) -> bool) -> bool {
         let before = self.filter.text.clone();
         let handled = edit(&mut self.filter);
@@ -2990,19 +2383,13 @@ impl SearchableList {
 }
 
 /// The project chooser's match predicate: case-insensitive substring over the
-/// project name or its folder as the row prints it. `needle` is expected
-/// pre-lowercased.
-///
-/// The rule itself is core's, shared with the standalone picker's project
-/// chooser. Only the terminal UI searches these lists; the browser's has no
-/// search.
+/// name or printed folder. `needle` is expected pre-lowercased.
 pub(crate) fn pick_project_matches(entry: &ProjectChooserEntry, needle: &str) -> bool {
     dux_core::standalone_shortcuts::project_matches_query(&entry.name, &entry.shown_folder, needle)
 }
 
 /// The kill-running dialog's match predicate: case-insensitive substring over a
-/// runtime's precomputed `search_text` (agent name + project + provider + noun).
-/// `needle` is expected pre-lowercased.
+/// runtime's precomputed search text. `needle` is expected pre-lowercased.
 pub(crate) fn kill_running_matches(runtime: &KillableRuntime, needle: &str) -> bool {
     runtime.search_text.to_lowercase().contains(needle)
 }
@@ -3024,33 +2411,25 @@ pub(crate) struct ManageWorktreesPrompt {
     /// The folders a delete left behind, listed after the worktrees.
     pub(crate) leftovers: Vec<dux_core::leftover_folders::LeftoverFolder>,
     pub(crate) loading: bool,
-    /// The row under the cursor, one of [`manager_selectable_rows`]. `None`
-    /// while loading, on failure, or when there is no such row.
+    /// The row under the cursor, one of [`manager_selectable_rows`].
     pub(crate) selected: Option<ManagerSelection>,
     pub(crate) error: Option<String>,
-    /// The project action list this was opened from, which closing it (by
-    /// any way out, a save included) steps back to. `None` when nothing is
-    /// behind it.
+    /// The project action list this was opened from, which closing it steps back
+    /// to; `None` when nothing is behind it.
     pub(crate) return_to: Option<Box<ProjectActionsPrompt>>,
 }
 
-/// The manager's removal confirmation.
-///
-/// Carries the list it came from so Cancel and Esc put it back: abandoning a
-/// removal should not cost the user the listing they just waited for (the
-/// kill-running confirmation's idiom).
+/// The manager's removal confirmation, carrying the list it came from so Cancel
+/// and Esc put it back.
 #[derive(Clone, Debug)]
 pub(crate) struct ConfirmDeleteWorktreePrompt {
     pub(crate) previous: ManageWorktreesPrompt,
     pub(crate) project: Project,
     pub(crate) path: PathBuf,
-    /// The row LABEL: the branch when there is one, a "detached <sha>"
-    /// stand-in when there is not. What the question names, so the sentence
-    /// reads for a detached worktree too. Good for display and useless for
-    /// deciding anything; see `branch` for the decision.
+    /// The row label: the branch, or a "detached <sha>" stand-in for display only.
     pub(crate) label: String,
-    /// The branch the worktree is on, `None` when detached. Decides whether the
-    /// checkbox exists at all: there is no branch to keep or delete.
+    /// The branch the worktree is on, `None` when detached; it decides whether
+    /// the branch checkbox exists at all.
     pub(crate) branch: Option<String>,
     pub(crate) dirty: bool,
     pub(crate) delete_branch: bool,
@@ -3058,8 +2437,8 @@ pub(crate) struct ConfirmDeleteWorktreePrompt {
 }
 
 impl ConfirmDeleteWorktreePrompt {
-    /// Whether the branch checkbox is rendered, which is also whether the focus
-    /// ring has three stops or two.
+    /// Whether the branch checkbox is rendered, and so whether the focus ring has
+    /// its checkbox stop.
     pub(crate) fn has_branch_checkbox(&self) -> bool {
         self.branch.is_some()
     }
@@ -3073,8 +2452,7 @@ pub(crate) enum LeftoverFolderAction {
 }
 
 impl LeftoverFolderAction {
-    /// The row's label for `folder`; a trailing `…` marks the one that opens
-    /// a confirmation. A folder already gone is deleted as its kept branches.
+    /// The row's label; a trailing `…` marks the one that opens a confirmation.
     pub(crate) fn label(self, folder: &dux_core::leftover_folders::LeftoverFolder) -> &'static str {
         match self {
             Self::CopyPath => "Copy path",
@@ -3085,8 +2463,8 @@ impl LeftoverFolderAction {
     }
 }
 
-/// One left-over folder's actions in the worktree manager, a Picker. Carries
-/// the manager it came from so closing it puts the listing back.
+/// One left-over folder's actions, carrying the manager it came from so closing
+/// it puts the listing back.
 #[derive(Clone, Debug)]
 pub(crate) struct LeftoverFolderActionsPrompt {
     pub(crate) previous: ManageWorktreesPrompt,
@@ -3098,11 +2476,8 @@ pub(crate) struct LeftoverFolderActionsPrompt {
 }
 
 impl LeftoverFolderActionsPrompt {
-    /// The list for `folder`. Delete is absent while something uses the
-    /// folder (the header says what, and there is nothing to confirm until it
-    /// stops), and when there is nothing a delete could remove: the folder is
-    /// gone and every branch it kept is one a delete would keep (the header
-    /// says why each is kept).
+    /// The list for `folder`. Delete is absent while something uses the folder,
+    /// and when there is nothing a delete could remove.
     pub(crate) fn new(
         previous: ManageWorktreesPrompt,
         folder: dux_core::leftover_folders::LeftoverFolder,
@@ -3120,13 +2495,13 @@ impl LeftoverFolderActionsPrompt {
     }
 }
 
-/// The confirmation of a left-over folder's delete. Carries the action list it
+/// The confirmation of a left-over folder's delete, carrying the action list it
 /// came from so Cancel and Escape put it back.
 #[derive(Clone, Debug)]
 pub(crate) struct ConfirmDeleteLeftoverFolderPrompt {
     pub(crate) previous: LeftoverFolderActionsPrompt,
-    /// Whether the kept branches a delete can remove (the folder's
-    /// `branches`) are deleted too; always true for a folder already gone.
+    /// Whether the kept branches a delete can remove are deleted too; always true
+    /// for a folder already gone.
     pub(crate) delete_branches: bool,
     pub(crate) focus: DeleteWorktreeFocus,
 }
@@ -3136,15 +2511,14 @@ impl ConfirmDeleteLeftoverFolderPrompt {
         &self.previous.folder
     }
 
-    /// Whether the branch checkbox is rendered, which is also whether the focus
-    /// ring has three stops or two. A folder already gone has none: deleting
-    /// its kept branches is the whole action.
+    /// Whether the branch checkbox is rendered; a folder already gone has none,
+    /// since deleting its kept branches is the whole action.
     pub(crate) fn has_branch_checkbox(&self) -> bool {
         self.folder().folder_present && !self.folder().branches.is_empty()
     }
 }
 
-/// Which control has focus in the recreate-working-copy confirmation. The
+/// Which control has focus in the recreate-working-copy confirmation; the
 /// checkbox stop exists only while the dialog offers to restart tabs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum RecreateWorkingCopyFocus {
@@ -3154,7 +2528,7 @@ pub(crate) enum RecreateWorkingCopyFocus {
     RestartCheckbox,
 }
 
-/// Which control has focus in the worktree-removal confirmation. Mirrors
+/// Which control has focus in the worktree-removal confirmation; it mirrors
 /// [`DeleteAgentFocus`], including the conditional checkbox stop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DeleteWorktreeFocus {
@@ -3180,29 +2554,20 @@ pub(crate) enum ConfigReloadFailedFocus {
     Checkbox,
 }
 
-/// What deleting this agent is actually about, and therefore whether the modal
-/// has a removal to offer at all.
-///
-/// A STANDALONE agent takes [`DeleteAgentTarget::Folder`], which carries no
-/// branch identity and no worktree, so the "also remove the worktree" checkbox
-/// is not merely hidden for it, there is nothing for the checkbox to be about.
-/// Its folder box exists only for a folder dux created: a folder the user
-/// chose has no offer to render, so nothing can tick it.
+/// What deleting this agent is about, and so whether the modal has a removal to
+/// offer: a standalone agent has no worktree, and only a created folder a box.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DeleteAgentTarget {
     /// A managed working copy dux owns.
     Managed {
-        /// The branch the worktree is on, which the first branch box names
-        /// before git has answered about it.
+        /// The branch the worktree is on, named before git has answered.
         branch_name: String,
-        /// True when one or more other sessions share this worktree. In that
-        /// case the worktree is always preserved regardless of the user's
-        /// choice, so the checkbox is hidden and a note is shown instead.
+        /// True when other sessions share this worktree, which is always
+        /// preserved, so the checkbox is hidden and a note is shown instead.
         worktree_shared: bool,
     },
-    /// A standalone agent's folder, home-collapsed for display. `created` is
-    /// the folder box of a folder dux created; `None` for a folder the user
-    /// chose, which deleting the agent leaves as it is.
+    /// A standalone agent's folder. `created` is the folder box for a folder dux
+    /// created, `None` for one the user chose, which deleting leaves as it is.
     Folder {
         folder_label: String,
         created: Option<CreatedFolderBox>,
@@ -3220,12 +2585,8 @@ pub(crate) struct CreatedFolderBox {
 }
 
 impl DeleteAgentTarget {
-    /// Whether this dialog offers the "also remove the worktree" checkbox.
-    ///
-    /// THE ONE ANSWER, so the renderer, the focus ring and the click handler
-    /// cannot disagree about whether the control is there. A standalone agent
-    /// has no worktree to remove, and a shared worktree is preserved whatever
-    /// the user ticks, so neither offers it.
+    /// Whether this dialog offers the "also remove the worktree" checkbox, the
+    /// single answer the renderer, focus ring and click handler read.
     pub(crate) fn offers_worktree_checkbox(&self) -> bool {
         match self {
             Self::Managed {
@@ -3235,15 +2596,8 @@ impl DeleteAgentTarget {
         }
     }
 
-    /// Whether this dialog offers the "also delete the branch" checkbox, given
-    /// the worktree box's current state.
-    ///
-    /// THE ONE ANSWER again, for the same reason: the renderer, the focus ring
-    /// and the click handler must agree about whether the control is there.
-    /// git will not delete a branch that is still checked out in a worktree, so
-    /// with the worktree staying there is genuinely nothing on offer, and a
-    /// permanently disabled box that happens to look ticked would promise
-    /// exactly the deletion it cannot do.
+    /// Whether this dialog offers the "also delete the branch" checkbox: git will
+    /// not delete a branch still checked out, so nothing is on offer if it stays.
     pub(crate) fn offers_branch_checkbox(
         &self,
         worktree: dux_core::engine::WorktreeOnDelete,
@@ -3251,9 +2605,8 @@ impl DeleteAgentTarget {
         worktree == dux_core::engine::WorktreeOnDelete::Remove && self.offers_worktree_checkbox()
     }
 
-    /// Whether this dialog offers the "also delete its folder" checkbox: only
-    /// for a folder dux created. THE ONE ANSWER for the renderer, the focus
-    /// ring and the click handler.
+    /// Whether this dialog offers the "also delete its folder" checkbox: only for
+    /// a folder dux created.
     pub(crate) fn offers_folder_checkbox(&self) -> bool {
         match self {
             Self::Managed { .. } | Self::Folder { created: None, .. } => false,
@@ -3275,13 +2628,8 @@ impl DeleteAgentTarget {
         }
     }
 
-    /// Both branch boxes' answers as this dialog sends them, given the
-    /// worktree box and what git answered.
-    ///
-    /// `None` means nobody was asked: the boxes were not on screen (the
-    /// worktree stays, it is shared, or there is no branch at all), and that
-    /// is not the same as unticked. While git has not answered, or could not,
-    /// both boxes say so and pin nothing, so nothing is deleted on a guess.
+    /// The branch boxes' answers. `None` means nobody was asked, not unticked;
+    /// until git answers, the boxes pin nothing.
     pub(crate) fn branch_answers(
         &self,
         worktree: dux_core::engine::WorktreeOnDelete,
@@ -3337,9 +2685,8 @@ impl DeleteAgentTarget {
                 delete_branch.unwrap_or_else(|| offer.current_default()),
                 &[current],
             ),
-            // The project's own branch is offered in no box; any other branch
-            // git could not read is a failed check.
-            // Decided from the name the offer was read for.
+            // The project's own branch is offered in no box; any other branch git
+            // could not read is a failed check, decided from the name it was read for.
             None if offer.protected.contains(&offer.current_name) => {
                 unchecked(Unchecked::NotOffered)
             }
@@ -3364,15 +2711,13 @@ impl DeleteAgentTarget {
     }
 }
 
-/// What the delete dialog knows about the agent's branches: still asking git,
-/// git's answer, or why git could not be asked.
+/// What the delete dialog knows about the agent's branches.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DeleteBranchOffer {
     /// The worker has not answered yet.
     Pending,
     /// The branches, each pinned to the commit a tick would delete, and the
-    /// worktree's uncommitted files. Boxed: the answer is far larger than the
-    /// other states.
+    /// worktree's uncommitted files; boxed because it is far larger than the rest.
     Ready(Box<dux_core::branch_history::BranchOffer>),
     /// Why git could not be asked.
     Failed(String),
@@ -3392,9 +2737,8 @@ impl DeleteBranchOffer {
         }
     }
 
-    /// Whether the first box can be answered: it is offered and git counted
-    /// what it would lose. One git could not count is drawn dimmed and
-    /// unticked, is no focus stop, and keeps its branch.
+    /// Whether the first box can be answered: it is offered and git counted what
+    /// it would lose; one git could not count keeps its branch.
     pub(crate) fn current_answerable(&self) -> bool {
         self.ready()
             .is_some_and(|offer| offer.current.is_some() && offer.count_failures()[0].is_none())
@@ -3427,9 +2771,8 @@ impl DeleteBranchOffer {
     }
 }
 
-/// One agent worktree the Delete Project dialog warns about: the agent it
-/// belongs to and how many of its files are not committed, `None` while git is
-/// still being asked.
+/// One agent worktree the Delete Project dialog warns about, with the count of
+/// files not committed, `None` while git is still being asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ProjectWorktreeFiles {
     pub(crate) session_id: String,
@@ -3437,9 +2780,8 @@ pub(crate) struct ProjectWorktreeFiles {
     pub(crate) answer: Option<dux_core::delete_agent_prose::UncommittedAnswer>,
 }
 
-/// One worktree's uncommitted-file count, tagged with the project whose
-/// dialog asked and the agent it was read for, so a count from a dialog since
-/// closed cannot land in another.
+/// One worktree's uncommitted-file count, tagged with its project and agent so a
+/// count from a dialog since closed cannot land in another.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ProjectWorktreeFilesAnswer {
     pub(crate) project_id: String,
@@ -3447,13 +2789,8 @@ pub(crate) struct ProjectWorktreeFilesAnswer {
     pub(crate) answer: dux_core::delete_agent_prose::UncommittedAnswer,
 }
 
-/// The worker counting the Delete Project dialog's worktrees, one at a time,
-/// in the order they are queued: every agent worktree when the dialog opens,
-/// then each agent that joins the project while it is open.
-///
-/// Dropping it is how the count stops: `cancelled` is set, so the worker starts
-/// no further `git status`, and the queue closes, so the worker exits. A
-/// `git status` already running finishes on its own cap.
+/// The worker counting the Delete Project dialog's worktrees in queue order.
+/// Dropping it stops the count: `cancelled` is set and the queue closes.
 #[derive(Debug)]
 pub(crate) struct ProjectWorktreeFilesJob {
     /// The project whose dialog asked.
@@ -3480,10 +2817,8 @@ pub(crate) struct BranchOfferAnswer {
     pub(crate) offer: dux_core::branch_history::BranchOffer,
 }
 
-/// Which selectable element has focus in the Delete Agent confirmation modal.
-/// Focus cycles through the available stops via the movement bindings; which
-/// stops exist is answered once by [`DeleteAgentTarget::offers_worktree_checkbox`]
-/// and by whether the worktree is actually going.
+/// Which selectable element has focus in the Delete Agent confirmation; which
+/// stops exist is answered by the target's checkbox questions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DeleteAgentFocus {
     Cancel,
@@ -3500,9 +2835,8 @@ pub(crate) enum DeleteAgentFocus {
     FolderCheckbox,
 }
 
-/// The folder browser's path-completion lookup still out, if any. The lookup
-/// reads the directory on a worker; an answer for anything but the newest ask,
-/// or for a path since edited, is dropped.
+/// The folder browser's path-completion lookup: an answer for anything but the
+/// newest ask, or for a path since edited, is dropped.
 #[derive(Debug, Default)]
 pub(crate) struct PathCompletion {
     /// The id the next ask gets.
@@ -3511,8 +2845,7 @@ pub(crate) struct PathCompletion {
     pub(crate) ask: Option<PathCompletionAsk>,
 }
 
-/// The themes the theme picker offers, read off the UI thread when it opens,
-/// so moving the cursor previews one without reading a file.
+/// The themes the theme picker offers, read off the UI thread when it opens.
 pub(crate) struct ThemePreviews {
     /// Each listed theme by id, or why it would not load.
     pub(crate) loaded: HashMap<String, Result<crate::theme::Theme, String>>,
@@ -3520,9 +2853,8 @@ pub(crate) struct ThemePreviews {
     pub(crate) original: crate::theme::Theme,
 }
 
-/// The folder browser that is open and the add-project check it has out, so
-/// a check's answer reaches only the browser that asked for it: one the user
-/// has since closed (Esc abandons) or replaced is not touched.
+/// The folder browser that is open and the add-project check it has out, so an
+/// answer reaches only the browser that asked for it.
 #[derive(Debug, Default)]
 pub(crate) struct BrowserAdd {
     /// Which browser is open: a new one is counted each time one opens.
@@ -3561,9 +2893,8 @@ pub(crate) struct PendingProjectAdd {
     pub(crate) name: String,
 }
 
-/// Which selectable element has focus in the Non-Default Branch confirmation
-/// modal. `Checkbox` is only reachable when `BranchWarningKind::Known`: the
-/// heuristic path has no checkbox to focus.
+/// Which selectable element has focus in the Non-Default Branch confirmation;
+/// `Checkbox` is reachable only when `BranchWarningKind::Known`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ConfirmNonDefaultBranchFocus {
     Cancel,
@@ -3571,12 +2902,8 @@ pub(crate) enum ConfirmNonDefaultBranchFocus {
     Checkbox,
 }
 
-/// Which selectable element has focus in the Rename Agent modal.
-///
-/// Mirrors [`NameNewAgentFocus`]: the modal pairs a single-line name field with
-/// a checkbox, so movement keys need somewhere to move focus TO. Without this,
-/// the movement action had to be wired straight to the checkbox value, which
-/// made Tab flip the box instead of highlighting it.
+/// Which selectable element has focus in the Rename Agent modal, whose name
+/// field is paired with a checkbox.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RenameSessionFocus {
     Input,
@@ -3621,14 +2948,8 @@ pub(crate) enum NameStandaloneAgentFocus {
     UseExistingFolder,
 }
 
-/// Which control has focus in the Create-Agent-From-PR modal.
-///
-/// Opened from the palette it has two controls: the reference field, and the
-/// secondary "or choose an existing project" action that drops it into
-/// project-first mode. Two controls means an explicit focus enum and a focus
-/// that RENDERS. Opened from a project's own menu the project is already
-/// chosen, the secondary action is not offered, and the ring has a single
-/// enabled stop.
+/// Which control has focus in the Create-Agent-From-PR modal; the project-first
+/// action is offered only when no project has been chosen yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PullRequestInputFocus {
     Input,
@@ -3647,22 +2968,19 @@ pub(crate) enum NameNewAgentFocus {
     ReviewCopyCheckbox,
 }
 
-/// The question a refused pull-request create puts to the user: the server
-/// would have to make a separate review copy of the pull request, and pushes
-/// from the agent would land on the copy. The name prompt reopens with the
-/// warning and an unticked box, and creating stays blocked until it is ticked.
+/// The question a refused pull-request create puts to the user: the server must
+/// make a separate review copy, and creates stay blocked until it is agreed to.
 #[derive(Clone, Debug)]
 pub(crate) struct ReviewCopyQuestion {
-    /// Identifies the warning shown, sent back with the agreement so a copy
-    /// made necessary for a different reason or under a different name since
-    /// is asked about again.
+    /// Identifies the warning shown, so a copy made necessary for a different
+    /// reason since is asked about again.
     pub(crate) warned: String,
     pub(crate) warning: dux_core::prose::Prose,
     pub(crate) agreed: bool,
 }
 
-/// Which control has focus in the Clone modal, in Tab order: the three
-/// single-line fields, then the random-name checkbox.
+/// Which control has focus in the Clone modal, in Tab order: the single-line
+/// fields, then the random-name checkbox.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CloneProjectFocus {
     Address,
@@ -3675,10 +2993,8 @@ pub(crate) enum CloneProjectFocus {
     ChooseExisting,
 }
 
-/// The clone form's fields as they were submitted, kept for the clone they
-/// started. When the worker refuses that clone or it fails, the form has long
-/// closed on its busy, so the next open of the form restores these instead of
-/// asking for everything again.
+/// The clone form's fields as submitted, restored on the next open when the
+/// worker refuses that clone or it fails.
 #[derive(Clone, Debug)]
 pub(crate) struct CloneDraft {
     /// The clone's status operation, which its worker's answer names.
@@ -3697,21 +3013,14 @@ pub(crate) struct CloneDraft {
     pub(crate) pull_request: Option<dux_core::pr_reference::PullRequestCloneFacts>,
 }
 
-/// What the folder browser is picking a directory for.
-///
-/// One prompt with a purpose rather than two prompts, because the browsing
-/// itself (navigation, filtering, path entry, tab completion) is identical and
-/// a second copy of it would drift. The purpose is consulted at exactly one
-/// place, the moment a directory is chosen.
+/// What the folder browser is picking a directory for: one prompt, because the
+/// browsing itself is identical and a second copy would drift.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BrowsePurpose {
-    /// Add the folder as a project. Runs the add-project validator, which
-    /// rejects anything that is not a repository root (offering to `git init`
-    /// a plain folder instead).
+    /// Add the folder as a project, through the add-project validator.
     AddProject,
-    /// Run a standalone agent in the folder. ACCEPTS ANYTHING: a plain folder
-    /// is the ordinary case here, so the add-project validator is deliberately
-    /// not consulted, and nothing is initialized in the user's directory.
+    /// Run a standalone agent in the folder. Accepts anything: a plain folder is
+    /// the ordinary case, and nothing is initialized in the user's directory.
     StandaloneAgent,
 }
 
@@ -3724,8 +3033,8 @@ pub(crate) enum PullRequestsView {
     Branches,
 }
 
-/// The Pull requests modal's own state. The rows are read from engine memory
-/// on every frame, so a sync answer or a change made elsewhere shows at once.
+/// The Pull requests modal's own state; its rows are read from engine memory on
+/// every frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PullRequestsPrompt {
     pub(crate) session_id: String,
@@ -3744,11 +3053,7 @@ pub(crate) enum PromptState {
         selected: usize,
     },
     BrowseProjects {
-        /// What this browse is FOR. The folder listing is the same either way
-        /// (`browser_entries` already lists plain directories); what differs is
-        /// what happens when the user picks one, and the add-project validator
-        /// is exactly what a standalone pick must not go through, since it
-        /// rejects a folder that is not a repository.
+        /// What this browse is for; the folder listing is the same either way.
         purpose: BrowsePurpose,
         current_dir: PathBuf,
         entries: Vec<BrowserEntry>,
@@ -3767,17 +3072,12 @@ pub(crate) enum PromptState {
     AddProjectFailed {
         message: String,
         return_prompt: Box<PromptState>,
-        /// First visible row of the message. The failure text can run long (a
-        /// path plus a git error, several lines of it), and every line matters
-        /// when it is how the user learns why the project was rejected, so the
-        /// body scrolls instead of being truncated. Clamped at render against
-        /// [`App::last_error_dialog_lines`]/[`App::last_error_dialog_height`].
+        /// First visible row of the message: a long failure is how the user
+        /// learns why the project was rejected, so it scrolls, clamped at render.
         scroll: u16,
     },
-    /// Shown when adding a plain folder that is not a git repository (the
-    /// adopt-a-folder flow). Confirming runs `git init`, seeds a starter
-    /// `.gitignore` for the named candidate directories, creates an empty
-    /// initial commit, then registers the project.
+    /// Shown when adopting a plain folder: confirming runs `git init`, seeds a
+    /// starter `.gitignore`, makes an empty initial commit, then registers it.
     ConfirmInitRepo {
         /// Absolute, canonical path of the folder being adopted.
         path: String,
@@ -3787,18 +3087,13 @@ pub(crate) enum PromptState {
         /// (display only; the worker re-derives the real list when seeding).
         candidates: Vec<String>,
         focus: ConfirmFocus, // Cancel (default) or Initialize & Add
-        /// The prompt to restore on cancel (the project browser with the
-        /// user's location and typed path intact), the `AddProjectFailed`
-        /// pattern.
+        /// The prompt to restore on cancel, with the location and typed path intact.
         return_prompt: Box<PromptState>,
     },
     ChangeAgentProvider(ChangeAgentProviderPrompt),
     AgentInfo(AgentInfoPrompt),
-    /// One of the two first-load screens (first-run welcome, or what's-new after
-    /// a version change). They share one modal frame; see
-    /// [`crate::app::first_load`]. Routed through `PromptState` so `Esc` and the
-    /// generic overlay dismissal keep working uniformly. The one addition is
-    /// that dismissal stamps the running version as seen when the plan says to.
+    /// A first-load screen (welcome or what's-new); dismissal stamps the running
+    /// version as seen when the plan says to.
     FirstLoad(FirstLoadPrompt),
     ChangeDefaultProvider(ChangeDefaultProviderPrompt),
     ChangeProjectDefaultProvider(ChangeProjectDefaultProviderPrompt),
@@ -3827,26 +3122,11 @@ pub(crate) enum PromptState {
         input: TextInput,
         focus: ConfigureFieldFocus,
     },
-    /// The windowed startup-log browser, and where the "read startup command
-    /// logs" journey lands.
-    ///
-    /// `EventReaction::StartupLogsArrived` opens it on the newest run with that
-    /// run's output already loaded, so "see the last log" needs no interaction;
-    /// the rows beside it are how an older run is chosen. The fullscreen viewer
-    /// (`FullscreenOverlay::StartupLog` plus [`App::startup_log_viewer`]) is this
-    /// modal's promotion, reached with the confirm key. A scope with no runs at
-    /// all opens nothing and reports through the keyed status API instead.
-    ///
-    /// Its focus model is [`StartupCommandLogFocus`], a two-stop ring over the
-    /// Runs list and the Close button. Read that type's doc before adding a
-    /// stop: the filter and the Output body are unfocusable on purpose. Each run
-    /// draws two screen rows, and the OS-open actions resolve their path from
-    /// this picker's own selection rather than from the fullscreen viewer.
+    /// The windowed startup-log browser, opened on the newest run with its output
+    /// loaded; confirm promotes it to the fullscreen viewer.
     StartupCommandLogs(StartupCommandLogPrompt),
-    /// The project chooser: lists every project (agent-less included) so a
-    /// project-scoped action can target one when the flat agent list has no
-    /// project header to select. `selected` indexes the VISIBLE (filtered) list,
-    /// not `entries`; resolve it through [`visible_pick_project_indices`].
+    /// The project chooser, listing every project so a project-scoped action can
+    /// target one; `list.selected` indexes the visible, filtered list.
     PickProject {
         intent: ProjectChooserIntent,
         entries: Vec<ProjectChooserEntry>,
@@ -3854,8 +3134,7 @@ pub(crate) enum PromptState {
         /// list. `/`-search over project name + path (parity with the web).
         list: SearchableList,
     },
-    /// `manage-projects`' second step: one project's (or orphaned group's)
-    /// actions, a Picker. See [`ProjectActionsPrompt`].
+    /// `manage-projects`' second step: one project's actions.
     ProjectActions(ProjectActionsPrompt),
     /// The read-only Project info screen, a Report.
     ProjectInfo(ProjectInfoPrompt),
@@ -3864,8 +3143,8 @@ pub(crate) enum PromptState {
     /// The Change base branch confirmation, over the picker it came from.
     ConfirmChangeBaseBranch(Box<ConfirmChangeBaseBranchPrompt>),
     PickProjectWorktree(PickProjectWorktreePrompt),
-    /// The worktree manager: the manual override for removing a worktree, and
-    /// the branch with it. See [`super::worktree_manager`].
+    /// The worktree manager: the manual override for removing a worktree and its
+    /// branch.
     ManageWorktrees(ManageWorktreesPrompt),
     /// The manager's removal confirmation. Boxed because it carries the list it
     /// came from, and a big variant would inflate every `PromptState`.
@@ -3881,29 +3160,22 @@ pub(crate) enum PromptState {
         error: String,
         recover_old_config: bool,
         focus: ConfigReloadFailedFocus,
-        /// First visible row of the validation error. A TOML validation failure
-        /// is normally many lines and the tail is usually the part naming the
-        /// actual problem, so the body scrolls rather than dropping it. Clamped
-        /// at render against
-        /// [`App::last_error_dialog_lines`]/[`App::last_error_dialog_height`].
+        /// First visible row of the validation error; its tail usually names the
+        /// problem, so the body scrolls rather than dropping it.
         scroll: u16,
     },
     ConfirmDeleteAgent {
         session_id: String,
-        /// The agent's display name, for the heading. Not a branch: a
-        /// standalone agent has none.
+        /// The agent's display name, for the heading; a standalone agent has no
+        /// branch.
         agent_label: String,
-        /// What this delete is actually about, which decides whether there is a
-        /// removal to offer at all. See [`DeleteAgentTarget`].
+        /// What this delete is about, which decides whether there is a removal to
+        /// offer at all.
         target: DeleteAgentTarget,
         focus: DeleteAgentFocus,
         delete_worktree: bool,
-        /// The first branch box's answer, `None` while untouched, when it shows
-        /// its default: ticked only for a branch dux can prove is its own, or
-        /// one the agent switched onto that git proves was made after it.
-        /// Overridable in both directions. Only meaningful while
-        /// `delete_worktree` is set: git will not delete a branch that is still
-        /// checked out in a worktree, so the box is not offered otherwise.
+        /// The first branch box's answer, `None` while untouched; meaningful only
+        /// while `delete_worktree` is set.
         delete_branch: Option<bool>,
         /// The second branch box's answer, `None` while untouched: its default
         /// is ticked only when dux can prove every other branch is its own.
@@ -3917,10 +3189,8 @@ pub(crate) enum PromptState {
     ConfirmDeleteTerminal {
         terminal_id: String,
         terminal_label: String,
-        /// The foreground app running in the terminal, captured when the prompt
-        /// opens, or `None` when only the shell is running. The "process will be
-        /// killed" warning is shown only when an app is present, since closing
-        /// an idle terminal merely ends the shell.
+        /// The foreground app running in the terminal, or `None` when only the
+        /// shell is; the "process will be killed" warning needs one.
         foreground_cmd: Option<String>,
         focus: ConfirmFocus, // Cancel (default) or Delete
         /// Who confirming would cut off, named once the guard refuses it.
@@ -3929,18 +3199,14 @@ pub(crate) enum PromptState {
         /// `terminal_id`, which is then the row's first tab.
         whole_row: Option<WholeTerminalRow>,
     },
-    /// Close one agent tab. Closing it ends that tab's session for good
-    /// (destructive), so it defaults to Cancel. The tab in the session slot
-    /// reaches this prompt like any other: closing it hands the slot to the
-    /// next tab in strip order.
+    /// Close one agent tab, ending its session for good, so it defaults to Cancel;
+    /// closing the slot tab hands the slot to the next tab in strip order.
     ConfirmCloseTab {
         session_id: String,
         tab_id: String,
         provider_label: String,
-        /// The provider label of the tab that will take the session slot, set
-        /// only when the tab being closed is the one holding it. The dialog
-        /// names it, because "this tab goes" and "that tab becomes the agent's
-        /// first" are two different promises and the user is owed both.
+        /// The provider label of the tab that takes the session slot, set only
+        /// when the tab being closed is the one holding it.
         promoted_label: Option<String>,
         focus: ConfirmFocus, // Cancel (default) or Close
         /// Who confirming would cut off, named once the guard refuses it.
@@ -3958,39 +3224,28 @@ pub(crate) enum PromptState {
         /// Who confirming would cut off, named once the guard refuses it.
         attached: Vec<dux_core::attachments::Blocker>,
     },
-    /// Ask the selected agent to shut down and leave it Detached. Destructive
-    /// (whatever the agent is doing is interrupted), so it defaults to Cancel.
-    ///
-    /// The label and the grace are captured when the dialog opens rather than
-    /// re-read while it renders: the sentence promises a specific wait for a
-    /// specific agent, and a reload behind an open dialog must not silently
-    /// change what the user is agreeing to.
+    /// Ask the selected agent to shut down and leave it Detached, so it defaults
+    /// to Cancel. The label and grace are captured when the dialog opens.
     ConfirmDetachAgent {
         session_id: String,
         label: String,
         grace_seconds: u64,
-        /// How many of the agent's tabs are running, so the shared body can say
-        /// that several conversations end at once. Captured with the label and
-        /// the grace, for the same reason.
+        /// How many of the agent's tabs are running, so the body can say several
+        /// conversations end at once.
         live_tabs: usize,
         focus: ConfirmFocus, // Cancel (default) or Detach
         /// Who confirming would cut off, named once the guard refuses it.
         attached: Vec<dux_core::attachments::Blocker>,
     },
-    /// The way out of a working copy the agent deleted from under itself.
-    ///
-    /// The path, the branch and the source branch are captured when the dialog
-    /// opens, like the detach dialog's wait: the sentence promises a specific
-    /// checkout at a specific path, and a reload behind an open dialog must not
-    /// change what the user is agreeing to.
+    /// The way out of a working copy the agent deleted from under itself; what it
+    /// promises is captured when the dialog opens.
     ConfirmRecreateWorkingCopy {
         session_id: String,
         worktree_path: std::path::PathBuf,
         branch_name: String,
         source_branch: String,
-        /// Whether this agent's provider picks its conversation back up in the
-        /// same directory. Captured when the dialog opens, like everything else
-        /// it promises.
+        /// Whether this agent's provider resumes its conversation in the same
+        /// directory.
         conversation_resumes: bool,
         /// The tabs running in the directory that is gone, or the slot tab
         /// alone when none is: what the body says about them differs per CLI.
@@ -4005,13 +3260,8 @@ pub(crate) enum PromptState {
         /// a ticked restart stops anything, so only it can be refused.
         attached: Vec<dux_core::attachments::Blocker>,
     },
-    /// Asked before "check out the default branch" runs anything, the same
-    /// question the browser's dialog asks: the checkout moves HEAD in the user's
-    /// folder and makes the default the branch new worktrees start from.
-    ///
-    /// The name and the base are captured when the dialog opens: the sentence
-    /// promises to move a specific base, and a reload behind an open dialog
-    /// must not change what the user is agreeing to.
+    /// Asked before "check out the default branch" runs anything: the checkout
+    /// moves HEAD and makes the default the branch new worktrees start from.
     ConfirmCheckoutDefaultBranch {
         project_id: String,
         project_name: String,
@@ -4021,15 +3271,8 @@ pub(crate) enum PromptState {
         /// to it.
         return_to: Option<Box<ProjectActionsPrompt>>,
     },
-    /// Asked before `delete-project` runs anything, the same question the
-    /// browser's Delete project dialog asks: the cascade deletes every agent in
-    /// the project and removes their worktrees from disk.
-    ///
-    /// The name is captured when the dialog opens. The agent count is the
-    /// project's LIVE count, rewritten on every paint, so `agent_count` holds
-    /// the number the user last saw; the confirm compares it with a fresh count
-    /// and asks again rather than deleting agents that were never on screen.
-    /// The confirm also reads the project again, because it may have gone.
+    /// Asked before `delete-project` runs: the cascade deletes every agent and
+    /// removes its worktree. `agent_count` is re-checked before deleting.
     ConfirmDeleteProject {
         project_id: String,
         project_name: String,
@@ -4045,16 +3288,14 @@ pub(crate) enum PromptState {
         /// uncommitted-file count once a worker has read it.
         worktree_files: Vec<ProjectWorktreeFiles>,
     },
-    /// Asked before `remove-project` runs anything, the same question the
-    /// browser's Remove project dialog asks: the project leaves dux and every
-    /// worktree stays on disk.
+    /// Asked before `remove-project` runs anything: the project leaves dux and
+    /// every worktree stays on disk.
     ConfirmRemoveProject {
         project_id: String,
         project_name: String,
         agent_count: usize,
-        /// The target is an orphaned group (agents whose project record is
-        /// gone) rather than a real project: confirming clears those agents'
-        /// records through the core cascade instead of removing a project.
+        /// The target is an orphaned group rather than a project: confirming clears
+        /// those agents' records through the core cascade.
         orphaned: bool,
         focus: ConfirmFocus, // Cancel (default) or Remove
         /// The project action list this was opened from; a cancel steps back
@@ -4066,29 +3307,21 @@ pub(crate) enum PromptState {
     ConfirmQuit {
         agent_count: usize,
         terminal_count: usize,
-        /// Everybody else attached to a terminal quitting would end, named in
-        /// the dialog.
+        /// Everybody else a quit would cut off, named in the dialog.
         attached: Vec<dux_core::attachments::Blocker>,
         focus: ConfirmFocus, // Cancel (default) or Quit
     },
     ConfirmDiscardFile {
         file_path: String,
-        /// A folded folder is deleted whole, so the dialog names it as a
-        /// folder with its file count instead of as one file. This is the
-        /// row's shape when the prompt opened, which decides only the wording:
-        /// whether anything is deleted is still decided from live status.
+        /// A folded folder is deleted whole, so the dialog names it as a folder
+        /// with its file count; this decides only the wording.
         kind: dux_core::model::ChangedFileKind,
-        // Deliberately NO tracked/untracked flag here: discard is destructive
-        // (delete an untracked file vs restore a tracked one from HEAD), and the
-        // file's state can change between when this prompt opens and when the user
-        // confirms (an agent may be mutating the worktree). The classification is
-        // therefore re-derived from LIVE git status at confirm time via
-        // `git::discard_classify`, never snapshotted here.
+        // No tracked/untracked flag: the classification is re-derived from live
+        // git status at confirm time, since an agent may be mutating the worktree.
         focus: ConfirmFocus, // Cancel (default) or Discard
     },
-    /// Shown when adding a project whose repo has no commits yet (a fresh
-    /// `git init` with an unborn HEAD). Confirming creates an empty initial
-    /// commit so the repo can back worktrees, then registers the project.
+    /// Shown when adding a repo with no commits yet: confirming creates an empty
+    /// initial commit so it can back worktrees, then registers the project.
     ConfirmCreateInitialCommit {
         /// Absolute, validated path of the repo being added.
         path: String,
@@ -4101,12 +3334,8 @@ pub(crate) enum PromptState {
         input: TextInput,
         rename_branch: bool,
         focus: RenameSessionFocus,
-        /// Whether this agent's name is also a git branch name.
-        ///
-        /// False for a standalone agent, and it changes two things at once:
-        /// the branch checkbox is ABSENT (there is no branch to rename), and
-        /// the modal is therefore single-control. The field's agent-name rules
-        /// are the same either way.
+        /// Whether this agent's name is also a git branch name; false for a
+        /// standalone agent, which has no branch checkbox to rename.
         branch_named: bool,
         /// The open pull request dux knows for the branch, which a branch
         /// rename leaves on the old name.
@@ -4116,21 +3345,14 @@ pub(crate) enum PromptState {
         pushed: bool,
     },
     PullRequestInput {
-        /// `None` when the modal was opened from the global command: the
-        /// reference leads and dux resolves the project from it. `Some` when it
-        /// was opened from a project's own menu, which stays project-first.
+        /// `None` from the global command, where the reference leads and dux
+        /// resolves the project; `Some` from a project's own menu.
         project: Option<Project>,
         input: TextInput,
         focus: PullRequestInputFocus,
     },
-    /// Attach (pin) a GitHub pull request to an existing agent session.
-    ///
-    /// Modeled on `PullRequestInput`, with ONE DELIBERATE difference: NO focus
-    /// enum. `PullRequestInput` carries `PullRequestInputFocus` because it has
-    /// two controls (the reference field and the project-chooser action); this
-    /// modal has exactly ONE control, since the session already fixes the
-    /// project, and a one-control modal needs no focus concept: there is
-    /// nowhere for focus to move.
+    /// Attach (pin) a GitHub pull request to an existing agent session. It has one
+    /// control, so there is no focus enum: there is nowhere for focus to move.
     AttachPullRequestInput {
         session_id: String,
         /// The Pull requests modal it was opened from, which the close key
@@ -4138,9 +3360,8 @@ pub(crate) enum PromptState {
         back: PullRequestsPrompt,
         input: TextInput,
     },
-    /// Show, order, attach and hide an agent's pull requests. A Picker: rows
-    /// with a selection cursor, Enter opens the selected one, and every other
-    /// key comes from the `PullRequestList` bindings.
+    /// Show, order, attach and hide an agent's pull requests, a picker whose
+    /// other keys come from the `PullRequestList` bindings.
     PullRequests(PullRequestsPrompt),
     /// Name a standalone agent, in a new folder or one picked in the browser.
     /// One single-line field, so Enter submits; closing it creates nothing.
@@ -4154,9 +3375,8 @@ pub(crate) enum PromptState {
         randomized_name: Option<String>,
         focus: NameStandaloneAgentFocus,
     },
-    /// Clone a repository as a new project and start an agent on it: the remote's
-    /// address, where the clone goes, and the first agent's name. Three
-    /// single-line fields and one checkbox, so Enter submits from any control.
+    /// Clone a repository as a new project and start an agent on it: several
+    /// single-line fields and a checkbox, so Enter submits from any control.
     CloneProject {
         address: TextInput,
         /// Filled from `start_folder` and the address's repository name until
@@ -4179,8 +3399,7 @@ pub(crate) enum PromptState {
         input: TextInput,
         randomize_name: bool,
         randomized_name: Option<String>,
-        /// Whether the new worktree copies the project checkout's uncommitted
-        /// changes. Only surfaced (and only written into the request) for
+        /// Whether the new worktree copies uncommitted changes; only surfaced for
         /// `CreateAgentRequest::NewProject`.
         copy_changes: bool,
         /// Set when a pull-request create was refused for want of agreement to
@@ -4201,17 +3420,13 @@ pub(crate) enum PromptState {
         pending_delete: Option<PendingMacroDelete>,
     },
     /// The add-project pre-flight for a repository on a non-default branch.
-    /// Adding is the only thing it does: checking out an existing project's
-    /// default branch asks through `ConfirmCheckoutDefaultBranch` instead.
     ConfirmNonDefaultBranch {
         add: PendingProjectAdd,
         current_branch: String,
         kind: BranchWarningKind,
         focus: ConfirmNonDefaultBranchFocus,
-        /// When true and `kind == Known`, dux runs `git switch
-        /// <default_branch>` in the source repo before registering the project.
-        /// Ignored for `BranchWarningKind::Heuristic` because we can't
-        /// confidently identify the target.
+        /// When true and `kind == Known`, dux switches the source repo to its
+        /// default branch before registering the project.
         checkout_default: bool,
     },
     ConfirmUseExistingBranch {
@@ -4230,16 +3445,8 @@ pub(crate) enum PromptState {
         selected_row: usize,
         expanded: HashSet<u32>,
         last_refresh: Instant,
-        /// Whether the MOST RECENT delivered sample had to re-establish its
-        /// CPU baseline (`ResourceCollector::sample`'s `was_baseline`), and so
-        /// is a real reading measured over the short baseline window rather
-        /// than the normal ~2s poll interval. Drives the `~` marker in
-        /// `render_resource_monitor`. This is a per-sample fact, not a
-        /// "first sample since the overlay opened" guess: reopening the
-        /// overlay within `STALE_BASELINE` of the collector's last refresh
-        /// does not re-baseline, so it must not show `~` either. Starts
-        /// `Short` on open, since the very first sample of the app's lifetime
-        /// (or after any real gap) always re-baselines.
+        /// Whether the most recent sample re-established its CPU baseline, and so
+        /// covers the short window; it drives the `~` marker. A per-sample fact.
         cpu_window: CpuWindow,
     },
 }
@@ -4336,11 +3543,8 @@ pub(crate) fn project_worktree_visual_rows(
     rows
 }
 
-/// The manager's rows: removable worktrees first, then the ones an agent
-/// holds, the ones being removed, and the folders a delete left behind.
-/// Attached rows are LISTED rather than hidden, because a user looking for a
-/// directory they can see on disk must be told why it is not offered; they are
-/// not selectable, so the cursor cannot land on one.
+/// The manager's rows: removable worktrees, then held and being-removed ones and
+/// left-over folders; attached rows are listed so their absence is explained.
 pub(crate) fn manage_worktree_visual_rows(
     entries: &[dux_core::worktree_manager::ManagedWorktree],
     leftovers: &[dux_core::leftover_folders::LeftoverFolder],
@@ -4369,8 +3573,8 @@ pub(crate) fn manage_worktree_visual_rows(
         .filter(|(_, entry)| !entry.is_removable() && !entry.being_removed)
         .map(|(index, _)| index)
         .collect::<Vec<_>>();
-    // A worktree whose agent was just deleted: its removal is already under
-    // way, so it is neither free nor held, and it cannot be removed twice.
+    // A worktree whose agent was just deleted is already being removed, so it is
+    // neither free nor held and cannot be removed twice.
     let being_removed = entries
         .iter()
         .enumerate()
@@ -4388,9 +3592,8 @@ pub(crate) fn manage_worktree_visual_rows(
         rows.extend(removable.into_iter().map(ManageWorktreeVisualRow::Entry));
     }
     if !held.is_empty() {
-        // A busy row (an agent being created in it, a deleted agent's CLI
-        // still stopping) sits here too: something is using the folder, and
-        // the row's own suffix says what.
+        // A busy row (a create, a deleted agent's CLI still stopping) sits here
+        // too; the row's own suffix says what is using the folder.
         rows.push(ManageWorktreeVisualRow::Header("Held By An Agent"));
         rows.extend(held.into_iter().map(ManageWorktreeVisualRow::Entry));
     }
@@ -4409,9 +3612,8 @@ pub(crate) fn manage_worktree_visual_rows(
     rows
 }
 
-/// The rows the manager's cursor can rest on, in screen order: the removable
-/// worktrees, then every left-over folder (a busy one too, whose actions still
-/// copy its path).
+/// The rows the manager's cursor can rest on, in screen order: removable
+/// worktrees, then every left-over folder, a busy one included.
 pub(crate) fn manager_selectable_rows(
     entries: &[dux_core::worktree_manager::ManagedWorktree],
     leftovers: &[dux_core::leftover_folders::LeftoverFolder],
@@ -4457,21 +3659,14 @@ pub(crate) struct MacroEditState {
     pub(crate) focus: MacroEditFocus,
 }
 
-/// Which control has focus in the macro editor.
-///
-/// An ordinary modal: every control is a focus stop, movement keys move between
-/// them and change nothing, Space acts on whichever one has focus, and Escape
-/// cancels.
-///
-/// Declared in visual order, which is also the forward focus order.
+/// Which control has focus in the macro editor; every control is a focus stop,
+/// declared in visual order, which is also the forward focus order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MacroEditFocus {
-    /// The single-line name field. Typing is immediate: there is no mode,
-    /// because nothing a single-line field consumes collides with a modal key.
+    /// The single-line name field; typing is immediate.
     Name,
-    /// The multiline body. Needs the engage step (see
-    /// [`App::macro_text_engaged`]) because Enter is CONTENT here and is also
-    /// every modal's confirm key, so the two cannot share an unmoded field.
+    /// The multiline body, which needs the engage step because Enter is content
+    /// here and also every modal's confirm key.
     Text,
     /// The Agent/Terminal/Both selector. Space advances it; movement keys move
     /// past it without touching its value.
@@ -4505,13 +3700,8 @@ impl MacroEditFocus {
         order[next]
     }
 
-    /// Whether this stop is actually TAKING keystrokes right now.
-    ///
-    /// The single-line name field always is: typing there is immediate. The
-    /// multiline body only is once it has been engaged, and an unengaged body
-    /// owns nothing, so the movement keys keep working while focus is parked on
-    /// it. That distinction is what [`MacroEditFocus::is_text_field`] cannot
-    /// make on its own.
+    /// Whether this stop is taking keystrokes: the name field always is, the body
+    /// only once engaged, so movement keys keep working while parked on it.
     pub(crate) fn owns_keys(self, body: FieldEngagement) -> bool {
         match self {
             MacroEditFocus::Name => true,
@@ -4521,20 +3711,12 @@ impl MacroEditFocus {
     }
 }
 
-/// Which control has focus in the three `Configure*` modals (startup command,
-/// project environment, global environment).
-///
-/// All three hold one full-text field, so Enter cannot mean "submit": it is
-/// content the moment the field is engaged. The field therefore keeps the
-/// engage step, and the modal carries the Cancel/Save pair that gives Enter its
-/// third, unambiguous meaning. That is the dual-mode rule.
-///
-/// Declared in visual order, which is also the forward focus order.
+/// Which control has focus in the `Configure*` modals: one full-text field with
+/// the engage step, plus Cancel and Save, which give Enter a meaning.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ConfigureFieldFocus {
-    /// The full-text body. Unengaged it takes no keystrokes at all; engaging it
-    /// is an explicit act (the confirm key, the engage binding, or a double
-    /// click on the field).
+    /// The full-text body; unengaged it takes no keystrokes, and engaging it is
+    /// an explicit act.
     #[default]
     Input,
     Cancel,
@@ -4542,9 +3724,8 @@ pub(crate) enum ConfigureFieldFocus {
 }
 
 impl ConfigureFieldFocus {
-    /// The next focus stop in `direction`, wrapping at both ends.
-    /// Every stop is unconditional here, but the shared ring is used anyway so
-    /// this modal's focus order is declared as data like everyone else's.
+    /// The next focus stop in `direction`, wrapping at both ends; every stop is
+    /// unconditional, but the order is declared as data through the shared ring.
     pub(crate) fn step(self, direction: FocusStep) -> Self {
         let ring: [(ConfigureFieldFocus, bool); 3] = [
             (ConfigureFieldFocus::Input, true),
@@ -4555,12 +3736,8 @@ impl ConfigureFieldFocus {
     }
 }
 
-/// Which control has focus in a two-button confirmation.
-///
-/// A `bool` cannot say which control has focus: `confirm_selected: false` at a
-/// construction site reads as a checkbox that is off rather than as focus
-/// resting on Cancel. Every modal in dux names its focus with an enum, and this
-/// shared type is what stops a near-identical `…Focus` enum per confirmation.
+/// Which control has focus in a two-button confirmation; a `bool` would read as a
+/// checkbox rather than as focus resting on Cancel.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ConfirmFocus {
     /// The safe default: a confirmation opens with Cancel focused.
@@ -4620,8 +3797,8 @@ pub(crate) enum KeyDestination {
     /// The startup log viewer.
     StartupLog,
     MacroBar,
-    /// The pane with focus and the input target; `program` is the pty typing
-    /// goes to, while keys are typed into one.
+    /// The pane with focus and the input target; `program` is the pty typing goes
+    /// to while keys are typed into one.
     Window {
         focus: FocusPane,
         target: InputTarget,
@@ -4647,9 +3824,8 @@ pub(crate) enum InputTarget {
     Terminal,
     CommitMessage,
     StartupCommand,
-    /// The macro editor's multiline body is engaged for typing. Its own variant
-    /// rather than a reuse of `StartupCommand` so a future reader cannot mistake
-    /// one modal's engage state for the other's.
+    /// The macro editor's multiline body is engaged for typing; its own variant
+    /// so one modal's engage state is never mistaken for the other's.
     MacroText,
 }
 
@@ -4662,10 +3838,8 @@ pub(crate) struct TermGridPos {
     pub col: u16,
 }
 
-/// The scroll state of a PTY grid at one instant, as reported by
-/// [`dux_core::pty::TerminalSnapshot`]. Stamped onto a [`TerminalSelection`] at
-/// drag start so viewport rows recorded then can be re-found later; see
-/// [`TerminalSelection::to_origin_row`] for the arithmetic and its limits.
+/// The scroll state of a PTY grid at one instant, stamped onto a
+/// [`TerminalSelection`] at drag start so its rows can be re-found later.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SelectionOrigin {
     /// `TerminalSnapshot::scrollback_offset` (alacritty's `display_offset`):
@@ -4674,25 +3848,14 @@ pub(crate) struct SelectionOrigin {
     /// `TerminalSnapshot::scrollback_total` (alacritty's `history_size`): how
     /// many lines of scrollback exist behind the viewport.
     pub scrollback_total: usize,
-    /// Whether `scrollback_total` had already reached capacity in this frame.
-    /// [`TerminalSelection::to_origin_row`] cannot correct a selection stamped
-    /// here, so `App::drop_drifted_selection` retires it instead. Read from the
-    /// PTY's spawn-time `PtyClient::scrollback_capacity`, never live config:
-    /// capacity is fixed when the emulator is built, so a reload that raises the
-    /// setting leaves every running PTY on the old number.
+    /// Whether the scrollback ring was already full: the row cannot be corrected,
+    /// so the selection is retired instead. Capacity is fixed at PTY spawn.
     pub history_saturated: bool,
-    /// The value of `App::grid_generation` in this frame: how many times the
-    /// grid had been rebuilt when the origin was stamped. Only meaningful
-    /// alongside `history_saturated`; see `App::drop_drifted_selection`.
+    /// How many times the grid had been rebuilt when the origin was stamped; only
+    /// meaningful alongside `history_saturated`.
     pub grid_generation: u64,
-    /// The viewport dimensions (rows, cols) the selection was recorded against.
-    ///
-    /// A width change reflows the grid, so the recorded row no longer names the
-    /// text it named and [`TerminalSelection::to_origin_row`] translates it to
-    /// an arbitrary row; `App::drop_drifted_selection` retires the selection on
-    /// a column change. A height-only change moves whole, unrewrapped lines
-    /// between history and the viewport, which the arithmetic translates
-    /// exactly, so only the width is compared.
+    /// The viewport dimensions the selection was recorded against. Only the width
+    /// is compared: a width change reflows the grid, a height change translates.
     pub grid_size: (u16, u16),
 }
 
@@ -4705,13 +3868,8 @@ pub(crate) struct TerminalSelection {
     pub end: TermGridPos,
     /// True while the mouse button is held (still dragging).
     pub dragging: bool,
-    /// Grid scroll state when the drag started. `anchor`/`end` are viewport
-    /// rows, which only name a fixed piece of text while this stays true, so
-    /// the PTY paths translate live rows back into this frame before testing
-    /// them. Unused by the startup-log viewers, which share this type but store
-    /// WRAPPED VISUAL LINE indices, valid only at the width they were computed
-    /// at (see `screen_to_startup_log_grid` and
-    /// `App::reconcile_startup_log_wrap_width`).
+    /// Grid scroll state when the drag started, so viewport rows can be translated
+    /// back into it. Unused by startup-log viewers, which store wrapped line indices.
     pub origin: SelectionOrigin,
     /// The center part the selection was made in. Only that part's own switch
     /// to another pty retires it.
@@ -4749,29 +3907,8 @@ impl TerminalSelection {
         true // middle rows are fully selected
     }
 
-    /// Translate a row of the LIVE viewport back into the frame this selection
-    /// was recorded in, or `None` when that row predates the recorded viewport
-    /// (a negative row comes back as `None` rather than wrapping).
-    ///
-    /// A viewport row names a fixed line only while the grid holds still, so the
-    /// row is corrected by `(offset_now - offset_then) - (total_now -
-    /// total_then)`. `scrollback_total` stands in for the grid's advancing
-    /// bottom, which is not exposed, because the scroll that grows history is
-    /// the scroll that advances it.
-    ///
-    /// Two regimes break that substitution, and the correction drifts in both.
-    /// A saturated scrollback ring stops growing while the bottom keeps moving:
-    /// `SelectionOrigin::history_saturated` records it and
-    /// `App::drop_drifted_selection` retires the selection rather than let it
-    /// name other text. A scrolling region with a top margin advances the
-    /// display offset without pushing into history, at any history depth, and is
-    /// not detected at all, because the child's scrolling region is not exposed;
-    /// a selection held across one can still drift.
-    ///
-    /// Text that has scrolled out of the viewport needs no guard: it stops
-    /// appearing among the snapshot's cells, so it leaves the highlight and the
-    /// copy on its own. Copying it back is out of scope; the snapshot carries no
-    /// scrollback.
+    /// Translate a live viewport row back into this selection's frame, or `None`
+    /// for one that predates it; a saturated ring or scrolling region can drift.
     pub(crate) fn to_origin_row(&self, live_row: u16, now: SelectionOrigin) -> Option<u16> {
         let offset_delta =
             usize_to_i64(now.scrollback_offset) - usize_to_i64(self.origin.scrollback_offset);
@@ -4781,10 +3918,8 @@ impl TerminalSelection {
         u16::try_from(origin_row).ok()
     }
 
-    /// [`Self::contains`] for a cell read from the LIVE grid: translates the
-    /// cell's row into the selection's own frame first. Every PTY-grid caller
-    /// must use this rather than `contains`, or the highlight and the copied
-    /// text stay pinned to screen coordinates while the text underneath moves.
+    /// [`Self::contains`] for a cell read from the live grid: the row is translated
+    /// into the selection's frame first. Every PTY-grid caller uses this.
     pub(crate) fn contains_live(&self, live_row: u16, col: u16, now: SelectionOrigin) -> bool {
         match self.to_origin_row(live_row, now) {
             Some(row) => self.contains(row, col),
@@ -4800,49 +3935,35 @@ pub(crate) struct MouseLayoutState {
     pub(crate) center: Rect,
     pub(crate) right: Rect,
     pub(crate) left_list: Rect,
-    /// Screen-row (relative to `left_list.y`) -> left-item index, rebuilt each
-    /// render. The flat list's agent rows are two lines tall, so a click row no
-    /// longer maps 1:1 to an item; this is the reverse map (see
-    /// `render::left_row_to_item`).
+    /// Screen row (relative to `left_list.y`) to left-item index, rebuilt each
+    /// render because agent rows are two lines tall.
     pub(crate) left_row_to_item: Vec<usize>,
-    /// The grid of the center part that has focus (the one drawn alone when a
-    /// surface is maximized), which is what a press, a drag and a link test
-    /// translate against.
+    /// The grid of the center part that has focus, which a press, a drag and a
+    /// link test translate against.
     pub(crate) focused_term: Option<Rect>,
-    /// The grid of the other center part, when the center pane draws two. A
+    /// The grid of the other center part, when the pane draws a second one; a
     /// press there moves focus to it first (see `App::focus_part_under`).
     pub(crate) other_term: Option<Rect>,
-    /// The divider row between an agent and its terminal dock, while the split
-    /// is drawn: dragged, it resizes the dock, and dragged to an edge, it shows
-    /// one part alone.
+    /// The divider row between an agent and its terminal dock: dragged, it resizes
+    /// the dock, and dragged to an edge it shows one part alone.
     pub(crate) dock_divider: Option<Rect>,
     /// The center pane between the header and the footer, as the dock divider
     /// measures its share against.
     pub(crate) center_stack: Option<Rect>,
     /// What the take-over card over an agent's stack covers, while it is up.
     pub(crate) card_cover: Option<Rect>,
-    /// The `agent | split | term` control's three words, where it is drawn.
+    /// The `agent | split | term` control's words, where it is drawn.
     pub(crate) layout_control: Vec<(DockLayout, Rect)>,
     /// The dock strip's pills, where they are drawn: (terminal id, cell rect).
     pub(crate) dock_pills: Vec<(String, Rect)>,
-    /// The take-over card's button, when the card is on screen. Published by the
-    /// render pass and cleared with the rest of this state every frame, so a
-    /// click can only land on a button that is drawn right now: the card comes
-    /// and goes with the live ownership verdict, without anything on this
-    /// surface happening at all.
+    /// The take-over card's button, published and cleared every frame, so a click
+    /// can land only on a button drawn right now.
     pub(crate) takeover_button: Option<Rect>,
-    /// The dormant-tab card's "Start session" button, when that card is on
-    /// screen. Published and cleared per frame exactly as the take-over
-    /// button's rect is, so a click can only land on a button being drawn.
+    /// The dormant-tab card's "Start session" button, published and cleared per
+    /// frame so a click can only land on a button being drawn.
     pub(crate) dormant_tab_button: Option<Rect>,
-    /// The pull-request banner's painted band, when one is on screen. The
-    /// banner fills its whole lane cap to cap, so the published rect IS what
-    /// the user sees, and a press anywhere inside it opens the pull request.
-    ///
-    /// Published by the render pass and cleared with the rest of this state
-    /// every frame, which is what makes the maximized case safe on its own: a
-    /// fullscreen surface covers the lane, the banner is not drawn behind it,
-    /// and a press at that row therefore finds nothing to open.
+    /// The pull-request banner's painted band, published and cleared every frame;
+    /// the banner fills its lane, so a press anywhere inside opens it.
     pub(crate) pr_banner: Option<Rect>,
     pub(crate) unstaged_list: Option<Rect>,
     pub(crate) staged_list: Option<Rect>,
@@ -4888,25 +4009,11 @@ pub(crate) struct ChooserMouseLayout {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct OverlayMouseLayoutState {
     pub(crate) active: OverlayMouseLayout,
-    /// Outer rect of the topmost modal painted this frame, or `None` when no
-    /// modal was painted. Recorded by the one chokepoint every modal passes
-    /// through, [`App::clear_overlay_area`], and read on a later event by the
-    /// click-outside dismissal engine (see [`super::overlay_dismiss`]).
-    ///
-    /// It fails closed: `None` means "no dismissal", never "dismiss on any
-    /// click", since a prompt can be open while a fullscreen overlay is up, in
-    /// which case no rect is recorded yet the mouse still routes to prompt
-    /// handling. A zero-sized `Rect` sentinel would be a silent trap here, so
-    /// the `Option` is deliberate.
-    ///
-    /// Last write wins, which is what makes nested modals work: the [`Cell`]
-    /// permits that recording through the renderer's shared reference, and the
-    /// rect left behind is the modal actually on top.
+    /// Outer rect of the topmost modal painted this frame, or `None`. Fails
+    /// closed, so `None` means no dismissal, and last write wins for nested modals.
     pub(crate) frame: Cell<Option<Rect>>,
-    /// The open Confirm dialog's body scroll. Not cleared by [`Self::reset`]:
-    /// it outlives a frame while the same dialog stays on screen, and forgets
-    /// itself once a frame paints no Confirm body (see
-    /// [`confirm_dialog::ConfirmBodyScroll`]).
+    /// The open Confirm dialog's body scroll; it outlives a frame while the same
+    /// dialog stays on screen, and forgets itself once no Confirm body is painted.
     pub(crate) confirm_scroll: Cell<confirm_dialog::ConfirmBodyScroll>,
 }
 
@@ -4921,7 +4028,7 @@ impl OverlayMouseLayoutState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OverlayCheckboxId {
     DeleteAgentWorktree,
-    /// The delete-agent dialog's "also delete the branch" box. Distinct from
+    /// The delete-agent dialog's "also delete the branch" box, distinct from
     /// [`Self::DeleteWorktreeBranch`], which is the worktree manager's.
     DeleteAgentBranch,
     /// The delete-agent dialog's "also delete the other branches" box.
@@ -4975,7 +4082,7 @@ pub(crate) enum OverlayMouseLayout {
     AgentInfo {
         close_button: Rect,
     },
-    /// The first-load modal's two one-row pill buttons.
+    /// The first-load modal's one-row pill buttons.
     FirstLoad {
         primary_button: Rect,
         secondary_button: Rect,
@@ -5049,10 +4156,7 @@ pub(crate) enum OverlayMouseLayout {
         offset: usize,
     },
     StartupCommandLogs {
-        // No outer `area` here: the modal's outer rect is recorded once, for
-        // every modal, in `OverlayMouseLayoutState::frame` (the click-outside
-        // dismissal engine's store), so a per-variant copy would be a second
-        // source of truth for the same rect.
+        // No outer `area`: it is recorded once in the state's `frame`.
         /// The filter field, published only while it is drawn.
         input: Option<Rect>,
         list: Rect,
@@ -5061,8 +4165,7 @@ pub(crate) enum OverlayMouseLayout {
         offset: usize,
         close_button: Rect,
     },
-    /// Shared by all three `Configure*` modals: one full-text field plus the
-    /// Cancel/Save pair the dual-mode rule requires of it.
+    /// Shared by the `Configure*` modals: one full-text field, Cancel, Save.
     ConfigureStartupCommand {
         input: Rect,
         cancel_button: Rect,
@@ -5086,9 +4189,8 @@ pub(crate) enum OverlayMouseLayout {
         cancel_button: Rect,
         delete_button: Rect,
         checkbox: Option<OverlayCheckbox>,
-        /// The branch box, published only where it is actually painted and
-        /// enabled, which is only while the worktree box is ticked and git has
-        /// answered.
+        /// The branch box, published only where it is painted and enabled: while
+        /// the worktree box is ticked and git has answered.
         branch_checkbox: Option<OverlayCheckbox>,
         /// The other-branches box, published on the same terms.
         other_branches_checkbox: Option<OverlayCheckbox>,
@@ -5186,8 +4288,7 @@ pub(crate) enum OverlayMouseLayout {
     PullRequestInput {
         input: Rect,
         /// The secondary "choose a project" action, published only when it is
-        /// drawn (no project chosen yet). A control that is not on screen must
-        /// not be clickable.
+        /// drawn; a control not on screen is not clickable.
         choose_project: Option<Rect>,
     },
     /// The attach-pull-request modal's single text field (its only control).
@@ -5201,7 +4302,7 @@ pub(crate) enum OverlayMouseLayout {
         checkbox: Option<OverlayCheckbox>,
         use_existing: Option<Rect>,
     },
-    /// The clone form's three single-line fields and its random-name checkbox.
+    /// The clone form's single-line fields and its random-name checkbox.
     CloneProject {
         /// Absent in pull-request mode, where the address is read-only.
         address: Option<Rect>,
@@ -5225,8 +4326,7 @@ pub(crate) enum OverlayMouseLayout {
         /// is asking for that agreement.
         review_copy_checkbox: Option<OverlayCheckbox>,
     },
-    /// The macro list: a Picker, so it publishes its rows and nothing else. The
-    /// editor that opens on top of it publishes
+    /// The macro list's rows; the editor on top publishes
     /// [`OverlayMouseLayout::EditMacros`] instead.
     EditMacroList {
         list: Rect,
@@ -5240,13 +4340,8 @@ pub(crate) enum OverlayMouseLayout {
         items: usize,
         offset: usize,
     },
-    /// The macro editor, not the nested delete-confirm, which publishes
-    /// `ConfirmDeleteMacro` over the top of this.
-    ///
-    /// The two input rects are the fields' inner areas, so a click maps straight
-    /// onto a text position. `surface_options` is one rect per [`MacroSurface`]
-    /// variant in `Agent, Terminal, Both` order, so clicking one selects exactly
-    /// that option rather than advancing the cycle.
+    /// The macro editor, not the nested delete-confirm. The input rects are the
+    /// fields' inner areas, and `surface_options` follows `Agent, Terminal, Both`.
     EditMacros {
         name_input: Rect,
         text_input: Rect,
@@ -5274,49 +4369,34 @@ pub(crate) enum MouseClickTarget {
     UnstagedPane,
     StagedPane,
     CommandPalette,
-    /// A row of the standalone picker's project chooser. A target of its own,
-    /// because the chooser shares a modal with the folder explorer: a click on
-    /// row N of one and then row N of the other is two single clicks.
+    /// A row of the standalone picker's project chooser, a target of its own
+    /// because the chooser shares a modal with the folder explorer.
     StandaloneChooser,
     StartupCommandInput,
     MacroTextInput,
 }
 
 /// A drag-to-reorder gesture over a sidebar row, the TUI's twin of the web
-/// sidebar's drag ordering.
-///
-/// The gesture is armed by a left press on a reorderable row and stays a plain
-/// CLICK until the pointer reaches a DIFFERENT reorderable row: an agent row is
-/// three screen rows tall, so a one-to-three-cell wobble inside the pressed row
-/// stays a click, and a double click there still pairs. The first move onto
-/// another row promotes the gesture (`promoted`), and from then on the pointer's
-/// row is tracked in `hover`.
+/// sidebar's drag ordering. It stays a click until the pointer reaches another row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RowDragState {
     /// The item index the press landed on: the row being moved.
     pub(crate) source: usize,
-    /// WHAT the press landed on: the id of the agent or terminal in the source
-    /// row, captured while the user was looking at it. Row indices are positions
-    /// in a list that is rebuilt whenever an agent attaches, exits or arrives, so
-    /// the index alone is not an identity. The drop moves this id, and refuses
-    /// outright when the source row no longer holds it.
+    /// The agent or terminal id the press landed on: indices are not identities
+    /// in a list rebuilt whenever an agent attaches, exits or arrives.
     pub(crate) source_id: LeftRow,
-    /// The reorderable row the pointer is over now, or `None` when it is over
-    /// something that is not a drop target (the Inactive tail and its toggle, a
-    /// pane's empty space, another pane) or back over the source row itself. A
-    /// release with no hover drops nothing.
+    /// The reorderable row the pointer is over now, or `None` over a non-target
+    /// or the source row itself; a release with no hover drops nothing.
     pub(crate) hover: Option<usize>,
     /// The id in the hovered row, resolved as the pointer passes over it and kept
     /// beside the index for the same reason `source_id` is.
     pub(crate) hover_id: Option<LeftRow>,
     /// Whether the pointer has left the source row, promoting the press from a
-    /// click into a drag. An unpromoted gesture paints no marker and reorders
-    /// nothing.
+    /// click into a drag; an unpromoted gesture reorders nothing.
     pub(crate) promoted: bool,
 }
 
-/// A strip as it was last drawn: whose it was, its tab ids in order, and the tab
-/// on screen.
+/// A strip as it was last drawn: whose it was, its tab ids, and the tab on screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DrawnTabStrip {
     pub(crate) session_id: String,
@@ -5324,31 +4404,28 @@ pub(crate) struct DrawnTabStrip {
     pub(crate) focused: String,
 }
 
-/// Closing a whole terminal row: its id in the engine. The dialog reads the
-/// row's tabs as they are each time it is drawn, so a tab closing while it is
-/// up changes what it says.
+/// Closing a whole terminal row: its id in the engine. The dialog reads the row's
+/// tabs as they are each time it is drawn.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WholeTerminalRow {
     pub(crate) row_id: String,
 }
 
-/// Which of an agent's two strips: its provider tabs, or its terminal dock.
-/// A terminal row's strip is a dock strip too.
+/// Which of an agent's strips: its provider tabs or its terminal dock. A terminal
+/// row's strip is a dock strip too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PillStrip {
     Tabs,
     Dock,
 }
 
-/// A drag-to-reorder gesture over a pill of a tab strip. It stays a plain click
-/// until the pointer reaches a different pill, so the press that focuses a tab
-/// is the same one that can pick it up.
+/// A drag-to-reorder gesture over a tab-strip pill: it stays a click until the
+/// pointer reaches a different pill.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TabDragState {
     /// Which strip the press landed in.
     pub(crate) strip: PillStrip,
-    /// The agent whose strip the press landed in, or the engine's id of the
-    /// terminal row whose strip it landed in.
+    /// The agent, or the engine's terminal row id, whose strip it landed in.
     pub(crate) row_id: String,
     /// The pill the press picked up.
     pub(crate) source_id: String,
@@ -5385,14 +4462,12 @@ enum LeftCursorOn {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LeftItem {
-    /// An agent row (index into `engine.sessions`). The flat model shows the
-    /// project inline on the row rather than under a header.
+    /// An agent row (index into `engine.sessions`), with its project shown inline.
     Session(usize),
-    /// A project or standalone terminal's row (index into `App::left_terminals`).
-    /// An agent's own terminals are not rows: they live in its dock.
+    /// A project or standalone terminal's row (index into `App::left_terminals`);
+    /// an agent's own terminals live in its dock.
     Terminal(usize),
-    /// The collapsible "Inactive · N" toggle separating active agents (above) from
-    /// detached/exited ones (below). Selectable; Enter/Space toggles the tail.
+    /// The collapsible "Inactive · N" toggle between active and detached agents.
     InactiveToggle,
 }
 
@@ -5404,20 +4479,12 @@ impl LeftItem {
     }
 }
 
-/// The agent-list display sort mode, driven by the shared `config.ui.agent_sort`
-/// preference. This is a pure DISPLAY ordering computed at render time: the sort
-/// mode never rewrites `engine.sessions`. The stored order IS the `Manual`
-/// display order, and every hand-placement writes it: the TUI's move commands,
-/// a mouse drag on either surface.
-///
-/// The TUI's own picker offers the non-manual modes (see `TUI_CYCLE`) and
-/// displays `Manual` whenever a hand-placement selected it. The web mirror offers
-/// active/updated/created/name/manual and displays a TUI-set `NameDesc`. Both
-/// surfaces render every mode in this enum.
+/// The agent-list display sort mode, a pure display ordering that never rewrites
+/// sessions. The stored order is the `Manual` order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AgentSortMode {
-    /// Working / needs-attention agents float to the top (a stable float, not a
-    /// re-sort), each group keeping incoming order. The default.
+    /// Working and needs-attention agents float to the top, a stable float, each
+    /// group keeping incoming order. The default.
     Active,
     /// Most recently updated first (`Reverse(updated_at)`).
     Updated,
@@ -5433,9 +4500,8 @@ pub(crate) enum AgentSortMode {
 }
 
 impl AgentSortMode {
-    /// The five modes the TUI's `sort-agents` picker cycles through. `Manual` is
-    /// deliberately excluded: it is not a sort to pick but the result of placing
-    /// a row by hand, which selects it on its own.
+    /// The modes the `sort-agents` picker cycles through; `Manual` is excluded,
+    /// being the result of placing a row by hand.
     pub(crate) const TUI_CYCLE: [AgentSortMode; 5] = [
         AgentSortMode::Active,
         AgentSortMode::Updated,
@@ -5444,10 +4510,8 @@ impl AgentSortMode {
         AgentSortMode::NameDesc,
     ];
 
-    /// The shared `config.ui.agent_sort` string, read by
-    /// [`dux_core::config_effective::effective_agent_sort`], the one rule both
-    /// surfaces and `dux config get` share: an unknown value is `Active`, the
-    /// default.
+    /// The shared `config.ui.agent_sort` string, read by the one rule both
+    /// surfaces share; an unknown value is `Active`.
     pub(crate) fn from_config_str(s: &str) -> AgentSortMode {
         use dux_core::flat_list::FlatSortMode;
         match dux_core::config_effective::effective_agent_sort(s) {
@@ -5460,9 +4524,8 @@ impl AgentSortMode {
         }
     }
 
-    /// Map to the core-owned ordering enum consumed by
-    /// `dux_core::flat_list::order_sessions`. The TUI keeps `AgentSortMode` for its
-    /// config/UI concerns (labels, cycle); the core enum owns only the ordering.
+    /// Map to the core ordering enum; the TUI keeps this type for labels and the
+    /// cycle, while core owns only the ordering.
     pub(crate) fn to_flat_sort_mode(self) -> dux_core::flat_list::FlatSortMode {
         use dux_core::flat_list::FlatSortMode;
         match self {
@@ -5498,10 +4561,7 @@ impl AgentSortMode {
 }
 
 /// The startup and reload warning for a `[ui] tab_reaches_agent` that leaves the
-/// typeable center pane with no keyboard way out. `None` in every healthy case,
-/// which is every case where at least one `focus_next` or `focus_prev` key
-/// survives the pane's typing ownership. Shared by bootstrap, the post-flip
-/// resume and the config reload so the three cannot drift.
+/// typeable center pane with no keyboard way out; `None` in every healthy case.
 pub(crate) fn tab_reaches_agent_trap_warning(
     bindings: &RuntimeBindings,
     config: &Config,
@@ -5520,10 +4580,8 @@ pub(crate) fn tab_reaches_agent_trap_warning(
         })
 }
 
-/// The startup and reload warning about the bindings themselves: the
-/// typeable-pane trap above, and every newer default that starts unbound
-/// because the user's `[keys]` already gives its key to another action. One
-/// line, so neither pushes the other off the status line.
+/// The startup and reload warning about the bindings: the typeable-pane trap and
+/// every newer default that starts unbound, joined on one line.
 pub(crate) fn key_bindings_warning(bindings: &RuntimeBindings, config: &Config) -> Option<String> {
     let mut parts: Vec<String> = tab_reaches_agent_trap_warning(bindings, config)
         .into_iter()
@@ -5532,19 +4590,8 @@ pub(crate) fn key_bindings_warning(bindings: &RuntimeBindings, config: &Config) 
     (!parts.is_empty()).then(|| parts.join(" "))
 }
 
-/// Build the flat left-pane list: one globally-ordered list of agents and
-/// project and standalone terminals, with no project grouping. Active agents and
-/// the terminals come first; detached/exited ("inactive") agents with none of
-/// their own terminals running collapse under an `InactiveToggle` tail (default
-/// collapsed). Orphan (removed-project) sessions are plain `Session` rows here;
-/// the renderer marks them inline.
-///
-/// The ordering is the core-owned `dux_core::flat_list::order_rows` (the
-/// cross-language twin of the web's `flatList.ts`); this function only wraps the
-/// ordered rows into `LeftItem`s and inserts the collapsible toggle. Returned
-/// `LeftItem::Session(index)` values index into `sessions`, which is never
-/// mutated, and `LeftItem::Terminal(index)` values into `terminals`. See
-/// `flat_list.rs` for the per-mode rules.
+/// Build the flat left-pane list, wrapping core's ordered rows into `LeftItem`s
+/// and inserting the Inactive toggle. Neither input slice is mutated.
 pub(crate) fn build_left_items(
     sessions: &[AgentSession],
     terminals: &[dux_core::flat_list::TerminalRowFacts<'_>],
@@ -5554,10 +4601,7 @@ pub(crate) fn build_left_items(
     terminal_visible: &dyn Fn(usize) -> bool,
     search_match: &dyn Fn(usize) -> dux_core::agent_search::AgentMatch,
 ) -> (Vec<LeftItem>, ListSearchOrder) {
-    // The ORDERING (partition, bucket sort, the tail rule and the Active-mode
-    // inactive-tail recency rule) is the core-owned `flat_list::order_rows`
-    // (cross-language twin of the web's `flatList.ts`); this surface only wraps
-    // the ordered rows into `LeftItem`s and inserts the collapsible toggle.
+    // The ordering is core's `flat_list::order_rows`; this surface only wraps.
     let mut order = dux_core::flat_list::order_rows(
         sessions,
         terminals,
@@ -5599,9 +4643,8 @@ pub(crate) fn build_left_items(
 mod attachment_presence;
 mod background_server;
 pub(crate) use background_server::BackgroundServerStart;
-// `pub(crate)` for its width helpers alone: the diff wrapper has to measure a
-// CJK glyph exactly as the pane's own wrapper does, and two functions that
-// disagree about that produce rows too wide for the box they were measured for.
+// `pub(crate)` for its width helpers alone: the diff wrapper must measure a CJK
+// glyph exactly as the pane's own wrapper does.
 mod changes_tree;
 pub(crate) mod components;
 mod confirm_dialog;
@@ -5647,22 +4690,13 @@ pub(crate) mod ui_jobs;
 mod workers;
 mod worktree_manager;
 
-// Re-export the welcome wordmark so the server status screen
-// (`crate::server_screen`) can reuse it without making `render` public.
+// Re-export the wordmark so the server status screen can reuse it.
 pub(crate) use render::ASCII_LOGO;
 
 pub(crate) use first_load::{FirstLoadButton, FirstLoadPrompt, NotesFetched};
 
-/// Seed a freshly booted status line: the orientation message on the anonymous
-/// slot, pinned, and the theme warning over it when the configured theme would
-/// not load, pinned too.
-///
-/// Both boot paths use this (a cold start and the resume after the web server
-/// hands the terminal back) so the two can never drift, and so what they do is
-/// testable without booting an App. Both messages are PINNED because neither is
-/// an outcome that has finished happening: the hint waits for the user's first
-/// action to write over it, and a theme that will not load is still true
-/// tomorrow.
+/// Seed a freshly booted status line: the orientation message, pinned, and the
+/// theme warning over it. Every boot path uses it, so they cannot drift.
 fn boot_status(
     clear_after: Duration,
     live: dux_core::statusline::LiveStatusKeys,
@@ -5671,14 +4705,12 @@ fn boot_status(
     theme_warning: Option<String>,
     socket_warning: Option<String>,
 ) -> KeyedStatusController {
-    // Sharing the engine's live-key set is what lets the status line tell a slow
-    // operation from an abandoned one; without it every busy is timed out on
-    // twenty seconds of silence.
+    // The engine's live-key set lets the line tell a slow operation from an
+    // abandoned one; without it every busy times out after twenty seconds.
     let mut status = KeyedStatusController::with_clear_after(clear_after).with_live_keys(live);
     status.set(Instant::now(), None, StatusTone::Info, orientation.into());
     status.pin();
-    // The pane-chord trap is a plain warning: it expires like any other, and
-    // the theme warning below outranks it when both apply.
+    // The pane-chord trap expires like any warning; the theme warning outranks it.
     if let Some(message) = trap_warning {
         status.set(Instant::now(), None, StatusTone::Warning, message);
     }
@@ -5686,7 +4718,7 @@ fn boot_status(
         status.set(Instant::now(), None, StatusTone::Warning, message);
         status.pin();
     }
-    // True until dux starts again, so it holds the line like the theme's.
+    // True until dux starts again, so it holds the line.
     if let Some(message) = socket_warning {
         status.set(Instant::now(), None, StatusTone::Warning, message);
         status.pin();
@@ -5695,10 +4727,8 @@ fn boot_status(
 }
 
 impl App {
-    /// Bootstrap the TUI. The caller must have already resolved `paths`,
-    /// created its directories, and acquired the single-instance lock.
-    /// This ensures the lock covers every entrypoint (TUI + config
-    /// subcommands) and that a losing process never touches shared state.
+    /// Bootstrap the TUI. The caller must have resolved `paths`, created its
+    /// directories and acquired the single-instance lock.
     #[expect(
         clippy::too_many_lines,
         reason = "the boot steps in the order they must run, then one field initializer per Engine field"
@@ -5712,7 +4742,6 @@ impl App {
         logger::init(&config.logging, &paths);
         logger::info("bootstrapping dux");
 
-        // Validate and build runtime keybindings from config.
         if let Err(msg) = validate_keys(&config.keys) {
             crate::line_to_stderr(format_args!(
                 "Configuration error in {}: {msg}",
@@ -5723,16 +4752,13 @@ impl App {
         let bindings = RuntimeBindings::from_keys_config(&config.keys);
         let interactive_patterns = bindings.interactive_byte_patterns();
 
-        // Bound with the lock held and the config accepted, before anything can
-        // ask for it; dux still starts without it.
+        // Bound with the lock held and the config accepted; dux starts without it.
         let paths = paths.with_control_socket(&config.server.control_socket);
         let socket_warning =
             dux_core::control_socket::open(&mut single_instance_lock, &paths.socket_path);
 
-        // Register the SIGWINCH handler (so resizes are seen even when bypassing
-        // crossterm's event reader during interactive mode) and the shutdown
-        // handlers (SIGTERM/SIGINT/SIGHUP) so the run loop can wind agents down
-        // gracefully instead of letting them die to the hard SIGKILL on drop.
+        // SIGWINCH, so resizes are seen during interactive mode too, and the
+        // shutdown handlers, so agents wind down instead of being hard-killed.
         let signals = register_signal_handles()?;
 
         let session_store = SessionStore::open(&paths.sessions_db_path)?;
@@ -5914,14 +4940,8 @@ impl App {
         ))
     }
 
-    /// Shared App-struct construction used by both first-boot bootstrap and the
-    /// post-server resume. The caller supplies the already-built `engine` plus
-    /// the values that cannot be re-derived purely from `engine.config`
-    /// (`status` may carry a theme warning; `sigwinch_flag` is a live handler
-    /// registration). Everything else is derived here so bootstrap and resume
-    /// share one body. `restore` gates whether prior sessions are relaunched:
-    /// first boot restores them; resume skips restoration because the providers
-    /// handed back from the web server are already live.
+    /// Shared App construction for first-boot bootstrap and the post-server
+    /// resume. `restore` gates whether prior sessions are relaunched.
     #[expect(clippy::too_many_lines, reason = "one field initializer per App field")]
     fn assemble(
         engine: Engine,
@@ -5936,8 +4956,8 @@ impl App {
             &engine.config.ui.pr_banner_position,
         ) == dux_core::config_effective::PrBannerPosition::Bottom;
         let show_diff_line_numbers = engine.config.ui.show_diff_line_numbers;
-        // Seed the changes (right) pane's hidden state from config; the runtime
-        // RemoveGitPane toggle (Ctrl-]) overrides it for the rest of the session.
+        // Seed the changes pane's hidden state from config; the runtime toggle
+        // overrides it for the rest of the session.
         let right_hidden = !engine.config.ui.show_changes_pane;
         let left_width_pct = engine.config.ui.left_width_pct;
         let right_width_pct = engine.config.ui.right_width_pct;
@@ -6146,16 +5166,11 @@ impl App {
                 create_agent_started_here: false,
             },
         };
-        // First boot relaunches prior sessions; a resume must not, because the
-        // engine handed back from the web server already owns the live providers, and
-        // any session the user closed in the web UI must stay closed.
+        // First boot relaunches prior sessions; a resume must not, since the
+        // engine already owns the live providers.
         if matches!(restore, SessionRestore::Restore) {
             app.restore_sessions();
-            // The first-load gate runs on a COLD BOOT only. A web-server→TUI flip
-            // comes through `resume` with `SessionRestore::Skip`, and re-showing
-            // the welcome or what's-new screen on every flip would be noise (the
-            // shared `last_seen_version` row may not even have been stamped yet if
-            // the user is still looking at the screen in another surface).
+            // The first-load gate runs on a cold boot only; a flip must not re-show it.
             app.begin_first_load();
         }
         app.seed_pull_requests_from_db();
@@ -6165,19 +5180,14 @@ impl App {
         app
     }
 
-    /// Rebuild an App around an EXISTING engine after the web server hands it
-    /// back. The engine's providers are live (PTYs never stopped across the
-    /// flip), so session restoration is skipped; only view state is rebuilt.
-    /// Keybindings, the interactive byte patterns, and the theme are re-derived
-    /// from `engine.config` exactly as bootstrap does, and a fresh SIGWINCH
-    /// handler is registered; the previous App's registration was removed in
-    /// `into_engine`, so flip cycles don't accumulate handlers.
+    /// Rebuild an App around an existing engine after the web server hands it
+    /// back. Its providers are live, so restoration is skipped.
     pub(crate) fn resume(engine: Engine) -> Result<Self> {
         logger::info("resuming dux TUI after the web server stopped");
         let bindings = RuntimeBindings::from_keys_config(&engine.config.keys);
         let interactive_patterns = bindings.interactive_byte_patterns();
         // A fresh App means fresh handler registrations; the previous App's were
-        // removed in `into_engine`, so flip cycles don't accumulate handlers.
+        // removed in `into_engine`.
         let signals = register_signal_handles()?;
         let (theme, theme_warning) =
             crate::theme::load_or_fallback(&engine.config.ui.theme, &engine.paths);
@@ -6200,20 +5210,12 @@ impl App {
         ))
     }
 
-    /// Consume the App and hand back its engine. Used by the TUI→server flip:
-    /// the providers (PTYs) and the single-instance lock live in the engine and
-    /// must survive the flip, so the engine is moved out wholesale. Neither
-    /// `App` nor `Engine` implements `Drop`, so nothing is torn down here.
-    /// PTY-activity tracking lives on the engine (`pty_activity`), so the
-    /// streaming/"working" state carries across the flip with it.
+    /// Consume the App and hand back its engine for the TUI→server flip: the
+    /// providers and the single-instance lock must survive it.
     pub(crate) fn into_engine(mut self) -> Engine {
-        // Nothing here drains a worker's answer after the hand-over.
         self.retire_ui_jobs();
-        // Unregister this App's signal handlers so repeated flip cycles don't
-        // pile up orphaned registrations (each resume registers fresh flags;
-        // without this, every signal would fire one stale setter per cycle) and
-        // so the TUI's shutdown handlers don't fire alongside the server's own
-        // once the engine is handed over.
+        // Unregister this App's signal handlers so repeated flips do not pile up
+        // orphaned registrations, and the server's own do not fire alongside them.
         if let Some(sig_id) = self.sigwinch_sig_id {
             signal_hook::low_level::unregister(sig_id);
         }
@@ -6226,8 +5228,8 @@ impl App {
         self.engine
     }
 
-    /// Leave every byte this interface has read and not acted on for the
-    /// surface that takes the terminal next, the start-web-server status screen.
+    /// Leave every unread byte for the surface that takes the terminal next, the
+    /// start-web-server status screen.
     pub(crate) fn leave_unread_input_for_next_surface(&mut self) {
         let mut unread = self.raw_input_parser.pending().to_vec();
         self.raw_input_parser.clear();
@@ -6262,7 +5264,7 @@ impl App {
 
         // Nothing is drawn from here on, so nothing here is attached.
         self.release_drawn_attachments();
-        // Stop PTY forwarders while the engine and terminal screen are still owned here.
+        // Stop PTY forwarders while the engine and terminal screen are still owned.
         self.release_serving_on_exit();
         disable_input_modes();
         ratatui::restore();
@@ -6276,9 +5278,8 @@ impl App {
         Ok(result)
     }
 
-    /// Read `[ui] extended_keys` for this run and set dux's own key handling
-    /// from it. Read once per start: a reload while dux runs changes nothing
-    /// until the next start, so the host terminal and dux always agree.
+    /// Read `[ui] extended_keys` for this run and set dux's key handling from it.
+    /// Read once per start, so the host terminal and dux always agree.
     pub(crate) fn begin_extended_keys(&mut self) -> dux_core::config::ExtendedKeysMode {
         let mode = dux_core::config::ExtendedKeysMode::parse(&self.engine.config.ui.extended_keys)
             .unwrap_or_default();
@@ -6292,15 +5293,8 @@ impl App {
         mode
     }
 
-    /// Ask the host terminal for extended keys as `mode` says. Outside tmux in
-    /// `auto` this asks the host whether it speaks Kitty keys, on this thread,
-    /// before the first frame: the answer arrives on the stdin this thread
-    /// reads, so a worker reading it would race the input loop. The question
-    /// is bounded by one deadline and asked once per process. When the
-    /// environment says tmux, this thread first asks tmux whether dux's own tty
-    /// is the pane the environment names, bounded by one ceiling, because an
-    /// inherited `TMUX` is not a tmux host. Under a verified tmux, tmux's
-    /// settings are read on a quiet job.
+    /// Ask the host terminal for extended keys as `mode` says. The Kitty query runs
+    /// on this thread before the first frame, since its answer arrives on stdin.
     fn negotiate_host_keys(&mut self, mode: dux_core::config::ExtendedKeysMode) {
         use crate::host_keys;
         self.host_keys.host = host_keys::Host::Terminal;
@@ -6350,8 +5344,8 @@ impl App {
         self.terminal_input.give_back(typed);
     }
 
-    /// Read tmux's extended-keys settings on a quiet job and apply what they
-    /// say, unless a newer probe has started by the time the answer lands.
+    /// Read tmux's extended-keys settings on a quiet job and apply them, unless a
+    /// newer probe has started by the time the answer lands.
     fn start_tmux_probe(&mut self, mode: dux_core::config::ExtendedKeysMode) {
         let probe = self.host_keys.probes.start();
         self.spawn_quiet_ui_job(crate::host_keys::tmux_keys, move |app, report| {
@@ -6359,10 +5353,8 @@ impl App {
         });
     }
 
-    /// Apply one tmux probe's answer: switch tmux's extended keys on or off as
-    /// it says, and raise the plan's warning. An answer from an older probe is
-    /// ignored, because it would switch tmux back, and so is one landing in a
-    /// run whose host is not a verified tmux.
+    /// Apply one tmux probe's answer, ignoring an older probe's answer and one
+    /// landing where the host is not a verified tmux.
     pub(crate) fn apply_tmux_report(
         &mut self,
         probe: u64,
@@ -6402,8 +5394,7 @@ impl App {
     }
 
     /// Decide, for this run, whether dux reads extended keys, for its own key
-    /// handling and its bindings alike. Read once per start, so the two always
-    /// agree.
+    /// handling and its bindings alike; both always agree.
     pub(crate) fn set_extended_keys(&mut self, extended_keys: crate::keybindings::ExtendedKeys) {
         self.extended_keys = extended_keys;
         self.bindings.set_extended_keys(extended_keys);
@@ -6414,7 +5405,7 @@ impl App {
         self.engine.spawn_branch_sync_worker();
         self.engine.spawn_project_branch_status_checks();
         self.engine.spawn_gh_status_check();
-        // The background server assumes these process-wide workers are already running.
+        // The background server assumes these process-wide workers are running.
         self.start_control_socket();
         self.start_background_server_from_config();
     }
@@ -6449,32 +5440,29 @@ impl App {
 
     fn run_tick_work(&mut self) {
         self.drain_events();
-        // A `dux config set` (or a hand-run `kill -USR1`) asks for a reload.
+        // A `dux config set`, or a hand-run `kill -USR1`, asks for a reload.
         if self.reload_config_on_signal() {
             self.mark_frame_dirty();
         }
-        // Browser requests observe this tick's worker results and render in the same frame.
+        // Browser requests observe this tick's worker results and render now.
         self.service_companion();
         // A browser may have closed the terminal or row a close dialog is for.
         if self.close_dialog_whose_terminal_went() {
             self.mark_frame_dirty();
         }
-        // The server log's reader runs on a thread of its own, so nothing on this
-        // surface marks the frame when a line arrives: look.
+        // The server log's reader runs on its own thread, so nothing marks the frame.
         self.sync_server_log_viewer();
         self.note_visible_pty_output();
-        // Mark the visible tab before signals can raise or clear its attention state.
+        // Mark the visible tab before signals can change its attention state.
         self.note_focused_agent_viewed();
         self.engine.poll_agent_signals();
-        // Re-ask `gh` when the periodic re-check is due, so a rate limit or a
-        // brief outage at boot clears without a restart.
+        // Re-ask `gh` when the periodic re-check is due, so a rate limit clears.
         self.engine.poll_gh_probe_schedule();
         self.tick_count = self.tick_count.wrapping_add(1);
         self.reconcile_scroll_mode();
         self.announce_slow_changed_files_read(Instant::now());
         self.announce_slow_diff(Instant::now());
-        // The backstop for the modal instruction: whichever way a prompt closed,
-        // its sentence is about something no longer on screen by now.
+        // The backstop for the modal instruction: its prompt is no longer on screen.
         if matches!(self.prompt, PromptState::None) {
             self.clear_prompt_hint();
         }
@@ -6513,9 +5501,8 @@ impl App {
             EnableFocusChange,
             EnableBracketedPaste
         );
-        // The host terminal does not change mid-session, so Kitty keys are
-        // re-asserted rather than asked about again; tmux's settings may have
-        // been reloaded, so they are read again.
+        // The host terminal does not change, so Kitty keys are re-asserted; tmux's
+        // settings may have been reloaded, so they are read again.
         crate::host_keys::reassert_kitty(&mut stdout(), self.host_keys.record);
         if self.host_keys.mode != dux_core::config::ExtendedKeysMode::Off
             && self.host_keys.host == crate::host_keys::Host::Tmux
@@ -6535,8 +5522,8 @@ impl App {
                 if self.note_draw_failed() {
                     self.report_runtime_error("terminal draw failed", &err);
                 }
-                // A pause before the next attempt, so a terminal that keeps
-                // refusing does not spin the loop.
+                // A pause before the next attempt, so a refusing terminal does not
+                // spin the loop.
                 thread::sleep(Duration::from_millis(100));
             }
         }
@@ -6550,9 +5537,8 @@ impl App {
             .map(|session| self.focused_tab_id(&session.id))
     }
 
-    /// Whether the agent's own part is on screen with the keyboard: drawn by
-    /// the layout (or fullscreen), and the part focus is on. An agent's dock
-    /// terminal existing beside it does not take that away.
+    /// Whether the agent's own part is on screen and focused: drawn by the
+    /// layout or fullscreen, with the part focus on it.
     pub(crate) fn agent_part_has_focus(&self) -> bool {
         self.selected_terminal_row().is_none()
             && self.focused_part() == CenterPart::Main
@@ -6576,7 +5562,7 @@ impl App {
             return;
         }
         if bytes.len() > HOST_FORWARD_MAX_PER_TICK {
-            // The carry bounds each stdout write without splitting the continuous byte stream.
+            // The carry bounds each write without splitting the byte stream.
             self.host_forward_carry = bytes.split_off(HOST_FORWARD_MAX_PER_TICK);
         }
 
@@ -6596,9 +5582,8 @@ impl App {
         }
     }
 
-    /// Which reader takes this iteration's input: the input debugger's own
-    /// while it is open, else the forwarding path when it is typing into a
-    /// program, else the windowed interface's.
+    /// Which reader takes this iteration's input: the debugger, else the
+    /// forwarding path when typing into a program, else the windowed interface.
     fn run_input_reader(&self) -> RunInputReader {
         if self.input_debugger_open() {
             RunInputReader::Debugger
@@ -6613,8 +5598,7 @@ impl App {
         self.poll_run_input_from(crate::terminal_input::terminal())
     }
 
-    /// One iteration's input, read from `terminal`: the run loop's terminal,
-    /// or a stand-in in a test.
+    /// One iteration's input, read from `terminal`: the run loop's or a test's.
     pub(crate) fn poll_run_input_from(&mut self, terminal: BorrowedFd<'_>) -> bool {
         let reader = self.run_input_reader();
         self.end_what_other_readers_hold(reader);
@@ -6636,19 +5620,8 @@ impl App {
         should_exit
     }
 
-    /// End what a reader other than `reader`, the one taking this poll's
-    /// input, still holds unfinished: the start of a key is dropped, and a
-    /// paste is ended with its rest dropped as it arrives. A reader that a key
-    /// it read moved input away from has handed the rest of its read on and
-    /// holds nothing here, so this ends only what something other than a key
-    /// cut off: a dialog a worker opens or one that closes by itself, a
-    /// program exiting, another program selected. The windowed interface's
-    /// held input also ends when [`Self::key_destination`] moved since the
-    /// last poll, and only then.
-    ///
-    /// The rest of a paste cut off at an earlier hand-over stops being dropped
-    /// at this one, so typing after input has moved on again is never taken
-    /// for it; a paste still arriving then is read as keys.
+    /// End what a reader other than `reader` still holds: a key's start is dropped,
+    /// and a paste's rest is dropped as it arrives.
     fn end_what_other_readers_hold(&mut self, reader: RunInputReader) {
         let forwarding_to = if reader == RunInputReader::Forwarding {
             self.selected_terminal_surface_id()
@@ -6656,8 +5629,7 @@ impl App {
             None
         };
         if reader == self.last_input_reader && forwarding_to == self.forwarding_reader_pty {
-            // Between polls no key is read, so a move of the windowed
-            // interface's keys there is one no key made.
+            // Between polls no key is read, so a key move there is one no key made.
             if reader == RunInputReader::Structured
                 && self
                     .keys_went_to
@@ -6700,8 +5672,8 @@ impl App {
         }
     }
 
-    /// Drop the rest of a paste a reader stopped reading, `held` being the
-    /// paste's bytes it held unfinished, from what the terminal sends next.
+    /// Drop the rest of a paste a reader stopped reading, `held` being the bytes
+    /// it held, from what the terminal sends next.
     pub(crate) fn cut_paste_off(&mut self, held: &[u8]) {
         self.paste_remainder = Some(CutPaste {
             rest: crate::raw_input::PasteRemainder::after(held, paste_clock()),
@@ -6709,11 +5681,8 @@ impl App {
         });
     }
 
-    /// The same for `begun`, the start of a key a reader stopped reading, when
-    /// it may be a paste whose start marker was cut in two
-    /// ([`crate::raw_input::is_cut_paste_start`]). Any other start of a key,
-    /// a hand-typed Escape or Alt-[ included, is dropped with nothing after
-    /// it.
+    /// The same for `begun`, the start of a key a reader stopped reading, when it
+    /// may be a paste whose start marker was cut in two; anything else is dropped.
     pub(crate) fn cut_key_start_off(&mut self, begun: &[u8]) {
         if crate::raw_input::is_cut_paste_start(begun) {
             self.paste_remainder = Some(CutPaste {
@@ -6723,11 +5692,8 @@ impl App {
         }
     }
 
-    /// Wait up to `timeout` for `terminal` to have bytes, and say whether it
-    /// does; a resize ends the wait. Once its input has ended, or the wait
-    /// cannot watch it, the answer is no.
-    /// After a failed read, the terminal is looked at only once a wait with a
-    /// timeout has passed.
+    /// Wait up to `timeout` for `terminal` to have bytes; a resize ends the wait,
+    /// and an ended or unwatchable terminal answers no.
     pub(crate) fn wait_for_terminal(
         &mut self,
         terminal: BorrowedFd<'_>,
@@ -6773,9 +5739,8 @@ impl App {
         Ok(looked.input)
     }
 
-    /// One read of `terminal` into `buf`, less the rest of a paste a hand-over
-    /// cut off ([`Self::drop_paste_remainder`]): returns how many bytes it
-    /// leaves at the start of `buf`.
+    /// One read of `terminal` into `buf`, less the rest of a paste a hand-over cut
+    /// off; returns how many bytes it leaves at the start of `buf`.
     pub(crate) fn read_terminal(
         &mut self,
         terminal: BorrowedFd<'_>,
@@ -6785,17 +5750,15 @@ impl App {
         Ok(self.drop_paste_remainder(&mut buf[..n]))
     }
 
-    /// Drop the rest of a paste a hand-over cut off from the start of `read`,
-    /// moving what follows the paste to the front: returns how many bytes are
-    /// left.
+    /// Drop the rest of a cut-off paste from the start of `read`, moving what
+    /// follows to the front; returns how many bytes are left.
     fn drop_paste_remainder(&mut self, read: &mut [u8]) -> usize {
         let end = self.paste_remainder_in(read);
         read.copy_within(end.., 0);
         read.len() - end
     }
 
-    /// How many leading bytes of `read`, one read of the terminal, belong to
-    /// the rest of a paste a hand-over cut off.
+    /// How many leading bytes of `read` belong to the rest of a cut-off paste.
     pub(crate) fn paste_remainder_in(&mut self, read: &[u8]) -> usize {
         if read.is_empty() {
             return 0;
@@ -6810,9 +5773,8 @@ impl App {
         end
     }
 
-    /// One read of `terminal` into `buf`, as much as it has ready. A read of
-    /// nothing, or an error saying the terminal has gone, means its input has
-    /// ended, which every later wait remembers; any other error is returned.
+    /// One read of `terminal` into `buf`, as much as it has ready; a read of
+    /// nothing or a gone-terminal error means its input has ended.
     fn read_terminal_whole(
         &mut self,
         terminal: BorrowedFd<'_>,
@@ -6869,8 +5831,8 @@ impl App {
         self.drain_terminal_input(terminal)
     }
 
-    /// Wait up to `timeout` for `terminal` and add one read to
-    /// `terminal_input`. Returns whether anything was read.
+    /// Wait up to `timeout` for `terminal` and add one read to `terminal_input`;
+    /// returns whether anything was read.
     fn read_terminal_into_input(
         &mut self,
         terminal: BorrowedFd<'_>,
