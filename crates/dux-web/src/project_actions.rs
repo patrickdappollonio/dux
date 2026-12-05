@@ -607,7 +607,9 @@ async fn reorder_projects(
     }
     match state.engine.apply_wire_scoped_err(command, scope).await {
         Ok(_) => StatusCode::OK.into_response(),
-        Err(e) => changed_or_refusal(e),
+        Err(e) if e.stale_order => changed_or_refusal(e),
+        // The browser sends no expected order and reads every refusal as a 400.
+        Err(e) => (StatusCode::BAD_REQUEST, e.message).into_response(),
     }
 }
 
@@ -806,6 +808,44 @@ mod tests {
         run(&["init", "-q", "-b", "main"]);
         run(&["config", "user.email", "t@example.com"]);
         run(&["config", "user.name", "Test"]);
+    }
+
+    /// The browser's reorder, which sends only the new order, answers a plain
+    /// `200` and every refusal `400` with the engine's own sentence as text.
+    #[tokio::test]
+    async fn the_browser_s_project_reorder_answers_as_it_always_has() {
+        let (_tmp, app) = router_no_auth();
+        let reorder = |ids: serde_json::Value| {
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/projects/reorder")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({ "project_ids": ids }).to_string(),
+                ))
+                .unwrap()
+        };
+
+        let resp = app
+            .clone()
+            .oneshot(reorder(serde_json::json!([])))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+        assert!(bytes.is_empty(), "{bytes:?}");
+
+        let resp = app
+            .oneshot(reorder(serde_json::json!(["ghost"])))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(resp.headers()["content-type"], "text/plain; charset=utf-8");
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&bytes),
+            "Cannot reorder projects: the new order must list exactly the current projects (expected 0 ids, got 1)."
+        );
     }
 
     /// An over-long branch is refused before anything else is looked at, with
