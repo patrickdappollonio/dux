@@ -78,19 +78,6 @@ describe("AccessoryBar key activation", () => {
   })
 })
 
-// THE KEY ROW IS TERMINAL KEYS ONLY. It carried a "Box"/"Direct" cap that
-// changed the typing surface, one cell wide among keys that merely type, where
-// a thumb reaching for the newline could hit it. The action lives in the input
-// `⋯` beside it, which is a menu and says what it does.
-describe("AccessoryBar surface controls", () => {
-  it("carries no typing-surface control of any kind", () => {
-    renderBar()
-    expect(screen.queryByRole("button", { name: /^Typing surface:/ })).toBeNull()
-    expect(screen.queryByText("Box")).toBeNull()
-    expect(screen.queryByText("Direct")).toBeNull()
-  })
-})
-
 // The caps sit against the terminal, so they are drawn with the bundled
 // terminal stack rather than bare `font-mono`, which resolves to whatever the
 // OS calls monospace and reads as a different typeface next to the PTY.

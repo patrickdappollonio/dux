@@ -245,17 +245,9 @@ describe("DesktopShell panel units", () => {
     // A bare number here means PIXELS: a bare `minSize={14}` is a 14-pixel
     // floor, so the pane can be dragged to a sliver and then snapped to zero.
     expect(terminal.minSize).toBe("30%")
-    expect(terminal.defaultSize).toBe(`${100 - CHANGES_PANE_DEFAULT_PERCENT}%`)
+    expect(terminal.defaultSize).toBe("74%")
     expect(changes.minSize).toBe("14%")
-    expect(changes.defaultSize).toBe(`${CHANGES_PANE_DEFAULT_PERCENT}%`)
-    for (const size of [
-      terminal.minSize,
-      terminal.defaultSize,
-      changes.minSize,
-      changes.defaultSize,
-    ]) {
-      expect(typeof size).toBe("string")
-    }
+    expect(changes.defaultSize).toBe("26%")
   })
 
   it("gives the terminal pane the full width, in percent, when Changes is hidden", () => {

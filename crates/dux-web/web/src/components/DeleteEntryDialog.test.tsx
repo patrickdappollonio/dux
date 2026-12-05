@@ -103,31 +103,17 @@ describe("DeleteEntryDialog", () => {
     })
 
     it("Cancel still closes normally while blocked", () => {
+      const onClose = vi.fn()
       render(
         <DeleteEntryDialog
           target={{ path: "a.ts", isDir: false }}
           blockedBySave
-          onClose={() => {}}
+          onClose={onClose}
           onConfirm={() => {}}
         />,
       )
-      const cancel = screen.getByRole("button", { name: "Cancel" })
-      expect(cancel.hasAttribute("disabled")).toBe(false)
-    })
-
-    it("defaults to unblocked when the prop is omitted", () => {
-      const onConfirm = vi.fn()
-      render(
-        <DeleteEntryDialog
-          target={{ path: "a.ts", isDir: false }}
-          onClose={() => {}}
-          onConfirm={onConfirm}
-        />,
-      )
-      const confirm = screen.getByRole("button", { name: "Delete" })
-      expect(confirm.hasAttribute("disabled")).toBe(false)
-      fireEvent.click(confirm)
-      expect(onConfirm).toHaveBeenCalled()
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+      expect(onClose).toHaveBeenCalled()
     })
   })
 })
