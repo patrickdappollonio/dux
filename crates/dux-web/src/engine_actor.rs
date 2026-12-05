@@ -8249,7 +8249,7 @@ mod tests {
     async fn the_per_tab_routes_still_recognise_a_promoted_slot() {
         let (_tmp, paths) = temp_paths();
         let engine = engine_with_a_promoted_codex_slot(&paths);
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
 
         assert_eq!(
             handle.slot_tab_id("s1".to_string()).await.as_deref(),
@@ -8279,7 +8279,7 @@ mod tests {
                 .unwrap();
         }
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
 
         // Subscribe to spine changes BEFORE the mutation so we observe the loop's
         // fingerprint detection fire `SpineChange::Sessions`.
@@ -8345,7 +8345,7 @@ mod tests {
                 .unwrap();
         }
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
 
         // Subscribe to the LIVE broadcast before issuing the command: the
         // broadcast is now the ONLY delivery path for a final, so a regression
@@ -8410,7 +8410,7 @@ mod tests {
         engine
             .create_companion_terminal("s1", 24, 80)
             .expect("create companion terminal");
-        let (handle, join) = spawn_engine_thread(engine);
+        let (handle, join) = crate::test_support::spawn_test_engine(engine);
 
         // Shutdown should ack quickly: cat exits on SIGTERM well inside the grace
         // window, so the configured shutdown_timeout_seconds is never reached.
@@ -10115,7 +10115,7 @@ mod tests {
         // The agent is flagged for attention before anyone opens it.
         let slot = engine.sessions[0].slot_tab_id().to_string();
         engine.needs_attention.insert(TabId::new(slot.clone()));
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
 
         // It starts flagged in the spine projection.
         let spine = handle.spine().await.expect("spine");
@@ -10300,7 +10300,7 @@ mod tests {
         write_start_dir_config(&paths, dir_a.path());
 
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
 
         // Baseline: the live config resolves to dir A.
         assert_eq!(
@@ -10352,7 +10352,7 @@ mod tests {
     async fn a_config_reload_hands_allowed_hosts_to_the_running_guard() {
         let (_tmp, paths) = temp_paths();
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let guard_set = handle.live_limits().allowed_hosts();
 
         std::fs::write(
@@ -10383,7 +10383,7 @@ mod tests {
     async fn a_settings_change_is_refused_while_an_unadoptable_disk_edit_waits() {
         let (_tmp, paths) = temp_paths();
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         save_raw(&handle, "[ui]\nleft_width_pct = 25\n".to_string())
             .await
             .expect("raw save");
@@ -10408,7 +10408,7 @@ mod tests {
     async fn recovering_the_config_keeps_the_files_server_auth() {
         let (_tmp, paths) = temp_paths();
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let hash = dux_core::auth::hash_password(&dux_core::auth::Password::new(
             "set on disk after dux started".to_string(),
         ))
@@ -10441,7 +10441,7 @@ mod tests {
         )
         .expect("seed config");
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let guard_set = handle.live_limits().allowed_hosts();
         handle
             .apply_wire(WireCommand::ReloadConfig {})
@@ -10484,7 +10484,7 @@ mod tests {
         )
         .expect("seed config");
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let guard_set = handle.live_limits().allowed_hosts();
         handle
             .apply_wire(WireCommand::ReloadConfig {})
@@ -10557,7 +10557,7 @@ mod tests {
     async fn the_web_editor_refuses_an_allowed_hosts_edit_and_names_reload_not_restart() {
         let (_tmp, paths) = temp_paths();
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let refusal = save_raw(
             &handle,
             "[server]\nallowed_hosts = [\"box.example.com\"]\n".to_string(),
@@ -10587,7 +10587,7 @@ mod tests {
         write_start_dir_config(&paths, dir_a.path());
 
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
 
         // Save dir B (persist-only; memory still on dir A).
         let new_body = format!(
@@ -11303,7 +11303,7 @@ mod tests {
         let (_tmp, paths) = temp_paths();
         let _ = std::fs::remove_file(&paths.config_path);
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         std::fs::write(&paths.config_path, "[ui]\nleft_width_pct = 31\n").unwrap();
         let mut env = std::collections::BTreeMap::new();
         env.insert("API".to_string(), "k".to_string());
@@ -11323,7 +11323,7 @@ mod tests {
     async fn a_command_adopting_the_disk_file_also_adopts_its_server_auth() {
         let (_tmp, paths) = temp_paths();
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let opened = handle.read_raw_config().await.expect("read");
         let live = handle.live_limits().auth();
         assert_eq!(
@@ -11372,7 +11372,7 @@ mod tests {
     async fn a_file_the_serving_surface_refuses_is_never_adopted_by_a_command() {
         let (_tmp, paths) = temp_paths();
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let randomized = || async {
             handle
                 .bootstrap()
@@ -11459,7 +11459,7 @@ mod tests {
         let (_tmp, paths) = temp_paths();
         std::fs::write(&paths.config_path, "[ui]\nleft_width_pct = 20\n").unwrap();
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let opened = handle.read_raw_config().await.expect("read");
         dux_core::config_keys::set_password(
             &paths.config_path,
@@ -11490,7 +11490,7 @@ mod tests {
         let (_tmp, paths) = temp_paths();
         std::fs::write(&paths.config_path, "[ui]\nleft_width_pct = 20\n").unwrap();
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let opened = handle.read_raw_config().await.expect("read");
         dux_core::config_keys::append_blocked_address(
             &paths.config_path,
@@ -11536,7 +11536,7 @@ mod tests {
         )
         .unwrap();
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let before = std::fs::read_to_string(&paths.config_path).unwrap();
         let saved = save_raw(&handle, "[server]\nbind = \"0.0.0.0:3890\"\n").await;
         match saved {
@@ -11577,7 +11577,7 @@ mod tests {
         let (_tmp, paths) = temp_paths();
         std::fs::write(&paths.config_path, "[ui]\nleft_width_pct = 20\n").unwrap();
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let saved = handle
             .write_raw_config("[ui]\nleft_width_pct = 25\n".to_string(), None)
             .await;
@@ -11595,7 +11595,7 @@ mod tests {
     async fn a_raw_save_over_a_file_that_appeared_meanwhile_is_a_conflict() {
         let (_tmp, paths) = temp_paths();
         let engine = bootstrap_engine(&paths).expect("bootstrap");
-        let (handle, _join) = spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let _ = std::fs::remove_file(&paths.config_path);
         let opened = handle.read_raw_config().await.expect("read");
         std::fs::write(&paths.config_path, "[ui]\nleft_width_pct = 31\n").unwrap();

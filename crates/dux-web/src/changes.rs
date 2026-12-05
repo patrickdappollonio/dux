@@ -1390,7 +1390,7 @@ mod tests {
                 .unwrap();
         }
         let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
-        let (handle, _join) = crate::engine_actor::spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         (handle, Arc::new(EventBus::new()), tmp, wt)
     }
 
@@ -2186,7 +2186,7 @@ mod tests {
                 .unwrap();
         }
         let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
-        let (handle, _join) = crate::engine_actor::spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         assert!(!handle.has_active_processes(), "test requires idle engine");
 
         // Wait for startup's one-shot folder probe on `sa1` to settle to `no_repo`.

@@ -1949,7 +1949,7 @@ mod tests {
             std::time::Instant::now(),
             std::time::Duration::from_secs(300),
         );
-        let (handle, _join) = crate::engine_actor::spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         crate::server::router(handle)
     }
 
@@ -2185,7 +2185,7 @@ mod tests {
             std::time::Instant::now(),
             std::time::Duration::from_secs(300),
         );
-        let (handle, _join) = crate::engine_actor::spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let app = crate::server::router(handle);
 
         for (body, status, says) in [
@@ -2232,7 +2232,7 @@ mod tests {
         engine
             .sessions
             .push(crate::test_support::sample_agent("s2"));
-        let (handle, _join) = crate::engine_actor::spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let operations = handle.operations().clone();
         let app = crate::server::router(handle);
 
@@ -2328,7 +2328,7 @@ mod tests {
 
     fn router_with_project_and_branch(existing_branch: &str) -> (TempDir, axum::Router, String) {
         let (tmp, engine) = engine_with_project_and_branch(existing_branch);
-        let (handle, _join) = crate::engine_actor::spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         (tmp, crate::server::router(handle), "p1".to_string())
     }
 
@@ -2403,7 +2403,7 @@ mod tests {
                 )],
             )
             .expect("the removal holds the project");
-        let (handle, _join) = crate::engine_actor::spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let app = crate::server::router(handle);
 
         let response = post_create(
@@ -2489,7 +2489,7 @@ mod tests {
         engine.open_operation("op-older", dux_core::operations::OperationKind::AgentCreate);
         engine.open_operation("op-first", dux_core::operations::OperationKind::AgentCreate);
         engine.operations.set_create_guard("op-first");
-        let (handle, _join) = crate::engine_actor::spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let app = crate::server::router(handle);
         let body = serde_json::json!({ "kind": "new", "project_id": "p1", "name": "fresh" });
         let sentence = "An agent is already being created or forked.";
@@ -2518,7 +2518,7 @@ mod tests {
             "op-lookup",
             dux_core::operations::OperationKind::AgentCreate,
         );
-        let (handle, _join) = crate::engine_actor::spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         let app = crate::server::router(handle);
         let body = serde_json::json!({ "kind": "new", "project_id": "p1", "name": "fresh" });
 
@@ -2609,7 +2609,7 @@ mod tests {
         drop(store);
         let mut engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
         prepare(&mut engine, tmp.path());
-        let (handle, _join) = crate::engine_actor::spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         (tmp, crate::server::router(handle))
     }
 
@@ -2765,7 +2765,7 @@ mod tests {
         engine.gh_probe.program =
             dux_core::gh::probe_test_support::stand_in_gh_serving(tmp.path(), &["github.com"])
                 .into();
-        let (handle, _join) = crate::engine_actor::spawn_engine_thread(engine);
+        let (handle, _join) = crate::test_support::spawn_test_engine(engine);
         (tmp, crate::server::router(handle))
     }
 
