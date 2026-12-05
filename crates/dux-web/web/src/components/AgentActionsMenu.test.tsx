@@ -460,8 +460,6 @@ describe("AgentActionsMenu for a standalone agent", () => {
     }
   })
 
-  // The features that never needed git keep working: the agent still runs, is
-  // still renamed, still retargets its provider, and still gets deleted.
   it("keeps every entry that was never about a branch", async () => {
     const session = makeStandaloneSession("sa1")
     seed(session, true)

@@ -4,8 +4,6 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 
 import type { DuxState } from "@/lib/store"
 
-// Override `useDux` (seeded spine + target) and spy `closeAgentEnv`, while
-// every other store export stays intact.
 let mockState: DuxState
 vi.mock("@/lib/store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/store")>()
@@ -78,7 +76,6 @@ describe("AgentEnvDialog", () => {
   it("renders the form when session and project resolve", () => {
     seed("s1", [session], [project])
     render(<AgentEnvDialog />)
-    // The agent in the title and the project in the body are both chips.
     expect(screen.getByRole("heading").textContent).toBe(
       "Environment: quacky-mallard",
     )

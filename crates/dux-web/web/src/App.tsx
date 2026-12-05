@@ -90,11 +90,8 @@ import { topChromeHidden } from "@/lib/theater"
 import { keyboardLikelyOpen } from "@/lib/viewport"
 import { viewportDebugEnabled } from "@/lib/viewportDebug"
 
-// Every dialog, rendered once above whichever shell is active. The toaster is
-// not here: it lives at the page root (`AuthGate`), so toasts outlive the gate.
-// The standalone editor is a shell too and needs these, so nothing here may move
-// into the desktop or mobile tree; everything portals to the body and depends on
-// no shell-specific provider.
+// Rendered above all shells (including the standalone editor) with no
+// shell-specific providers; the toaster lives higher in `AuthGate`.
 function GlobalOverlays() {
   return (
     <>
@@ -115,8 +112,8 @@ function GlobalOverlays() {
       <ConfirmDeleteTerminalRowDialog />
       <ConfirmCloseTabDialog />
       <ConfirmStopTabDialog />
-      {/* At the root, not inside the Task Manager: the agent row menu opens the
-          polite one with the Task Manager closed, and both are target-keyed. */}
+      {/* Mounted here rather than inside TaskManagerDialog because the agent row
+          menu opens detach while Task Manager is closed. */}
       <ConfirmDetachAgentDialog />
       <ConfirmForceStopAgentDialog />
       <ConfirmForceReconnectDialog />
@@ -147,8 +144,6 @@ function GlobalOverlays() {
       <CheckoutDefaultBranchDialog />
       <ChangeBaseBranchDialog />
       <CopiedTextDialog />
-      {/* Portals to the body and sits above every other surface, so DOM order
-          here is irrelevant. */}
       <OfflineOverlay />
     </>
   )
@@ -157,19 +152,15 @@ function GlobalOverlays() {
 // Re-exported for the unit tests, which import it alongside `DesktopShell`.
 export { CHANGES_PANE_HEAL_FRAMES } from "@/hooks/use-changes-pane-controller"
 
-// Exported for the unit tests, which drive the panel callbacks directly; `App`
-// below is still the only production caller.
 function keepSidebarAtRail(): void {}
 
+// Exported for unit tests; `App` is the only production caller.
 export function DesktopShell() {
   const dux = useDux()
   const { sidebarWidth, sidebarOpen, theater, selectedTarget } = dux
   const narrow = useIsNarrowComputerLayout()
-  // Theater's cover exception, on this layout too. A tablet with no keyboard
-  // reaches the computer layout by itself and has no Escape, so a
-  // full-pane cover brings the top bar back with the Theater button in it. The
-  // side panels stay where the mode put them: the cover is about the pane. The
-  // row's card counts too, over a tab with no pane of its own.
+  // A full-pane cover restores the top bar in theater so keyboardless
+  // tablets in computer layout still have the Theater toggle.
   const selectedPtyId = selectedTarget ? targetPtyId(selectedTarget) : null
   const coverOwnsPane = usePaneCoverOwned(
     selectedPtyId,
@@ -179,12 +170,6 @@ export function DesktopShell() {
   // The header moving changes the terminal's height, and the mode never moved,
   // so this is the only gesture that pays for that refit.
   useChromeGesture(topChrome, usePaneCoverKnown(selectedPtyId))
-  // Theater suppresses the pane without writing the preference every other
-  // hide/show control persists: the mode is transient, and a write here would
-  // hide the pane for good and for every client. Derived rather than stored, so
-  // a preference changed while the mode is on is what the pane comes back to.
-  // A window narrower than the breakpoint leaves the pane a sliver, so it
-  // starts closed there, behind its usual reopen control.
   const showChanges = changesPaneShown(dux, narrow)
 
   const { mountPercent, panelRef, onLayoutChange, onResize } =
@@ -192,24 +177,11 @@ export function DesktopShell() {
 
   return (
     <SidebarProvider
-      // Controlled, so the store owns both the state and its persistence: the
-      // primitive's internal state keeps flipping, and writing, while theater
-      // has the panel unmounted, and the layout the user came from is then
-      // different on the way out.
-      //
-      // The computer layout chosen on a window narrower than the breakpoint
-      // keeps the sidebar at its rail, whatever is stored, and stores nothing:
-      // expanded beside the page it would leave the header too narrow for the
-      // app menu, the way back to the phone layout. Its expand button floats
-      // the sidebar over the page instead (AppSidebar).
+      // Controlled so theater unmounting does not mutate stored state; narrow
+      // windows stay at the rail unpersisted so the header keeps room for the menu.
       open={sidebarOpen && !narrow}
       onOpenChange={narrow ? keepSidebarAtRail : setSidebarOpen}
-      // The side safe-area insets, as the phone shell has them: a phone held
-      // sideways in this layout has its notch or camera cutout at one side,
-      // and the header's Settings button sat under it. The sidebar's fixed
-      // container starts after the left inset for the same reason, and it and
-      // the page keep clear of the top and bottom insets (the status bar of an
-      // installed app, the home indicator).
+      // Side safe-area insets clear the notch/cutout when a phone runs sideways.
       style={
         {
           "--sidebar-width": sidebarWidth,
@@ -218,22 +190,13 @@ export function DesktopShell() {
         } as React.CSSProperties
       }
     >
-      {/* Unmounted rather than collapsed: collapsed is the icon rail, which is
-          chrome too. The swap is instant while the header stack below animates,
-          because animating a width owned by the sidebar primitive or by
-          react-resizable-panels would hand the terminal a stream of intermediate
-          widths to be measured at. It lands inside the same layout gesture as
-          the chrome collapse (see `useTheaterGesture`), so the whole change
-          costs one refit at the geometry it settles on. */}
+      {/* Unmounted (not collapsed to the icon rail) and un-animated so the
+          terminal refits once with the theater gesture instead of per frame. */}
       {theater ? null : <AppSidebar />}
       <SidebarInset
         className={`flex ${SHELL_HEIGHT_CLASS} min-h-0 flex-col overflow-hidden`}
         style={{ paddingTop: SHELL_SAFE_TOP, paddingBottom: "env(safe-area-inset-bottom)" }}
       >
-        {/* Theater takes this stack and the band-plus-strip inside TerminalArea
-            on the same flag, so the gesture above pays for one refit between
-            them. The hidden Changes pane's reopen control lives in this header
-            and goes with it; the floating pill is the chrome theater leaves. */}
         <TheaterChrome hidden={topChrome}>
           <InsetHeader />
         </TheaterChrome>
@@ -241,23 +204,12 @@ export function DesktopShell() {
           <ResizablePanelGroup
             orientation="horizontal"
             className="size-full"
-            // The split lives in the store because InsetHeader, this group's
-            // sibling above, mirrors the percentage as a spacer to park the
-            // Macros button on the terminal pane's right edge, so nothing has to
-            // measure pixels. `onLayoutChange` rather than `onLayoutChanged`: it
-            // fires on every pointer move of a drag, so the button tracks the
-            // divider live instead of snapping to it on release.
+            // `onLayoutChange` (not `onLayoutChanged`) fires during drag so
+            // `InsetHeader`'s spacer tracks the divider live.
             onLayoutChange={onLayoutChange}
           >
-            {/* The ids keep both panels stable across the conditional mount, and
-                the controller supplies a remembered user-dragged split as the
-                default when the Changes panel is mounted again.
-
-                Units: never a bare number. react-resizable-panels v4 reads a
-                bare number as pixels, so `minSize={14}` is a fourteen-pixel
-                floor rather than 14%, and the pane can be dragged down to a
-                sliver and, being collapsible, snapped from there to nothing.
-                See the units note at the top of lib/editorLayout.ts. */}
+            {/* String percentages, not bare numbers: react-resizable-panels v4
+                interprets bare numbers as pixels rather than percentages. */}
             <ResizablePanel
               id="terminal-pane"
               defaultSize={
@@ -275,12 +227,7 @@ export function DesktopShell() {
                   panelRef={panelRef}
                   defaultSize={`${mountPercent}%`}
                   minSize={`${CHANGES_PANE_MIN_PERCENT}%`}
-                  // Collapsible, and the collapse writes the hide preference:
-                  // the preference and the split are separate variables, so a
-                  // silent collapse leaves a zero-width pane the preference
-                  // still calls visible, with no reopen button and no way back
-                  // until a reload. The write is deferred to the end of the
-                  // gesture; see `changesPaneCollapseStep`.
+                  // Collapsing writes the hide preference at gesture end so the reopen button appears.
                   collapsible
                   onResize={onResize}
                 >
@@ -295,20 +242,16 @@ export function DesktopShell() {
   )
 }
 
-// The hub-and-spoke phone shell, which has no SidebarProvider (desktop-only
-// chrome). Split out of `App` so its store and viewport subscriptions never run
-// on the desktop path.
+// Separate component so mobile store and viewport hooks do not run on desktop.
 export function MobileApp() {
   const { mobileScreen } = useDux()
-  // h-svh does not shrink for the soft keyboard but the visual viewport does,
-  // so the terminal screen, the one with a focused text input, is pinned to the
-  // viewport height; every other screen keeps the default class height.
+  // `h-svh` ignores the soft keyboard, so the terminal screen pins to the
+  // visual viewport height while other screens keep the default class height.
   const viewportHeight = useVisualViewportHeight()
   const constrainToKeyboard =
     mobileScreen === "terminal" && viewportHeight !== null
-  // iOS does not zero env(safe-area-inset-bottom) while the keyboard is open, so
-  // a shell pinned above one would keep a dead strip between the status bar and
-  // the keyboard. Everywhere else the inset stays to clear the home indicator.
+  // iOS keeps env(safe-area-inset-bottom) non-zero while the soft keyboard
+  // is open, which would leave a dead strip above the keyboard.
   const dropBottomInset =
     constrainToKeyboard &&
     viewportHeight !== null &&
@@ -316,8 +259,6 @@ export function MobileApp() {
   const viewportDebug = viewportDebugEnabled(window.location.search)
 
   return (
-    // Safe-area padding lives on this one mobile root so every screen clears the
-    // notch, home indicator and rounded corners.
     <div
       data-debug-box="shell"
       className="flex min-h-0 flex-col overflow-hidden"
@@ -353,8 +294,7 @@ function App() {
   // gesture nor leaves two Escape listeners exiting twice.
   useTheaterGesture()
   useTheaterEscape()
-  // Checked before `isMobile` deliberately: phones must reach the standalone
-  // editor, and an isMobile-first ladder never lets them past the mobile shell.
+  // Checked before the mobile branch so phones can open the standalone editor.
   const shell = standaloneEditor ? (
     <StandaloneEditorShell />
   ) : isMobile ? (

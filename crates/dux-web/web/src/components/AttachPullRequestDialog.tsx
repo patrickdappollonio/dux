@@ -14,14 +14,9 @@ import {
   useDux,
 } from "@/lib/store"
 
-// Attach a pull request to an agent, beside the ones it has. One text field for
-// the raw reference; the lookup runs server-side and its outcome rides the
-// status toast stream, so submitting closes the dialog at once. The body says
-// how many the agent has, because attaching adds rather than replaces.
 export function AttachPullRequestDialog() {
   const live = useDux()
   const open = live.attachPullRequestTarget !== null
-  // What the dialog showed when the close began, kept while the close animates.
   const attachPullRequestTarget = useHeldWhileClosed(open, live.attachPullRequestTarget)
   const attachPullRequestDraft = useHeldWhileClosed(open, live.attachPullRequestDraft)
   const spine = useHeldWhileClosed(open, live.spine)
@@ -41,7 +36,6 @@ export function AttachPullRequestDialog() {
     <Modal
       kind="form"
       open={open}
-      // Attaching a pull request to a deleted agent is moot.
       vanished={open && session === undefined}
       onClose={closeAttachPullRequest}
       title="Attach pull request"
