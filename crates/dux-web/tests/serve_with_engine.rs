@@ -748,10 +748,9 @@ async fn the_flip_logs_what_dux_server_prints() {
     let (mut engine, _tmp) = build_engine();
     engine.config.server.access_log = true;
     let server_log_path = engine.paths.root.join("server.log");
-    let (terminal_id, _label) = engine
+    let (_, _label) = engine
         .create_companion_terminal("s1", 24, 80)
         .expect("create terminal");
-    let _ = terminal_id;
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
