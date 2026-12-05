@@ -58,9 +58,6 @@ enum Workspace {
         project_id: String,
         branch_name: String,
         worktree_path: String,
-        /// Whether the worktree's folder is gone from disk.
-        #[serde(default)]
-        worktree_missing: bool,
         /// What recreating the gone worktree would restart; absent while it is there.
         #[serde(default)]
         recreate: Option<RecreateOffer>,
@@ -73,6 +70,12 @@ enum Workspace {
         #[serde(default)]
         created_by_dux: bool,
     },
+}
+
+/// What the dux found when it looked at a managed agent's folder.
+#[derive(Deserialize)]
+struct WorkingCopyLook {
+    missing: bool,
 }
 
 /// The recreate confirmation's offer for an agent whose worktree is gone.
@@ -2887,32 +2890,44 @@ pub fn agents_recreate(
     restart: RestartTabs,
     if_attached: IfAttached,
 ) -> Result<Planned, CliError> {
-    let agent = find_agent(client, query)?;
+    let listed = find_agent(client, query)?;
+    if let Workspace::Folder { .. } = &listed.workspace {
+        return Err(CliError::new(
+            Exit::Usage,
+            crate::engine::standalone_agent_refusal(
+                &listed.name(),
+                "recreate a working copy for",
+                "dux recreates only a worktree it manages for a project's agent.",
+            ),
+        ));
+    }
+    // Nothing may have shown the agent since its folder went, so the dux looks
+    // now; the agent is read again for the restart offer that look settles.
+    let look: WorkingCopyLook = client.get_json(&format!(
+        "/api/v1/sessions/{}/working-copy",
+        segment(&listed.id)
+    ))?;
+    let agent = find_agent(client, &listed.id)?;
     let name = agent.name();
     let Workspace::Managed {
         branch_name,
         worktree_path,
-        worktree_missing,
         recreate,
         ..
     } = &agent.workspace
     else {
         return Err(CliError::new(
-            Exit::Usage,
-            crate::engine::standalone_agent_refusal(
-                &name,
-                "recreate a working copy for",
-                "dux recreates only a worktree it manages for a project's agent.",
-            ),
+            Exit::Failed,
+            format!("Agent {name} changed while dux looked at its working copy. Run the command again."),
         ));
     };
-    if !worktree_missing {
+    if !look.missing {
         return Err(CliError::new(
             Exit::Failed,
             format!(
-                "dux has not seen agent {name}'s working copy at {worktree_path} go missing, so \
-                 there is nothing to recreate yet: dux recreates a working copy only once it has \
-                 seen its folder gone."
+                "dux looked, and agent {name}'s working copy at {worktree_path} is there, so \
+                 there is nothing to recreate: dux recreates a working copy only once its folder \
+                 is gone."
             ),
         ));
     }
@@ -4559,7 +4574,6 @@ mod agents_rm_tests {
             project_id: "p".to_string(),
             branch_name: "b".to_string(),
             worktree_path: "/w".to_string(),
-            worktree_missing: false,
             recreate: None,
         };
         assert_eq!(folder_clause(&managed, None), "");
@@ -6493,7 +6507,9 @@ mod repair_tests {
          "project_id":"p2","branch_name":"plain","worktree_path":"/wt/plain",
          "worktree_missing":true,"recreate":{"restart_offer":[]}}},
         {"id":"f1","provider":"claude","status":"detached","workspace":{"kind":"folder",
-         "folder_path":"/home/me/notes","folder_label":"~/notes"}}
+         "folder_path":"/home/me/notes","folder_label":"~/notes"}},
+        {"id":"a4","provider":"claude","status":"detached","workspace":{"kind":"managed",
+         "project_id":"p1","branch_name":"fresh","worktree_path":"/wt/fresh"}}
     ]"#;
     const LOGS: &str = r#"{"entries":[
         {"name":"run-2.log","modified_at":"2026-12-05T10:00:00Z"},
@@ -6521,6 +6537,11 @@ mod repair_tests {
             "/api/v1/projects/p2/startup-logs" => {
                 Reply::json(200, r#"{"entries":[],"selected":null}"#)
             }
+            // a4's folder went since the listing was made, which only a look sees.
+            "/api/v1/sessions/a1/working-copy"
+            | "/api/v1/sessions/a3/working-copy"
+            | "/api/v1/sessions/a4/working-copy" => Reply::json(200, r#"{"missing":true}"#),
+            "/api/v1/sessions/a2/working-copy" => Reply::json(200, r#"{"missing":false}"#),
             _ => answer(seen),
         });
         let lock_path = dir.path().join("dux.lock");
@@ -6603,6 +6624,12 @@ mod repair_tests {
                 "No running tab of agent plain needs a restart, so --restart-tabs changes nothing."
             )
         );
+        let gone_since_listed =
+            agents_recreate(c, "fresh", RestartTabs::Leave, IfAttached::Refuse).unwrap();
+        assert_eq!(
+            request(&gone_since_listed).1,
+            "/api/v1/sessions/a4/recreate-working-copy"
+        );
 
         let rerun = agents_startup_rerun(c, "here", IfAttached::Refuse).unwrap();
         assert_eq!(
@@ -6663,9 +6690,8 @@ mod repair_tests {
             (
                 agents_recreate(c, "here", RestartTabs::Leave, IfAttached::Refuse).unwrap_err(),
                 Exit::Failed,
-                "dux has not seen agent here's working copy at /wt/here go missing, so there is \
-                 nothing to recreate yet: dux recreates a working copy only once it has seen its \
-                 folder gone."
+                "dux looked, and agent here's working copy at /wt/here is there, so there is \
+                 nothing to recreate: dux recreates a working copy only once its folder is gone."
                     .to_string(),
             ),
             (

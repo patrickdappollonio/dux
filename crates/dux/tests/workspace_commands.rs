@@ -541,21 +541,6 @@ fn rename_an_agent_and_its_branch(root: &Path, agent: &str) {
     assert!(!listed.lines().any(|line| line == agent), "{listed}");
 }
 
-/// GET `path` from the dux serving on `port`, whatever it answers: a read that
-/// makes the dux look at something, as a browser's does.
-fn poke(port: u16, path: &str) {
-    use std::io::{Read, Write};
-    let mut stream =
-        std::net::TcpStream::connect(("127.0.0.1", port)).expect("reach the dux over HTTP");
-    write!(
-        stream,
-        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
-    )
-    .expect("send the request");
-    let mut reply = Vec::new();
-    stream.read_to_end(&mut reply).expect("read the reply");
-}
-
 /// The repairs, each printing how its work ended rather than that it was
 /// asked for.
 fn repairs_through_the_command_line(root: &Path, port: u16, repo: &Path, agent: &str) {
@@ -580,7 +565,7 @@ fn repairs_through_the_command_line(root: &Path, port: u16, repo: &Path, agent: 
         !run.stdout().trim().is_empty(),
         "the start says how it ended"
     );
-    a_working_copy_recreated_once_its_folder_is_gone(root, port);
+    a_working_copy_recreated_once_its_folder_is_gone(root);
 }
 
 /// A reload of this dux, then of a saved remote that names it.
@@ -690,10 +675,10 @@ fn the_startup_command_rerun_and_its_logs(root: &Path, agent: &str) {
     ));
 }
 
-/// A recreate refused while the working copy is there, then made once dux
-/// has seen its folder go.
-fn a_working_copy_recreated_once_its_folder_is_gone(root: &Path, port: u16) {
-    let run = ok(dux(
+/// A recreate refused while the working copy is there, then made right after
+/// its folder is deleted, with nothing showing the agent.
+fn a_working_copy_recreated_once_its_folder_is_gone(root: &Path) {
+    ok(dux(
         root,
         &[
             "agents",
@@ -706,7 +691,6 @@ fn a_working_copy_recreated_once_its_folder_is_gone(root: &Path, port: u16) {
         ],
         "",
     ));
-    let repaired = last_line(&run);
     let refused = dux(root, &["agents", "recreate", "repair-a", "--yes"], "");
     assert_eq!(refused.code(), 1, "{}", refused.stderr());
     assert!(
@@ -722,22 +706,7 @@ fn a_working_copy_recreated_once_its_folder_is_gone(root: &Path, port: u16) {
         .to_string();
     ok(dux(root, &["agents", "stop", "repair-a", "--yes"], ""));
     std::fs::remove_dir_all(&worktree).expect("remove the working copy");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        // The changes read is what makes dux look at the folder, as a
-        // browser showing the agent does.
-        poke(port, &format!("/api/v1/sessions/{repaired}/changes"));
-        let missing = get(port, "/api/v1/sessions")
-            .as_array()
-            .expect("the sessions are a list")
-            .iter()
-            .any(|a| a["id"] == repaired.as_str() && a["workspace"]["worktree_missing"] == true);
-        if missing {
-            break;
-        }
-        assert!(Instant::now() < deadline, "dux never saw the folder go");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    // Nothing shows the agent, so the command's own look is what sees it gone.
     let run = ok(dux(root, &["agents", "recreate", "repair-a", "--yes"], ""));
     assert!(
         run.stdout()

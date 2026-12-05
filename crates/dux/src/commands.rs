@@ -830,7 +830,8 @@ pub(crate) enum AgentsSub {
     /// Start an agent, picking its conversation back up when its provider can.
     Start(StartArgs),
     /// Recreate an agent's working copy whose folder is gone, by checking its
-    /// branch out again at the same path. Asks first, naming the agent, the
+    /// branch out again at the same path. dux looks at the folder first, and a
+    /// folder that is there is refused. Asks first, naming the agent, the
     /// folder and the branch, and prints how the checkout ended.
     Recreate(RecreateArgs),
     /// The startup command of an agent's project, as it runs in the agent's

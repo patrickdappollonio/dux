@@ -94,6 +94,10 @@ pub fn routes() -> Router<AppState> {
             post(recreate_working_copy),
         )
         .route(
+            "/api/v1/sessions/{id}/working-copy",
+            axum::routing::get(session_working_copy),
+        )
+        .route(
             "/api/v1/sessions/{id}/pull-requests",
             post(attach_pull_request),
         )
@@ -1477,6 +1481,68 @@ async fn recreate_working_copy(
         Err(e) if e.contains("unknown session") => (StatusCode::NOT_FOUND, e).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
     }
+}
+
+/// How long a look at an agent's folder may take before the answer says dux
+/// could not look; a stat on a hung mount can block.
+const WORKING_COPY_LOOK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// What `GET /api/v1/sessions/:id/working-copy` found at a managed agent's folder.
+#[derive(Serialize)]
+struct WorkingCopyLook {
+    /// Whether the folder is gone from disk.
+    missing: bool,
+}
+
+/// Look at a managed agent's folder now, off the reactor, and keep the verdict,
+/// so a client with no browser showing the agent learns whether it is gone. A
+/// standalone agent is an unknown session, as on the other managed-only reads.
+async fn session_working_copy(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    if !id_within_bound(&id) {
+        return unknown_session();
+    }
+    let Some((_, worktree, known)) = state
+        .engine
+        .managed_working_copies(vec![id.clone()])
+        .await
+        .into_iter()
+        .next()
+    else {
+        return unknown_session();
+    };
+    let looked = tokio::time::timeout(
+        WORKING_COPY_LOOK_TIMEOUT,
+        tokio::task::spawn_blocking(move || dux_core::git::managed_worktree_status(&worktree)),
+    )
+    .await;
+    let observed = match looked {
+        Ok(Ok(observed)) => observed,
+        Ok(Err(join)) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("dux could not look at the agent's working copy: {join}"),
+            )
+                .into_response();
+        }
+        Err(_) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "dux could not look at the agent's working copy within 10 seconds. Check that \
+                 its disk answers, then try again.",
+            )
+                .into_response();
+        }
+    };
+    if observed != known {
+        state
+            .engine
+            .record_managed_worktree_status(id, observed)
+            .await;
+    }
+    axum::Json(WorkingCopyLook {
+        missing: observed == dux_core::git::FolderRepoStatus::Missing,
+    })
+    .into_response()
 }
 
 // ── Pull requests ────────────────────────────────────────────────────────────

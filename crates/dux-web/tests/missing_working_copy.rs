@@ -414,6 +414,44 @@ async fn a_followed_recreate_ends_with_the_checkouts_own_outcome() {
     assert!(worktree.join("seed.txt").exists(), "the copy is back");
 }
 
+/// Asked whether the working copy is there, dux looks at the folder now rather
+/// than answering what it last saw, and keeps what it found: right after the
+/// folder is deleted, with nobody showing the agent, the answer is that it is
+/// gone and the agent is listed as one to recreate.
+#[tokio::test]
+async fn asked_about_the_working_copy_dux_looks_at_the_folder_now() {
+    let (addr, _tmp, worktree) = boot().await;
+    let client = reqwest::Client::new();
+    let look = |id: &'static str| {
+        let client = client.clone();
+        async move {
+            let resp = client
+                .get(format!("http://{addr}/api/v1/sessions/{id}/working-copy"))
+                .send()
+                .await
+                .expect("send the request");
+            let status = resp.status().as_u16();
+            (status, resp.text().await.unwrap_or_default())
+        }
+    };
+
+    assert_eq!(look("s1").await, (200, r#"{"missing":false}"#.to_string()));
+    std::fs::remove_dir_all(&worktree).unwrap();
+    assert_eq!(look("s1").await, (200, r#"{"missing":true}"#.to_string()));
+    let listed: serde_json::Value = client
+        .get(format!("http://{addr}/api/v1/sessions"))
+        .send()
+        .await
+        .expect("send the request")
+        .json()
+        .await
+        .expect("the response body is JSON");
+    let workspace = &listed[0]["workspace"];
+    assert_eq!(workspace["worktree_missing"], true, "{workspace}");
+    assert!(workspace["recreate"].is_object(), "{workspace}");
+    assert_eq!(look("nope").await.0, 404);
+}
+
 /// An id with nothing to recreate is refused in a sentence rather than acted on:
 /// the same act is a menu item, a palette command and this route.
 #[tokio::test]
