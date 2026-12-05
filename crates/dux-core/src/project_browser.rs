@@ -807,9 +807,13 @@ mod tests {
         let missing_path = missing.path().join("does-not-exist");
         let mut config = Config::default();
         config.defaults.start_directory = Some(missing_path.to_string_lossy().to_string());
-        // A non-existent configured path must not be returned; it falls through to
-        // the home/cwd chain. We only assert it did NOT echo the missing path back.
-        assert_ne!(resolve_start_dir(&config), missing_path);
+        // A non-existent configured path is skipped; the browser opens at $HOME,
+        // or at the working directory when $HOME is unset.
+        let expected = match std::env::var_os("HOME") {
+            Some(home) => PathBuf::from(home),
+            None => std::env::current_dir().expect("current dir"),
+        };
+        assert_eq!(resolve_start_dir(&config), expected);
     }
 
     fn run_git(cwd: &Path, args: &[&str]) {

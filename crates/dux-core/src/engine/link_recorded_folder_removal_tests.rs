@@ -321,7 +321,7 @@ fn destructive_commands_never_read_the_store_or_the_process_table_on_the_engine_
             engine.process_worker_event(event);
         }
         assert!(
-            std::fs::symlink_metadata(worktree.join(path)).is_err() || path == "scratch",
+            std::fs::symlink_metadata(worktree.join(path)).is_err(),
             "{path} was deleted"
         );
     }

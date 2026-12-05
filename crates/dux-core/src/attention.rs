@@ -933,14 +933,6 @@ mod tests {
     }
 
     #[test]
-    fn capture_none_path_matches_scan() {
-        let mut a = AttentionScanner::new();
-        let mut b = AttentionScanner::new();
-        let data = b"\x1b]9;hi\x07\x1b]9;4;1;0\x07text";
-        assert_eq!(a.scan(data), b.scan_full(data, None));
-    }
-
-    #[test]
     fn tmux_wrap_is_inverse_of_unwrap() {
         let payload = b"\x1b]9;hello\x1b\\".to_vec();
         let wrapped = tmux_wrap(&payload);

@@ -1873,7 +1873,7 @@ mod tests {
     #[test]
     fn dux_version_is_projected() {
         let (engine, _tmp) = test_engine();
-        assert_ne!(engine.bootstrap().dux_version, "");
+        assert_eq!(engine.bootstrap().dux_version, crate::display_version());
     }
 
     #[test]
@@ -2055,9 +2055,10 @@ mod tests {
     #[test]
     fn welcome_tips_are_projected_on_bootstrap() {
         let (engine, _tmp) = test_engine();
-        assert!(
-            !engine.bootstrap().welcome_tips.is_empty(),
-            "welcome_tips should carry the shared web tips"
+        assert_eq!(
+            engine.bootstrap().welcome_tips,
+            crate::welcome::web_tips(),
+            "welcome_tips should carry the shared web tips, all of them"
         );
     }
 

@@ -2126,27 +2126,6 @@ mod independent_typed_parser_check {
                 "the refusal must show what to type instead: {err}"
             );
         }
-        // The unambiguous neighbours keep working.
-        assert_eq!(
-            repo("github.com:8443/acme/widget").as_deref(),
-            Some("github.com:8443/acme/widget")
-        );
-        assert_eq!(
-            repo("github.com:123/scriptaculous").as_deref(),
-            Some("github.com/123/scriptaculous")
-        );
-        assert_eq!(
-            repo("https:/github.com/acme/widget/pull/7").as_deref(),
-            Some("github.com/acme/widget")
-        );
-        assert_eq!(
-            repo("//github.com/acme/widget/pull/7").as_deref(),
-            Some("github.com/acme/widget")
-        );
-        assert_eq!(
-            repo("git@github.com:acme/widget.git").as_deref(),
-            Some("github.com/acme/widget")
-        );
     }
 
     /// Authorities git reads differently, browser address shapes with no literal
@@ -2164,26 +2143,6 @@ mod independent_typed_parser_check {
         }
         // Web addresses with a percent in the authority are fine: curl splits first.
         assert!(parse_typed_reference("https://user:p%40ss@github.com/acme/widget").is_ok());
-        // Browser shapes without a literal `://`.
-        assert_eq!(
-            repo("https:/github.com/acme/widget/pull/7").as_deref(),
-            Some("github.com/acme/widget")
-        );
-        assert_eq!(
-            repo("//github.com/acme/widget/pull/7").as_deref(),
-            Some("github.com/acme/widget")
-        );
-        // Numeric owner versus port, decided by what is left over.
-        assert_eq!(
-            repo("github.com:123/scriptaculous").as_deref(),
-            Some("github.com/123/scriptaculous")
-        );
-        // A real port leaves a valid pair, so it stays ON the host. It parses,
-        // and simply will not match a project whose address has no port.
-        assert_eq!(
-            repo("github.com:8443/acme/widget").as_deref(),
-            Some("github.com:8443/acme/widget")
-        );
     }
 
     /// The two texts that name two different real repositories depending on
@@ -2272,20 +2231,6 @@ mod independent_typed_parser_check {
             Some("github.com/acme/widget")
         );
         assert_eq!(repo("https://github.com/acme%2Fwidget/pull/1"), None);
-        // The shapes a browser normalises name what the browser names, rather
-        // than falling into the hand parser and meeting git's scp-like rule.
-        assert_eq!(
-            repo("https:/github.com/acme/widget/pull/7").as_deref(),
-            Some("github.com/acme/widget")
-        );
-        assert_eq!(
-            repo("//github.com/acme/widget/pull/7").as_deref(),
-            Some("github.com/acme/widget")
-        );
-        // The two addresses git reads differently from a browser are refused
-        // rather than answered for the wrong host.
-        assert_eq!(repo("ssh://user%2Fx@github.com/acme/widget/pull/7"), None);
-        assert_eq!(repo("git://user@github.com/acme/widget"), None);
         // A scheme is never a hostname.
         for bad in [
             "ftp://github.com/acme/widget",

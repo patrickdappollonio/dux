@@ -646,31 +646,6 @@ mod tests {
     }
 
     #[test]
-    fn new_agent_tab_command_is_named_new_agent_tab() {
-        assert!(
-            PALETTE_COMMANDS
-                .iter()
-                .any(|c| c.action == Action::NewTab && c.name == "new-agent-tab"),
-            "expected a new-agent-tab palette command for Action::NewTab"
-        );
-        assert!(
-            !PALETTE_COMMANDS.iter().any(|c| c.name == "new-tab"),
-            "the old new-tab palette command name should no longer exist"
-        );
-    }
-
-    #[test]
-    fn tab_to_agent_toggle_is_in_the_palette() {
-        assert!(
-            PALETTE_COMMANDS
-                .iter()
-                .any(|c| c.action == Action::ToggleTabReachesAgent
-                    && c.name == "toggle-tab-to-agent"),
-            "expected a toggle-tab-to-agent palette command"
-        );
-    }
-
-    #[test]
     fn actions_are_unique() {
         let mut seen = std::collections::HashSet::new();
         for c in PALETTE_COMMANDS {

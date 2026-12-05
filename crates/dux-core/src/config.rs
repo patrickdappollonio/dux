@@ -9287,20 +9287,12 @@ mod agent_tabs_cap_tests {
 
     #[test]
     fn pr_poll_interval_default_is_180() {
-        assert_eq!(DEFAULT_PR_POLL_INTERVAL_SECONDS, 180);
-        assert_eq!(
-            UiConfig::default().pr_poll_interval_seconds,
-            DEFAULT_PR_POLL_INTERVAL_SECONDS
-        );
+        assert_eq!(UiConfig::default().pr_poll_interval_seconds, 180);
     }
 
     #[test]
     fn github_probe_interval_default_is_300() {
-        assert_eq!(DEFAULT_GITHUB_PROBE_INTERVAL_SECONDS, 300);
-        assert_eq!(
-            UiConfig::default().github_probe_interval_secs,
-            DEFAULT_GITHUB_PROBE_INTERVAL_SECONDS
-        );
+        assert_eq!(UiConfig::default().github_probe_interval_secs, 300);
     }
 
     #[test]
@@ -9323,11 +9315,7 @@ mod agent_tabs_cap_tests {
 
     #[test]
     fn the_inactive_pr_poll_default_is_twelve_hours() {
-        assert_eq!(DEFAULT_PR_POLL_INACTIVE_INTERVAL_SECONDS, 43_200);
-        assert_eq!(
-            UiConfig::default().pr_poll_inactive_interval_seconds,
-            DEFAULT_PR_POLL_INACTIVE_INTERVAL_SECONDS
-        );
+        assert_eq!(UiConfig::default().pr_poll_inactive_interval_seconds, 43_200);
     }
 
     #[test]

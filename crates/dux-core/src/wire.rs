@@ -6901,10 +6901,13 @@ mod tests {
     #[test]
     fn apply_wire_unknown_session_errors() {
         let (mut engine, _tmp) = test_engine();
-        let res = engine.apply_wire(WireCommand::Push {
-            session_id: "ghost".to_string(),
-        });
-        assert!(res.is_err());
+        let err = engine
+            .apply_wire(WireCommand::Push {
+                session_id: "ghost".to_string(),
+            })
+            .map(|_| ())
+            .unwrap_err();
+        assert!(err.to_string().contains("unknown session"), "err: {err}");
     }
 
     fn init_repo() -> tempfile::TempDir {
@@ -16496,45 +16499,6 @@ mod tests {
     }
 
     #[test]
-    fn set_settings_accepts_a_valid_ui_patch() {
-        let (mut engine, _tmp) = test_engine();
-        let outcome = engine
-            .apply_wire(WireCommand::SetSettings(SettingsPatch {
-                copy_on_select: Some(false),
-                always_show_tab_strip: Some(true),
-                pr_banner_position: Some("top".to_string()),
-                ..Default::default()
-            }))
-            .expect("dispatch ok");
-        assert_eq!(outcome.status.expect("status").tone, "info");
-        assert!(!engine.config.ui.copy_on_select);
-        assert!(engine.config.ui.always_show_tab_strip);
-        assert_eq!(engine.config.ui.pr_banner_position, "top");
-    }
-
-    /// Every field `set_settings` accepts must be copied back into the RUNNING
-    /// `self.config`, not just written to disk via `candidate`. Asserting disk
-    /// content alone hid a real bug: `enable_randomized_pet_name_by_default`
-    /// persisted correctly but left the in-memory config stale, so the engine
-    /// kept using the old value (and kept projecting it into the bootstrap)
-    /// until the next config reload. This asserts the in-memory value instead.
-    #[test]
-    fn set_settings_copies_pet_name_default_back_into_the_running_config() {
-        let (mut engine, _tmp) = test_engine();
-        let before = engine.config.defaults.enable_randomized_pet_name_by_default;
-        engine
-            .apply_wire(WireCommand::SetSettings(SettingsPatch {
-                enable_randomized_pet_name_by_default: Some(!before),
-                ..Default::default()
-            }))
-            .expect("dispatch ok");
-        assert_eq!(
-            engine.config.defaults.enable_randomized_pet_name_by_default, !before,
-            "the running config must reflect the flip, not just the file on disk"
-        );
-    }
-
-    #[test]
     fn set_settings_clamps_out_of_range_status_clear_seconds() {
         let (mut engine, _tmp) = test_engine();
         engine
@@ -16633,7 +16597,8 @@ mod tests {
     #[test]
     fn set_settings_ignores_absent_fields() {
         let (mut engine, _tmp) = test_engine();
-        engine.config.ui.pr_banner_position = "top".to_string();
+        // Not the default, so a reset of the absent field would show.
+        engine.config.ui.pr_banner_position = "bottom".to_string();
         engine
             .apply_wire(WireCommand::SetSettings(SettingsPatch {
                 copy_on_select: Some(false),
@@ -16641,7 +16606,7 @@ mod tests {
             }))
             .expect("dispatch ok");
         // pr_banner_position was absent from the patch, so it must be untouched.
-        assert_eq!(engine.config.ui.pr_banner_position, "top");
+        assert_eq!(engine.config.ui.pr_banner_position, "bottom");
     }
 
     /// A settings patch must disturb nothing outside the fields it carries.

@@ -495,7 +495,13 @@ mod tests {
     fn resolved_final_error_builds_a_keyed_error_message() {
         let r = ResolvedFinal::error("push:/a", "boom");
         assert_eq!(r.key, "push:/a");
-        assert_eq!(r.outcome, Final::error("boom"));
+        match r.outcome {
+            Final::Message { tone, text, .. } => {
+                assert_eq!(tone, StatusTone::Error);
+                assert_eq!(text, "boom");
+            }
+            Final::Clear => panic!("a panicked op ends on a message, not a clear"),
+        }
     }
 
     #[test]

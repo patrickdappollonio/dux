@@ -420,7 +420,7 @@ mod tests {
             .filter_map(|rest| rest.split('"').next())
             .collect();
         ts_keys.sort_unstable();
-        let mut rust_keys: Vec<&str> = EDITOR_SPECS.iter().map(|s| s.config_key).collect();
+        let mut rust_keys = editor_config_keys();
         rust_keys.sort_unstable();
         assert_eq!(
             rust_keys, ts_keys,

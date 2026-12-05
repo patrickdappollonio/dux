@@ -1457,28 +1457,38 @@ mod tests {
 
     #[test]
     fn a_sibling_directory_sharing_a_text_prefix_is_not_inside_the_tree() {
-        // The trap a string comparison walks into: `/w/agent2` starts with
-        // `/w/agent` and is somewhere else entirely.
-        let root = Path::new("/w/agent");
-        assert!(!resolved_path_is_within(
-            root,
-            Path::new("/w/agent2/shot.png")
+        // The trap a string comparison walks into: `agent2` starts with
+        // `agent` and is somewhere else entirely.
+        let dir = tmp();
+        let root = dir.path().join("agent");
+        for (folder, file) in [
+            ("agent", "shot.png"),
+            ("agent/deep/nested", "shot.png"),
+            ("agent2", "shot.png"),
+            ("agent-extra", "shot.png"),
+        ] {
+            std::fs::create_dir_all(dir.path().join(folder)).expect("folder");
+            std::fs::write(dir.path().join(folder).join(file), b"x").expect("write");
+        }
+        assert!(!saved_file_is_within(
+            &root,
+            &dir.path().join("agent2").join("shot.png")
         ));
-        assert!(!resolved_path_is_within(
-            root,
-            Path::new("/w/agent-extra/shot.png")
+        assert!(!saved_file_is_within(
+            &root,
+            &dir.path().join("agent-extra").join("shot.png")
         ));
-        assert!(resolved_path_is_within(
-            root,
-            Path::new("/w/agent/shot.png")
+        assert!(saved_file_is_within(
+            &root,
+            &root.join("shot.png")
         ));
-        assert!(resolved_path_is_within(
-            root,
-            Path::new("/w/agent/deep/nested/shot.png")
+        assert!(saved_file_is_within(
+            &root,
+            &root.join("deep/nested/shot.png")
         ));
         // The directory itself counts as inside itself, which is what an agent
         // drop at the worktree root relies on.
-        assert!(resolved_path_is_within(root, root));
+        assert!(saved_file_is_within(&root, &root));
     }
 
     #[test]

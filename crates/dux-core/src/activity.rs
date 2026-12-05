@@ -208,14 +208,7 @@ mod tests {
     }
 
     fn texts(snap: &ActivitySnapshot) -> Vec<String> {
-        snap.lines
-            .iter()
-            .map(|l| {
-                l.text()
-                    .trim_start_matches("00:00:00 \u{279c} ")
-                    .to_string()
-            })
-            .collect()
+        texts_of(&snap.lines)
     }
 
     #[test]
