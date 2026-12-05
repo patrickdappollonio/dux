@@ -145,12 +145,9 @@ export interface FlatSelectHandlers {
   onSelectTerminal: (terminalId: string, owner: TerminalOwnerRef) => void
 }
 
-// Display-only project label: the project's actions live in the agent's ⋯ menu,
-// so the row stays one click target. Searched, so a hit gets the match emphasis.
+// Display-only label so the row stays one click target; project actions live in the ⋯ menu.
 function ProjectTag({ name, query }: { name: string; query: string }) {
   return (
-    // Baseline-aligned like every other tag on line two (see RowLineTwo). The
-    // glyph is the one thing centered: an icon has no baseline of its own.
     <span className="flex min-w-0 shrink items-baseline gap-1 text-muted-foreground">
       <Folder className="size-3 shrink-0 self-center" />
       <span className="min-w-0 truncate">
@@ -160,9 +157,7 @@ function ProjectTag({ name, query }: { name: string; query: string }) {
   )
 }
 
-// A managed agent whose working copy is gone from disk. It REPLACES the project
-// tag rather than joining it: the project is healthy and the agent is not, so a
-// row naming the project would say nothing about why the agent cannot run.
+// Replaces `ProjectTag` on line two so a missing worktree is not masked by a healthy project name.
 function WorkingCopyMissingTag() {
   return (
     <span className="flex min-w-0 shrink items-baseline gap-1 text-destructive">
@@ -172,9 +167,6 @@ function WorkingCopyMissingTag() {
   )
 }
 
-// The standalone identity tag, on an agent's row and a terminal's row alike: an
-// aria-hidden ✷ plus an sr-only word, in the identity-only dux-standalone token.
-// The folder it names is part of the list's search haystack.
 function StandaloneTag({ label, query }: { label: string; query: string }) {
   return (
     <span className="flex min-w-0 shrink items-baseline gap-1 text-dux-standalone">
@@ -187,14 +179,12 @@ function StandaloneTag({ label, query }: { label: string; query: string }) {
   )
 }
 
-// `self-center` because line two aligns its text by baseline, and a box with
-// no text has no baseline to align: unpinned, the dot sinks to the bottom edge.
+// Centered against line two's baseline-aligned flex row because an empty box has no baseline.
 function Dot({ className }: { className: string }) {
   return <span className={cn("size-1 shrink-0 self-center rounded-full bg-current opacity-50", className)} />
 }
 
-// Line two, shared by the agent row and the terminal row: everything sits on ONE
-// text baseline, since a mono label and a sans state word have different ascents.
+// Baseline-aligned so monospace labels and sans-serif state words share one baseline.
 function RowLineTwo({ children }: { children: ReactNode }) {
   return (
     <span className="flex items-baseline gap-1.5 text-xs text-muted-foreground">
@@ -203,7 +193,6 @@ function RowLineTwo({ children }: { children: ReactNode }) {
   )
 }
 
-// Line two's tab count, shared by both row kinds, shown only for several tabs.
 function RowTabCount({ count }: { count: number }) {
   if (count <= 1) return null
   return (
@@ -214,8 +203,6 @@ function RowTabCount({ count }: { count: number }) {
   )
 }
 
-// The typing cue: a blinking caret in the typing token, shared by both row kinds.
-// Motion-reduce drops the blink and rests the caret fully opaque.
 function TypingCaret() {
   return (
     <span
@@ -225,15 +212,11 @@ function TypingCaret() {
   )
 }
 
-// A row label with its first match lit, computed against the DISPLAYED string
-// only, the same first range the terminal UI lights.
 function HighlightedText({ text, query }: { text: string; query: string }) {
   const range = matchCharRange(text, query)
   return <MatchHighlight text={text} ranges={range ? [range] : []} />
 }
 
-// One home for the row's name. It never animates: the working cue is the glyph
-// and the state word, so the name stays a single legible run of text.
 function RowName({
   text,
   query,
@@ -268,11 +251,8 @@ interface CutSearchLine {
   highlight: { start: number; end: number } | null
 }
 
-// Cut a search match line to `maxWidth` without losing its lit characters: the
-// window slides to keep as much of the match as fits, marks every side it hides
-// with `…`, keeps the start whole for early matches and the tail whole for late
-// ones, and leaves a line that fits untouched. Mirrors `cut_search_match_line`
-// in `crates/dux-tui/src/app/render.rs`.
+// Truncates `text` to `maxWidth` around the highlighted range with `…` markers.
+// Mirrors `cut_search_match_line` in `crates/dux-tui/src/app/render.rs`.
 function cutSearchMatchLine(
   text: string,
   highlight: { start: number; end: number },
@@ -330,9 +310,7 @@ function cutSearchMatchLine(
 
     const matchVisible = hStart < hEnd ? Math.min(end, hEnd) - hStart : 0
     const hiddenSides = (start > 0 ? 1 : 0) + (end < n ? 1 : 0)
-    // Maximize lit graphemes kept, then minimize hidden sides so an early match
-    // keeps the start whole and a late match keeps the end whole; ties keep the
-    // earliest start, matching the terminal UI's window choice.
+    // Fewer hidden sides keeps the start whole for early matches and the tail whole for late ones.
     const better =
       best === null ||
       matchVisible > best.matchVisible ||
@@ -395,11 +373,8 @@ function sameCut(a: CutSearchLine | null, b: CutSearchLine | null): boolean {
   )
 }
 
-// The line an agent row adds when the search found it through a pull request or a
-// repository, which the row does not otherwise show: dimmer than line two, with the
-// matched characters lit through the shared MatchHighlight. Measured against the
-// rendered box width so a narrow row cuts around the match instead of letting CSS
-// ellipsis drop the words beside the match or the match itself.
+// Third row line for matches in fields not shown on lines one and two (e.g. PRs);
+// measured in JS so narrow rows window around the match instead of tail-truncating it.
 function RowSearchLine({ line }: { line: MatchLine }) {
   const fullText = proseText(line.prose)
   const fullStart = line.highlight.start
@@ -447,9 +422,8 @@ function RowSearchLine({ line }: { line: MatchLine }) {
     }
   }, [fullKey, fullText, fullStart, fullEnd])
 
-  // Sub-pixel rounding or an inline <mark> boundary can leave the rendered run
-  // 1px wider than Canvas measured; tighten the budget so CSS truncation never
-  // clips the lit text or adds a second ellipsis.
+  // Canvas `measureText` can under-measure DOM text with `<mark>` boundaries by
+  // ~1px; shrink the budget up to 3 times if the rendered span still overflows.
   useLayoutEffect(() => {
     const el = ref.current
     if (!el || !measured || measured.key !== fullKey) return
@@ -501,9 +475,6 @@ function RowSearchLine({ line }: { line: MatchLine }) {
   )
 }
 
-// The two-line agent row: identity and cues on line one, the location tag, state
-// word and tab count on line two. The branch is deliberately absent. Under a search
-// that found it through a pull request or a repository, a third line says so.
 function AgentFlatRow({
   session,
   projectName,
@@ -519,10 +490,7 @@ function AgentFlatRow({
   selectedTarget: SelectedTarget | null
   handlers: FlatSelectHandlers
   sortable: boolean
-  // The live search query, for the match highlight ("" renders plain).
   query: string
-  // The row's id for the search field's active descendant, and whether it is
-  // the row Enter there would pick, ringed as if focused.
   pickId?: string
   picked?: boolean
 }) {
@@ -541,8 +509,6 @@ function AgentFlatRow({
   const frameRef = useRef<HTMLSpanElement>(null)
   const wordRef = useRef<HTMLSpanElement>(null)
   useWorkingPulseAnchor(working, frameRef, wordRef)
-  // Which thing this agent is IN: its project, or a standalone agent's folder.
-  // Tagged so the row picks the glyph without re-deriving the agent kind.
   const location = workspaceLocation(session.workspace)
   const copyMissing = workingCopyMissing(session.workspace)
   const tabCount = session.tabs.length
@@ -569,8 +535,7 @@ function AgentFlatRow({
   const dragProps = sortable ? { ...attributes, ...listeners } : {}
 
   return (
-    // While dragging, the row visibly LIFTS (shadow + stacking) so a touch
-    // hold that armed the drag reads as "grabbed" before the finger moves.
+    // Lift while dragging so a touch-hold drag reads as grabbed before moving.
     <div
       ref={setNodeRef}
       style={style}
@@ -613,10 +578,6 @@ function AgentFlatRow({
               aria-label={attention ? "Needs attention" : undefined}
               className="mt-0.5 inline-flex shrink-0"
             >
-              {/* `working` is already resolved through the ladder, so a higher
-                  state taking over is a stop like any other: the pulse yields,
-                  the glyph lands at rest, and only then does the attention
-                  look ease in. The label above is there at once. */}
               <WorkingGlyph
                 mark={providerMarkForSession(
                   bootstrap?.provider_drop_paste,
@@ -634,18 +595,12 @@ function AgentFlatRow({
               />
             </span>
             <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-              {/* Line one: name + PR + time. */}
               <span className="flex items-center gap-2">
                 <RowName text={label} query={query} />
                 {session.pr ? <AgentRowPrBadge session={session} /> : null}
-                {/* Typing cue: the violet caret, kept as the RIGHTMOST indicator so
-                    its position is stable whether or not a PR badge is shown (the PR
-                    sits to its left). The working pulse is suppressed while
-                    typing, so this is the sole cue. */}
+                {/* Rightmost so the caret stays put whether or not a PR badge is shown. */}
                 {typing ? <TypingCaret /> : null}
               </span>
-              {/* Line two: display-only project + state word + tabs, through the
-                  shared RowLineTwo the terminal row uses too. */}
               <RowLineTwo>
                 {copyMissing ? (
                   <WorkingCopyMissingTag />
@@ -655,22 +610,14 @@ function AgentFlatRow({
                   <ProjectTag name={projectName} query={query} />
                 )}
                 <Dot className="text-muted-foreground" />
-                {/* Keyed on the label so a state change (Working ⇄ Idle ⇄ Detached
-                    …) remounts the span and replays the one-shot fade instead of
-                    snapping the text. */}
+                {/* Keyed on label to remount and replay the fade transition on state change. */}
                 <RowStateWord
                   key={word.label}
                   ref={wordRef}
                   word={word}
                   working={working}
                 />
-                {/* No branch here: a drifted agent would put a
-                    long mono branch inline on every row, noise, and worst on a
-                    tablet. The branch's one home is the top bar's
-                    branch chip (InsetHeader), which shows the CURRENT branch and
-                    carries the drift note on hover. The branch stays searchable
-                    (lib/agentSearch.ts still matches on it); a branch-only query
-                    simply highlights nothing visible. */}
+                {/* Branch is intentionally omitted here (shown in `InsetHeader`, still searchable). */}
                 <RowTabCount count={tabCount} />
               </RowLineTwo>
               {searchLine ? <RowSearchLine line={searchLine} /> : null}
@@ -685,17 +632,10 @@ function AgentFlatRow({
             fit="compact"
             aria-label="Session actions"
           />
-          {/* THE PANE'S ONE MENU, at the row's anchor. The same body the
-              desktop pane header's `⋯` and the phone's flap open, so an agent's
-              menu is one menu a user learns once, in whichever place they
-              reached it from. Its INPUT group is still one home at a time: what
-              the group holds is the pane's own published answer, not something
-              this anchor decides. */}
           <DropdownMenuContent side="right" align="start">
             <PaneMenuBody
               subject={{ kind: "agent", session }}
-              // No Settings drill at a row: both shells that render this list
-              // keep a cog on screen outside this menu.
+              // Settings lives in the surrounding shell's cog outside this menu.
               settingsDrill={false}
             />
           </DropdownMenuContent>
@@ -705,9 +645,6 @@ function AgentFlatRow({
   )
 }
 
-// The two-line terminal row, mirroring the agent row's shape: line two is
-// `↳ {ownerLabel} · {stateWord}`, with the standalone star in place of the arrow,
-// then the tab count when the row has several.
 function TerminalFlatRow({
   entry: { terminal, siblings, owner, ownerLabel },
   active,
@@ -721,21 +658,15 @@ function TerminalFlatRow({
   active: boolean
   onSelect: (terminalId: string, owner: TerminalOwnerRef) => void
   sortable: boolean
-  // The live search query, for the match highlight ("" renders plain).
   query: string
-  // The row's id for the search field's active descendant, and whether it is
-  // the row Enter there would pick, ringed as if focused.
   pickId?: string
   picked?: boolean
 }) {
-  // An idle terminal reads a plain "Terminal" here; a running one shows its
-  // foreground app. `terminalTitle` still names it for the other surfaces.
+  // Idle rows show plain "Terminal" here rather than the numbered title used on other surfaces.
   const title =
     terminalForeground(terminal) === null
       ? "Terminal"
       : terminalTitle(terminal, siblings)
-  // The same working cue as the agent row, and only while streaming and NOT
-  // typing (typing owns the caret) so the two read apart.
   const working = terminal.working && !terminal.typing
   const word = terminalStateWord(terminal)
   const tabCount = terminal.row?.tab_count ?? 1
@@ -743,16 +674,11 @@ function TerminalFlatRow({
   const wordRef = useRef<HTMLSpanElement>(null)
   useWorkingPulseAnchor(working, frameRef, wordRef)
 
-  // Whether this row wears the standalone star instead of the owned-by arrow,
-  // decided by the exhaustive owner matcher so a new owner kind must answer.
   const isStandalone = matchOwner(owner, {
     session: () => false,
     project: () => false,
     standalone: () => true,
   })
-
-  // Whole-row drag: `useSortable`'s listeners go on the select button, whose 6px
-  // activation keeps a plain click a select, and the wrapper is Y-locked.
 
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } =
     useSortable({ id: terminalRowKey(terminal) })
@@ -776,7 +702,6 @@ function TerminalFlatRow({
         "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
         active && "bg-sidebar-accent text-sidebar-accent-foreground",
         picked && ACTIVE_ROW_RING,
-        // The same drag-lift cue as the agent row wrapper.
         isDragging && "z-10 shadow-lg",
       )}
     >
@@ -805,12 +730,6 @@ function TerminalFlatRow({
             {terminal.typing ? <TypingCaret /> : null}
           </span>
           <RowLineTwo>
-            {/* The owner tag mirrors the agent row's project tag: which owner
-                this terminal belongs to, then its colored state word. A
-                STANDALONE terminal has no owner, so it wears the shared
-                standalone star over its directory instead, the same tag a
-                standalone agent's row wears; owned terminals keep the ↳
-                arrow, where it means "owned by". */}
             {isStandalone ? (
               <StandaloneTag label={ownerLabel} query={query} />
             ) : (
@@ -834,16 +753,10 @@ function TerminalFlatRow({
           fit="compact"
           aria-label="Terminal actions"
         />
-        {/* THE PANE'S ONE MENU, at the row's anchor: the same body the desktop
-            pane header's `⋯` and the phone flap's open for this terminal, so a
-            terminal's menu is one menu learned once. Its INPUT group is still
-            one home at a time, because what the group holds is the pane's own
-            published answer rather than something this anchor decides. */}
         <DropdownMenuContent side="right" align="start">
           <PaneMenuBody
             subject={{ kind: "terminal", terminalId: terminal.id, owner }}
-            // The agent row's answer, for the same reason: a row's surrounding
-            // chrome carries the cog on both form factors.
+            // Settings lives in the surrounding shell's cog outside this menu.
             settingsDrill={false}
           />
         </DropdownMenuContent>
@@ -852,8 +765,7 @@ function TerminalFlatRow({
   )
 }
 
-// The Quiet tail: detached and exited agents, open only while the whole workspace
-// is dormant. Search auto-expand is derived, never a write to the collapse preference.
+// Collapsible section for inactive (detached/exited) agents.
 function QuietTail({
   sessions,
   projectName,
@@ -870,8 +782,6 @@ function QuietTail({
   selectedTarget: SelectedTarget | null
   handlers: FlatSelectHandlers
   query: string
-  // From `useQuietTailOpen`, held by the list, which needs to know which rows
-  // the search can reach.
   open: boolean
   onToggle: () => void
   pickedKey: string | null
@@ -893,9 +803,6 @@ function QuietTail({
           )}
         />
         <span>Inactive</span>
-        {/* Right after the word; right edges carry controls only. The Inactive
-            divider deliberately gains NO button beside it: there is no such
-            thing as creating a dormant agent. */}
         <Badge variant="muted" size="sm">
           {sessions.length}
         </Badge>
@@ -925,7 +832,6 @@ function QuietTail({
   )
 }
 
-// Whether the Quiet tail is open, and its toggle.
 function useQuietTailOpen({
   query,
   searchHit,
@@ -933,19 +839,17 @@ function useQuietTailOpen({
 }: {
   query: string
   searchHit: boolean
-  // Whether ANY agent in the workspace is active (pre-search, whole list).
+  // Pre-search across all agents, not only the filtered rows.
   anyActive: boolean
 }) {
-  // Auto-managed until the user toggles by hand: a wholly-dormant workspace opens
-  // the tail. `null` is still automatic; the choice mirrors to lib/quietTailChoice.ts.
+  // `null` keeps the section auto-managed (open when the whole workspace is dormant).
   const [manual, setManual] = useState<boolean | null>(quietTailManualChoice())
   const setManualChoice = (next: boolean) => {
     setQuietTailManualChoice(next)
     setManual(next)
   }
   const open = manual ?? !anyActive
-  // The NORMALIZED query under which the user collapsed a search-expanded tail,
-  // inert once that query changes, so a case variant cannot resurrect it.
+  // Tracks the normalized query when collapsed so case/whitespace edits do not re-expand it.
   const normalizedQuery = normalizeQuery(query)
   const [dismissedQuery, setDismissedQuery] = useState<string | null>(null)
   const [prevQuery, setPrevQuery] = useState(normalizedQuery)
@@ -959,8 +863,6 @@ function useQuietTailOpen({
   const effectiveOpen = forcedOpen || open
   const toggle = () => {
     if (effectiveOpen) {
-      // Collapsing while the search holds the section open records the dismissal
-      // for this normalized query; the base state collapses too.
       if (forcedOpen) setDismissedQuery(normalizedQuery)
       setManualChoice(false)
     } else {
@@ -971,28 +873,19 @@ function useQuietTailOpen({
   return { open: effectiveOpen, toggle }
 }
 
-// The sort control: a small dropdown listing the flat-list sort options. Default
-// "active first"; "manual" is the only mode that enables drag-reorder.
 const SORT_KEYS: FlatSortKey[] = ["active", "updated", "created", "name", "manual"]
 
-// One height token for every control in the list's header, set explicitly rather
-// than inherited, and lifted to the 40px floor where a finger is the pointer.
 const HEADER_CONTROL_SIZING = "h-7 max-md:min-h-10 pointer-coarse:min-h-10"
 
 function SortControl() {
   const agentSort = agentSortValue(useDux())
-  // The trigger is static, so the checkmark in the menu is where the active mode
-  // is legible. `name_desc` is never offered here, so its row shows only while active.
+  // `name_desc` is omitted from the default choices and shown only while already active.
   const keys: FlatSortKey[] =
     agentSort === "name_desc" ? [...SORT_KEYS, "name_desc"] : SORT_KEYS
   return (
     <DropdownMenu>
       <SimpleTooltip content={`Sorted by ${FLAT_SORT_LABELS[agentSort]}`}>
-        {/* The trigger reads "Sort" and never the mode name: the full label
-            overflows a narrow sidebar and wraps, and a control that changes
-            width when you use it is its own small annoyance. The mode lives in
-            the tooltip and the menu instead. It takes the 40px floor on a
-            phone through the shared header sizing token. */}
+        {/* Static "Sort" label avoids wrapping or width jitter in a narrow sidebar. */}
         <DropdownMenuTrigger
           render={
             <button
@@ -1006,9 +899,6 @@ function SortControl() {
           }
         >
           <ArrowDownWideNarrow className="size-3 shrink-0" />
-          {/* At the narrowest sidebar the word goes and the glyphs stay, so the
-              section title keeps its full width beside the trigger; the
-              accessible name and the tooltip still say what it is. */}
           <span className="text-foreground/90 @max-[15rem]/list-header:hidden">Sort</span>
           <ChevronDown className="size-3 shrink-0 opacity-60" />
         </DropdownMenuTrigger>
@@ -1025,9 +915,6 @@ function SortControl() {
   )
 }
 
-// How a search query matches this agent, or null when it hides it. Each agent is
-// matched against its own searchable location, so typing part of a project name or a
-// standalone agent's folder finds it.
 function sessionMatch(
   session: SessionView,
   projectName: (id: string) => string,
@@ -1036,9 +923,8 @@ function sessionMatch(
   return sessionSearchMatch(session, agentSearchLocation(session, projectName), query)
 }
 
-// The rows a search finds, with agents found only through a pull request's repository
-// moved after the rest; each group keeps its usual order. `moved` says whether that put
-// any row out of its usual order.
+// Filters and stably groups weaker matches (e.g. PR-repo hits) after direct ones;
+// `moved` reports whether ranking changed any row's normal order.
 function byMatchRank<T>(
   rows: T[],
   match: (row: T) => AgentMatch | null,
@@ -1054,13 +940,8 @@ function byMatchRank<T>(
   }
 }
 
-// Which of the list's two blank screens is on, and what the onboarding one's
-// hero button offers. A workspace with nothing in it beats an empty search
-// result, so both flags are reported and the list decides in that order.
 interface FlatListEmptyState {
-  // The empty workspace: nothing to show whatever the search box says.
   nothing: boolean
-  // Rows exist, but the query hides every one of them.
   nothingMatches: boolean
   emptyVerbIsAddProject: boolean
 }
@@ -1087,8 +968,6 @@ function flatAgentListModel(dux: DuxState) {
   const rawSessions = spine?.sessions ?? []
   const rawProjects = spine?.projects ?? []
   const { projectName } = partitionProjects(spine?.sidebar, rawProjects, rawSessions)
-  // Every drag still in flight laid over the spine, so the order on screen is
-  // the dropped one until the server confirms it.
   const { sessions, terminals } = overlaidListInputs({
     sessions: rawSessions,
     terminals: spine?.terminals ?? [],
@@ -1105,7 +984,6 @@ function flatAgentListModel(dux: DuxState) {
       (entry) => [entry.terminal.id, entry],
     ),
   )
-  // A terminal row matches when any of its tabs does.
   const rowMatch = (row: FlatRow): AgentMatch | null => {
     if (row.kind === "agent") return sessionMatch(row.session, projectName, query)
     const entry = decorated.get(row.terminal.id)!
@@ -1151,7 +1029,6 @@ function flatAgentListModel(dux: DuxState) {
   }
 }
 
-// A row Enter in the search field can pick.
 type SearchPickRow =
   | { kind: "agent"; session: SessionView }
   | { kind: "terminal"; terminal: FlatTerminal }
@@ -1177,12 +1054,8 @@ export function FlatAgentList({ handlers }: { handlers: FlatSelectHandlers }) {
     nothingMatches,
   } = flatAgentListModel(dux)
   const agentSearch = query
-  // A newly selected row is scrolled into view, a just-created one as soon as
-  // its row arrives, so a launch never happens out of sight below the fold.
   const selectedKey = selectedRowKey(selectedTarget, terminals)
   const revealRef = useRevealSelectedRow(selectedKey)
-  // Mouse drags on a 6px pull; touch drags on a HOLD, or it fights the list's
-  // scroll gesture. The values live in lib/dragActivation.ts.
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: MOUSE_DRAG_ACTIVATION }),
     useSensor(TouchSensor, { activationConstraint: TOUCH_DRAG_ACTIVATION }),
@@ -1190,16 +1063,11 @@ export function FlatAgentList({ handlers }: { handlers: FlatSelectHandlers }) {
 
   const quietTail = useQuietTailOpen({
     query,
-    // A live query with a quiet hit derives the section open (see the
-    // QuietTail doc); an empty query never forces anything.
     searchHit: query.trim() !== "" && visibleQuiet.length > 0,
-    // Keyed on every agent, not the filtered rows: a search that hides every
-    // active agent must not resurrect the auto-open. Agents alone, as in the
-    // terminal UI: a running terminal does not hide a dormant workspace.
+    // Unfiltered agents only (matching the TUI): search hiding active agents
+    // does not auto-open the inactive tail, and terminals do not count as active.
     anyActive: sessions.some((session) => !isQuietSession(session)),
   })
-  // Enter in the search field selects a row the way a click would, so it walks
-  // only the rows on screen, in the order they are shown.
   const searchPick = useSearchPick<SearchPickRow>({
     query,
     items: [
@@ -1226,13 +1094,8 @@ export function FlatAgentList({ handlers }: { handlers: FlatSelectHandlers }) {
           ),
   })
 
-  // Move the dragged row to the slot the active sort DISPLAYS, over the complete
-  // row order and never the search-filtered subset. An agent moves among the
-  // agents; a terminal is placed after the agent row above where it landed, or
-  // first. A drag is an explicit request for manual control, so a drop out of a
-  // computed sort flips the sort to manual and the dropped position sticks.
-  // While the search shows rows out of their usual order, a drop is refused: the move
-  // is worked out on the usual order, so it would not land where the person aimed it.
+  // Drops plan against the full unfiltered order and switch sort to manual;
+  // refused while search re-ranked rows, since visual slots diverge from baseline.
   function handleDragEnd(event: DragEndEvent) {
     const { active, over } = event
     if (!over) return
@@ -1267,19 +1130,11 @@ export function FlatAgentList({ handlers }: { handlers: FlatSelectHandlers }) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {/* Header: the section word on the left, the section's own controls
-          (sort) at the right edge, then search. px-2 matches the sidebar header
-          (the logo row's p-2) and the list below, so the search box and the
-          agent rows share one inset and none of it hugs the edge. */}
       <div className="flex flex-col gap-2 px-2 pt-2 pb-3">
         <div className="@container/list-header flex items-center gap-2">
           <span className="min-w-0 flex-1 truncate text-sm font-semibold">
             Agents &amp; Terminals
           </span>
-          {/* Sort rides the same gate as the list it sorts: with no row there
-              is nothing to order, and the empty state below carries its own
-              hero button. Creating lives behind the launcher corner, so the
-              header carries no + of its own. */}
           {hasRows ? (
             <div className="ml-auto flex shrink-0 items-center gap-2">
               <SortControl />
@@ -1306,18 +1161,7 @@ export function FlatAgentList({ handlers }: { handlers: FlatSelectHandlers }) {
             size="section"
             icon={<Bot />}
             title="No agents yet"
-            // The button below flips on an empty workspace and this sentence
-            // does not: it reads true either way.
             description="Pick a project and dux gives the agent its own worktree."
-            // A real button, not a sentence pointing at one elsewhere: an empty
-            // workspace is exactly where the next click should be on screen. It
-            // doubles with the launcher corner's New agent…, which is accepted:
-            // the duplicate costs a tap nobody needs, while the missing one
-            // costs a hunt.
-            //
-            // On a confirmed-empty workspace it flips to Add project through the
-            // pure helper in lib/launcherVerb.ts. max-md:min-h-11 is the touch
-            // floor, matching the launcher.
             actions={
               <Button
                 variant="outline"
@@ -1338,8 +1182,6 @@ export function FlatAgentList({ handlers }: { handlers: FlatSelectHandlers }) {
           <EmptyState size="compact" title={<>Nothing matches <InlineCode>{query}</InlineCode>.</>} />
         ) : (
           <>
-            {/* One context over every row of the main bucket, agents and
-                terminals alike: they sort together, so they drag together. */}
             <DndContext
               sensors={sensors}
               modifiers={SORT_MODIFIERS}
@@ -1402,10 +1244,6 @@ export function FlatAgentList({ handlers }: { handlers: FlatSelectHandlers }) {
   )
 }
 
-// The row's pull-request badge. One pull request keeps the `#N` it always
-// had; with several, the glyph carries the count, colored by the shown one.
-// Either way a click opens the shown pull request, and the tooltip says how
-// many more the banner steps through.
 function AgentRowPrBadge({ session }: { session: SessionView }) {
   const prs = sessionPrs(session)
   const shown = session.pr!
