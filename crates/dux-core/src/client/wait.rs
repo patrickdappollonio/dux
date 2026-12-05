@@ -469,11 +469,10 @@ pub(crate) fn part_line(part: &RecordPart) -> String {
 mod tests {
     use super::*;
     use crate::client::connect::{Target, connect};
-    use crate::client::test_server::{FakeDux, Reply, private_dir};
+    use crate::client::test_server::{BUILD, FakeDux, Reply, private_dir};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    const BUILD: &str = r#"{"version":"v1","process":"p","api":1}"#;
     const RUNNING: &str = r#"{"id":"op-7","kind":"agent.delete","state":"running","message":"","created":[],"removed":["a1"],"parts":[]}"#;
     const DONE: &str = r#"{"id":"op-7","kind":"agent.delete","state":"partial","message":"Deleted agent web; its branch was kept.","created":[],"removed":["a1"],"parts":[{"part":"worktree","subject":"/w/web","outcome":"removed"},{"part":"branch","subject":"web","outcome":"refused","reason":"not merged"}]}"#;
 

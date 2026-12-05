@@ -2979,12 +2979,11 @@ mod tests {
 mod create_wait_tests {
     use super::*;
     use crate::client::connect::{Target, connect};
-    use crate::client::test_server::{FakeDux, Reply, private_dir};
+    use crate::client::test_server::{BUILD, FakeDux, Reply, private_dir};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     const SENTENCE: &str = "An agent is already being created or forked.";
-    const BUILD: &str = r#"{"version":"v1","process":"p","api":1}"#;
     const OTHER_RUNNING: &str = r#"{"id":"op-1","kind":"agent.create","state":"running","message":"","created":[],"removed":[],"parts":[]}"#;
     const OTHER_DONE: &str = r#"{"id":"op-1","kind":"agent.create","state":"succeeded","message":"Created agent first.","created":["s1"],"removed":[],"parts":[]}"#;
     const MINE_RUNNING: &str = r#"{"id":"op-2","kind":"agent.create","state":"running","message":"","created":[],"removed":[],"parts":[]}"#;
@@ -3227,9 +3226,8 @@ mod create_wait_tests {
 mod pull_request_anywhere_tests {
     use super::*;
     use crate::client::connect::{Target, connect};
-    use crate::client::test_server::{FakeDux, Reply, private_dir};
+    use crate::client::test_server::{BUILD, FakeDux, Reply, private_dir};
 
-    const BUILD: &str = r#"{"version":"v1","process":"p","api":1}"#;
     const NEEDED: &str = r#"{"state":"needed","reason":"busy","branch":"fix","copy_branch":"fix-review","warning":["Branch ",{"name":"fix","quoted":true}," is busy, so the agent would work on a review copy."]}"#;
     const NO_NAME: &str = r#"{"state":"no_free_name","reason":"busy","branch":"fix","message":["Every review name is taken. Type another name for the agent from PR #5."]}"#;
     const NOT_NEEDED: &str = r#"{"state":"not_needed"}"#;
@@ -3578,9 +3576,8 @@ mod pull_request_anywhere_tests {
 mod agents_rm_tests {
     use super::*;
     use crate::client::connect::{Target, connect};
-    use crate::client::test_server::{FakeDux, Reply, private_dir};
+    use crate::client::test_server::{BUILD, FakeDux, Reply, private_dir};
 
-    const BUILD: &str = r#"{"version":"v1","process":"p","api":1}"#;
     const AGENTS: &str = r#"[{"id":"a1","title":"feat","provider":"claude","status":"detached","workspace":{"kind":"managed","project_id":"p1","branch_name":"main","worktree_path":"/wt/feat"}}]"#;
 
     /// A start is refused while another device drives the agent, so the flag
@@ -4068,9 +4065,8 @@ mod agents_rm_tests {
 mod projects_rm_tests {
     use super::*;
     use crate::client::connect::{Target, connect};
-    use crate::client::test_server::{FakeDux, Reply, private_dir};
+    use crate::client::test_server::{BUILD, FakeDux, Reply, private_dir};
 
-    const BUILD: &str = r#"{"version":"v1","process":"p","api":1}"#;
     const PROJECTS: &str = r#"[{"id":"p1","name":"app","path":"/src/app"},{"id":"p2","name":"other","path":"/src/other"}]"#;
     const AGENTS: &str = r#"[
         {"id":"dirty","title":"dirty","provider":"claude","status":"detached","workspace":{"kind":"managed","project_id":"p1","branch_name":"dirty","worktree_path":"/wt/dirty"}},
@@ -4161,10 +4157,9 @@ mod projects_rm_tests {
 mod pull_request_tests {
     use super::*;
     use crate::client::connect::{Target, connect};
-    use crate::client::test_server::{FakeDux, Reply, Seen, private_dir};
+    use crate::client::test_server::{BUILD, FakeDux, Reply, Seen, private_dir};
     use crate::wire::{PullRequestMove, PullRequestMoveNamed, PullRequestSort};
 
-    const BUILD: &str = r#"{"version":"v1","process":"p","api":1}"#;
 
     /// A pull request of the shape the sessions read answers with.
     fn pr(number: u64, owner_repo: &str, state: &str, head: Option<&str>, source: &str) -> Value {
@@ -4732,9 +4727,8 @@ mod pull_request_tests {
 mod terminal_row_tests {
     use super::*;
     use crate::client::connect::{Target, connect};
-    use crate::client::test_server::{FakeDux, Reply, private_dir};
+    use crate::client::test_server::{BUILD, FakeDux, Reply, private_dir};
 
-    const BUILD: &str = r#"{"version":"v1","process":"p","api":1}"#;
     /// A project row of two tabs, a standalone row of one, and an agent's own
     /// terminal, as the server lists them.
     const TERMINALS: &str = r#"[

@@ -23,6 +23,10 @@ impl Seen {
     }
 }
 
+/// The build answer a stand-in dux serves when a test does not care about the
+/// version.
+pub(crate) const BUILD: &str = r#"{"version":"v1","process":"p","api":1}"#;
+
 pub(super) enum Reply {
     /// These exact bytes, then close.
     Raw(String),
