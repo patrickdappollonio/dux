@@ -1,26 +1,13 @@
-// Pure planner for keeping the editor's file tree fresh off the changed-files
-// broadcast, the same signal the open buffers are questioned by. A path that
-// entered or left the slice may have changed a directory LISTING; a path that
-// merely changed content did not.
+// Plans which cached tree dirs to refetch when the changed-files broadcast shifts.
 
 import type { ChangesSliceView } from "@/lib/editorBuffers"
 import type { DirEntry } from "@/lib/fileTree"
 
-// Separates a folded folder's path from its file count in its key. A NUL can
-// never be part of a path git reports.
+// Separates a folded folder's path from its counts; NUL cannot appear in git paths.
 const FOLDER_COUNT_MARK = "\u0000"
 
-// Every path git reports for the worktree, staged and unstaged alike, sorted so
-// two reads of the same slice compare equal as strings. A rename contributes
-// both of its ends: the listing it left is as stale as the one it arrived in.
-//
-// A folded folder is one row however many files are inside it, so a file added
-// inside an already-untracked folder moves no path. Its key therefore carries
-// the folder's file count and nested-repository count too, and a moved count
-// reads as the key leaving and arriving, which `dirsToRefetch` charges to the
-// listings inside the folder. The folder's fingerprint is deliberately left
-// out: it moves on a content-only edit, which changes no listing, and it is
-// the open buffer's signal (`changeSignalFor`) that has to follow it.
+// Sorted changed paths (both ends of renames). Folded folders include entry counts
+// to detect listing changes, omitting `fingerprint` (content edits belong to `changeSignalFor`).
 export function changedPathsFrom(slice: ChangesSliceView | null): string[] {
   if (!slice) return []
   const paths = new Set<string>()
@@ -39,25 +26,19 @@ export function changedPathsFrom(slice: ChangesSliceView | null): string[] {
   return [...paths].sort()
 }
 
-// The folder a key stands for when it is a folded folder's, else null.
 function folderOfKey(key: string): string | null {
   const mark = key.indexOf(FOLDER_COUNT_MARK)
   if (mark === -1) return null
   return key.slice(0, mark).replace(/\/$/, "")
 }
 
-// The directory a changed path lives in, "" for the worktree root. A trailing
-// slash is stripped, which is how a folded folder's key names the folder.
 function parentDirOf(path: string): string {
   const trimmed = path.endsWith("/") ? path.slice(0, -1) : path
   const cut = trimmed.lastIndexOf("/")
   return cut === -1 ? "" : trimmed.slice(0, cut)
 }
 
-// The deepest loaded directory at or above `dir`, or null when not even the
-// root is loaded. A file in a folder git has only just seen has no loaded
-// parent of its own, and the listing that gained an entry is its nearest
-// loaded ancestor's.
+// Walks up to the deepest loaded ancestor (new folders have no loaded listing of their own).
 function nearestLoadedDir(
   dir: string,
   loadedDirs: ReadonlySet<string>,
@@ -71,13 +52,8 @@ function nearestLoadedDir(
   }
 }
 
-// Which loaded directories may list something new or missing, given the changed
-// paths before and after the slice moved. Only paths that ENTERED or LEFT count:
-// a modified file's content change leaves every listing exactly as it was.
-// Each such path is charged to the nearest loaded directory at or above it.
-//
-// `previousPaths` is null before any slice has been seen, which is a baseline
-// rather than a change: the tree was just fetched.
+// Loaded dirs whose listings may have gained or lost entries (ignores paths present
+// in both slices). A null `previousPaths` is the initial baseline and refetches nothing.
 export function dirsToRefetch(
   previousPaths: readonly string[] | null,
   nextPaths: readonly string[],
@@ -92,8 +68,7 @@ export function dirsToRefetch(
     const folder = folderOfKey(path)
     const dir = nearestLoadedDir(parentDirOf(folder ?? path), loadedDirs)
     if (dir !== null) dirs.add(dir)
-    // Anything may have changed inside a folded folder, at any depth, so every
-    // listing loaded inside it is stale.
+    // Folded folder changes can occur at any depth, so refetch all loaded descendants.
     if (folder !== null) {
       for (const loaded of loadedDirs) {
         if (loaded === folder || loaded.startsWith(`${folder}/`)) dirs.add(loaded)
@@ -103,9 +78,7 @@ export function dirsToRefetch(
   return [...dirs].sort()
 }
 
-// The subdirectories a refetched listing no longer has. Their cached listings
-// are dropped with them, so a directory deleted and later recreated under the
-// same name does not come back holding the old one's children.
+// Subdirs missing from a refetched listing, so callers can evict their stale caches.
 export function vanishedDirPaths(
   before: readonly DirEntry[],
   after: readonly DirEntry[],

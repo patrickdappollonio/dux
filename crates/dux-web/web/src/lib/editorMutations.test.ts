@@ -7,9 +7,6 @@ import { deletedMessage, movedMessage } from "./editorMutations"
 // cannot tell which file it is about, and the delete dialog in particular is
 // already gone from the screen by the time the request settles.
 
-// A create and an in-place rename say nothing at all: the tree row and the
-// open tab carry the result. What is left here is the pair that does speak.
-
 describe("movedMessage", () => {
   it("names the entry and the destination directory", () => {
     expect(movedMessage("notes.md", "docs")).toBe("Moved notes.md to docs/")

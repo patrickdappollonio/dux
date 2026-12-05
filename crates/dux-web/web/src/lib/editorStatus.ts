@@ -1,7 +1,4 @@
-// The editor's status bar, as pure decisions: what it reads off Monaco, how it
-// words each item, and which items a given state carries. An item that does not
-// apply to what is on screen is absent rather than blank, so the bar never shows
-// a cursor position for a picture or a size it has not been told.
+// Pure status-bar planning and formatting; inapplicable items are omitted rather than blank.
 
 // The slice of Monaco's code editor the bar reads. Structural, so this module
 // never imports the Monaco bundle and the tests can hand it a stand-in.
@@ -31,9 +28,7 @@ export interface EditorCursorStatus {
   eol: "LF" | "CRLF"
 }
 
-// What the editor reports right now. The indentation is the MODEL's, read after
-// Monaco's own detection has run on the file, not the option dux passes in, so a
-// tab-indented Makefile says so.
+// Indentation is read from the model (after Monaco's per-file detection), not dux's defaults.
 export function readEditorStatus(
   editor: EditorStatusSource,
 ): EditorCursorStatus | null {
@@ -100,33 +95,26 @@ export interface StatusBarInput {
   dirty: boolean
   readOnly: boolean
   image: boolean
-  // The last image that finished loading, tagged with its path so a picture
-  // still loading never borrows the previous one's size.
+  // Tagged with path so a loading image never borrows the previous image's dimensions.
   imageDims: ImageDimensions | null
   fileReady: boolean
   binary: boolean
   preview: boolean
-  // The diff editor is what is on screen: a two-sided diff, not a patch head,
-  // a binary refusal or a preview.
+  // True only for a live two-sided diff editor (not a patch head, binary refusal, or preview).
   diffEditorShown: boolean
   // The size on disk from the last read or save, null when none is known.
   size: number | null
   // The language registry has loaded, so the picker has rows to offer.
   languageAvailable: boolean
-  // The status bar's name for the file's encoding, plain UTF-8 included, or
-  // null when no read has said.
+  // File encoding label (plain UTF-8 included), or null before the first read.
   encodingLabel: string | null
   // The file's line endings are mixed or include a lone CR.
   mixedEol: boolean
-  // The line ending style a save writes (the file's, as the last read or save
-  // named it), or null when no read has said; the editor's own model is always
-  // LF and is not what a save writes.
+  // Line ending style a save writes (null if unread); Monaco's model is always LF.
   eol: "LF" | "CRLF" | null
-  // The encoding a large file's diff (the head of git's patch) was read in,
-  // by its label, while that view is on screen; null otherwise.
+  // Encoding label of a large-file diff patch head while shown, else null.
   diffHeadEncodingLabel: string | null
-  // Why a read-only file is read-only, when it is for a reason of its own
-  // (its encoding cannot write it back unchanged); null for the usual ones.
+  // Non-default read-only reason (e.g. unwritable encoding), or null.
   readOnlyReason: string | null
 }
 
@@ -136,19 +124,14 @@ export interface StatusBarPlan {
   readOnly: boolean
   size: number | null
   dimensions: { width: number; height: number } | null
-  // The items Monaco's code editor reports: cursor, line count, indentation and
-  // line endings. Only while it is the thing on screen.
+  // True while Monaco's code editor is on screen (enables cursor, lines, indent, EOL).
   editing: boolean
   language: boolean
-  // The encoding item, by its label: any text file in file mode. Never in
-  // diff mode, which shows two versions that need not share
-  // one, and never for a picture or a binary file, which have no text.
+  // Encoding label for a text file or a large-file diff patch head; null for images, binaries, and two-sided diffs.
   encoding: string | null
-  // Say "Mixed" in place of the editor's own line ending style, which is
-  // only what a save would write.
+  // Show "Mixed" in place of the save line-ending style.
   mixedEol: boolean
-  // What the line ending item names: the style a save writes, null to fall
-  // back to the editor's own report (an older server that names none).
+  // Save line-ending style, or null to fall back to Monaco's report (older servers).
   eol: "LF" | "CRLF" | null
   readOnlyReason: string | null
 }
@@ -178,17 +161,13 @@ export function planStatusBar(input: StatusBarInput): StatusBarPlan {
     return { ...EMPTY_PLAN, path: tab.path, dimensions: dims }
   }
   if (tab.mode === "diff") {
-    // A diff is two versions of the file, so a single size or a single cursor
-    // would be a claim about only one of them. The picker stays because the
-    // diff editor highlights by it.
+    // Diffs show two versions so single-file size/cursor omit; the language picker still highlights the diff.
     return {
       ...EMPTY_PLAN,
       path: tab.path,
       dirty: input.dirty,
       language: input.diffEditorShown && input.languageAvailable,
-      // A two-sided diff decodes each side by itself and need not share one
-      // encoding; the head of git's patch is read in one, which can be
-      // corrected here.
+      // Two-sided diffs decode each side independently; only a patch head has one encoding.
       encoding: input.diffHeadEncodingLabel,
     }
   }
@@ -201,8 +180,7 @@ export function planStatusBar(input: StatusBarInput): StatusBarPlan {
     size: input.fileReady ? input.size : null,
     editing,
     language: editing && input.languageAvailable,
-    // The preview still shows this file's text, decoded this way, and a save
-    // from it still writes it this way, so the item stays with it.
+    // Kept during preview: the preview decodes the same text and saves in this encoding.
     encoding: input.fileReady && !input.binary ? input.encodingLabel : null,
     mixedEol: editing && input.mixedEol,
     eol: editing ? input.eol : null,

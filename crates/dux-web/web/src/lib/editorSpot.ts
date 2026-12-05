@@ -1,7 +1,5 @@
-// Where the person is in a file: the cursor line and the first visible line,
-// read off the live editor when a link to this view is taken, and gone to when
-// such a link is opened. Structural, so Monaco's editor fits it and a test can
-// fake it.
+// Cursor and top-visible line bookmarks for editor links. Structural interface
+// so Monaco fits it without importing Monaco here.
 
 export interface SpotEditor {
   getModel(): { getLineCount(): number } | null

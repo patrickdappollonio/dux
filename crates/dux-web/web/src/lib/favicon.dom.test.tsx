@@ -43,7 +43,7 @@ describe("applyFavicon", () => {
 
     const links = iconLinks()
     expect(links).toHaveLength(1)
-    expect(links[0]).toBe(existing) // same node, not replaced
+    expect(links[0]).toBe(existing)
   })
 
   it("replaces an existing icon link rather than stacking them", () => {
@@ -133,7 +133,7 @@ describe("applyAttentionFavicon", () => {
   })
 
   it("keeps the clean base icon when compositing cannot run (jsdom canvas)", async () => {
-    // jsdom has no real <canvas> 2d context, so `composeFaviconWithDot` fails and
+    // jsdom has no real <canvas> 2d context, so `composeDotFrames` fails and
     // resolves/rejects to a no-op. The meaningful guarantee: the icon stays the
     // clean base PNG, with no half-composed or dotted data-URL icon ever applied.
     vi.spyOn(console, "warn").mockImplementation(() => {})
@@ -153,7 +153,7 @@ describe("applyAttentionFavicon", () => {
     // icon when it finally resolves.
     vi.spyOn(console, "warn").mockImplementation(() => {})
 
-    // A minimal fake 2D context so `composeFaviconWithDot` runs to completion.
+    // A minimal fake 2D context so `composeDotFrames` runs to completion.
     const fakeCtx = {
       clearRect: () => {},
       drawImage: () => {},
