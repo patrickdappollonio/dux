@@ -16,10 +16,6 @@ import type { AgentTabView, SessionView, TerminalView } from "@/lib/types"
 
 import type { SelectedTarget } from "./terminalAreaModel"
 
-// Everything an agent's stack is drawn from: the agent's tab on top, its dock
-// below, the layout (or a phone's one part), which part is on screen and which
-// part typing goes to. Pure, so the stack component is a layout and not a
-// derivation.
 export interface AgentStackModel {
   sessionId: string
   /** The provider tab on top. */
@@ -28,14 +24,12 @@ export interface AgentStackModel {
   slotTabId: string
   /** The agent's own terminals, in dock order. */
   dock: TerminalView[]
-  /** The dock terminal in front, or null when the agent has none. */
   activeTerminal: string | null
   /** A terminal selected the moment its create answered, before the workspace
    * lists it, or null. */
   unlistedTerminal: string | null
   layout: ComputerLayout
-  /** The part a phone shows: the part the selection names, which on a phone is
-   * the part on screen and the one typing goes to. */
+  /** The single part shown and typed into on a phone. */
   view: PhoneView
   /** The layout to record as this opening's, while none is recorded yet. */
   openingToSettle: ComputerLayout | null
@@ -51,9 +45,8 @@ export interface AgentStackModel {
   agentCard: "short" | "full" | null
   /** Both strips show, or neither. */
   stripsShown: boolean
-  /** Whether the agent's strip would show if it had no terminals: what a
-   * device that does not drive the agent sees, since it is not shown that the
-   * agent has any. */
+  /** Whether the agent's strip shows with no terminals; used for non-driving
+   * devices, which do not see the agent's terminals. */
   agentStripShown: boolean
   /** The agent is stopped while its terminals run, so its strip gives way to a
    * band saying so. */
@@ -87,10 +80,8 @@ export function agentStackModel(ctx: {
     .sort((a, b) => a.sort_order - b.sort_order)
   // A drag just made shows at once; the server's order replaces it.
   const ordered = ctx.pendingTerminalOrder ? reorderById(own, ctx.pendingTerminalOrder) : own
-  // A terminal is selected the moment its create answers, before the workspace
-  // that lists it arrives. Until then it is the dock's newest member, so it
-  // shows and takes typing at once; the next workspace confirms it, or the
-  // selection's own prune drops it.
+  // Synthesize a newly created terminal until the next workspace broadcast
+  // lists it, so it shows and accepts typing immediately.
   const unlisted =
     target.kind === "terminal" &&
     target.owner.kind === "session" &&
@@ -102,9 +93,8 @@ export function agentStackModel(ctx: {
   const dockIds = dock.map((t) => t.id)
 
   const slotTabId = slotTabIdOf(sessionId, session, ctx.pendingSlotTab) ?? session.slot_tab_id
-  // With typing in the dock, the agent keeps the tab this device last showed on
-  // top, a reload included. The agent's shared last-focused tab is another device's answer too,
-  // and following it would swap the tab under the user.
+  // Keep this device's last-shown tab on top while typing in the dock; the
+  // server's shared `last_focused_tab` can belong to another device.
   const shownHere = ctx.stackTabs[sessionId] ?? ctx.memory.tab ?? undefined
   const tabId =
     target.kind === "agent"
@@ -192,7 +182,6 @@ export function agentStackModel(ctx: {
   }
 }
 
-// What a terminal the workspace does not list yet looks like until it does.
 function unlistedTerminal(id: string, sessionId: string): TerminalView {
   return {
     id,

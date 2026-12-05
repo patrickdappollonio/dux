@@ -3,9 +3,8 @@ import { type AttachedBlocker, mayGoAheadOver } from "@/lib/attached"
 import { joinWords } from "@/lib/changedFiles"
 import { deviceLabel } from "@/lib/deviceLabel"
 
-/** A guarded confirm's destructive action. Once the server has named a device
- * that only has the target open, it becomes the override ("… anyway"); while
- * one is driving there is no going ahead from here. */
+/** Builds a guarded confirm action: switches to `… anyway` over passive viewers,
+ * and disables confirmation while another device drives the target. */
 export function guardedConfirmAction({
   verb,
   blockers,
@@ -30,8 +29,6 @@ export function guardedConfirmAction({
   }
 }
 
-/** Why the confirm is withheld, naming each device that drives: one sentence
- * for a single row, another when the change would reach several rows. */
 function drivingReason(blockers: readonly AttachedBlocker[]): string {
   const driving = blockers.filter((blocker) => blocker.driving)
   const labels = driving.map(
