@@ -432,17 +432,31 @@ fn resolve_next_default(
             if let Some(renamed_to) = renamed_from_map.get(current_default) {
                 Ok((*renamed_to).to_string())
             } else if deleted_set.contains(current_default) {
-                anyhow::bail!(
-                    "Provider \"{current_default}\" is the default for new agents and cannot be \
-                     removed without picking a new default. Choose another provider as the \
-                     default for new agents and try again."
-                );
+                Err(DefaultRemoved(current_default.to_string()).into())
             } else {
                 Ok(current_default.to_string())
             }
         }
     }
 }
+
+/// A save that removes the default for new agents, named here, without naming
+/// the provider that takes its place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DefaultRemoved(pub(crate) String);
+
+impl std::fmt::Display for DefaultRemoved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Provider \"{}\" is the default for new agents and cannot be removed without picking \
+             a new default. Choose another provider as the default for new agents and try again.",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for DefaultRemoved {}
 
 struct ProviderSavePlan {
     candidate: Config,
@@ -530,6 +544,24 @@ fn build_provider_save_plan(
         provider_replacements,
         started_renames,
     })
+}
+
+/// Refuse a whole-set save of `entries` on the set `view` lists as a running dux's
+/// save would refuse it, before anything is asked or sent.
+pub(crate) fn check_provider_change(
+    view: &crate::viewmodel::ProvidersView,
+    entries: &[WireProviderEntry],
+    default_provider: Option<String>,
+) -> anyhow::Result<()> {
+    // The save's refusals read only the names it holds and its default, never their settings.
+    let mut config = Config::default();
+    config.providers.commands = view
+        .providers
+        .iter()
+        .map(|entry| (entry.name.clone(), ProviderCommandConfig::default()))
+        .collect();
+    config.defaults.provider.clone_from(&view.default_provider);
+    build_provider_save_plan(&config, entries, default_provider).map(drop)
 }
 
 /// Whether `plan` would leave `config` as it is: nothing to write.

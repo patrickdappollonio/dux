@@ -18,7 +18,7 @@ mod pending_removals;
 mod pr_sync_control;
 mod project_base;
 mod providers_save;
-pub(crate) use providers_save::plan_file_provider_save;
+pub(crate) use providers_save::{DefaultRemoved, check_provider_change, plan_file_provider_save};
 pub(crate) mod pull_requests;
 mod reload_origin;
 pub(crate) mod removal;

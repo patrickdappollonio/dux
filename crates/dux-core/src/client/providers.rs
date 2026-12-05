@@ -304,15 +304,6 @@ fn plan_remove(
     new_default: Option<&str>,
 ) -> Result<String, CliError> {
     let entry = find(view, name)?;
-    if entry.usage.is_default && new_default.is_none() {
-        return Err(CliError::new(
-            Exit::Usage,
-            format!(
-                "Provider {name} is the default for new agents, so removing it needs \
-                 --default naming the provider that takes its place."
-            ),
-        ));
-    }
     planned.entries.retain(|slot| slot.name != name);
     planned.default_provider = new_default.map(str::to_string);
     planned.notice = sessions_unseen(place, entry);
@@ -336,7 +327,8 @@ fn plan_remove(
 /// # Errors
 ///
 /// Fails when the change names a provider the set lacks, or one it already has, or
-/// removes the default for new agents without naming the one that takes its place.
+/// when a save of it would be refused, with the save's own sentence; removing the
+/// default for new agents without naming the one that takes its place is a usage error.
 pub fn plan(view: &ProvidersView, change: &Change, place: Place<'_>) -> Result<Planned, CliError> {
     let mut planned = Planned {
         notice: None,
@@ -386,6 +378,21 @@ pub fn plan(view: &ProvidersView, change: &Change, place: Place<'_>) -> Result<P
             format!("Make provider {name} the default for new agents")
         }
     };
+    crate::engine::check_provider_change(
+        view,
+        &planned.entries,
+        planned.default_provider.clone(),
+    )
+    .map_err(|refusal| match refusal.downcast_ref::<crate::engine::DefaultRemoved>() {
+        Some(crate::engine::DefaultRemoved(name)) => CliError::new(
+            Exit::Usage,
+            format!(
+                "Provider {name} is the default for new agents, so removing it needs --default \
+                 naming the provider that takes its place."
+            ),
+        ),
+        None => CliError::new(Exit::Failed, format!("{refusal:#}")),
+    })?;
     Ok(planned)
 }
 
@@ -484,13 +491,21 @@ mod tests {
         "resume_wait_timeout_ms":0,"install_hint":null,"forward_scroll":null,
         "web_dragdrop_paste":"bare"}"#;
 
-    /// The set a running dux lists: claude, and `mine`, the default for new agents,
-    /// which a project, a running agent and a tab on another agent use.
+    /// The set a running dux lists: the providers dux ships, and `mine`, the default
+    /// for new agents, which a project, a running agent and a tab on another agent use.
     fn listed() -> String {
+        let shipped: String = crate::config::default_provider_commands()
+            .iter()
+            .map(|(name, _)| {
+                format!(
+                    r#"{{"name":"{name}","built_in":true,"settings":{SETTINGS},
+                    "shipped":{SETTINGS},
+                    "usage":{{"is_default":false,"projects":[],"agents":[],"tabs":[]}}}},"#
+                )
+            })
+            .collect();
         format!(
-            r#"{{"default_provider":"mine","version":"v1","providers":[
-            {{"name":"claude","built_in":true,"settings":{SETTINGS},"shipped":{SETTINGS},
-              "usage":{{"is_default":false,"projects":[],"agents":[],"tabs":[]}}}},
+            r#"{{"default_provider":"mine","version":"v1","providers":[{shipped}
             {{"name":"mine","built_in":false,"settings":{SETTINGS},"shipped":null,
               "usage":{{"is_default":true,"projects":[{{"id":"p1","name":"web"}}],
                 "agents":[{{"id":"a1","name":"feat","running":true}}],
@@ -581,7 +596,7 @@ mod tests {
             .iter()
             .map(|entry| entry["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, ["claude"]);
+        assert_eq!(names, ["claude", "codex", "opencode", "copilot", "grok"]);
     }
 
     #[test]
@@ -604,8 +619,8 @@ mod tests {
         let saved = saves(&fake);
         assert_eq!(saved[0].path, "/api/v1/providers?force_connected=true");
         let body: serde_json::Value = serde_json::from_str(&saved[0].body).unwrap();
-        assert_eq!(body["providers"][1]["name"], "yours");
-        assert_eq!(body["providers"][1]["renamed_from"], "mine");
+        assert_eq!(body["providers"][5]["name"], "yours");
+        assert_eq!(body["providers"][5]["renamed_from"], "mine");
         assert_eq!(body["default_provider"], serde_json::Value::Null);
     }
 
@@ -656,12 +671,92 @@ mod tests {
                 Exit::Failed,
                 "no shipped values",
             ),
+            (
+                Change::Rename {
+                    from: "claude".into(),
+                    to: "mine2".into(),
+                },
+                Exit::Failed,
+                "Built-in provider \"claude\" cannot be renamed. Keep its name as \"claude\" and \
+                 edit its settings instead.",
+            ),
+            (
+                Change::Remove {
+                    name: "claude".into(),
+                    new_default: None,
+                },
+                Exit::Failed,
+                "Built-in provider \"claude\" cannot be removed. Keep \"claude\" in the list; you \
+                 can edit its settings or put back its shipped values.",
+            ),
+            (
+                Change::SetDefault {
+                    name: "nope".into(),
+                },
+                Exit::Failed,
+                "Default provider \"nope\" is not in the saved provider list. Choose an existing \
+                 provider as the default for new agents and try again.",
+            ),
+            (
+                Change::Edit {
+                    name: "mine".into(),
+                    settings: Settings {
+                        command: Some(" ".into()),
+                        ..Settings::default()
+                    },
+                    restore_shipped: false,
+                },
+                Exit::Failed,
+                "Provider \"mine\" has no command. Enter the program to run for it and try again.",
+            ),
         ] {
             let refused = planned(&client, &change).unwrap_err();
             assert_eq!(refused.exit, exit, "{change:?}");
             assert!(refused.message.contains(said), "{}", refused.message);
         }
         assert!(saves(&fake).is_empty());
+    }
+
+    /// `config.toml` in a folder of its own, with this machine's dux stopped.
+    fn stopped_with(body: &str) -> (crate::test_scratch::ScratchDir, crate::config::DuxPaths) {
+        let tmp = crate::test_scratch::ScratchDir::new();
+        let root = tmp.path();
+        let paths = crate::config::DuxPaths {
+            root: root.to_path_buf(),
+            config_path: root.join("config.toml"),
+            sessions_db_path: root.join("sessions.sqlite3"),
+            worktrees_root: root.join("worktrees"),
+            lock_path: root.join("dux.lock"),
+            socket_path: root.join("dux.sock"),
+        };
+        std::fs::write(&paths.config_path, body).unwrap();
+        (tmp, paths)
+    }
+
+    #[test]
+    fn removing_a_built_in_default_says_it_cannot_be_removed() {
+        let body = "[defaults]\nprovider = \"claude\"\n";
+        let (_tmp, paths) = stopped_with(body);
+        let stopped = StoppedDux::hold(&paths).unwrap();
+        let place = Place::File(&stopped);
+        let refused = plan(
+            &read(place).unwrap(),
+            &Change::Remove {
+                name: "claude".into(),
+                new_default: None,
+            },
+            place,
+        )
+        .unwrap_err();
+        assert_eq!(refused.exit, Exit::Failed, "{}", refused.message);
+        assert!(
+            refused
+                .message
+                .starts_with("Built-in provider \"claude\" cannot be removed."),
+            "{}",
+            refused.message
+        );
+        assert_eq!(std::fs::read_to_string(&paths.config_path).unwrap(), body);
     }
 
     #[test]
