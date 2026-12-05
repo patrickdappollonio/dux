@@ -2616,6 +2616,19 @@ fn rollback_managed_create(
     clippy::too_many_arguments,
     reason = "the create job's session, rollback, progress channel and notes, which this step of the copy reads and reports into"
 )]
+/// Report a create failed, naming no agent it was making.
+fn send_create_failed(
+    worker_tx: &Sender<WorkerEvent>,
+    create_key: &str,
+    message: crate::status_text::StatusText,
+) {
+    let _ = worker_tx.send(WorkerEvent::CreateAgentFailed {
+        status_op_id: create_key.to_string(),
+        attempted_name: None,
+        message,
+    });
+}
+
 fn handle_copy_mismatch(
     copy: PendingCopy,
     check_error: Option<anyhow::Error>,
@@ -2659,11 +2672,7 @@ fn handle_copy_mismatch(
                     ": the source moved to a different commit during creation."
                 ]
             };
-            let _ = worker_tx.send(WorkerEvent::CreateAgentFailed {
-                status_op_id: create_key.to_string(),
-                attempted_name: None,
-                message,
-            });
+            send_create_failed(worker_tx, create_key, message);
             false
         }
     }
@@ -2736,15 +2745,15 @@ fn apply_pending_copy(
                     session.directory()
                 ));
                 rollback_managed_create(repo_path, session, ownership, rollback);
-                let _ = worker_tx.send(WorkerEvent::CreateAgentFailed {
-                    status_op_id: create_key.to_string(),
-                    attempted_name: None,
-                    message: crate::status_text![
+                send_create_failed(
+                    worker_tx,
+                    create_key,
+                    crate::status_text![
                         "Failed to copy uncommitted changes from ",
                         &copy.source_desc,
                         format!(": {}", error)
                     ],
-                });
+                );
                 false
             }
         },
@@ -2800,17 +2809,17 @@ fn run_create_standalone_agent_job(
 ) {
     let folder_label = crate::home_path::shorten_home(folder);
     if !folder.is_dir() {
-        let _ = worker_tx.send(WorkerEvent::CreateAgentFailed {
-            status_op_id: create_key,
-            attempted_name: None,
-            message: crate::status_text![
+        send_create_failed(
+            worker_tx,
+            &create_key,
+            crate::status_text![
                 "Cannot create a standalone agent in ",
                 q(folder_label),
                 ": that folder does not \
                  exist, or is not a directory dux can read. Pick a folder that is already there, \
                  or start a standalone agent with only a name and dux creates a folder for it."
             ],
-        });
+        );
         return;
     }
     let Some(prepared) = prepare_standalone_launch(provider, config, worker_tx, &create_key) else {
@@ -2953,35 +2962,31 @@ fn run_create_standalone_agent_in_new_folder_job(
     let created = match crate::agent_folders::create_agent_folder_with(root, title, &checks) {
         Ok(created) => created,
         Err(crate::agent_folders::CreateAgentFolderError::Held(refusal)) => {
-            let _ = worker_tx.send(WorkerEvent::CreateAgentFailed {
-                status_op_id: create_key,
-                attempted_name: None,
-                message: refusal,
-            });
+            send_create_failed(worker_tx, &create_key, refusal);
             return;
         }
         Err(crate::agent_folders::CreateAgentFolderError::AlreadyThere(path)) => {
-            let _ = worker_tx.send(WorkerEvent::CreateAgentFailed {
-                status_op_id: create_key,
-                attempted_name: None,
-                message: crate::status_text![
+            send_create_failed(
+                worker_tx,
+                &create_key,
+                crate::status_text![
                     "The standalone agent was not created at ",
                     q(crate::home_path::shorten_home(&path)),
                     ". A folder with that name is already there. Pick another name."
                 ],
-            });
+            );
             return;
         }
         Err(crate::agent_folders::CreateAgentFolderError::Failed { path, reason }) => {
-            let _ = worker_tx.send(WorkerEvent::CreateAgentFailed {
-                status_op_id: create_key,
-                attempted_name: None,
-                message: crate::status_text![
+            send_create_failed(
+                worker_tx,
+                &create_key,
+                crate::status_text![
                     "dux could not create the folder ",
                     q(crate::home_path::shorten_home(&path)),
                     format!(" for the standalone agent, so the agent was not created: {reason}.")
                 ],
-            });
+            );
             return;
         }
     };
@@ -3040,11 +3045,7 @@ fn prepare_standalone_launch(
             "provider {} not found for a standalone create: {hint}",
             resolved.provider.as_str()
         ));
-        let _ = worker_tx.send(WorkerEvent::CreateAgentFailed {
-            status_op_id: create_key.to_string(),
-            attempted_name: None,
-            message: hint.into(),
-        });
+        send_create_failed(worker_tx, create_key, hint.into());
         return None;
     }
     match crate::config::resolve_agent_env(&config.env, &std::collections::BTreeMap::new()) {
@@ -3055,15 +3056,15 @@ fn prepare_standalone_launch(
             env,
         }),
         Err(err) => {
-            let _ = worker_tx.send(WorkerEvent::CreateAgentFailed {
-                status_op_id: create_key.to_string(),
-                attempted_name: None,
-                message: format!(
+            send_create_failed(
+                worker_tx,
+                create_key,
+                format!(
                     "Invalid global environment variables, so the standalone agent was not \
                      started: {err:#}"
                 )
                 .into(),
-            });
+            );
             None
         }
     }
