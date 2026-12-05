@@ -1,10 +1,5 @@
-//! Manual reordering of the agents list's rows, agents and project and
-//! standalone terminals together, driven by the `move-agent-*` /
-//! `move-terminal-*` palette commands and the mouse drag (the TUI's equivalent of
-//! the web's drag-to-reorder). The pure `move_in_order` helper does the list
-//! math; the `impl App` handlers apply it to the live order, switch the sort to
-//! manual, persist the agents' order, place each terminal after its agent, and
-//! keep the selection on the moved row.
+//! Manual reordering of the agents list's rows, from the `move-agent-*` and
+//! `move-terminal-*` palette commands and the mouse drag.
 
 use super::{AgentSortMode, App, LeftRow, ListSearchOrder};
 use dux_core::engine::Command;
@@ -19,9 +14,8 @@ pub(crate) enum MoveDir {
     Bottom,
 }
 
-/// Move the item at `idx` within `order` in the given direction, returning the
-/// new order. An out-of-range `idx`, or a move that is already at the relevant
-/// edge, returns the order unchanged.
+/// Move the item at `idx` within `order` in `dir`, returning the new order; an
+/// out-of-range `idx` or a move already at the edge returns it unchanged.
 pub(crate) fn move_in_order<T: Clone>(order: &[T], idx: usize, dir: MoveDir) -> Vec<T> {
     let mut out = order.to_vec();
     if idx >= out.len() {
@@ -50,11 +44,8 @@ pub(crate) fn move_in_order<T: Clone>(order: &[T], idx: usize, dir: MoveDir) -> 
     out
 }
 
-/// Move `active` to the slot `over` currently occupies, returning the new order.
-/// The cross-language twin of the web's `moveItem` (`lib/reorder.ts`), down to
-/// the no-op cases: identical ids, or an id that is not in `order`, return the
-/// order unchanged. `over`'s slot is its index in the ORIGINAL order, so
-/// dropping downward lands the moved item where the target was standing.
+/// Move `active` to the slot `over` occupies in `order`, returning the new order;
+/// identical or absent ids return it unchanged, and `over`'s slot is its original index.
 pub(crate) fn move_to_target<T: Clone + PartialEq>(order: &[T], active: &T, over: &T) -> Vec<T> {
     let mut out = order.to_vec();
     if active == over {
@@ -71,21 +62,12 @@ pub(crate) fn move_to_target<T: Clone + PartialEq>(order: &[T], active: &T, over
     out
 }
 
-/// Which gap a drop would land in, as an index into the CURRENT row order: the
-/// gap sits above the row with that index, so `0` is above the first row and
-/// `len` is below the last.
-///
-/// A drop puts the dragged row where the hovered row is standing
-/// ([`move_to_target`]), which means it ends up on the FAR side of that row:
-/// below it when the row is travelling down the list, above it when travelling
-/// up. The insertion marker is painted at this gap, so what the line promises is
-/// what the release does; the two are pinned together by a test.
+/// Which gap a drop would land in, as an index into the current row order: gap
+/// `n` sits above row `n`, so `0` is above the first row and `len` below the last.
 pub(crate) fn drop_marker_boundary(source: usize, hover: usize) -> usize {
     if hover > source { hover + 1 } else { hover }
 }
 
-/// What a move that changed nothing says: the selected row is already at the
-/// edge it was sent toward, so the order and the sort mode stay as they are.
 fn already_at_edge_message(kind: &str, dir: MoveDir) -> String {
     let edge = match dir {
         MoveDir::Up | MoveDir::Top => "top",
@@ -95,13 +77,8 @@ fn already_at_edge_message(kind: &str, dir: MoveDir) -> String {
 }
 
 impl App {
-    /// Move the selected agent within the list and switch the sort to manual
-    /// (like the web's drag-to-reorder), keeping the selection on the moved
-    /// agent. The move is made in the order the user is looking at, the same
-    /// baseline a drag uses, so under a computed sort the agent steps past the
-    /// row it is drawn next to. Guards like the rest of the palette: no selected
-    /// agent posts a status and does nothing; an already-at-the-edge move says
-    /// so and leaves the sort mode untouched.
+    /// Move the selected agent within the list, in the order the user is looking at,
+    /// and switch the sort to manual; an edge move says so and changes nothing.
     pub(crate) fn move_selected_agent(&mut self, dir: MoveDir) {
         let Some(session_id) = self.selected_session().map(|s| s.id.clone()) else {
             self.set_error("Select an agent to move.");
@@ -110,9 +87,8 @@ impl App {
         self.move_list_row(&LeftRow::Agent(session_id), dir, "agent");
     }
 
-    /// Move the selected project or standalone terminal within the list, as
-    /// [`Self::move_selected_agent`] moves an agent. Only a terminal row of the
-    /// list moves: an agent's own terminals are ordered in its dock.
+    /// Move the selected project or standalone terminal within the list; an agent's
+    /// own terminals are ordered in its dock.
     pub(crate) fn move_selected_terminal(&mut self, dir: MoveDir) {
         let Some(terminal_id) = self.selected_terminal_row() else {
             self.set_error(
@@ -144,8 +120,7 @@ impl App {
             self.set_info("Only one row in the list; nothing to reorder.");
             return;
         }
-        // A step past a row the list is not showing (a quiet agent in the
-        // collapsed tail, one a filter hides) moves nothing on screen, so the
+        // A step past a row the list is not showing moves nothing on screen, so the
         // move carries on until it passes a row the user can see.
         let shown = |order: &[LeftRow]| -> Vec<LeftRow> {
             order
@@ -176,18 +151,8 @@ impl App {
         self.apply_list_order(&order, &new_order, row);
     }
 
-    /// The complete row order a move or a drop is computed against: every agent
-    /// and every project and standalone terminal, in the order the user is
-    /// actually looking at.
-    ///
-    /// The cross-language twin of the web's `displayedSessionOrder`, and it must
-    /// stay that way: the persisted agent order is shared, so a drop made on
-    /// either surface has to mean the same thing. Every row is included, never
-    /// just the rows a live query leaves on screen, because the stored order is
-    /// total. Under a computed sort the baseline is the displayed order: the
-    /// main list as that comparator arranges it, then the quiet tail. Under
-    /// `Manual` the stored order is taken verbatim, quiet agents left
-    /// interleaved where it has them.
+    /// The complete row order a move or a drop is computed against, in the order the
+    /// user sees it; the twin of the web's `listDragBaseline`, so a drop lands alike.
     pub(crate) fn list_drag_baseline(&self) -> Vec<LeftRow> {
         let mode = AgentSortMode::from_config_str(&self.engine.config.ui.agent_sort);
         let terminal_ids = self.list_terminal_ids();
@@ -243,18 +208,8 @@ impl App {
             .collect()
     }
 
-    /// Apply a new list order: flip the sort to manual, persist the agents'
-    /// order, place each terminal after the agent it now follows, rebuild the
-    /// list, and leave the selection on `follow` (the row that moved).
-    ///
-    /// `baseline` is the order the caller computed `new_order` from, and an
-    /// order that comes back equal to it is a no-op: nothing is persisted and
-    /// the sort mode is left alone, so a drop back where it started does not
-    /// silently take the list off its computed sort.
-    ///
-    /// Every caller that reorders the list goes through here, so the manual
-    /// flip, the persisted write and the status the user reads cannot drift
-    /// apart.
+    /// Apply a new list order, switching the sort to manual, persisting the agents'
+    /// order and selecting `follow`; `new_order` equal to `baseline` is a no-op.
     pub(crate) fn apply_list_order(
         &mut self,
         baseline: &[LeftRow],
@@ -264,7 +219,6 @@ impl App {
         if new_order == baseline {
             return;
         }
-        // Switch to manual so the display honors the new order.
         let sort_changed = self.engine.config.ui.agent_sort != "manual";
         self.engine.set_agent_sort("manual");
         if sort_changed {
@@ -292,7 +246,6 @@ impl App {
                 }
             }
         }
-        // Each terminal now follows the agent above it, or leads the list.
         let mut after: Option<String> = None;
         let mut terminal_order: Vec<String> = Vec::new();
         for row in new_order {
@@ -305,8 +258,6 @@ impl App {
                 LeftRow::InactiveToggle => {}
             }
         }
-        // The terminals' own order: the list's in the new order, then every
-        // agent's dock in its own order, untouched.
         let mut docked: Vec<(&String, u64)> = self
             .engine
             .companion_terminals
@@ -322,7 +273,6 @@ impl App {
             return;
         }
         self.rebuild_left_items();
-        // The selection follows the moved row to its new place.
         if let Some(pos) = self.left_rows.iter().position(|row| row == follow) {
             self.selected_left = pos;
             self.reconcile_center_target();
