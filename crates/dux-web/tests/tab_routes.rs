@@ -977,8 +977,6 @@ async fn patch_tab_with_bad_session_id_is_unknown_session_not_unknown_tab() {
     );
 }
 
-// ── PUT /api/v1/sessions/:id/focused-tab: remembered tab-focus persistence ───
-
 #[tokio::test]
 async fn put_focused_tab_persists_and_is_readable_from_the_session() {
     let (addr, _tmp) = boot().await;
@@ -1079,8 +1077,6 @@ async fn put_focused_tab_with_bad_session_id_is_unknown_session() {
     let body = resp.text().await.unwrap();
     assert_eq!(body, "unknown session");
 }
-
-// ── WebSocket route: ownership + per-agent socket cap ────────────────────────
 
 /// An extra tab's PTY socket under the WRONG session id is rejected before the
 /// upgrade, while the owning session connects: the socket counterpart to the
