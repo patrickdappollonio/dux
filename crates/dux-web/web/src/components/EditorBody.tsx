@@ -114,7 +114,6 @@ import { cn } from "@/lib/utils"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { useMenuReason } from "@/hooks/use-menu-reason"
 import { EncodingMenuRows } from "@/components/EncodingMenuRows"
-import { LoadingPane } from "@/components/LoadingPane"
 import { Spinner } from "@/components/Spinner"
 import { EllipsisMenuTrigger } from "@/components/EllipsisMenuTrigger"
 import { LanguagePickerList } from "@/components/LanguagePickerList"
@@ -711,7 +710,11 @@ export function EditorBody({ root, standalone = false }: EditorBodyProps) {
     ) : (
       <ChunkBoundary area="editor" resetKey={path}>
         <Suspense
-          fallback={<LoadingPane />}
+          fallback={
+            <div className="flex h-full items-center justify-center text-muted-foreground">
+              <Spinner kind="ring" size="lg" />
+            </div>
+          }
         >
           <MarkdownPreview
             content={previewContent}
@@ -2348,6 +2351,13 @@ function FileContentPane({
   )
 }
 
+function LoadingPane() {
+  return (
+    <div className="flex h-full items-center justify-center text-muted-foreground">
+      <Spinner kind="ring" size="lg" />
+    </div>
+  )
+}
 
 function CenteredPane({ children }: { children: React.ReactNode }) {
   return (

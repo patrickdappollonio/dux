@@ -2,7 +2,7 @@ import { Info } from "lucide-react"
 
 import { lazy, Suspense, useRef, useState } from "react"
 
-import { LoadingPane } from "@/components/LoadingPane"
+import { Spinner } from "@/components/Spinner"
 import { ChunkBoundary } from "@/components/ChunkBoundary"
 import { ErrorLine } from "@/components/ErrorLine"
 import { Notice } from "@/components/Notice"
@@ -41,7 +41,11 @@ function ConfigEditorForm({
         {/* Outside Suspense so a failed chunk load shows the reload UI instead of hanging. */}
         <ChunkBoundary area="dialog">
           <Suspense
-            fallback={<LoadingPane />}
+            fallback={
+              <div className="flex h-full items-center justify-center text-muted-foreground">
+                <Spinner kind="ring" size="lg" />
+              </div>
+            }
           >
             <CodeEditor
               path="config.toml"
