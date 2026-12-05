@@ -1,38 +1,20 @@
-//! The per-PTY grid-change broadcast: how every socket attached to one PTY
-//! learns that its grid moved.
-//!
-//! One pty has one authoritative grid, the owner's. Every other attached browser
-//! renders the same byte stream into its own xterm, so a viewer whose grid
-//! disagrees renders wrapped and clamped garbage. The `connected` handshake
-//! carries the grid at attach time and this bus carries every change after it, so
-//! a viewer can say so on screen and heal itself with a fresh attach.
-//!
-//! A broadcast rather than a registry of sinks: every socket here runs its own
-//! `select!` loop and no sink is held elsewhere, so a registry would mean holding
-//! another task's sink and locking it across an await.
-//!
-//! Not the event bus: `pty.owner` rides `/ws/events` because surfaces with no PTY
-//! socket need it, while a grid change matters only to a client rendering that
-//! pty's bytes, and delivering it here keeps it ordered against that socket's own
-//! `connected` handshake.
+//! The per-PTY grid-change broadcast: every socket attached to one PTY learns
+//! that its grid moved. The owner's grid is authoritative, and delivering the
+//! change here keeps it ordered against that socket's own `connected` handshake.
 
 /// One applied grid change: the PTY whose grid moved and what it moved to.
-/// Cloned per receiver, so it stays three integers and a short id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PtyGridChange {
     pub(crate) pty_id: String,
     pub(crate) rows: u16,
     pub(crate) cols: u16,
-    /// The per-pty apply-order sequence stamped by `claim_for_resize` under the
-    /// owners lock. Publishes happen after that lock releases, so two ordered
-    /// applies can arrive inverted; a receiver drops any change whose seq is at or
-    /// below the newest it has seen for the pty.
+    /// Apply-order sequence stamped by `claim_for_resize` under the owners
+    /// lock; a receiver drops a change whose seq is at or below the newest seen.
     pub(crate) seq: u64,
 }
 
-/// How many grid changes a slow socket may fall behind before its receiver is told
-/// it lagged. Sized well above any realistic burst; a lagged receiver loses nothing
-/// that matters, since the next change carries the current geometry.
+/// Grid changes a slow socket may fall behind before its receiver is told it
+/// lagged; a lagged receiver resyncs on the next change, which carries the geometry.
 const PTY_GRID_CHANNEL_CAPACITY: usize = 64;
 
 /// The process-wide grid-change bus, shared by every PTY socket through
@@ -49,17 +31,14 @@ impl Default for PtyGridBus {
 }
 
 impl PtyGridBus {
-    /// Subscribe before the socket's loop starts. A receiver created after a
-    /// send does not see it, which is why every PTY socket subscribes at attach
-    /// and reads its own starting grid off the handshake instead.
+    /// Subscribe before the socket's loop starts: a receiver created after a send
+    /// does not see it, so each socket reads its starting grid off the handshake.
     pub(crate) fn subscribe(&self) -> tokio::sync::broadcast::Receiver<PtyGridChange> {
         self.tx.subscribe()
     }
 
-    /// Announce a grid change that has already been applied, after the owners lock
-    /// is released and only on the paths that really resized the child: a refused
-    /// resize changed nothing and must say nothing. `seq` is the apply-order stamp
-    /// the claim took under the lock. A send with no live receivers is not an error.
+    /// Publish after the owners lock is released, and only when the child really
+    /// resized. `seq` is the apply-order stamp the claim took; no receiver is fine.
     pub(crate) fn publish(&self, pty_id: &str, rows: u16, cols: u16, seq: u64) {
         let _ = self.tx.send(PtyGridChange {
             pty_id: pty_id.to_string(),
@@ -104,9 +83,9 @@ mod tests {
         bus.publish("s1", 24, 80, 1);
     }
 
-    /// THE INVERSION the seq exists for: the applies serialized under the
+    /// The inversion the seq exists for: the applies serialized under the
     /// owners lock (seq order), but each socket publishes after releasing it,
-    /// so the newer geometry can reach the bus FIRST and the stale one after
+    /// so the newer geometry can reach the bus first and the stale one after
     /// it. A receiver keeping a last-seen high-water mark per pty forwards the
     /// newer change and drops the stale one, so the stale geometry can never
     /// become a viewer's last word.

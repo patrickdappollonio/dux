@@ -1,19 +1,6 @@
-//! Who an HTTP request asks as when it would change a row of the agents list
-//! that a device drives, and the one answer every such refusal gets.
-//!
-//! [`identify`] wraps every route. It works out the asker once per request,
-//! the pages the request names ([`PAGE_HEADER`]: the ids those pages' terminal
-//! sockets opened with) and whether the request said to go ahead over
-//! everybody (`force_connected=true`), and keeps it in a task local for the
-//! length of the request. The engine handle reads
-//! it for every change it sends ([`RowAsker::current`]), so no route passes it
-//! along and none can leave it out; the question itself is the engine's
-//! ([`dux_core::engine::row_guard`]). A refusal is written back into the asker,
-//! and [`identify`] answers it as `423 Locked` with the engine's sentence,
-//! whatever the route made of the error.
-//!
-//! Outside a request there is no asker: a change sent from there is judged as
-//! a client naming no page, which a driven row refuses.
+//! Who an HTTP request asks as when it would change a driven row, and the one
+//! answer every such refusal gets. [`identify`] keeps the asker in a task local
+//! the engine reads; a refusal becomes `423 Locked` with the engine's sentence.
 
 use std::sync::{Arc, Mutex};
 
@@ -26,9 +13,8 @@ use dux_core::pty_owners::PageId;
 
 use crate::rest_common::{ForceConnectedQuery, RouteRejection};
 
-/// Names the pages a request acts as, comma separated: the sender's own, and
-/// for an editor tab the page that opened it. A page id is a capability, the
-/// same one a terminal socket presents as `?page=`.
+/// Names the pages a request acts as, comma separated: the sender's own, and for
+/// an editor tab the page that opened it. A page id is a capability.
 pub(crate) const PAGE_HEADER: &str = "x-dux-page";
 
 /// The most pages one request may name; the rest are not read.
@@ -84,9 +70,8 @@ impl RowAsker {
         self.refusal().get_or_insert(sentence);
     }
 
-    /// Reword the refusal this request will be answered with, when it has one:
-    /// for a route that had applied part of the request before the refusal,
-    /// which the engine's sentence cannot know. Answers whether there was one.
+    /// Reword the refusal this request will be answered with, for a route that
+    /// applied part of the request before the refusal; answers whether there was one.
     pub(crate) fn amend_refusal(&self, reword: impl FnOnce(&str) -> String) -> bool {
         let mut refusal = self.refusal();
         match refusal.as_deref().map(reword) {

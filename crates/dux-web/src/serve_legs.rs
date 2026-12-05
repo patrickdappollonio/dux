@@ -1,19 +1,7 @@
 //! Per-leg listener lifecycle: the shutdown primitive every serve path shares,
-//! the registry of live legs and their individual stop lanes, and the Tailscale
-//! interface watcher that adds and drops the Tailscale leg while dux keeps
-//! serving.
-//!
-//! dux serves one router on several listeners: the REQUIRED one the operator named
-//! and the BEST-EFFORT Tailscale one. A required listener dying means the server is
-//! over; the Tailscale one dying is a suspended laptop or a restarted daemon. So
-//! each listener gets its own stop lane and its own failure verdict, and one leg can
-//! end without taking the server with it.
-//!
-//! - A PARENT trip (a signal, a required leg's death, the flip's engine loop
-//!   returning) fans out over every leg lane, so nothing holds a socket afterwards.
-//! - A LEG trip stops exactly one listener and leaves the parent alone.
-//!
-//! Every serve future waits on both its own lane and the parent's.
+//! the registry of live legs and their stop lanes, and the Tailscale interface
+//! watcher. A parent trip fans out over every leg lane; a leg trip stops one
+//! listener and leaves the parent alone.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -29,39 +17,16 @@ use dux_core::tailscale::{TailscaleIdentity, TailscaleUnavailable};
 /// sentences name as a chip.
 const FUNNEL_STATUS: &str = "tailscale funnel status";
 
-/// How often the watcher asks whether the Tailscale address is there. A constant
-/// rather than a setting: an implementation cadence, well inside the time a person
-/// takes to notice a laptop is back and reach for a browser, paying for one bounded
-/// local call per period.
-///
-/// A look is one `tailscale ip`, measured at 5 to 19 ms on the machine this was
-/// written on, so looking this often costs nothing worth naming.
-///
-/// This period is also the flap debounce, and there is deliberately no second
-/// hysteresis window: an interface appearing and disappearing faster than this
-/// produces at most one transition per period, and one slower than this is not
-/// flapping, it is changing.
+/// How often the watcher asks whether the Tailscale address is there; a constant
+/// because it is an implementation cadence, and also the flap debounce.
 pub(crate) const WATCH_PERIOD: Duration = Duration::from_secs(5);
 
-/// How long the watcher parks between checks of the stop flag. Small enough that
-/// serving can end promptly, large enough that waiting costs a wakeup a second
-/// and nothing else.
+/// How long the watcher parks between checks of the stop flag: small enough to end
+/// serving promptly, large enough that a wait costs a wakeup a second.
 const WATCH_SLICE: Duration = Duration::from_millis(250);
 
 /// The one serve-shutdown primitive every serve path shares: first-error
-/// bookkeeping, the parent lane every listener awaits, and the per-leg lanes, so a
-/// dying listener winds its siblings down identically everywhere while a
-/// best-effort leg can still be stopped alone.
-///
-/// - `failed` is armed once (compare-exchange) so the FIRST failing REQUIRED
-///   listener is the one that records the returned error and is reported.
-/// - `error` holds that first error, surfaced to the caller after wind-down.
-/// - `shutdown_tx` is the parent lane, flipped on a required failure or a normal
-///   SIGINT/SIGTERM. Tripping it stops the whole server, legs included.
-/// - `legs` maps each live listener's address to its own stop lane.
-/// - `tailscale_watched` records whether an interface watcher is running for this
-///   serve, which is the one thing a dying best-effort leg needs to know to say
-///   truthfully whether it is coming back.
+/// bookkeeping, the parent lane every listener awaits, and the per-leg lanes.
 #[derive(Clone)]
 pub(crate) struct ServeShutdown {
     failed: Arc<AtomicBool>,
@@ -72,11 +37,8 @@ pub(crate) struct ServeShutdown {
 }
 
 impl ServeShutdown {
-    /// `tailscale_watched` is the serve's live watcher flag, which starts at
-    /// [`TailscaleMode::watches_interface`] for this run and moves with a live
-    /// mode change. The registry deliberately knows nothing about config modes,
-    /// so the serve path states the fact once here instead of every leg
-    /// restating it.
+    /// `tailscale_watched` is the serve's live watcher flag: the registry knows
+    /// nothing about config modes, so the serve path states the fact once here.
     pub(crate) fn new(tailscale_watched: Arc<AtomicBool>) -> Self {
         let (shutdown_tx, _shutdown_rx) = tokio::sync::watch::channel(false);
         Self {
@@ -100,16 +62,14 @@ impl ServeShutdown {
         self.shutdown_tx.subscribe()
     }
 
-    /// Whether a REQUIRED serve task has recorded a failure (polled by the flip's
-    /// engine-loop control closure to exit the loop). A best-effort leg's death
-    /// never arms this.
+    /// Whether a required serve task has recorded a failure; a best-effort leg's
+    /// death never arms this.
     pub(crate) fn is_failed(&self) -> bool {
         self.failed.load(Ordering::SeqCst)
     }
 
-    /// Register a leg and return its own stop lane receiver. Registering an
-    /// address that is somehow already registered replaces the old lane after
-    /// tripping it, so no listener is ever left with nothing able to stop it.
+    /// Register a leg and return its stop lane; an address already registered has
+    /// its old lane tripped and replaced, so no listener is left unstoppable.
     pub(crate) fn register_leg(&self, addr: SocketAddr) -> tokio::sync::watch::Receiver<bool> {
         let (tx, rx) = tokio::sync::watch::channel(false);
         if let Ok(mut legs) = self.legs.lock()
@@ -120,7 +80,7 @@ impl ServeShutdown {
         rx
     }
 
-    /// Stop ONE leg: trip its lane and forget it. Returns whether a live leg was
+    /// Stop one leg: trip its lane and forget it. Returns whether a live leg was
     /// there to stop. The parent lane is untouched, which is the whole point.
     pub(crate) fn stop_leg(&self, addr: SocketAddr) -> bool {
         let Ok(mut legs) = self.legs.lock() else {
@@ -142,16 +102,8 @@ impl ServeShutdown {
         }
     }
 
-    /// Every address a leg is serving right now, loopback first and then in
-    /// address order. `None` means the registry could NOT be read, which is a
-    /// different answer from an empty list: a serve whose legs have all gone
-    /// really is reachable nowhere, and a caller that treats the two alike shows
-    /// an address nothing is listening on.
-    ///
-    /// The registry is the one live answer, which is what makes it the right
-    /// source for an address list a surface keeps on screen: the list handed to a
-    /// serve at start is a snapshot of that moment, and the Tailscale leg comes
-    /// and goes underneath it.
+    /// Every address a leg is serving now; `None` means the registry could not be
+    /// read, different from an empty list.
     pub(crate) fn leg_addrs(&self) -> Option<Vec<SocketAddr>> {
         let legs = self.legs.lock().ok()?;
         let mut addrs: Vec<SocketAddr> = legs.keys().copied().collect();
@@ -167,18 +119,14 @@ impl ServeShutdown {
         panic!("poisoning the leg registry on purpose");
     }
 
-    /// Whether a live leg is registered for `addr`. The registry is the ONE answer
-    /// to "is dux actually serving this address", so the serve loop reconciles its
-    /// watcher-facing bookkeeping against it rather than keeping a second truth.
+    /// Whether a live leg is registered for `addr`; the serve loop reconciles its
+    /// bookkeeping against this one answer.
     pub(crate) fn has_leg(&self, addr: SocketAddr) -> bool {
         self.legs.lock().is_ok_and(|legs| legs.contains_key(&addr))
     }
 
-    /// Trigger a graceful, non-error wind-down of the WHOLE server: the parent
-    /// lane plus every registered leg lane. Fanning out matters because a leg
-    /// added after the serve started (the Tailscale watcher's doing) waits on its
-    /// own lane, and a teardown that only tripped the parent would leave that
-    /// listener holding its socket into whatever came next. Idempotent.
+    /// Trigger a graceful, non-error wind-down of the whole server: the parent lane
+    /// plus every registered leg lane, so a leg added later stops too. Idempotent.
     pub(crate) fn trigger(&self) {
         let _ = self.shutdown_tx.send(true);
         if let Ok(mut legs) = self.legs.lock() {
@@ -193,11 +141,8 @@ impl ServeShutdown {
         self.error.lock().ok().and_then(|mut slot| slot.take())
     }
 
-    /// Record a REQUIRED serve task's failure exactly once and wind the whole
-    /// server down. The FIRST caller wins: it stores the error and is the one
-    /// reported; later callers no-op the error slot. Always trips the parent lane
-    /// (and therefore every leg) so the remaining listeners stop too. Returns
-    /// `true` when this call was the first-error winner.
+    /// Record a required serve task's failure exactly once and wind the whole server
+    /// down; the first caller stores the error, later ones only trip the parent.
     pub(crate) fn record_failure(&self, err: anyhow::Error) -> bool {
         let first = self
             .failed
@@ -210,13 +155,8 @@ impl ServeShutdown {
         first
     }
 
-    /// Record a BEST-EFFORT leg's death: log it, mark the leg down, and let the
-    /// server carry on. Deliberately NOT a parent trip and NOT an error: the
-    /// whole reason a leg is best-effort is that losing it is not losing the
-    /// server, and the Tailscale leg is the one users lose routinely.
-    ///
-    /// Answers with the sentence it logged, because the caller owes the same one
-    /// to the surfaces and computing it twice is how the two drift apart.
+    /// Record a best-effort leg's death: log it, forget the leg, and let the server
+    /// carry on. Answers with the sentence it logged.
     pub(crate) fn record_best_effort_failure(
         &self,
         addr: SocketAddr,
@@ -230,20 +170,12 @@ impl ServeShutdown {
     }
 }
 
-/// The keyed-status key the Tailscale leg's health is reported under.
-///
-/// One key for the whole leg, deliberately: a leg that comes back is the answer
-/// to the warning that it went away, and on one key the good news replaces the
-/// bad rather than sitting under it.
+/// The keyed-status key the Tailscale leg's health is reported under; one key, so a
+/// leg that comes back replaces its own warning rather than sitting under it.
 pub(crate) const TAILSCALE_LEG_KEY: &str = "tailscale-leg";
 
-/// The lane a serve uses to tell BOTH surfaces about its Tailscale leg.
-///
-/// The console is `dux server`'s terminal and nothing else: a leg that died
-/// while the background server serves under a terminal UI wrote to a console
-/// nobody was looking at, and the browsers were never told at all. The engine's
-/// worker lane is the one road to both, so these facts travel it as well as the
-/// console line, which stays exactly as it was.
+/// The lane a serve uses to tell both surfaces about its Tailscale leg: the console
+/// line and the engine's worker lane, the one road to both.
 #[derive(Clone, Default)]
 pub(crate) struct LegStatus {
     handle: Option<crate::engine_actor::EngineHandle>,
@@ -252,17 +184,8 @@ pub(crate) struct LegStatus {
     coalescer: Arc<std::sync::Mutex<LegCoalescer>>,
 }
 
-/// How long the leg must hold a new state before dux says it changed.
-///
-/// One second longer than one [`WATCH_PERIOD`], which is what makes it a dwell
-/// rather than a second name for the watcher's cadence: an interface that has
-/// not outlived a whole period is one the watcher is still changing its mind
-/// about. A wedged probe stretches a cycle past the dwell, which only costs the
-/// coalescing, never a wrong sentence.
-///
-/// The console line and the log stay immediate; this delays only what the
-/// surfaces are told, because every sentence lands on one key and a toast
-/// re-raised on a fixed id restarts its window instead of expiring.
+/// How long the leg holds a new state before dux says it changed: one second longer
+/// than a watch period, so it outlives the watcher's own cadence.
 pub(crate) const LEG_SETTLE_DWELL: Duration =
     Duration::from_secs(WATCH_PERIOD.as_secs().saturating_add(1));
 
@@ -273,9 +196,8 @@ struct PendingLegTransition {
     message: StatusText,
 }
 
-/// Collapses a flapping leg into one sentence: nothing is said until a state has
-/// held for [`LEG_SETTLE_DWELL`], and a transition that lands inside another's
-/// dwell says once that the interface is unstable.
+/// Collapses a flapping leg into one sentence: nothing is said until a state holds
+/// for the dwell, and a transition inside another's dwell says the interface is unstable.
 #[derive(Default)]
 struct LegCoalescer {
     pending: Option<PendingLegTransition>,
@@ -430,9 +352,8 @@ impl LegStatus {
         self.lock().deadline()
     }
 
-    /// Say something about this machine's tailnet NAME (a rename, a serve route,
-    /// Funnel). Posted at once on its own key: these are not interface flaps, so
-    /// nothing here is held for a dwell.
+    /// Say something about this machine's tailnet name (a rename, a serve route,
+    /// Funnel); posted at once on its own key, since these are not interface flaps.
     pub(crate) fn identity_news(
         &self,
         tone: dux_core::statusline::StatusTone,
@@ -497,13 +418,8 @@ pub(crate) enum WatchScope {
     NameOnly,
 }
 
-/// What to say when a BEST-EFFORT (Tailscale) leg's accept loop dies mid-run.
-///
-/// `watched` is what makes the second half honest. On `auto` a watcher is running
-/// and the serve loop clears its bound bookkeeping when the leg's task ends, so
-/// the next watch period really does bind it again; on `yes` nothing is watching
-/// and the leg is down for the rest of the run, so the message has to name the
-/// two ways out instead of promising a recovery that never arrives.
+/// What to say when a best-effort leg's accept loop dies mid-run; `watched` decides
+/// whether the message promises a re-bind or names the two ways out.
 pub(crate) fn best_effort_death_warning(
     addr: SocketAddr,
     err: &anyhow::Error,
@@ -531,9 +447,8 @@ pub(crate) fn best_effort_death_warning(
     ]
 }
 
-/// Await either the parent lane or this leg's own lane, whichever trips first.
-/// Every serve future waits on both, so a per-leg stop and a whole-server
-/// teardown both reach it. A wakeup-driven await, no sleep-poll.
+/// Await either the parent lane or this leg's own lane, whichever trips first; every
+/// serve future waits on both, with no sleep-poll.
 pub(crate) async fn wait_for_leg_shutdown(
     parent: tokio::sync::watch::Receiver<bool>,
     leg: tokio::sync::watch::Receiver<bool>,
@@ -556,9 +471,8 @@ pub(crate) async fn wait_for_shutdown(mut rx: tokio::sync::watch::Receiver<bool>
 
 // ── The Tailscale watcher ──────────────────────────────────────────────────
 
-/// What the watcher asks the serve loop to do with the LEG. One command per
-/// detect period at most, except a genuine address CHANGE, which is an unbind and
-/// a bind of the same leg and is sent as both.
+/// What the watcher asks the serve loop to do with the leg: at most one command per
+/// detect period, except a genuine address change, sent as an unbind and a bind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LegCommand {
     /// The Tailscale interface is there at this address: bind and serve it,
@@ -574,30 +488,24 @@ pub(crate) enum LegCommand {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum WatchEvent {
     Leg(LegCommand),
-    /// This machine's name on the tailnet, or the `tailscale serve` routes that
-    /// end at dux, changed: a first look, a tailnet rename, a serve route added
-    /// or removed. The serve loop moves the Host guard and the shown URLs.
+    /// This machine's tailnet name, or the `tailscale serve` routes ending at dux,
+    /// changed; the serve loop moves the Host guard and the shown URLs.
     Identity(TailscaleIdentity),
-    /// A look at the identity FAILED, and why. The serve loop stops admitting
-    /// the name until a look succeeds again (the look that failed is the one
-    /// that would have seen a Funnel switched on), and the reason decides the
-    /// Funnel state: no CLI or no daemon means nothing can be published, while
-    /// a CLI that fails leaves it unknown.
+    /// A look at the identity failed. The serve loop stops admitting the name until a
+    /// look succeeds, and the reason decides the Funnel state.
     IdentityFailed(TailscaleUnavailable),
 }
 
-/// The step one detect period implies, given what is bound now and what was just
-/// detected. Pure, so every transition (including the ones that are hard to
-/// arrange with a real interface) is a unit test.
+/// The step one detect period implies, given what is bound and what was just
+/// detected; pure, so every transition is a unit test.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LegStep {
     /// Nothing changed. The overwhelmingly common case.
     Nothing,
     Bind(SocketAddr),
     Unbind(SocketAddr),
-    /// The Tailscale address itself changed. Both halves are sent in this one
-    /// period, because leaving a listener on an address the machine no longer has
-    /// is worse than doing two things at once.
+    /// The Tailscale address changed; both halves are sent in one period, because
+    /// leaving a listener on an address the machine no longer has is worse.
     Rebind {
         old: SocketAddr,
         new: SocketAddr,
@@ -615,14 +523,8 @@ pub(crate) fn plan_leg_step(bound: Option<SocketAddr>, desired: Option<SocketAdd
     }
 }
 
-/// The address the Tailscale leg WANTS to be at, given a detection result and the
-/// primary listener, or `None` when there should be no leg.
-///
-/// A detected address is refused as a leg when the primary listener already
-/// covers it: a wildcard primary (`0.0.0.0` / `::`) is listening on every
-/// interface including this one, and a primary bound to the Tailscale address
-/// itself plainly is it. Binding a second listener on the same address would just
-/// fail with EADDRINUSE once a period, forever.
+/// The address the Tailscale leg wants, or `None` when the primary already covers it:
+/// a wildcard primary listens everywhere, and one on the address is the leg.
 pub(crate) fn desired_leg(
     primary: SocketAddr,
     detected: Result<IpAddr, TailscaleUnavailable>,
@@ -650,9 +552,8 @@ pub(crate) enum ModeStep {
     StartWatcher { probe_now: bool },
     /// Accept (or stop accepting) Tailscale IP literals in the Host guard.
     SetHostLiterals(bool),
-    /// Let go of this machine's tailnet name: the Host guard stops admitting it
-    /// and no surface offers a URL built on it. A later mode that wants
-    /// Tailscale reads it afresh.
+    /// Let go of this machine's tailnet name: the Host guard stops admitting it and
+    /// no surface offers a URL built on it.
     ForgetIdentity,
     /// This run was started with `--no-tailscale`, so nothing is done to the
     /// listeners.
@@ -669,12 +570,8 @@ pub enum NoTailscaleFlag {
     Absent,
 }
 
-/// The steps a live mode change implies. Pure, so the whole transition matrix is
-/// a unit test rather than nine socket-holding integration cases.
-///
-/// The Host-literal step comes BEFORE the bind on the way up and AFTER the
-/// unbind on the way down, so there is never a window where dux is serving a
-/// Tailscale address its own Host guard refuses.
+/// The steps a live mode change implies; the Host-literal step comes before the bind
+/// and after the unbind, so dux never serves an address its own guard refuses.
 pub(crate) fn plan_mode_change(
     prev: TailscaleMode,
     next: TailscaleMode,
@@ -685,11 +582,8 @@ pub(crate) fn plan_mode_change(
         return vec![ModeStep::Refuse];
     }
     let mut steps = Vec::new();
-    // `StartWatcher` replaces the watcher it finds, so a plan that ends in one
-    // needs no stop of its own; two stops would mint two generations and leave
-    // the new watcher's commands looking stale.
-    // Every mode but `no` runs a watcher (`yes` one for the name alone), so any
-    // of them leaving for a mode other than `auto` stops it.
+    // `StartWatcher` replaces the watcher it finds, so a plan ending in one needs no
+    // stop; every mode but `no` runs a watcher, so leaving for another mode stops it.
     if prev.wants_tailscale() && !matches!(next, TailscaleMode::Auto) {
         steps.push(ModeStep::StopWatcher);
     }
@@ -713,29 +607,16 @@ pub(crate) fn plan_mode_change(
     steps
 }
 
-/// Everything the watch loop is handed: where the leg would listen, how often to
-/// look, the two probes, the two answers the serve loop currently holds, and the
-/// two ways back to it.
-///
-/// Every collaborator is injected so the whole loop is testable with no Tailscale
-/// binary, no sockets and no clock: `detect` is the address probe and `identify`
-/// the name probe, `bound` and `known_identity` report what the serve loop holds
-/// (so a FAILED bind is retried next period rather than being lost, and an
-/// identity is only sent when it differs), `emit` hands a command to the serve
-/// loop and returns false when nobody is listening any more, and `stop` ends the
-/// loop.
+/// Everything the watch loop is handed, every collaborator injected, so the loop is
+/// testable with no Tailscale binary, sockets or clock.
 pub(crate) struct Watch<'a> {
     pub(crate) primary: SocketAddr,
     pub(crate) period: Duration,
-    /// Whether the loop starts by probing or by SLEEPING. A watcher started at
-    /// serve time sleeps: the startup bind answered the same question a moment
-    /// ago. A watcher started by a live switch to `auto` probes, because the
-    /// gesture that started it needs an outcome to report.
+    /// Whether the loop starts by probing or sleeping; a live switch to `auto` probes
+    /// so the command has an outcome, while a watcher started at serve time sleeps.
     pub(crate) probe_first: bool,
-    /// Whether this watcher looks for the ADDRESS at all. `auto` does; `yes`
-    /// looked once and does not, but it still watches the NAME for as long as
-    /// the Host guard may admit it, because a Funnel switched on later has to
-    /// be noticed whatever the address rule says.
+    /// Whether this watcher looks for the address; `yes` looked once but still watches
+    /// the name, since a Funnel switched on later must be noticed.
     pub(crate) addresses: bool,
     pub(crate) detect: &'a dyn Fn() -> Result<IpAddr, TailscaleUnavailable>,
     pub(crate) identify: &'a dyn Fn() -> Result<TailscaleIdentity, TailscaleUnavailable>,
@@ -745,18 +626,8 @@ pub(crate) struct Watch<'a> {
     pub(crate) stop: &'a dyn Fn() -> bool,
 }
 
-/// Run the watch loop: poll the detectors, compare against what the serve loop
-/// holds, emit at most one transition per period, and stop when `stop` says
-/// serving is over.
-///
-/// An identity the serve loop does not have yet is looked up BEFORE the first
-/// park even on a watcher that otherwise sleeps first: the address was answered
-/// by the startup bind, the name was not, and a browser on the `MagicDNS` name
-/// must not be refused for a whole period because of it.
-///
-/// `stop` is consulted again after each probe and before its emit: a detection
-/// can take seconds, and a watcher stopped during one must not hand the serve
-/// loop a command for the mode it just left.
+/// Run the watch loop: poll the detectors, compare against what the serve loop holds,
+/// emit at most one transition per period, and stop when `stop` says serving is over.
 pub(crate) fn watch_tailscale(w: &Watch<'_>) {
     let mut immediate = w.probe_first;
     if !immediate && (w.known_identity)().is_none() && !identity_step(w) {
@@ -798,13 +669,8 @@ pub(crate) fn watch_tailscale(w: &Watch<'_>) {
     }
 }
 
-/// One look at the identity. Answers false when the watcher should end.
-///
-/// A look that failed after one had succeeded is reported as
-/// [`WatchEvent::IdentityFailed`], so the name stops being admitted until a look
-/// succeeds again. Failing closed costs a tailnet browser the name for one
-/// period when the daemon hiccups; failing open would keep admitting a name
-/// whose Funnel state nobody could read.
+/// One look at the identity; false when the watcher should end. A failed look is
+/// reported so the name stops being admitted rather than trusted stale.
 fn identity_step(w: &Watch<'_>) -> bool {
     let identity = match (w.identify)() {
         Ok(identity) => identity,
@@ -842,11 +708,8 @@ fn park(period: Duration, stop: &dyn Fn() -> bool) -> bool {
 
 // ── What the identity means ─────────────────────────────────────────────
 
-/// The keyed-status key news about this machine's tailnet NAME is reported
-/// under: a rename, a `tailscale serve` route arriving or leaving, Funnel.
-///
-/// Its own key rather than [`TAILSCALE_LEG_KEY`], because the leg key is
-/// coalesced against a flapping interface and a rename is not a flap.
+/// The keyed-status key news about this machine's tailnet name is reported under; its
+/// own key, because the leg key is coalesced against a flapping interface.
 pub(crate) const TAILSCALE_IDENTITY_KEY: &str = "tailscale-identity";
 
 /// Whether a password is set right now, which decides what a Funnel means.
@@ -869,17 +732,8 @@ impl Password {
     }
 }
 
-/// The name the Host guard admits for this identity: this machine's `MagicDNS`
-/// name, only when Tailscale assigned it (under the tailnet's `.ts.net`
-/// suffix), and never while Funnel is switched on for ANYTHING on this machine
-/// with no password set.
-///
-/// With no password a Funnel withdraws the name so dux does not offer one a
-/// Funnel is using while nothing would stop its visitors. With a password the
-/// name stays, because a Funnel's visitors must reach the login page, and the
-/// password is what stops them (`crate::auth`). A name from another control
-/// server sits in a domain its operator chose, so it goes through
-/// `allowed_hosts` instead.
+/// The name the Host guard admits for this identity: this machine's `MagicDNS` name,
+/// only when Tailscale assigned it, and never while a Funnel is on with no password.
 pub(crate) fn admitted_own_name(
     identity: &TailscaleIdentity,
     password: Password,
@@ -925,15 +779,8 @@ impl TailnetUrls {
     }
 }
 
-/// Work out the tailnet URLs from the legs dux is serving right now, the
-/// identity the watcher last read, and whether the mode wants Tailscale at all.
-///
-/// - `ip`: the first leg on a Tailscale address.
-/// - `name`: the `MagicDNS` name, when the mode wants Tailscale, `MagicDNS` is on,
-///   the Host guard admits the name, and some leg listens where the name
-///   resolves (a Tailscale address, or every address).
-/// - `serve`: the serve routes, under the same mode and guard conditions but
-///   regardless of the legs, because `tailscale serve` proxies to loopback.
+/// Work out the tailnet URLs from the legs dux serves now, the identity last read,
+/// and whether the mode wants Tailscale.
 pub(crate) fn tailnet_urls(
     legs: &[SocketAddr],
     identity: Option<&TailscaleIdentity>,
@@ -974,13 +821,8 @@ pub(crate) fn tailnet_urls(
     }
 }
 
-/// The one-time tip that `tailscale serve` would give dux an HTTPS address,
-/// when `MagicDNS` is on and no serve route ends at dux yet.
-///
-/// The tip names the exact command and says that dux never runs it: serving is
-/// a persistent change to the machine, and the choice belongs to whoever owns
-/// it. Where HTTPS certificates are off for the tailnet, the tip says to switch
-/// them on first, because the command fails without them.
+/// The one-time tip that `tailscale serve` would give dux an HTTPS address, naming the
+/// exact command dux never runs; where HTTPS certificates are off it says to switch on.
 pub(crate) fn serve_hint(identity: &TailscaleIdentity, port: u16) -> Option<String> {
     if !identity.status.magic_dns_enabled || !identity.serve.is_empty() || identity.funnel {
         return None;
@@ -1000,12 +842,8 @@ pub(crate) fn serve_hint(identity: &TailscaleIdentity, port: u16) -> Option<Stri
     ))
 }
 
-/// The sentences one identity change is worth, in order, each with its tone.
-///
-/// A first look says nothing but a Funnel warning: whatever the first look
-/// found is what dux starts with, and the startup banner (or the URL list) is
-/// where that is said. After that: a rename, each serve route that arrived or
-/// left, and Funnel switching on or off.
+/// The sentences one identity change is worth: a Funnel warning on the first look,
+/// then a rename, each serve route that arrived or left, and Funnel on or off.
 pub(crate) fn identity_news(
     previous: Option<&TailscaleIdentity>,
     next: &TailscaleIdentity,
@@ -1014,9 +852,8 @@ pub(crate) fn identity_news(
     use dux_core::statusline::StatusTone;
     let password_set = password == Password::Set;
     let mut news: Vec<(StatusTone, StatusText)> = Vec::new();
-    // A Funnel that forwards to dux's port is the Funnel state's news (see
-    // `funnel_state_news`), said once there; this only speaks for a Funnel elsewhere,
-    // which withdraws the name and nothing more.
+    // A Funnel that forwards to dux's port is the Funnel state's news, said once
+    // there; this only speaks for a Funnel elsewhere, which withdraws the name.
     let name_funnel = |id: &TailscaleIdentity| id.funnel && !id.funnel_to_dux;
     let funnel_before = previous.is_some_and(name_funnel);
     let funnel_now = name_funnel(next);
@@ -1043,9 +880,8 @@ pub(crate) fn identity_news(
         ));
     }
 
-    // Said from what the Host guard ADMITS, not from what Tailscale reports: a
-    // name dux never answered to (a Headscale domain, a name under Funnel) is
-    // nobody's news.
+    // Said from what the Host guard admits, not what Tailscale reports: a name dux
+    // never answered to is nobody's news.
     match (admitted_before.as_deref(), admitted_now.as_deref()) {
         (Some(old), Some(new)) if old != new => news.push((
             StatusTone::Info,
@@ -1131,9 +967,8 @@ fn serve_route_news(
 ) -> Vec<(dux_core::statusline::StatusTone, StatusText)> {
     use dux_core::statusline::StatusTone;
     let mut news = Vec::new();
-    // Measured against EVERY route the previous look had, Funnel or not: a
-    // route that only stopped being published is not a new one, and the
-    // Funnel sentence in `identity_news` already said what changed about it.
+    // Measured against every route the previous look had, so a route that only
+    // stopped being published is not a new one.
     let before: Vec<&str> = served_urls(previous);
     let before_any: Vec<&str> = previous.serve.iter().map(|r| r.url.as_str()).collect();
     let after: Vec<&str> = served_urls(next);
@@ -1161,21 +996,16 @@ fn serve_route_news(
     news
 }
 
-/// Why the Funnel state moved, for the one case where that changes the sentence: a
-/// lift to open after a look that SAW no Funnel, against one made because
-/// Tailscale is not running here at all, or not installed (nothing was
-/// confirmed then).
+/// Why the Funnel state moved, for the one case where the sentence differs: a lift
+/// after a look that saw no Funnel, against one made because Tailscale is not here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Because {
     Look,
     NoTailscaleHere,
 }
 
-/// Said once at start when dux runs inside a container and its checks find no
-/// Tailscale there. dux serves: a Tailscale outside the container is invisible
-/// from in here, and publishing a containerised dux through one is a setup the
-/// operator chose, so this says what dux cannot know and what that means rather
-/// than refusing.
+/// Said once at start when dux runs in a container and sees no Tailscale there; it
+/// serves, because a Tailscale outside the container is invisible from in here.
 pub(crate) fn container_warning(password: Password) -> StatusText {
     let consequence: StatusText = if password == Password::Set {
         "so if anything outside could publish it, set [server.auth] require = \"everywhere\": \
@@ -1198,17 +1028,8 @@ pub(crate) fn container_warning(password: Password) -> StatusText {
     ]
 }
 
-/// Where a FAILED look leaves the Funnel state.
-///
-/// - A Funnel already seen stays one through anything that is not a look that
-///   SEES it gone: a daemon outage, a CLI that fails. Only a successful look
-///   clears it.
-/// - An unknown answer (the CLI failed, timed out, could not reach a daemon, or
-///   is missing while Tailscale is evidently here) is unknown, from open too,
-///   not only before the first look; loopback is not trusted meanwhile.
-/// - An answer: no Tailscale here at all, or a daemon the CLI says is not
-///   running, with nothing else of Tailscale on the machine (the probe reports
-///   these only then). Nothing can publish dux, so loopback is this machine.
+/// Where a failed look leaves the Funnel state: a Funnel already seen stays one
+/// through anything short of a look that sees it gone; an unknown answer stays unknown.
 pub(crate) fn funnel_state_after_failure(
     current: crate::exposure::FunnelState,
     reason: &TailscaleUnavailable,
@@ -1226,7 +1047,7 @@ pub(crate) fn funnel_state_after_failure(
     }
 }
 
-/// Where a SUCCESSFUL look leaves the Funnel state: a Funnel while one publishes
+/// Where a successful look leaves the Funnel state: a Funnel while one publishes
 /// dux, with its own way out when the node is down and the Funnel only saved.
 pub(crate) fn funnel_state_after_look(
     identity: &TailscaleIdentity,
@@ -1239,11 +1060,8 @@ pub(crate) fn funnel_state_after_look(
     }
 }
 
-/// What one change of the Funnel state is worth saying, if anything. Quiet
-/// when the first look finds nothing (the expected outcome) or nothing changed.
-/// What a Funnel means depends on whether a password is set: with one, its
-/// visitors and this machine's own requests must sign in; with none, dux serves
-/// them and says so loudly.
+/// What one change of the Funnel state is worth saying, if anything; a Funnel's
+/// meaning depends on whether a password is set.
 pub(crate) fn funnel_state_news(
     before: crate::exposure::FunnelState,
     after: crate::exposure::FunnelState,
@@ -1371,8 +1189,7 @@ pub(crate) fn not_checking_tailscale(flag: NoTailscaleFlag) -> String {
 }
 
 /// What dux says when a switch to `tailscale = "no"` stops it checking: loopback
-/// stays the network from then on, because dux keeps distrusting whenever it
-/// cannot check.
+/// stays the network from then on, because dux keeps distrusting when it cannot check.
 pub(crate) fn no_longer_checking_funnel() -> String {
     "[server] tailscale is now \"no\", so dux no longer checks for a Tailscale Funnel or \
      forward, and from now on counts requests that reach it over loopback as the network: \
@@ -1393,17 +1210,12 @@ fn served_urls(identity: &TailscaleIdentity) -> Vec<&str> {
 
 // ── The live mode lane ───────────────────────────────────────────
 
-/// Depth of the mode-request lane. A person changing a tri-state, so anything
-/// above a couple of slots is theatre; the bound keeps a wedged serve loop from
-/// letting a caller grow memory.
+/// Depth of the mode-request lane; anything above a couple of slots is theatre, and
+/// the bound keeps a wedged serve loop from letting a caller grow memory.
 const MODE_REQUEST_QUEUE: usize = 8;
 
-/// How long a caller waits for the serve loop to answer a mode change.
-///
-/// Slightly above [`dux_core::tailscale::DETECT_TIMEOUT`], because a `yes` runs
-/// one bounded detection before it can say anything. No surface may wait longer
-/// than this: the TUI resolves a status op on the answer and a browser holds a
-/// request open for it.
+/// How long a caller waits for the serve loop to answer a mode change; slightly
+/// above `DETECT_TIMEOUT`, because a `yes` runs one bounded detection first.
 const MODE_REQUEST_TIMEOUT: Duration = Duration::from_secs(7);
 
 /// One live mode change on its way to the serve loop, with the lane its answer
@@ -1413,26 +1225,16 @@ pub(crate) struct ModeRequest {
     pub(crate) reply: tokio::sync::oneshot::Sender<TailscaleModeOutcome>,
 }
 
-/// The one handle every surface changes `[server] tailscale` through while dux
-/// is serving: the `dux server` route, the flip's route, and the terminal UI's
-/// companion in background mode.
-///
-/// A request lane rather than a shared value, because a mode change is an ACT
-/// (stop a watcher, drop a listener, run a bounded detection) and only the serve
-/// loop may perform it. Every request is answered: one superseded by a later one
-/// resolves [`TailscaleModeOutcome::Superseded`] rather than being dropped
-/// silently, and a lane whose loop has gone resolves
-/// [`TailscaleModeOutcome::NotServing`].
+/// The one handle every surface changes `[server] tailscale` through while dux serves;
+/// a request lane, because only the serve loop may perform a mode change.
 #[derive(Clone)]
 pub struct TailscaleModeControl {
     tx: tokio::sync::mpsc::Sender<ModeRequest>,
-    /// The serve's runtime, so a caller on a thread with no runtime of its own
-    /// (the engine actor's reload arm, the terminal UI's run loop) can still ask
-    /// for a mode change and hear the answer.
+    /// The serve's runtime, so a caller on a thread with no runtime of its own can
+    /// still ask for a mode change and hear the answer.
     runtime: tokio::runtime::Handle,
-    /// Whether an interface watcher is running for this serve right now. Shared
-    /// with [`ServeShutdown`] so a dying best-effort leg's warning stays truthful
-    /// after a live switch between `auto` and the static modes.
+    /// Whether an interface watcher is running right now, shared with
+    /// [`ServeShutdown`] so a dying leg's warning stays truthful after a live switch.
     watched: Arc<AtomicBool>,
     /// Whether the Host guard accepts Tailscale IP literals. The serve loop is
     /// its only writer; the guard reads it per request.
@@ -1443,14 +1245,11 @@ pub struct TailscaleModeControl {
     /// The `MagicDNS` name the Host guard admits (rule 6). The serve loop is its
     /// only writer; the guard reads it per request.
     own_name: crate::host_guard::LiveHostNames,
-    /// What the serve knows about a Funnel or forward to dux. Starts CHECKING
-    /// on every mode but `no`, so loopback is not taken for this machine
-    /// before the first look at Tailscale lands. The serve loop is its only
-    /// writer.
+    /// What the serve knows about a Funnel or forward to dux; starts checking on
+    /// every mode but `no`, so loopback is not trusted before the first look.
     exposure: crate::exposure::ExposureCell,
-    /// The Tailscale leg bound right now. The serve loop is its only writer;
-    /// the auth layer reads it to know whether dux is reachable beyond this
-    /// machine.
+    /// The Tailscale leg bound right now; the auth layer reads it to know whether dux
+    /// is reachable beyond this machine.
     bound: Arc<std::sync::Mutex<Option<SocketAddr>>>,
     /// Whether a password is set, which decides whether a Funnel withdraws the
     /// name. Defaults to "no", the strict answer.
@@ -1560,12 +1359,8 @@ impl TailscaleModeControl {
         Arc::clone(&self.watched)
     }
 
-    /// Ask for a mode change from a thread with no runtime and report what
-    /// happened when the loop answers.
-    ///
-    /// The synchronous surfaces need this: the engine actor's reload arm and the
-    /// terminal UI's run loop both sit on plain std threads, and neither may
-    /// block on a detection that is allowed to take five seconds.
+    /// Ask for a mode change from a thread with no runtime and report what happened;
+    /// the engine actor's reload arm and the terminal UI's run loop cannot block.
     pub fn set_mode_detached(
         &self,
         mode: TailscaleMode,
@@ -1577,11 +1372,8 @@ impl TailscaleModeControl {
         });
     }
 
-    /// Ask the serve loop to change the mode and wait for what it did.
-    ///
-    /// Bounded on purpose: a `yes` runs a detection that is itself bounded, and
-    /// a caller that waited forever would be a hung status op or a hung HTTP
-    /// request.
+    /// Ask the serve loop to change the mode and wait for what it did; bounded, so a
+    /// caller never hangs on a detection that is itself bounded.
     pub async fn set_mode(&self, mode: TailscaleMode) -> TailscaleModeOutcome {
         let (reply, answer) = tokio::sync::oneshot::channel();
         if self.tx.send(ModeRequest { mode, reply }).await.is_err() {
@@ -1597,29 +1389,21 @@ impl TailscaleModeControl {
     }
 }
 
-/// What became of the Tailscale leg during startup. The banner's note has to tell
-/// these apart: "there is no address yet" and "the address is right there but
-/// would not bind" are different situations, and telling the second operator that
-/// dux is waiting for an interface they can plainly see is up reads as a bug in
-/// dux rather than as the port conflict it is.
+/// What became of the Tailscale leg during startup; the banner must tell "no address
+/// yet" from "the address is there but would not bind".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StartupLeg {
     /// An address was detected and its listener bound. Nothing to say.
     Bound,
-    /// An address was detected, but binding it failed (something else holds that
-    /// port). The bind failure itself is already a warning row; this is about what
-    /// happens next.
+    /// An address was detected, but binding it failed (something else holds that port);
+    /// the bind failure is already a warning row, and this is about what happens next.
     BindFailed,
     /// No Tailscale address was detected at all.
     Undetected,
 }
 
-/// The banner / status note for a serve on `auto` whose Tailscale leg is not
-/// serving. Returns `None` when there is nothing to add: the leg is up, or the
-/// mode is a static answer and the bind warnings already say all there is to say.
-///
-/// This is the third state the surfacing story learns: not "Tailscale is off" and
-/// not "Tailscale is bound", but "not yet, and dux is watching".
+/// The banner note for a serve on `auto` whose Tailscale leg is not serving; `None`
+/// when the leg is up or the mode is static and the bind warnings say all there is.
 pub(crate) fn waiting_note(mode: TailscaleMode, leg: StartupLeg) -> Option<String> {
     if !mode.watches_interface() {
         return None;
@@ -1704,7 +1488,7 @@ mod tests {
         // A wildcard primary is already listening on the Tailscale interface.
         assert_eq!(desired_leg(addr("0.0.0.0:8080"), Ok(ip)), None);
         assert_eq!(desired_leg(addr("[::]:8080"), Ok(ip)), None);
-        // And a primary bound to the Tailscale address itself IS the leg.
+        // And a primary bound to the Tailscale address itself is the leg.
         assert_eq!(desired_leg(addr("100.64.0.5:8080"), Ok(ip)), None);
         // An ordinary loopback primary does want the leg, at the same port.
         assert_eq!(
@@ -1731,13 +1515,13 @@ mod tests {
     struct Harness {
         script: Mutex<Vec<Result<IpAddr, TailscaleUnavailable>>>,
         /// How many periods the script covers. The stop closure lags one probe
-        /// behind it, because the loop re-checks `stop` AFTER the probe: a stop
+        /// behind it, because the loop re-checks `stop` after the probe: a stop
         /// that fired on the last scripted probe would swallow that period's
         /// command and every script would be one transition short.
         periods: usize,
         probes: Mutex<usize>,
         bound: Mutex<Option<SocketAddr>>,
-        /// When set, a Bind command is NOT reflected into `bound`, standing in for
+        /// When set, a Bind command is not reflected into `bound`, standing in for
         /// a best-effort bind that failed.
         refuse_binds: bool,
         sent: Mutex<Vec<LegCommand>>,
@@ -1851,7 +1635,7 @@ mod tests {
 
     #[test]
     fn a_failed_bind_is_retried_on_the_next_period() {
-        // The watcher compares against what is actually BOUND, not against what
+        // The watcher compares against what is actually bound, not against what
         // it last asked for, so a best-effort bind that failed (a busy port, a
         // half-configured interface) is asked for again rather than lost until
         // the next flap.
@@ -1990,7 +1774,7 @@ mod tests {
         id
     }
 
-    /// A machine with Funnel on for something that is NOT a route dux shows:
+    /// A machine with Funnel on for something that is not a route dux shows:
     /// a TCP forward, another port, a route through the Tailscale address.
     fn funnelled_elsewhere(name: &str) -> TailscaleIdentity {
         TailscaleIdentity {
@@ -2075,7 +1859,7 @@ mod tests {
 
     #[test]
     fn an_unknown_identity_is_looked_up_before_the_first_park() {
-        // A watcher started with the serve parks before its first ADDRESS look,
+        // A watcher started with the serve parks before its first address look,
         // because the startup bind answered that; the name it has never read.
         // An hour-long period proves the look did not wait for the park.
         let (tx, rx) = std::sync::mpsc::channel();
@@ -2493,7 +2277,7 @@ mod tests {
         // An answer: no Tailscale here at all, or a daemon that is definitely
         // stopped (the probe only reports these when nothing else of Tailscale
         // is here). Nothing can publish dux, so it serves, except that a Funnel
-        // already seen is only lifted by a look that SEES it gone.
+        // already seen is only lifted by a look that sees it gone.
         for reason in [CommandMissing, DaemonStopped] {
             for before in [Checking, Open, Unconfirmed] {
                 assert_eq!(
@@ -3001,12 +2785,11 @@ mod tests {
 
     #[test]
     fn record_serve_failure_first_caller_wins_and_triggers_shutdown() {
-        // The first serve task to die records its error, arms the flag, and trips
-        // the shutdown watch; a later caller (another listener winding down) does
-        // NOT overwrite the first error but STILL nudges shutdown. This is the F5
-        // load-bearing logic, tested directly because forcing a real axum accept
-        // loop to error mid-serve is inherently flaky. Exercised through the ONE
-        // shared [`ServeShutdown`] primitive every serve path uses.
+        // The first serve task to die records its error, arms the flag, and trips the
+        // shutdown watch; a later caller does not overwrite the first error but still
+        // nudges shutdown. Tested directly because forcing a real axum accept loop to
+        // error mid-serve is inherently flaky; exercised through the shared
+        // [`ServeShutdown`] primitive every serve path uses.
         let shutdown = ServeShutdown::for_watched(LegWatch::Watched);
         let mut shutdown_rx = shutdown.subscribe();
 
@@ -3018,7 +2801,7 @@ mod tests {
             "the shutdown watch must be tripped so other listeners wind down"
         );
 
-        // A second listener failing afterwards must NOT clobber the first error,
+        // A second listener failing afterwards must not clobber the first error,
         // but still no-ops the shutdown send (idempotent).
         let second = shutdown.record_failure(anyhow::anyhow!("listener B died"));
         assert!(!second, "a later failure is not the first-error winner");
@@ -3038,7 +2821,7 @@ mod tests {
     async fn serve_shutdown_trigger_resolves_waiters() {
         // The watch lane is the graceful-shutdown trigger every serve task awaits:
         // a plain `trigger()` (a SIGINT/SIGTERM or the flip's engine loop exiting)
-        // must resolve `wait_for_shutdown` WITHOUT recording any error, so a clean
+        // must resolve `wait_for_shutdown` without recording any error, so a clean
         // stop is not mistaken for a listener death.
         let shutdown = ServeShutdown::for_watched(LegWatch::Watched);
         let waiter = shutdown.subscribe();
@@ -3058,7 +2841,7 @@ mod tests {
     async fn serve_shutdown_failure_winds_down_a_sibling_listener() {
         // A genuine first-error wind-down end to end: a real bound listener serves
         // a trivial app whose graceful-shutdown future awaits the shared watch.
-        // When a SIBLING records a failure, the watch trips and this listener's
+        // When a sibling records a failure, the watch trips and this listener's
         // serve future resolves (Ok, graceful), proving one listener's death winds
         // the others down. This is the run_plain_http first-error behavior
         // exercised over a real accept loop (cheap, deterministic: no flaky
@@ -3121,7 +2904,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_parent_trip_fans_out_to_a_leg_that_only_waits_on_its_own_lane() {
-        // The flip-teardown-while-a-leg-is-parked case. The leg was added AFTER
+        // The flip-teardown-while-a-leg-is-parked case. The leg was added after
         // serving started, so it never saw the parent's initial state; if the
         // trigger did not fan out, its listener would still be holding the socket
         // when the TUI came back.
@@ -3144,9 +2927,9 @@ mod tests {
             .await
             .expect("a teardown must wind the parked leg down")
             .expect("serve task joins");
-        // The serve future RESOLVED, which is axum's contract for "stopped
+        // The serve future resolved, which is axum's contract for "stopped
         // accepting and dropped the listener", and it resolved through the leg's
-        // OWN lane, which is the fan-out this test is about.
+        // own lane, which is the fan-out this test is about.
         assert!(joined.is_ok(), "a graceful shutdown returns Ok");
         assert!(
             *leg_state.borrow_and_update(),

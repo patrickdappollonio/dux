@@ -1,26 +1,18 @@
 //! The log lines a PTY socket writes, as pure formatters, so their exact text is
-//! under test: a user reports "my terminal is blank", and the server-side fact
-//! that explains it (whose claim won, which send timed out) is only useful if the
-//! line names the connection and the pty.
-//!
-//! There is no tracing and no subscriber here. The project logs through
-//! [`dux_core::logger`], whose entry points take `&str`, so these return `String`
-//! and the call site logs them.
+//! under test: when a user reports "my terminal is blank", only a line naming the
+//! connection and the pty explains which claim won or which send timed out.
 
 use dux_core::pty_owners::ResizeIntent;
 
-/// Why a resize frame was refused. A small enum rather than a free-text reason
-/// so a third refusal cannot be added without the formatter being taught about
-/// it: the match below is exhaustive.
+/// Why a resize frame was refused; a small enum so a third refusal cannot be
+/// added without teaching the formatter, whose match is exhaustive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResizeRefusal {
     /// Somebody else owns the pty and the frame did not ask to take over.
     /// Ordinary, expected traffic: a watcher's window really does change size.
     NonOwnerPlainResize,
-    /// The frame DID ask to take over, but named an expected predecessor that
-    /// neither holds the row nor, with the row free, was the last to hold it.
-    /// This is the delayed ghost-succession frame the compare-and-swap exists
-    /// to refuse.
+    /// The frame asked to take over but named a predecessor that neither holds the
+    /// row nor was the last to hold it, the ghost-succession frame the CAS refuses.
     ExpectedOwnerMismatch,
 }
 
@@ -52,12 +44,8 @@ fn device_label(device: Option<&str>) -> &str {
     device.unwrap_or("no device label")
 }
 
-/// A pty changed hands: `conn_id` now owns input and sizing. The line names which
-/// way the claim won, because a press and a self-succession are the same flag on
-/// the wire: a press is a person taking a terminal from another device, a
-/// self-succession is a blipped owner taking its own pty back on reconnect. They
-/// are told apart by the take-over's `expected_owner`, which only a
-/// self-succession names.
+/// A pty changed hands: `conn_id` now owns input and sizing. The line names how the
+/// claim won, because a press and a self-succession share the same wire flag.
 pub fn describe_claim_granted(
     pty_id: &str,
     conn_id: u64,
@@ -183,7 +171,7 @@ mod tests {
         );
     }
 
-    /// A SELF-SUCCESSION IS NOT A PRESS, and the line has to say which. Both are
+    /// A self-succession is not a press, and the line has to say which. Both are
     /// flagged take-overs on the wire, but one is a person deciding to take a
     /// terminal from another device and the other is a blipped owner meeting its
     /// own dead connection, which happens on every mobile drop. Reading a log

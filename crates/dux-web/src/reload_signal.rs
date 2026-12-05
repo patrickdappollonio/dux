@@ -1,18 +1,13 @@
 //! SIGUSR1 for the serves that own the engine, `dux server` and the start-web-server
-//! flip: the signal runs the engine actor's own reload arm, as "Reload config" does.
-//! The background serve installs nothing here; the terminal UI beside it reloads for
-//! both (see `dux_core::reload_signal`).
+//! flip: the signal runs the engine actor's reload arm, as "Reload config" does.
+//! The background serve installs nothing; the terminal UI beside it reloads for both.
 
 use dux_core::wire::WireCommand;
 
 use crate::engine_actor::EngineHandle;
 
-/// Run the engine's config reload on every SIGUSR1 until `stop` flips. A
-/// signal that arrived before this task started (recorded by the process-wide
-/// flag) is honored once at the start.
-///
-/// Ends with the serve, so it never keeps the engine's request channel open
-/// past it.
+/// Run the engine's config reload on every SIGUSR1 until `stop` flips, honoring a
+/// signal that arrived before this task started; ends with the serve.
 pub(crate) async fn reload_on_signal(
     handle: EngineHandle,
     stop: tokio::sync::watch::Receiver<bool>,
@@ -40,9 +35,8 @@ pub(crate) async fn reload_on_signal(
                 if received.is_none() {
                     return;
                 }
-                // The flag was set by the same delivery; clear it so the
-                // terminal UI, if the flip hands back to it, does not reload
-                // a second time for a signal already answered.
+                // The flag was set by this delivery; clear it so the terminal UI
+                // does not reload a second time for one signal.
                 let _ = dux_core::reload_signal::take_pending();
                 reload(&handle).await;
             }

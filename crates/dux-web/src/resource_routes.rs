@@ -1,24 +1,6 @@
-//! `GET /api/v1/resources`: the REST read behind the web Task Manager, plus the
-//! [`ResourceService`] that samples CPU/RSS off both the engine thread and the
-//! reactor.
-//!
-//! REST rather than the event bus, whose contract is that an event names what
-//! changed and never the changed value. Resource stats are a value that changes on
-//! every sample, so a topic would push a payload per tick to every client whether
-//! or not anyone is looking; REST gives natural backpressure. The pushed workspace
-//! document is not a counter-example: it changes rarely, every client holds it all
-//! the time, and pushing it replaced N clients fetching the same bytes.
-//!
-//! Not `Engine::spawn_resource_stats_worker` either: that worker is shaped for the
-//! TUI event loop, and its `InFlightKey::ResourceStats` guard silently drops a
-//! concurrent request, which is right for a repainting TUI and wrong for REST,
-//! where the second browser would get nothing back.
-//!
-//! Single-flight with a TTL, modeled on [`crate::changes::ChangesService`]:
-//! concurrent browsers collapse to one sysinfo walk. An entry younger than
-//! [`CACHE_TTL`] is served directly, and concurrent misses elect one owner while
-//! the rest await it and re-read the cache. A drop guard clears the inflight slot
-//! on every exit path, cancellation included.
+//! `GET /api/v1/resources`: the REST read behind the web Task Manager. Samples
+//! CPU/RSS single-flight with a short TTL, so concurrent browsers collapse to one
+//! sysinfo walk and one younger than [`CACHE_TTL`] is served directly.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -35,15 +17,12 @@ use dux_core::viewmodel::ResourceStatsView;
 use crate::engine_actor::EngineHandle;
 use crate::server::AppState;
 
-/// How long a sample is served before a fresh walk is taken. Both the poll
-/// cadence (1s) and this bound are deliberate: several browsers polling in step
-/// still cost one process walk per second, and the collector's CPU delta then
-/// spans that same natural interval.
+/// How long a sample is served before a fresh walk; one second matches the poll
+/// cadence, so browsers polling in step still cost one process walk per second.
 const CACHE_TTL: Duration = Duration::from_secs(1);
 
-/// Lock a `Mutex` poison-tolerantly. These are plain caches whose invariants are
-/// re-established by the next sample, so recovering the guard beats propagating
-/// a panic into every later request.
+/// Lock a `Mutex` poison-tolerantly: these caches are re-established by the next
+/// sample, so a poisoned guard beats a panic in every later request.
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -63,9 +42,8 @@ struct Cached {
 /// single-flight walk and a short cache.
 pub(crate) struct ResourceService {
     engine: EngineHandle,
-    /// The sampler. Held across samples because sysinfo derives per-process CPU
-    /// from the delta between two refreshes; see [`dux_core::resource_stats`].
-    /// This is the web's own collector, independent of the Engine's.
+    /// The web's own sampler, held across samples because sysinfo derives
+    /// per-process CPU from the delta between two refreshes.
     collector: Arc<Mutex<ResourceCollector>>,
     cache: Mutex<Option<Cached>>,
     /// Single-flight slot: `Some` while a walk is in progress. Late callers clone
@@ -88,9 +66,7 @@ impl ResourceService {
     }
 
     /// Serve the current sample, taking a fresh one under single-flight when the
-    /// cache is cold or stale. `None` means the engine actor is gone (the handler
-    /// maps that to 503), which is distinct from a real "nothing is running"
-    /// result: the dux and total rows are always present in a successful sample.
+    /// cache is cold or stale. `None` means the engine actor is gone.
     pub(crate) async fn get(self: &Arc<Self>) -> Option<Vec<ResourceStatsView>> {
         if let Some(rows) = self.read_fresh() {
             return Some(rows);
@@ -108,16 +84,14 @@ impl ResourceService {
         }
     }
 
-    /// The cached rows regardless of age. Read after a sample: a waiter whose
-    /// owner was cancelled, or a sample that failed because the engine is gone,
-    /// finds nothing here.
+    /// The cached rows regardless of age; after a cancelled or failed sample this
+    /// is empty.
     fn read_any(&self) -> Option<Vec<ResourceStatsView>> {
         lock(&self.cache).as_ref().map(|c| c.rows.clone())
     }
 
-    /// Single-flight wrapper around [`Self::sample`]. Exactly one walk runs at a
-    /// time; late callers await the owner and re-read the cache, re-electing a
-    /// new owner if the previous one was cancelled before storing.
+    /// Single-flight wrapper around [`Self::sample`]: one walk at a time; late
+    /// callers await the owner and re-elect if it was cancelled before storing.
     async fn sample_cached(self: &Arc<Self>) {
         loop {
             enum Role {
@@ -141,9 +115,8 @@ impl ResourceService {
                 }
                 Role::Waiter(mut rx) => {
                     let _ = rx.wait_for(|done| *done).await;
-                    // Accept whatever the owner stored, as long as it is fresh.
-                    // An absent/stale entry means the owner was cancelled before
-                    // storing, so re-elect rather than serve nothing.
+                    // Accept the owner's fresh entry; an absent or stale one means
+                    // it was cancelled before storing, so re-elect.
                     if self.read_fresh().is_some() {
                         return;
                     }
@@ -153,7 +126,7 @@ impl ResourceService {
     }
 
     /// Run the walk as the single-flight owner. The drop guard clears the slot and
-    /// wakes waiters on EVERY exit path, including cancellation at an `.await`.
+    /// wakes waiters on every exit path, cancellation at an `.await` included.
     async fn run_owned_sample(self: &Arc<Self>, tx: watch::Sender<bool>) {
         struct InflightGuard<'a> {
             inflight: &'a Mutex<Option<watch::Receiver<bool>>>,
@@ -176,9 +149,8 @@ impl ResourceService {
         self.sample().await;
     }
 
-    /// The two-stage sample: ask the actor for the live targets (map iteration
-    /// only), then run the blocking sysinfo walk in `spawn_blocking`. Stores the
-    /// projected rows on success; an engine-gone or panicked walk stores nothing.
+    /// Sample in two stages: ask the actor for live targets, then run the blocking
+    /// sysinfo walk in `spawn_blocking`; a gone engine or panicked walk stores nothing.
     async fn sample(self: &Arc<Self>) {
         // Stage 1: the target list, off the engine thread.
         let Some(targets) = self.engine.resource_targets().await else {
@@ -186,17 +158,15 @@ impl ResourceService {
             return;
         };
 
-        // Stage 2: the sysinfo walk, off the reactor. It is genuinely blocking:
-        // a full process-table refresh, and up to `MINIMUM_CPU_UPDATE_INTERVAL`
-        // of sleep when the collector has to re-establish its CPU baseline.
+        // Stage 2: the sysinfo walk, off the reactor. It is genuinely blocking: a
+        // full process-table refresh with up to `MINIMUM_CPU_UPDATE_INTERVAL` of sleep.
         self.collect_count.fetch_add(1, Ordering::SeqCst);
         let collector = Arc::clone(&self.collector);
         let sampled = tokio::task::spawn_blocking(move || lock(&collector).sample(&targets)).await;
 
         match sampled {
-            // `was_baseline` (a short-window sample) is a TUI-only concern
-            // (the `~` marker in `render_resource_monitor`); the web client
-            // has no equivalent indicator, so it is discarded here.
+            // `was_baseline` is a TUI-only marker (the `~` in
+            // `render_resource_monitor`); the web has no indicator, so it is discarded.
             Ok((rows, _was_baseline)) => {
                 let rows = ResourceStatsView::from_stats(rows);
                 *lock(&self.cache) = Some(Cached {
@@ -217,9 +187,8 @@ impl ResourceService {
     }
 }
 
-/// The resource-monitor read route. Behind the same auth layer as every other
-/// API route (the single-tenant model in `crates/dux-web/AGENTS.md`): any
-/// client it lets in can read every agent's and terminal's process stats.
+/// The resource-monitor read route, behind the same single-tenant auth layer as
+/// every other API route: any client it lets in can read every agent's process stats.
 pub fn routes() -> Router<AppState> {
     Router::new().route("/api/v1/resources", get(get_resources))
 }

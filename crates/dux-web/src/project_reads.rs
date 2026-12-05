@@ -1,35 +1,7 @@
-//! REST reads scoped to a single project.
-//!
-//! - `GET /api/v1/projects/:id/worktrees`: the project's managed worktrees for the
-//!   Worktrees manager, adoptable candidates and agent-held alike, each with its
-//!   dirtiness. 404 for an unknown project id.
-//! - `DELETE /api/v1/projects/:id/worktrees?path=`: remove ONE managed worktree.
-//!   Refuses anything that is not a managed worktree of that project (404) and
-//!   anything an agent is attached to (409). Answers 200 with a body reporting what
-//!   happened to the branch, because `git branch -D` can refuse one checked out in
-//!   another worktree and the client must not report its checkbox as the outcome.
-//! - `POST /api/v1/projects/:id/leftover-folders/delete` with
-//!   `{ path, delete_branches }`: delete ONE left-over folder (a worktree folder
-//!   a delete could not finish) and the kept branches named. Every decided
-//!   outcome, a refusal included, is a 200 `{ removed, warning, message,
-//!   segments }`: the sentence is dux-core's, the same one the terminal UI
-//!   prints, with its name parts. 404 for an unknown project, 400 for a bad
-//!   path.
-//! - `GET /api/v1/projects/worktree-counts`: how many managed worktrees each project
-//!   has, so the picker can label its rows before the user drills into an empty one.
-//! - `GET /api/v1/projects/inspect?path=`: branch pre-flight for the add-project
-//!   flow. 400 for an empty or relative path: the path must be absolute, because it
-//!   is not a registered project yet and is inspected straight off the filesystem.
-//! - `GET /api/v1/projects/:id/branches`: the branches "Change base branch" can
-//!   move the project to, after one bounded fetch of origin:
-//!   `{ branches: [{ name, location: "local" | "remote", held_by }], fetched,
-//!   fetch_error? }`. The change itself is `POST .../base-branch` in
-//!   [`crate::project_actions`].
-//!
-//! These shell to git, so the classification and inspection run off the async
-//! reactor. The static `inspect` and `worktree-counts` segments coexist with the
-//! parameterized `/api/v1/projects/:id` routes because axum's matcher prefers a
-//! static segment.
+//! REST reads scoped to a single project: worktree listing and removal, left-over
+//! folder removal, worktree counts, and the add flow's path inspect and branch
+//! listing. Response contracts are on each handler; the static route segments
+//! coexist with `:id` because axum's matcher prefers a static segment.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -79,10 +51,8 @@ struct BranchChoiceView {
     /// `"local"`, or `"remote"` for a branch only origin has; choosing one of
     /// those creates the local branch, tracking it, before the switch.
     location: &'static str,
-    /// The folder of ANOTHER worktree that has the branch checked out (an
-    /// agent's, typically), which git refuses to check out a second time, so
-    /// the branch cannot be chosen. `null` for a free branch and for the one
-    /// the project folder is on.
+    /// The folder of another worktree that has the branch checked out, which git
+    /// refuses to check out again; `null` for a free branch and the project's own.
     held_by: Option<String>,
 }
 
@@ -97,14 +67,8 @@ struct BranchesReply {
 }
 
 /// `GET /api/v1/projects/{id}/branches`: every branch the project folder could
-/// be switched to for "Change base branch", after one bounded fetch of origin.
-///
-/// Local branches first, then the branches only origin has, each once. `200`
-/// even when the fetch failed or timed out (`fetched: false` plus the reason),
-/// `404` for an unknown project, `409` with the engine's missing-folder
-/// sentence when the folder is gone, and `500` when git could not list the
-/// branches at all. The fetch and the listing shell to git, so both run in
-/// `spawn_blocking`.
+/// switch to; `200` even on a failed fetch, `404` unknown project, `409` no folder,
+/// and `500` when git cannot list.
 async fn list_branches(State(state): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
     if !id_within_bound(&id) {
         return (StatusCode::NOT_FOUND, "unknown project").into_response();
@@ -129,9 +93,8 @@ async fn list_branches(State(state): State<AppState>, AxumPath(id): AxumPath<Str
     }
     let path = PathBuf::from(&project.path);
     let listing = tokio::task::spawn_blocking(move || {
-        // The engine notices a vanished folder on its own schedule; the answer
-        // here must not wait for it, or git would report a folder that is not
-        // there as a failure to list.
+        // The engine notices a vanished folder on its own schedule; answer here
+        // without waiting, or git reports a missing folder as a failure to list.
         if !path.is_dir() {
             return None;
         }
@@ -186,31 +149,22 @@ async fn list_branches(State(state): State<AppState>, AxumPath(id): AxumPath<Str
 struct ProjectWorktreeEntryView {
     worktree_path: String,
     branch_name: String,
-    /// The real branch, `null` for a detached worktree. `branch_name` is a
-    /// display LABEL that invents a "detached <sha>" string, so it cannot
-    /// answer "is there a branch here to delete?". The delete confirmation
-    /// offers its branch checkbox only when this is set.
+    /// The real branch, `null` for a detached worktree; `branch_name` is a display
+    /// label, so the delete dialog offers its branch checkbox only when this is set.
     branch: Option<String>,
     adoptable: bool,
     reason: Option<String>,
-    /// Whether the worktree holds uncommitted work (staged, unstaged, or
-    /// untracked). The manager's delete confirmation says so specifically,
-    /// because removal is `--force` and there is no trash.
+    /// Whether the worktree holds uncommitted work; the delete confirmation says
+    /// so specifically, because removal is `--force` and there is no trash.
     dirty: bool,
-    /// The agent holding this worktree, for a non-adoptable row. The client
-    /// resolves the display name from its own spine (`title || branch_name`) so
-    /// the naming vocabulary stays in one place, and points the user at that
-    /// agent instead of offering a second route to deleting the worktree.
+    /// The agent holding this worktree; the client resolves its name from its own
+    /// spine and points at that agent rather than offering another route to deletion.
     agent_id: Option<String>,
-    /// A removal of this worktree has already begun: the agent that owned it
-    /// was just deleted and its processes are still exiting, or git is removing
-    /// it now. Not adoptable, not removable a second time; the client labels it
-    /// "being removed".
+    /// A removal of this worktree has begun, so it is not adoptable or removable
+    /// again; the client labels it "being removed".
     being_removed: bool,
-    /// What, other than the agent holding it, is using the worktree, as a
-    /// sentence ("In use: a terminal open in it."), or `null`. Carried on its
-    /// own so a row its agent holds can say both: it stays under its agent,
-    /// with this beside it.
+    /// What else is using the worktree, as a sentence, or `null`; carried
+    /// separately so a row its agent holds can say both.
     in_use: Option<String>,
 }
 
@@ -219,17 +173,15 @@ struct ProjectWorktreeEntryView {
 #[derive(Serialize)]
 struct LeftoverFolderView {
     path: String,
-    /// Whether the folder is still there. `false` when it was deleted by hand
-    /// or replaced while a branch it kept is still there: the row is then
-    /// about that branch, and nothing at the path is deleted.
+    /// Whether the folder is still there; `false` when it was deleted by hand or
+    /// replaced while a branch it kept remains, so the row is about that branch.
     folder_present: bool,
     /// The kept branches a delete can remove, by name.
     branches: Vec<String>,
     /// The kept branches a delete would keep, each with why.
     undeletable: Vec<UndeletableBranchView>,
-    /// The provenance the dialog warns by and defaults its box from
-    /// (`created`, `attached`, `adopted`, `unknown`), or `null` when the
-    /// manager's own removal kept the branches.
+    /// The provenance the dialog warns by and defaults its box from (`created`,
+    /// `attached`, `adopted`, `unknown`), or `null` when the manager kept the branches.
     branch_provenance: Option<&'static str>,
     /// What left the folder behind: `agent` or `manager`.
     left_by: &'static str,
@@ -241,9 +193,8 @@ struct LeftoverFolderView {
     in_use: Option<String>,
 }
 
-/// A kept branch dux will not delete, and why: `no_commit`, `checked_out`
-/// (with the worktree's `path`), `moved` or `unchecked` (with git's
-/// `reason`). The browser words it with the same sentence dux-core builds.
+/// A kept branch dux will not delete and why: `no_commit`, `checked_out` (with the
+/// worktree's `path`), `moved` or `unchecked` (with git's `reason`).
 #[derive(Serialize)]
 struct UndeletableBranchView {
     name: String,
@@ -270,9 +221,8 @@ async fn list_worktrees(State(state): State<AppState>, AxumPath(id): AxumPath<St
     if !id_within_bound(&id) {
         return (StatusCode::NOT_FOUND, "unknown project").into_response();
     }
-    // Resolve the project + classification inputs from the engine (an instant
-    // lookup), then classify off-thread: classification shells to git, so it must
-    // not run on the engine loop or the async reactor (the browse precedent).
+    // Resolve the project and classification inputs from the engine, then classify
+    // off-thread: classification shells to git, so it must not run on the reactor.
     match state.engine.project_worktree_inputs(id).await {
         None => (StatusCode::NOT_FOUND, "unknown project").into_response(),
         Some(inputs) => {
@@ -297,13 +247,8 @@ async fn list_worktrees(State(state): State<AppState>, AxumPath(id): AxumPath<St
     }
 }
 
-/// Project a project's managed worktrees, under dux's worktrees root and minus the
-/// project checkout, into wire-safe entries. A thin adapter: which worktrees the
-/// manager owns and their dirtiness are decided by
-/// [`dux_core::worktree_manager::list_manageable_worktrees`], shared with the TUI so
-/// the two surfaces cannot classify differently, and only the wire field names and
-/// the reason string are decided here. Runs in `spawn_blocking`, since the listing
-/// shells to git, and returns a user-facing error string when that fails.
+/// Project a project's managed worktrees into wire-safe entries, using the core
+/// listing shared with the TUI; only the wire names and reasons are decided here.
 fn classify_managed_worktrees(
     inputs: &crate::engine_actor::ProjectWorktreeInputs,
     ops: &dux_core::worktree_ops::WorktreeOps,
@@ -340,9 +285,8 @@ fn classify_managed_worktrees(
     Ok(entries)
 }
 
-/// The project's left-over folders, from the same core listing the terminal
-/// UI's manager reads. Runs in `spawn_blocking` (it reads the database and
-/// shells to git).
+/// The project's left-over folders, from the same core listing the terminal UI's
+/// manager reads; runs in `spawn_blocking` because it reads the DB and shells to git.
 fn leftover_folder_views(
     inputs: &crate::engine_actor::ProjectWorktreeInputs,
     ops: &dux_core::worktree_ops::WorktreeOps,
@@ -392,10 +336,8 @@ fn leftover_folder_views(
 
 // ── Worktree counts ────────────────────────────────────────────────────────────
 
-/// How many managed worktrees each project has, so the picker's rows say it before
-/// the user drills in. Empty projects stay listed and clickable: a disabled row
-/// gives no reason and reads as broken. One request rather than one per row, with
-/// all the git work in a single `spawn_blocking`.
+/// How many managed worktrees each project has, so the picker labels rows before
+/// the user drills in; one request, with all the git work in one `spawn_blocking`.
 async fn list_worktree_counts(State(state): State<AppState>) -> Response {
     let Some(spine) = state.engine.spine().await else {
         return (StatusCode::SERVICE_UNAVAILABLE, "engine unavailable").into_response();
@@ -436,20 +378,14 @@ async fn list_worktree_counts(State(state): State<AppState>) -> Response {
 struct DeleteWorktreeQuery {
     #[serde(default)]
     path: String,
-    /// Also force-delete the branch the worktree is on. Defaults to false, so a
-    /// missing query parameter never deletes user data (the precedent set by the
-    /// agent-delete route's `delete_worktree`). The manager's confirmation
-    /// dialog defaults its checkbox ON and sends `true`; a detached worktree has
-    /// no branch to name and sends nothing.
+    /// Also force-delete the branch the worktree is on; the default keeps it, and the
+    /// manager's dialog defaults its checkbox on.
     #[serde(default)]
     delete_branch: bool,
 }
 
-/// What the removal did to the worktree's branch, when it was asked to touch it at
-/// all. `None` means no deletion was attempted, because the request did not ask or
-/// the worktree is detached, so the client must claim nothing either way: its own
-/// checkbox says what was requested, and `git branch -D` refuses a branch checked
-/// out in another worktree.
+/// What the removal did to the worktree's branch; `None` means no deletion was
+/// attempted, so the client must claim nothing either way.
 #[derive(Serialize)]
 struct BranchOutcomeReply {
     /// The branch the removal targeted.
@@ -510,13 +446,8 @@ async fn delete_worktree(
     } else {
         dux_core::worktree_manager::BranchRemoval::Keep
     };
-    // Admitted by the engine against its LIVE state at this moment (the agents
-    // now, an agent being created on the folder now, a removal of it already
-    // under way), never against the listing the client last saw, and announced
-    // before the answer comes back so nothing new starts in the folder. The wait
-    // for operations still running in it and the git work run off-thread.
-    // Both halves are core's, shared with the TUI's worktree manager; the route
-    // only maps the answers onto statuses.
+    // Admitted against the engine's live state now, never the client's last listing,
+    // and announced before the answer; the wait and the git work run off-thread.
     let result = match state
         .engine
         .admit_manager_removal(id, requested, branch)
@@ -531,27 +462,22 @@ async fn delete_worktree(
 
     match result {
         // 404: dux will not remove a directory it was not asked about, and an
-        // external worktree or the source checkout is not the manager's to
-        // touch.
+        // external worktree or the source checkout is not the manager's to touch.
         Ok(Ok(dux_core::worktree_manager::RemovalOutcome::NotManaged)) => (
             StatusCode::NOT_FOUND,
             "that is not a managed worktree of this project",
         )
             .into_response(),
-        // 409, and this is defence in depth rather than a restatement of the UI
-        // rule: removing a worktree from under a live agent leaves a broken
-        // session, and deleting the agent is the supported route.
+        // 409, defence in depth: removing a worktree from under a live agent
+        // leaves a broken session; deleting the agent is the supported route.
         Ok(Ok(dux_core::worktree_manager::RemovalOutcome::Attached)) => (
             StatusCode::CONFLICT,
             "an agent is working in that directory, or one is being created on it; delete \
              that agent first (deleting a standalone agent leaves its directory in place)",
         )
             .into_response(),
-        // 409: the agent that owned it was just deleted and its removal is
-        // already under way; a second one would run git twice.
-        // 409: something dux started still runs in the folder (a deleted
-        // agent's CLI still stopping, a terminal); removing it would pull the
-        // folder out from under that process.
+        // 409: the agent that owned it was just deleted and its removal is under way,
+        // or something dux started still runs in the folder.
         Ok(Ok(dux_core::worktree_manager::RemovalOutcome::Busy { reason })) => (
             StatusCode::CONFLICT,
             format!(
@@ -566,9 +492,8 @@ async fn delete_worktree(
              just deleted; it leaves the list once that removal finishes",
         )
             .into_response(),
-        // 200 with a body rather than a bare 204: the client has to be
-        // told what happened to the branch, because it cannot infer it from the
-        // checkbox it sent.
+        // 200 with a body rather than a bare 204: the client must be told what
+        // happened to the branch, which it cannot infer from the checkbox it sent.
         Ok(Ok(dux_core::worktree_manager::RemovalOutcome::Removed { branch, .. })) => {
             Json(DeleteWorktreeReply {
                 branch: branch
@@ -604,14 +529,11 @@ enum BranchWarningView {
 
 #[derive(Serialize)]
 struct InspectReply {
-    /// How the path classifies for the add flow: `"repo"` (work-tree root),
-    /// `"bare"` (bare root), `"repo_subdir"` (inside a repo or git's internal
-    /// directory, blocked client-side), or `"plain"` (not a repo, and the client
-    /// offers to initialize one). A client treats a missing `kind` as `"repo"`.
+    /// How the path classifies for the add flow: `repo`, `bare`, `repo_subdir`
+    /// (blocked) or `plain` (offer to initialize); a missing `kind` reads as `repo`.
     kind: &'static str,
-    /// The enclosing repository root, for the `repo_subdir` kind. `None` when
-    /// the path is inside git's internal directory (no user-facing root to
-    /// name) and for every other kind.
+    /// The enclosing repository root for `repo_subdir`; `None` inside git's internal
+    /// directory (no user-facing root) and for every other kind.
     #[serde(skip_serializing_if = "Option::is_none")]
     repo_root: Option<String>,
     /// For the `plain` kind: names of starter-.gitignore candidate directories
@@ -620,11 +542,8 @@ struct InspectReply {
     gitignore_candidates: Vec<String>,
     current_branch: Option<String>,
     warning: Option<BranchWarningView>,
-    /// `false` for a freshly `git init`'d repo with an unborn HEAD, which the UI
-    /// uses to offer an initial commit before the repo can back worktrees. This is
-    /// `repo_has_commits`'s fail-open bool, so a transient git failure also yields
-    /// `false`; the mutating add path re-checks with the fail-closed
-    /// `repo_commit_state` and never double-commits.
+    /// `false` for an unborn HEAD, so the UI offers an initial commit; a transient git
+    /// failure also yields `false`, and the add path re-checks fail-closed.
     has_commits: bool,
 }
 
@@ -645,15 +564,12 @@ async fn inspect_path(
         return (StatusCode::BAD_REQUEST, "path is too long").into_response();
     }
 
-    // Bounded git plumbing reads with no working-tree writes, run off the async
-    // reactor. A detached HEAD yields a null `current_branch` and no warning, since
-    // no default branch can be offered from there; a non-repo path returns 400.
+    // Bounded git plumbing reads with no working-tree writes, off the reactor; a
+    // detached HEAD yields a null branch and no warning, and a non-repo path is a 400.
     let result = tokio::task::spawn_blocking(move || {
         let repo = Path::new(&path);
-        // Classify first so the add flow can distinguish a plain folder (offer
-        // init), a repo subfolder / git-internal dir (blocked), and a bare or
-        // work-tree root (the existing probes). Indeterminate falls through to
-        // the probes, whose error becomes the 400 it always was.
+        // Classify first so the add flow can tell a plain folder from a repo subfolder,
+        // git-internal dir or repo root; indeterminate falls through to the probes.
         let kind = dux_core::git::repo_path_kind(repo);
         match kind {
             dux_core::git::RepoPathKind::NotARepo => {
@@ -702,9 +618,8 @@ async fn inspect_path(
         };
         let branch = dux_core::git::current_branch_opt(repo).map_err(|e| format!("{e:#}"))?;
         let has_commits = dux_core::git::repo_has_commits(repo);
-        // Only the warning selection is the shared core-owned decision the TUI's
-        // add_project also consumes; the reply `kind` comes from `RepoPathKind` and
-        // `has_commits` drives the initial-commit offer. A detached HEAD warns not.
+        // Only the warning selection is the shared core decision; `kind` comes from
+        // `RepoPathKind` and `has_commits` drives the initial-commit offer.
         let branch_warning = branch
             .as_deref()
             .and_then(|b| dux_core::git::branch_warning_kind(repo, b));
@@ -1090,9 +1005,8 @@ async fn delete_leftover_folder(
         return (StatusCode::BAD_REQUEST, "path is too long").into_response();
     }
     let requested = PathBuf::from(&body.path);
-    // Admitted against the engine's live state, then checked against the
-    // record, the disk and git and deleted off-thread; both halves are core's,
-    // shared with the terminal UI's worktree manager.
+    // Admitted against the engine's live state, then checked and deleted off-thread;
+    // both halves are core's, shared with the terminal UI's worktree manager.
     let result = match state
         .engine
         .admit_leftover_removal(id, requested, body.delete_branches)
