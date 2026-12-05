@@ -353,7 +353,7 @@ The strip goes away on its own once a branch is checked out again, within the br
 
 ## When an agent deletes its own working copy
 
-An agent works inside a git worktree, and it can remove that worktree from inside it: merging its branch and then deleting the branch takes the directory with it. dux cannot stop that, so it says so instead. The Changes pane goes quiet with a sentence naming the directory that is gone, and the agent's row in the sidebar says **working copy missing** where it would normally name the project.
+An agent works inside a git worktree, and it can remove that worktree from inside it: merging its branch and then deleting the branch takes the directory with it. dux cannot stop that, so it says so instead: while the agent is open in the browser, dux checks whether the working copy still exists every couple of seconds whether or not anything is running. The Changes pane goes quiet with a sentence naming the directory that is gone, and the agent's row in the sidebar says **working copy missing** where it would normally name the project.
 
 > [!IMPORTANT]
 > The agent's process, if it was still running, keeps running in a directory that no longer exists.

@@ -363,6 +363,17 @@ pub(crate) enum EngineRequest {
         String,
         oneshot::Sender<Option<dux_core::engine::SessionGitAccess>>,
     ),
+    /// Managed working-copy paths and current verdicts for the given session ids.
+    ManagedWorkingCopies(
+        Vec<String>,
+        oneshot::Sender<Vec<(String, std::path::PathBuf, dux_core::git::FolderRepoStatus)>>,
+    ),
+    /// Record an existence-check verdict for a managed working copy.
+    RecordManagedWorktreeStatus(
+        String,
+        dux_core::git::FolderRepoStatus,
+        oneshot::Sender<bool>,
+    ),
     /// The sentence a route owes before it touches an agent's directory, or
     /// `None` when the directory is there. The one question every door onto that
     /// directory asks, so none of them answers with a bare ENOENT.
@@ -2139,6 +2150,41 @@ impl EngineHandle {
         rx.await.unwrap_or(None)
     }
 
+    pub(crate) async fn managed_working_copies(
+        &self,
+        session_ids: Vec<String>,
+    ) -> Vec<(String, std::path::PathBuf, dux_core::git::FolderRepoStatus)> {
+        let (tx, rx) = oneshot::channel();
+        if self
+            .req_tx
+            .send(EngineRequest::ManagedWorkingCopies(session_ids, tx))
+            .await
+            .is_err()
+        {
+            return Vec::new();
+        }
+        rx.await.unwrap_or_default()
+    }
+
+    pub(crate) async fn record_managed_worktree_status(
+        &self,
+        session_id: String,
+        status: dux_core::git::FolderRepoStatus,
+    ) -> bool {
+        let (tx, rx) = oneshot::channel();
+        if self
+            .req_tx
+            .send(EngineRequest::RecordManagedWorktreeStatus(
+                session_id, status, tx,
+            ))
+            .await
+            .is_err()
+        {
+            return false;
+        }
+        rx.await.unwrap_or(false)
+    }
+
     /// See [`EngineRequest::SessionMissingDirectoryReason`].
     pub async fn session_missing_directory_reason(&self, session_id: String) -> Option<String> {
         let (tx, rx) = oneshot::channel();
@@ -2930,7 +2976,9 @@ fn request_mutates_spine(req: &EngineRequest) -> bool {
         // `needs_attention`. Both are also observed by the per-tick
         // `poll_attention_transitions` / streaming polls, so answering `true`
         // here mostly makes the same-tick case prompt rather than next-tick.
-        | EngineRequest::WritePty(..) | EngineRequest::NoteViewed(..)
+        | EngineRequest::WritePty(..)
+        | EngineRequest::NoteViewed(..)
+        | EngineRequest::RecordManagedWorktreeStatus(..)
 
         // Tears down every PTY and marks the agent sessions Detached, so it is a
         // mutator by any reading. Handled inline in the loop, which then breaks
@@ -2967,6 +3015,7 @@ fn request_mutates_spine(req: &EngineRequest) -> bool {
         | EngineRequest::StandaloneFolder(..)
         | EngineRequest::NewFolderLookup(..)
         | EngineRequest::SessionGitAccess(..)
+        | EngineRequest::ManagedWorkingCopies(..)
         | EngineRequest::SessionMissingDirectoryReason(..)
         | EngineRequest::PtyKeyForPaneId(..)
         | EngineRequest::FileDropDestination(..)
@@ -5085,6 +5134,8 @@ fn request_row_change(req: &EngineRequest) -> Option<(RowChange, &RowAsker)> {
         | EngineRequest::StandaloneFolder(..)
         | EngineRequest::NewFolderLookup(..)
         | EngineRequest::SessionGitAccess(..)
+        | EngineRequest::ManagedWorkingCopies(..)
+        | EngineRequest::RecordManagedWorktreeStatus(..)
         | EngineRequest::SessionMissingDirectoryReason(..)
         | EngineRequest::NoteChangedFilesOutcome(..)
         | EngineRequest::RecordOfferedBranches(..)
@@ -5572,6 +5623,15 @@ fn handle_request(
         }
         EngineRequest::SessionGitAccess(session_id, reply) => {
             answer(reply, session_git_access(engine, &session_id));
+        }
+        EngineRequest::ManagedWorkingCopies(session_ids, reply) => {
+            answer(reply, engine.managed_working_copies(&session_ids));
+        }
+        EngineRequest::RecordManagedWorktreeStatus(session_id, status, reply) => {
+            answer(
+                reply,
+                engine.record_managed_worktree_status(&session_id, status),
+            );
         }
         EngineRequest::ProjectPath(project_id, reply) => {
             answer(reply, project_path(engine, &project_id));

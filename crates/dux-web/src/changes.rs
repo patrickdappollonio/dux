@@ -41,6 +41,9 @@ const ERROR_TTL: Duration = Duration::from_secs(2);
 const POLL_ACTIVE: Duration = Duration::from_secs(2);
 const POLL_IDLE: Duration = Duration::from_secs(10);
 
+/// Disk-existence check cadence for managed working copies, running or idle.
+const EXISTENCE_CHECK_INTERVAL: Duration = Duration::from_secs(2);
+
 /// Per-session timeout for one poll-tick compute, so one slow/locked repo cannot
 /// stall the fan-out across the other interested sessions.
 const PER_SESSION_TIMEOUT: Duration = Duration::from_secs(15);
@@ -196,6 +199,7 @@ impl ChangesService {
             waiters_joined: AtomicUsize::new(0),
         });
         Self::spawn_poller(Arc::downgrade(&svc));
+        Self::spawn_existence_checker(Arc::downgrade(&svc));
         svc
     }
 
@@ -232,6 +236,117 @@ impl ChangesService {
                 }
             }
         });
+    }
+
+    fn spawn_existence_checker(weak: Weak<Self>) {
+        tokio::spawn(async move {
+            loop {
+                let weak_inner = Weak::clone(&weak);
+                let handle = tokio::spawn(async move { Self::existence_loop(weak_inner).await });
+                match handle.await {
+                    Err(join_err) if join_err.is_panic() => {
+                        dux_core::logger::error(&format!(
+                            "working-copy existence checker panicked; restarting after backoff: \
+                             {join_err}"
+                        ));
+                        let Some(svc) = weak.upgrade() else {
+                            break;
+                        };
+                        svc.engine.post_status(dux_core::poller_status::restarted(
+                            dux_core::poller_status::CHANGED_FILES_LABEL,
+                            dux_core::poller_status::CHANGED_FILES_FEATURE,
+                        ));
+                        tokio::time::sleep(POLL_RESTART_BACKOFF).await;
+                    }
+                    Ok(()) | Err(_) => break,
+                }
+            }
+        });
+    }
+
+    async fn existence_loop(weak: Weak<Self>) {
+        loop {
+            if weak.strong_count() == 0 {
+                return;
+            }
+            tokio::time::sleep(EXISTENCE_CHECK_INTERVAL).await;
+
+            let Some(svc) = weak.upgrade() else {
+                return;
+            };
+            if svc.engine.shutdown_flag().load(Ordering::SeqCst) {
+                return;
+            }
+            let sessions = svc.bus.interested_sessions();
+            if !sessions.is_empty() {
+                svc.check_working_copies_exist(sessions).await;
+            }
+        }
+    }
+
+    async fn check_working_copies_exist(self: &Arc<Self>, sessions: Vec<String>) {
+        let targets = self.engine.managed_working_copies(sessions).await;
+        if targets.is_empty() {
+            return;
+        }
+        futures_util::stream::iter(targets)
+            .for_each_concurrent(POLL_FANOUT, |(session_id, worktree, known)| {
+                let svc = Arc::clone(self);
+                async move {
+                    let observed = match tokio::time::timeout(
+                        PER_SESSION_TIMEOUT,
+                        tokio::task::spawn_blocking(move || {
+                            dux_core::git::managed_worktree_status(&worktree)
+                        }),
+                    )
+                    .await
+                    {
+                        Ok(Ok(status)) => status,
+                        Ok(Err(join_err)) => {
+                            dux_core::logger::warn(&format!(
+                                "working-copy existence check task failed for session \
+                                 {session_id}: {join_err}"
+                            ));
+                            return;
+                        }
+                        Err(_) => {
+                            if !svc.engine.shutdown_flag().load(Ordering::SeqCst) {
+                                dux_core::logger::warn(&format!(
+                                    "working-copy existence check for session {session_id} \
+                                     timed out after {PER_SESSION_TIMEOUT:?}"
+                                ));
+                            }
+                            return;
+                        }
+                    };
+                    if observed != known {
+                        let applied = svc
+                            .engine
+                            .record_managed_worktree_status(session_id.clone(), observed)
+                            .await;
+                        if !applied {
+                            return;
+                        }
+                    }
+                    if !observed.changes_panel_works()
+                        && (observed != known || svc.has_cached_err(&session_id))
+                    {
+                        let generation = svc.invalidation_of(&session_id);
+                        svc.store_ok_and_maybe_emit(
+                            &session_id,
+                            generation,
+                            Vec::new(),
+                            Vec::new(),
+                        )
+                        .await;
+                    }
+                }
+            })
+            .await;
+    }
+
+    fn has_cached_err(&self, session_id: &str) -> bool {
+        matches!(lock(&self.cache).get(session_id), Some(Cached::Err { .. }))
     }
 
     /// The poll loop body: pick a cadence from `has_active_processes`, sleep,
@@ -1859,6 +1974,204 @@ mod tests {
             svc.compute_count(),
             before,
             "GETs during a cached error window must not each spawn git"
+        );
+    }
+
+    async fn is_worktree_missing(engine: &EngineHandle, id: &str) -> bool {
+        match engine.session(id.to_string()).await {
+            Some(Some((session, _))) => match session.workspace {
+                dux_core::viewmodel::AgentWorkspaceView::Managed {
+                    worktree_missing, ..
+                } => worktree_missing,
+                dux_core::viewmodel::AgentWorkspaceView::Folder { .. } => false,
+            },
+            _ => false,
+        }
+    }
+
+    async fn folder_repo_status_wire(engine: &EngineHandle, id: &str) -> Option<String> {
+        match engine.session(id.to_string()).await {
+            Some(Some((session, _))) => match session.workspace {
+                dux_core::viewmodel::AgentWorkspaceView::Folder { repo_status, .. } => {
+                    Some(repo_status)
+                }
+                dux_core::viewmodel::AgentWorkspaceView::Managed { .. } => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn sample_standalone_session(id: &str, folder: &str) -> dux_core::model::AgentSession {
+        let n = now();
+        dux_core::model::AgentSession {
+            id: id.to_string(),
+            slot_tab_id: format!("{id}-slot"),
+            provider: dux_core::model::ProviderKind::new("claude"),
+            title: None,
+            started_providers: Vec::new(),
+            desired_running: false,
+            auto_reopen_enabled: false,
+            status: dux_core::model::SessionStatus::Detached,
+            created_at: n,
+            updated_at: n,
+            last_focused_tab: None,
+            workspace: dux_core::model::AgentWorkspace::Folder(
+                dux_core::model::FolderWorkspace::chosen(folder.to_string()),
+            ),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_deleted_working_copy_is_reported_missing_while_idle_before_the_idle_poll() {
+        let (engine, bus, _tmp, wt) = boot();
+        assert!(!engine.has_active_processes(), "test requires idle engine");
+        let svc = ChangesService::new(engine.clone(), Arc::clone(&bus));
+        bus.add_interest(&crate::event_bus::changes_topic("s1"));
+
+        let before = svc
+            .get("s1")
+            .await
+            .unwrap_or_else(|_| panic!("expected Ok"));
+        assert!(!before.unstaged.is_empty(), "precondition: unstaged file");
+        let computes_before = svc.compute_count();
+
+        std::fs::remove_dir_all(&wt).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if is_worktree_missing(&engine, "s1").await {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            is_worktree_missing(&engine, "s1").await,
+            "a deleted working copy must be reported missing well before the 10s idle poll"
+        );
+        assert_eq!(
+            svc.compute_count(),
+            computes_before,
+            "the existence check must notice the missing folder without a full git compute"
+        );
+
+        let after = svc
+            .get("s1")
+            .await
+            .unwrap_or_else(|_| panic!("expected empty Ok once missing"));
+        assert!(after.staged.is_empty());
+        assert!(after.unstaged.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_existence_check_runs_no_git_and_skips_standalone_folders() {
+        let tmp = dux_core::test_scratch::ScratchDir::new();
+        let root = tmp.path().to_path_buf();
+        let broken_wt = root.join("broken_wt");
+        std::fs::create_dir_all(&broken_wt).unwrap();
+        // Broken gitdir so any git invocation would fail.
+        std::fs::write(broken_wt.join(".git"), "gitdir: no-such-gitdir\n").unwrap();
+
+        let standalone_dir = root.join("plain_folder");
+        std::fs::create_dir_all(&standalone_dir).unwrap();
+
+        let paths = DuxPaths {
+            root: root.clone(),
+            config_path: root.join("config.toml"),
+            sessions_db_path: root.join("sessions.sqlite3"),
+            worktrees_root: root.join("worktrees"),
+            lock_path: root.join("dux.lock"),
+            socket_path: root.join("dux.sock"),
+        };
+        std::fs::create_dir_all(&paths.worktrees_root).unwrap();
+        {
+            let store = SessionStore::open(&paths.sessions_db_path).unwrap();
+            store
+                .upsert_project(&ProjectConfig {
+                    id: "p1".to_string(),
+                    path: root.to_string_lossy().into_owned(),
+                    name: Some("p1".to_string()),
+                    default_provider: None,
+                    leading_branch: None,
+                    auto_reopen_agents: None,
+                    startup_command: None,
+                    env: std::collections::BTreeMap::new(),
+                })
+                .unwrap();
+            store
+                .create_session(&sample_session(
+                    "s_broken",
+                    broken_wt.to_string_lossy().as_ref(),
+                ))
+                .unwrap();
+            store
+                .create_session(&sample_standalone_session(
+                    "sa1",
+                    standalone_dir.to_string_lossy().as_ref(),
+                ))
+                .unwrap();
+        }
+        let engine = crate::test_support::bootstrap_test_engine(&paths).unwrap();
+        let (handle, _join) = crate::engine_actor::spawn_engine_thread(engine);
+        assert!(!handle.has_active_processes(), "test requires idle engine");
+
+        // Wait for startup's one-shot folder probe on `sa1` to settle to `no_repo`.
+        let startup_deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < startup_deadline {
+            if folder_repo_status_wire(&handle, "sa1").await.as_deref() == Some("no_repo") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            folder_repo_status_wire(&handle, "sa1").await.as_deref(),
+            Some("no_repo"),
+            "precondition: startup probe classified the plain standalone folder"
+        );
+
+        let bus = Arc::new(EventBus::new());
+        let svc = ChangesService::new(handle.clone(), Arc::clone(&bus));
+        bus.add_interest(&crate::event_bus::changes_topic("s_broken"));
+        bus.add_interest(&crate::event_bus::changes_topic("sa1"));
+
+        // Let at least one 2s existence check run while both directories exist.
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert_eq!(
+            svc.compute_count(),
+            0,
+            "the existence check must not run git computes"
+        );
+        assert!(
+            lock(&svc.cache).get("s_broken").is_none(),
+            "broken .git must not produce a cached error while the folder exists"
+        );
+        assert!(
+            !is_worktree_missing(&handle, "s_broken").await,
+            "folder still exists on disk"
+        );
+
+        std::fs::remove_dir_all(&broken_wt).unwrap();
+        std::fs::remove_dir_all(&standalone_dir).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if is_worktree_missing(&handle, "s_broken").await {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            is_worktree_missing(&handle, "s_broken").await,
+            "deleting the folder with broken .git must be noticed by the existence check"
+        );
+        assert_eq!(
+            svc.compute_count(),
+            0,
+            "noticing the deleted folder must run zero git computes"
+        );
+        assert_eq!(
+            folder_repo_status_wire(&handle, "sa1").await.as_deref(),
+            Some("no_repo"),
+            "deleting a standalone folder must not be polled by the working-copy existence check"
         );
     }
 }
