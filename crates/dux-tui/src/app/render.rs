@@ -15842,9 +15842,8 @@ impl App {
             inner.width,
             inner.height.saturating_sub(1),
         );
-        // A table rather than a `PickerList`, because it has a header row and
-        // columns, but it scrolls, marks its scroll and says when it is empty
-        // the way every other picker does.
+        // A table rather than a `PickerList`: it has a header row and columns,
+        // yet scrolls and says when it is empty like every other picker.
         if visual.is_empty() {
             Paragraph::new(Line::from(Span::styled(
                 "Waiting for the first sample…",
@@ -15867,12 +15866,10 @@ impl App {
             offset: table_state.offset(),
         };
 
-        // Footer hint.
         let hints = [
             Hint::key(self.bindings.label_for(Action::CloseOverlay), "close").pinned(),
-            // Resolved, not hardcoded: the handler answers to `Action::Confirm`,
-            // so the badge has to follow a rebind. "Scroll" is a mouse gesture
-            // and has no binding to look up.
+            // Resolved through the bindings so a rebind cannot make the badge
+            // lie; "Scroll" is a mouse gesture with no binding to look up.
             Hint::key(self.bindings.label_for(Action::Confirm), "expand/collapse"),
             Hint::fixed("Scroll", "navigate"),
             Hint::plain("refreshes every ~2s"),
@@ -15902,14 +15899,8 @@ impl App {
         Rect::new(full.x, full.y, full.width, dim_h)
     }
 
-    /// Where a modal that asked for `wanted` is drawn: moved up, when it
-    /// would otherwise reach into the key-hint bar and the status line, until
-    /// it ends on the row above them or reaches the top of the screen. Its
-    /// size is kept.
-    ///
-    /// Modals are centered on the whole screen, and the footer below them
-    /// grows to three rows when the status wraps, so on a short terminal a
-    /// centered modal's last rows are the footer's.
+    /// Where a modal that asked for `wanted` is drawn: lifted until it ends
+    /// above the key-hint bar and status line, or reaches the top of the screen.
     pub(super) fn lifted_above_footer(&self, wanted: Rect, frame_area: Rect) -> Rect {
         let floor = self.dim_overlay_area(frame_area).bottom();
         let overflow = wanted.bottom().saturating_sub(floor);
@@ -15919,9 +15910,8 @@ impl App {
         }
     }
 
-    /// A modal taking a share of the screen, centered on it and kept off the
-    /// key-hint bar and the status line: lifted above them, and where the
-    /// terminal is too short for that, cut to the rows above them.
+    /// A modal taking a share of the screen, centered and kept off the key-hint
+    /// bar and status line; where the terminal is too short, cut to the rows above them.
     pub(super) fn centered_modal(&self, percent_x: u16, percent_y: u16, frame_area: Rect) -> Rect {
         let lifted =
             self.lifted_above_footer(centered_rect(percent_x, percent_y, frame_area), frame_area);
@@ -15935,10 +15925,8 @@ impl App {
         }
     }
 
-    /// A modal of a set size, centered on the screen and lifted above the
-    /// key-hint bar and the status line. It keeps the rows it asked for, so
-    /// on a terminal too short to hold it above the footer it still covers
-    /// the footer rather than losing its buttons.
+    /// A modal of a set size, centered and kept off the footer; it keeps the rows
+    /// it asked for, so on a short terminal it covers the footer rather than losing its buttons.
     pub(super) fn centered_modal_exact(&self, width: u16, height: u16, frame_area: Rect) -> Rect {
         self.lifted_above_footer(centered_rect_exact(width, height, frame_area), frame_area)
     }
@@ -16001,42 +15989,21 @@ struct TerminalRowContent<'a> {
     /// by the shared `terminal_title` rule), or `None` when the terminal is idle.
     display_title: Option<&'a str>,
     owner_name: &'a str,
-    /// Whether this terminal is standalone (owned by nothing at all), resolved by
-    /// the caller through an exhaustive match on the owner.
+    /// Whether anything owns it, resolved by the caller through an exhaustive match.
     owner: TerminalOwnerKind,
-    /// "2 browsers" for a project or standalone terminal, a row of its own,
-    /// while browsers have it open; `None` otherwise, and always for an agent's
-    /// terminal, whose browsers are counted on the agent's row.
+    /// "2 browsers" for a project or standalone terminal's own row while browsers have it
+    /// open; `None` otherwise, and always for an agent's terminal, counted on the agent's row.
     remote: Option<String>,
-    /// How many tabs the row has; more than one is counted on line two, the
-    /// way an agent row counts its tabs.
+    /// How many tabs the row has; more than one is counted on line two.
     tabs: usize,
     elapsed_ms: u128,
     /// The live sidebar query and the style to emphasize its hit with, or `None`
-    /// when nothing is being filtered. The owner element is a searched field, so
-    /// what matched is shown as matched.
+    /// when nothing is filtered; the owner element is a searched field.
     highlight: Option<(&'a str, Style)>,
 }
 
-/// Build a terminal row's three lines (primary label, owner + state word, and a
-/// trailing blank spacer) so a companion-terminal row is structurally identical
-/// to an agent row and the two lists space evenly.
-///
-/// Line one: a state glyph plus the primary label. The glyph follows the same
-/// typing, working, idle rule the agent row uses, minus the detached and
-/// attention states a terminal can never be in. The label is the foreground
-/// command when something is running, otherwise a plain "Terminal".
-///
-/// Line two: an owner marker, the owner's display name, and the colored state
-/// word, through `fit_agent_meta_line` so the marker and word stay fixed while
-/// the owner name shortens by display width, down to one whole glyph and `…`
-/// and then to the marker alone, exactly as an agent row's project name does.
-/// The wording matches the agent row.
-///
-/// A standalone terminal has no owner to mark, so its marker is the standalone
-/// star in the standalone identity tone, with the directory label wearing the
-/// tone alongside it. Owned terminals keep the muted return arrow, where it
-/// means "owned by".
+/// Build a terminal row's label and meta lines, structurally identical to an agent row so
+/// the two lists space evenly: a state glyph and label, then owner marker, name and state word.
 fn terminal_row_lines(
     theme: &crate::theme::Theme,
     glyphs: &crate::theme::Glyphs,
@@ -16054,9 +16021,8 @@ fn terminal_row_lines(
         elapsed_ms,
         highlight,
     } = content;
-    // The glyph SHAPE encodes state (typing caret, running spinner, else the
-    // steady dot); its color is the neutral identity color, never the live-state
-    // color (that lives on the state word below).
+    // The glyph's shape encodes state (typing caret, running spinner, else the
+    // steady dot); its color stays the neutral identity color, never the live-state one.
     let glyph = if facts.typing {
         crate::theme::TYPING_GLYPH.to_string()
     } else if facts.working {
@@ -16065,17 +16031,13 @@ fn terminal_row_lines(
         crate::theme::DOT_GLYPH.to_string()
     };
     let base_color = theme.session_active;
-    // A running terminal names the row with its display title (the foreground app,
-    // with a "(#N)" ordinal when a same-owner sibling runs the same app); an idle
-    // terminal reads a plain "Terminal" (the owner on line two and row order
-    // distinguish several idle terminals, so the "Terminal N" number is not
-    // surfaced here).
+    // A running terminal names the row with its display title; an idle one reads
+    // a plain "Terminal", since the owner and row order already tell them apart.
     let primary = match display_title {
         Some(title) if !title.is_empty() => title,
         _ => "Terminal",
     };
-    // The label never animates: the working cue is the pulsing state word and
-    // its ellipsis on line two.
+    // The label never animates; the working cue is the pulsing state word on line two.
     let name_spans: Vec<Span<'static>> = vec![Span::styled(
         primary.to_string(),
         Style::default().fg(base_color),
@@ -16088,17 +16050,13 @@ fn terminal_row_lines(
     let line1 = ellipsize_spans(spans, text_width);
 
     let muted = theme.provider_label_fg;
-    // Priority is the core-owned `row_state::terminal_row_state` (twin of the
-    // web's `terminalStateWord`); this surface only words it. The busy word is
-    // "Running" (a terminal runs a process; it does not "work" like an agent);
-    // agents keep "Working".
+    // The state word comes from the core's `row_state::terminal_row_state`, twin
+    // of the web's `terminalStateWord`; a terminal is "Running" where an agent is "Working".
     let word = match dux_core::row_state::terminal_row_state(facts) {
         dux_core::row_state::RowState::Typing => "Typing",
         dux_core::row_state::RowState::Busy => TERMINAL_WORKING_WORD,
         _ => "Idle",
     };
-    // The same working cue the agent row wears: the word pulses toward the muted
-    // tone and a cycling ellipsis follows it in a fixed three-cell slot.
     let (word_text, word_color) = if word == TERMINAL_WORKING_WORD {
         let elapsed = u128_to_u64_wrapping(elapsed_ms);
         (
@@ -16114,11 +16072,8 @@ fn terminal_row_lines(
     } else {
         (word.to_string(), muted)
     };
-    // A two-space indent aligns the owner marker under the label column,
-    // echoing the agent row's project marker (`Glyphs::project`). An
-    // owned terminal wears the muted return arrow ("owned by"); a standalone
-    // terminal wears the standalone star and its directory in the standalone
-    // identity tone, the one indicator every standalone row shares.
+    // The two-space indent aligns the owner marker under the label column; a
+    // standalone terminal wears the star and its directory in the standalone tone.
     let (marker, marker_fg) = if owner == TerminalOwnerKind::Standalone {
         (
             format!("  {} ", glyphs.standalone),
@@ -16147,8 +16102,6 @@ fn terminal_row_lines(
         MetaCounts {
             tabs: (tabs > 1)
                 .then(|| Span::styled(format!("{tabs} tabs"), Style::default().fg(muted))),
-            // Muted for the agent row's reason: identity tones mean something
-            // else, and a count reads quieter than the state word beside it.
             remote: remote.map(|label| Span::styled(label, Style::default().fg(muted))),
         },
         &MetaLineStyle {
@@ -16157,18 +16110,13 @@ fn terminal_row_lines(
         },
     );
 
-    // The two content lines; the trailing blank spacer is added by
-    // `framed_row_item` at the call site so the shape stays shared with agents.
+    // The two content lines; `framed_row_item` adds the trailing blank spacer,
+    // keeping the shape shared with agent rows.
     (Line::from(line1), Line::from(line2))
 }
 
-/// The theme's key badge with OWNED content.
-///
-/// `Theme::key_badge_default` borrows the key label, which is fine for spans
-/// built and rendered in one breath. The help content is built into
-/// `Line<'static>` so it can be pre-wrapped and measured before it is drawn, and
-/// the labels it badges are `String`s owned by a local, so those spans have to
-/// own their text.
+/// The theme's key badge with owned content: `Theme::key_badge_default` borrows
+/// the label, but help content is pre-wrapped and measured, so its spans must own their text.
 fn owned_key_badge(theme: &Theme, key: &str) -> Vec<Span<'static>> {
     theme
         .key_badge_default(key)
@@ -16193,14 +16141,8 @@ fn companion_terminal_status_color(theme: &Theme, status: CompanionTerminalStatu
     }
 }
 
-/// The first row a single-line-item list shows, reproducing what ratatui's `List`
-/// computes for a fresh `ListState`: the list scrolls only as far as it must to
-/// keep the selected row on screen, and not at all when nothing is selected.
-///
-/// dux computes this itself so row building can be sliced to the viewport: a list
-/// widget paints only what fits but is handed every item first. Keep this in step
-/// with the widget; it holds only while every item is exactly one line tall and
-/// no scroll padding is set.
+/// The first row a single-line-item list shows, reproducing ratatui's `List` scroll for a
+/// fresh `ListState`; lets row building be sliced to the viewport while items are one line tall.
 pub(crate) fn list_window_start(len: usize, selected: Option<usize>, viewport: usize) -> usize {
     if len == 0 || viewport == 0 {
         return 0;
@@ -16211,16 +16153,8 @@ pub(crate) fn list_window_start(len: usize, selected: Option<usize>, viewport: u
     }
 }
 
-/// The right-hand badge of a changed-files row: the lines it adds and removes,
-/// or the word that says why it has no counts.
-///
-/// Two different things have no counts. A binary file reads "bin", and a file
-/// the repository excludes from diffs (`-diff` in a `.gitattributes`) reads
-/// "Excl" in its own muted tone: git will not count its lines, but the file is
-/// text and the diff viewer opens it, so calling it binary would be a lie.
-/// A placeholder row under an expanded folder ("Loading…", or why its
-/// listing failed), indented to the depth of the rows it stands in for and
-/// padded to the row's full width so a selection highlight reaches the edge.
+/// A placeholder row under an expanded folder, indented to the depth of the rows it
+/// stands in for and padded to the row's full width so a selection highlight reaches the edge.
 pub(crate) fn changes_placeholder_row(
     depth: usize,
     text: &str,
@@ -16241,6 +16175,8 @@ pub(crate) fn changes_placeholder_row(
     ]))
 }
 
+/// The right-hand badge of a changed-files row: the lines it adds and removes, or the word
+/// that says why it has none; a file git refuses to diff reads "Excl", not "bin", because it is text.
 pub(crate) fn format_line_stats(
     file: &ChangedFile,
     theme: &crate::theme::Theme,
@@ -16280,15 +16216,8 @@ pub(crate) fn format_line_stats(
     spans
 }
 
-/// A recap's line count, abbreviated so a large sum cannot push the file count
-/// out of a narrow title: under a thousand it is printed as it is, and from a
-/// thousand up it reads in thousands with one decimal, trimmed when that
-/// decimal is zero (1000 → "1k", 1300 → "1.3k", 12345 → "12.3k").
-///
-/// The decimal is truncated rather than rounded, so the figure never claims more
-/// lines than there are: 1999 reads "1.9k", never "2k". Only line sums
-/// abbreviate, and only in a recap; the per-row badges stay raw. There is
-/// deliberately no "M" step above this.
+/// A recap's line count, abbreviated past a thousand (1000 → "1k", 12345 → "12.3k"); the
+/// decimal is truncated, never rounded, so the figure never claims more lines than there are.
 pub(crate) fn format_recap_count(n: usize) -> String {
     if n < 1000 {
         return n.to_string();
@@ -16302,22 +16231,8 @@ pub(crate) fn format_recap_count(n: usize) -> String {
     }
 }
 
-/// The title of a changed-files group: its name, its file count, and an
-/// aggregate recap of what those files hold: the lines they add and remove
-/// between them, and a quiet marker for the binaries among them.
-///
-/// Binary files carry no line counts, so they are counted apart and a group of
-/// nothing but binaries reads as "2 bin" rather than claiming "+0 -0". Files the
-/// repository excludes from diffs have no counts either, and are tallied
-/// separately again as "2 excl", because they are text that git merely refuses
-/// to diff. The
-/// figures wear the same diff colors the rows below use, but the sums are
-/// abbreviated past a thousand (see `format_recap_count`) where the rows stay
-/// raw: a title's figure is a sense of scale competing for a narrow line. The
-/// file count stays raw too, being a count of files rather than of lines.
-///
-/// The recap describes exactly the rows visible beneath it, which in the TUI is
-/// the whole list, since its search jumps to a match rather than hiding the rest.
+/// The title of a changed-files group: its name, file count, and the added and removed lines
+/// of the rows beneath it, with sums abbreviated and binaries and excluded files counted apart.
 pub(crate) fn changed_files_group_title(
     prefix: &str,
     files: &[ChangedFile],
@@ -16392,11 +16307,8 @@ pub(crate) fn changed_files_group_title(
     Line::from(spans)
 }
 
-/// Compact top-bar branch value for an agent (no label prefix, since the caller owns
-/// the themed "agent: " label). Returns just `<current>` normally; when the
-/// current branch has drifted from the branch the agent was created on, it
-/// appends `(orig: <initial>)` so the original is visible in the tight header.
-/// Pure and unit-tested; the header renderer styles the pieces.
+/// Compact top-bar branch value for an agent, without the caller's "agent: " label:
+/// `<current>`, plus `(orig: <initial>)` when the branch has drifted from the agent's creation branch.
 pub(crate) fn top_bar_branch_suffix(current: &str, initial: &str) -> String {
     if branch_drifted(current, initial) {
         format!("{current} (orig: {initial})")
@@ -16405,12 +16317,9 @@ pub(crate) fn top_bar_branch_suffix(current: &str, initial: &str) -> String {
     }
 }
 
-/// The one footer the three provider pickers share.
-///
-/// Every key is resolved through the bindings, never spelled out: a rebound
-/// key must not be able to make this hint lie. The list of stops is short
-/// because a picker HAS no other controls, only rows.
 impl App {
+    /// The one footer the three provider pickers share; every key is resolved through the
+    /// bindings, so a rebind cannot make the hint lie.
     fn provider_picker_footer(&self, width: u16) -> Line<'static> {
         modal_hint_line(
             &self.theme,
@@ -16425,17 +16334,8 @@ impl App {
     }
 }
 
-/// The leading marker column every provider row carries: the marker itself on
-/// the row that is already in effect, and blanks of the SAME WIDTH on the rest
-/// so the provider names still line up.
-///
-/// The marker (`Glyphs::check`) flags the row that is ALREADY in effect, so
-/// picking it would do nothing. There is no Apply button to grey out (a picker
-/// confirms by picking), so the cue lives on the row. It is a marker in the
-/// text rather than a dimmed style, because the cue matters most when that row
-/// is highlighted and `Theme::selection_style` patches away any style the row
-/// set for itself. A glyph in the string survives. The blanks are measured in
-/// display columns, so either icon set lines the names up.
+/// The leading marker column every provider row carries: `Glyphs::check` on the row already
+/// in effect, blanks of the same display width on the rest. The glyph survives `Theme::selection_style`.
 fn active_provider_marker_span(
     mark: CurrentMark,
     theme: &Theme,
@@ -16476,23 +16376,15 @@ pub(crate) fn centered_rect_exact(width: u16, height: u16, area: Rect) -> Rect {
     Rect::new(x, y, width, height)
 }
 
-/// Column offset, in DISPLAY CELLS, of a single-line field's caret.
-///
-/// `cursor` is a byte offset into `text`, which is what `TextInput` stores, and
-/// `prefix_width` is the cell width of the renderer's padding. Neither a byte
-/// offset nor a character count is a column, and placing the hardware caret from
-/// either drifts right of the glyph it belongs to.
-///
-/// The exact inverse of `input::cursor_from_single_line_position`, so a click and
-/// the caret it produces agree about where the caret is.
+/// Column offset, in display cells, of a single-line field's caret: `cursor` is a byte offset
+/// into `text`, so neither it nor a character count is a column. Inverse of the click mapping.
 fn single_line_caret_column(text: &str, cursor: usize, prefix_width: u16) -> u16 {
     let cursor = glyph_start(text, cursor);
     prefix_width.saturating_add(text[..cursor].cell_width())
 }
 
-/// The byte where the glyph (extended grapheme cluster) holding byte `cursor`
-/// of `text` starts, or `text.len()` for a caret at or past the end: where a
-/// single-line field's caret sits when `cursor` falls inside a glyph.
+/// The byte where the glyph (extended grapheme cluster) holding byte `cursor` of `text`
+/// starts, or `text.len()` for a caret at or past the end.
 fn glyph_start(text: &str, cursor: usize) -> usize {
     use unicode_segmentation::UnicodeSegmentation;
 
@@ -16506,15 +16398,8 @@ fn glyph_start(text: &str, cursor: usize) -> usize {
         .unwrap_or(0)
 }
 
-/// Where a single-line field `width` cells wide starts drawing `text`, as a
-/// byte offset, so the caret stays in view: the start while the text up to and
-/// including the caret's cell fits beside the prefix, and otherwise the first
-/// glyph that leaves the caret's glyph ending in the field's last cells. The
-/// prefix is never scrolled.
-///
-/// Decided from the text and the caret alone, so the click mapping
-/// (`input::cursor_from_single_line_click`) recomputes the very offset the
-/// field was drawn at.
+/// Where a field `width` cells wide starts drawing `text`, as a byte offset, so the caret
+/// stays in view; the prefix never scrolls, and the click mapping recomputes the same offset.
 pub(super) fn single_line_scroll(
     text: &str,
     cursor: usize,
@@ -16545,15 +16430,11 @@ pub(super) fn single_line_scroll(
     cursor
 }
 
-/// The single-line field renderer for a field `width` cells wide: the text is
-/// drawn from [`single_line_scroll`], so a caret at the end of a long line is
-/// still on screen. Every single-line field draws through this.
-/// Why the rename dialog will not confirm with the branch box ticked and the
-/// name empty: an empty name resets the label, and no branch can be renamed to
-/// nothing.
 const RENAME_BRANCH_NEEDS_A_NAME: &str =
     "Type a name to rename the branch to. An empty name only resets the agent's name.";
 
+/// The single-line field renderer for a field `width` cells wide: the text is drawn from
+/// [`single_line_scroll`], so a caret at the end of a long line is still on screen.
 fn render_single_line_field(
     prefix: &str,
     text: &str,
@@ -16581,18 +16462,8 @@ fn single_line_field_caret_column(text: &str, cursor: usize, prefix_width: u16, 
     single_line_caret_column(&text[skip..], cursor.saturating_sub(skip), prefix_width)
 }
 
-/// The single-line text-field renderer, drawing the whole line; fields call
-/// it through [`render_single_line_field`], which scrolls it to the caret.
-///
-/// `focused` decides whether the caret is painted at all: a field that cannot
-/// take a keystroke must not look like it can, so callers whose modal has more
-/// than one control pass whether focus actually sits on the field. Callers that
-/// own the only control pass `true`.
-///
-/// The caret offset is a byte offset and is clamped to the start of the glyph
-/// (extended grapheme cluster) it falls in before any slicing, so a name
-/// holding an accent or an emoji cannot panic, and the caret covers a whole
-/// emoji sequence rather than its first character.
+/// The single-line text-field renderer; `focused` decides whether the caret is painted, so
+/// callers whose modal has one control pass `true`. The caret is clamped to a glyph's start.
 fn render_single_line_cursor_input(
     prefix: &str,
     text: &str,
@@ -16663,15 +16534,8 @@ fn runtime_context_spans(
     spans
 }
 
-/// The scrollback badge painted at the top-right of the PTY view.
-///
-/// The badge names the distance from the live edge, in words, because that is a
-/// distance to a moving end rather than a position in a fixed document: the
-/// child keeps printing while the user holds still, so the number climbs on its
-/// own. "41 lines below" reads as "the live edge is 41 lines below you", where a
-/// ratio form would read as the view scrolling under the user. The total is
-/// dropped for the same reason: a moving denominator only invites the ratio
-/// reading it cannot support.
+/// The scrollback badge: the distance from the live edge in words ("41 lines below"), because
+/// the end moves as the child keeps printing, so a position, ratio or total would mislead.
 fn scrollback_indicator_label(scrolled: usize) -> Option<String> {
     if scrolled == 0 {
         return None;
@@ -16693,22 +16557,8 @@ fn path_completion_display_label(completion: &str) -> String {
 }
 
 impl App {
-    /// Render the GitHub PR pill as a single-line pill using Unicode
-    /// half-block characters for the caps and a solid background:
-    /// `▐ owner/repo#1234 → PR title ellipsized…      1/3  Ctrl-n next ▌`
-    ///
-    /// The caps are half-block characters in the state color, which gives the
-    /// pill shape without requiring Powerline or Nerd Fonts.
-    ///
-    /// With two or more pull requests the right end carries where this one
-    /// sits in the agent's order and the key that steps it. When the band is
-    /// narrow the key hint goes first, then the counter, and only then does
-    /// the title give up more than [`BAND_TITLE_FLOOR`] cells.
-    ///
-    /// The band is a click target: it publishes its painted rect so a left press
-    /// opens the pull request it shows, the way the web banner is one link
-    /// across the strip. The rect is published only where the band is actually
-    /// painted, so every early return below leaves it unset.
+    /// Render the GitHub PR pill: half-block caps, the title ellipsized, and with several pull
+    /// requests where this one sits and the stepping key. The painted band publishes its click rect.
     pub(super) fn render_pr_banner(
         &mut self,
         frame: &mut Frame<'_>,
@@ -16720,22 +16570,16 @@ impl App {
             return;
         }
 
-        // Paint the row with the theme's app background first so the
-        // half-block caps blend into a surface that actually changes with
-        // the theme. Without this the caps render on top of whatever
-        // cell colors the agent PTY left behind, which made the pill look
-        // detached on light themes.
+        // Paint the app background first so the half-block caps sit on a theme surface,
+        // not on the cell colors the agent PTY left behind.
         frame
             .buffer_mut()
             .set_style(area, Style::default().bg(self.theme.app_bg));
 
         let bg = self.pr_state_band_color(&pr.state);
         let fg = self.theme.pr_banner_fg;
-        // Half-block caps: fg is the pill color, bg is the freshly-painted
-        // app surface so the pill arc sits on a theme-driven backdrop
-        // instead of the terminal default.
+        // Half-block caps: the pill color as fg on the freshly painted app background.
         let cap_style = Style::default().fg(bg).bg(self.theme.app_bg);
-        // Inner content: white text on colored background.
         let text_style = Style::default().fg(fg).bg(bg).add_modifier(Modifier::BOLD);
         let title_style = Style::default()
             .fg(fg)
@@ -16743,7 +16587,6 @@ impl App {
             .add_modifier(Modifier::ITALIC);
         let fill_style = Style::default().fg(fg).bg(bg);
 
-        // Half-block caps (universally supported Unicode).
         let left_cap = "\u{2590}"; // ▐ is the right half block
         let right_cap = "\u{258c}"; // ▌ is the left half block
 
@@ -16756,19 +16599,13 @@ impl App {
         let title_trimmed = pr.title.trim();
         let arrow = " \u{2192} ";
 
-        // Available content width inside the pill (between the two caps).
         let inner_w = usize::from(area.width).saturating_sub(2);
         if inner_w < 4 {
             return;
         }
 
-        // From here the band is painted, so this is where it becomes clickable.
-        // The whole row is the target because the whole row is coloured: the
-        // caps at the ends, the pill's content and its fill between them.
-        //
-        // Misclick safety is the agent tab strip's, cell for cell: a lane of
-        // its own, one row tall, with the strip or the terminal as its only
-        // vertical neighbour and the caps as its horizontal padding.
+        // From here the band is painted, so this is where it becomes clickable: the whole
+        // coloured row is the target, on its own one-row lane as the agent tab strip is.
         self.mouse_layout.pr_banner = Some(Rect::new(area.x, area.y, area.width, 1));
 
         let prefix_w = display_width(&prefix);
@@ -16793,9 +16630,8 @@ impl App {
 
         let buf = frame.buffer_mut();
         let y = area.y;
-        // The pill's content runs from just after the left cap to just before
-        // the right one; every write is measured in columns and clipped there,
-        // so a wide glyph takes the two cells it occupies.
+        // The pill's content runs between the caps; every write is measured in columns and
+        // clipped there, so a wide glyph takes the two cells it occupies.
         let content_end = area.x + 1 + u16::try_from(inner_w).unwrap_or(u16::MAX);
         let text_end = content_end.saturating_sub(u16::try_from(right_w).unwrap_or(u16::MAX));
         let put = |buf: &mut ratatui::buffer::Buffer, x: u16, text: &str, style: Style| -> u16 {
@@ -16803,13 +16639,11 @@ impl App {
             buf.set_stringn(x, y, text, room, style).0
         };
 
-        // Left cap.
         set_cell(buf, area.x, y, left_cap, cap_style);
         let mut x = area.x + 1;
         let left_w = inner_w - right_w;
 
         if title_trimmed.is_empty() || left_w <= prefix_w + 4 {
-            // No title or not enough room: render just the prefix, padded.
             x = put(
                 buf,
                 x,
@@ -16819,7 +16653,6 @@ impl App {
         } else {
             x = put(buf, x, &prefix, text_style);
             x = put(buf, x, arrow, fill_style);
-            // Remaining space for the title, less its trailing space.
             let used = prefix_w + display_width(arrow);
             let title_budget = left_w.saturating_sub(used + 1);
             x = put(
@@ -16837,7 +16670,6 @@ impl App {
         }
         buf.set_stringn(text_end, y, &right, right_w, text_style);
 
-        // Right cap.
         set_cell(buf, content_end, y, right_cap, cap_style);
     }
 }
@@ -16854,9 +16686,8 @@ pub(super) struct BandPlace {
 /// cut shorter than this no longer says which pull request it is.
 const BAND_TITLE_FLOOR: usize = 16;
 
-/// The band's right end within `room` cells: "  1/3  Ctrl-n next " when it
-/// fits, the counter alone when only that does, and a single space of padding
-/// otherwise or with only one pull request.
+/// The band's right end within `room` cells: the counter and next key when they fit, the
+/// counter alone when only that does, a space otherwise or with a single pull request.
 fn band_right_end(place: BandPlace, next_key: &str, room: usize) -> String {
     if place.count < 2 {
         return " ".to_string();
@@ -16875,10 +16706,8 @@ fn band_right_end(place: BandPlace, next_key: &str, room: usize) -> String {
     }
 }
 
-/// A short, stable id for an OSC 8 hyperlink URI, so every cell of the same link
-/// carries the same `id=` and a host terminal can merge them into one clickable
-/// span. A hash (not the URI itself) keeps the id short; collisions only ever merge
-/// two distinct links visually, never a safety concern.
+/// A short, stable id for an OSC 8 hyperlink URI, so every cell of one link carries the same
+/// `id=` and a terminal merges them; a hash keeps it short, and a collision only merges links visually.
 fn osc8_link_id(uri: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -16886,9 +16715,8 @@ fn osc8_link_id(uri: &str) -> u64 {
     hasher.finish()
 }
 
-/// Wrap a cell symbol in a self-contained OSC 8 open/close pair pointing at `uri`.
-/// The `id=` (a hash of the URI) lets a host terminal merge adjacent cells sharing
-/// the same link into one clickable span. The escape bytes are zero-width.
+/// Wrap a cell symbol in a self-contained OSC 8 open/close pair pointing at `uri`; the
+/// escape bytes are zero-width, and the `id=` lets a terminal merge adjacent cells of one link.
 fn osc8_wrap_symbol(symbol: &str, uri: &str) -> String {
     let id = osc8_link_id(uri);
     format!("\x1b]8;id={id};{uri}\x1b\\{symbol}\x1b]8;;\x1b\\")
@@ -16903,7 +16731,6 @@ fn visible_terminal_symbol(symbol: &str, col: u16, viewport_width: u16) -> &str 
     }
 }
 
-/// Set a single cell in the buffer, bounds-checked.
 fn set_cell(buf: &mut ratatui::buffer::Buffer, x: u16, y: u16, symbol: &str, style: Style) {
     let area = buf.area();
     if x >= area.x + area.width || y >= area.y + area.height {
@@ -16918,14 +16745,13 @@ struct StatusCountdownLabel {
     columns: usize,
 }
 
-/// The columns a status line countdown takes: the label, a gap before it and a
-/// margin after it.
+/// The columns a status line countdown takes: the label plus a gap before it and a margin after.
 fn countdown_columns(label: &str) -> usize {
     display_width(label) + 2
 }
 
-/// `countdown_columns` is what the status line keeps clear for its countdown,
-/// zero without one.
+/// The status footer's height: two rows when the text plus its prefix and countdown would
+/// wrap, one otherwise.
 fn status_footer_lines(status_text: &str, width: u16, countdown_columns: usize) -> u16 {
     if width == 0 {
         return 1;
@@ -16938,7 +16764,6 @@ fn status_footer_lines(status_text: &str, width: u16, countdown_columns: usize) 
     }
 }
 
-/// What the Change base branch picker's list says when it shows no row.
 fn change_base_branch_empty_text(prompt: &crate::app::ChangeBaseBranchPrompt) -> String {
     if prompt.loading {
         "Fetching origin and listing branches…".to_string()
@@ -16951,9 +16776,8 @@ fn change_base_branch_empty_text(prompt: &crate::app::ChangeBaseBranchPrompt) ->
     }
 }
 
-/// The Change base branch picker's header height for `lines` of details in a
-/// modal `modal_height` tall: a wrapped fetch note takes rows from the branch
-/// list, which keeps a few.
+/// The Change base branch picker's header height for `lines` of details in a modal
+/// `modal_height` tall, so the branch list below keeps a few rows.
 fn change_base_branch_details_height(lines: usize, modal_height: u16) -> u16 {
     usize_to_u16_wrapping(lines)
         .saturating_add(2)
@@ -16961,11 +16785,8 @@ fn change_base_branch_details_height(lines: usize, modal_height: u16) -> u16 {
         .max(4)
 }
 
-/// Whether closing one tab detaches its agent: it does when the close removes
-/// the agent's last LIVE tab. Mirrors the web's `willDetach` in
-/// `ConfirmCloseTabDialog.tsx`, deliberately, so the two surfaces promise the
-/// same thing; `live_tabs` counts every live tab of the agent, the one being
-/// closed included.
+/// Whether closing one tab detaches its agent: it does when `live_tabs` (the closing tab
+/// included) is the agent's last live tab. Mirrors the web's `willDetach` in `ConfirmCloseTabDialog.tsx`.
 fn close_tab_detaches(closing: TabLiveness, live_tabs: usize) -> bool {
     if closing == TabLiveness::Live {
         live_tabs <= 1
@@ -16974,12 +16795,8 @@ fn close_tab_detaches(closing: TabLiveness, live_tabs: usize) -> bool {
     }
 }
 
-/// The `ConfirmCloseTab` dialog's warning tail. Two independent consequences,
-/// each stated only when it applies: whether the close takes the agent's last
-/// live tab with it (which detaches the agent), and whether it hands the
-/// session slot on (which it does when the closed tab is the one holding it,
-/// and `successor` then names the tab taking its place). Mirrors the web's
-/// `ConfirmCloseTabDialog.tsx` so the two surfaces promise the same thing.
+/// The `ConfirmCloseTab` dialog's warning tail: detaching on the agent's last live tab, and
+/// the successor taking the slot. Mirrors the web's `ConfirmCloseTabDialog.tsx`, deliberately.
 #[cfg(test)]
 fn confirm_close_tab_tail(effect: CloseTabEffect, successor: Option<&str>) -> String {
     confirm_close_tab_tail_prose(effect, successor).plain()
@@ -17000,10 +16817,8 @@ fn confirm_close_tab_tail_prose(effect: CloseTabEffect, successor: Option<&str>)
     tail
 }
 
-/// The folder delete dialog's line naming the bare repositories inside the
-/// folder, which the delete keeps along with the files they hold (counted in
-/// the row's files, because to git they are ordinary files). Up to three are
-/// named as chips and the rest counted; `None` when there are none.
+/// The folder delete dialog's line naming the bare repositories the delete keeps with the
+/// files inside them; up to three are named as chips and the rest counted, `None` when none.
 fn bare_repositories_kept_line(
     contents: &dux_core::model::FolderContents,
     theme: &Theme,
@@ -17808,7 +17623,6 @@ mod tests {
             .filter_map(|(index, row)| {
                 let chars: Vec<char> = row.chars().collect();
                 let inside_pane: Vec<char> = chars[1..chars.len() - 1].to_vec();
-                // Skip the card's own top and bottom ring rows.
                 if inside_pane.first() == Some(&'\u{256d}')
                     || inside_pane.first() == Some(&'\u{2570}')
                 {
@@ -19160,12 +18974,8 @@ mod tests {
         );
     }
 
-    /// Spawn two idle companion terminals owned by the first session so the left
-    /// pane renders a two-row Terminals list. Returns the rendered terminal and
-    /// the app so callers can inspect the post-render mouse map and buffer.
-    /// A browser tab attaching to `pty_id` the way a web socket joins the
-    /// attachment registry: its events connection `connection`, from the browser
-    /// profile `browser` (none for a page that sent no id).
+    /// A browser tab attaching to `pty_id` as a web socket joins the attachment registry,
+    /// from browser profile `browser` (none for a page that sent no id).
     fn attach_browser_tab(
         app: &App,
         connection: &str,
