@@ -88,6 +88,7 @@ When a change conflicts with a rule here, the rule wins.
 - Resources kept in `config.toml` (macros, providers, keys, themes, env) and `server.log` are files; the command line edits them directly while dux is stopped.
 - The target is `--local`, else `--remote`, else `DUX_REMOTE`, else the saved default remote, else this machine; a target that does not answer stops the command and nothing falls back.
 - `dux config` edits this machine's file and refuses while a remote is selected unless `--local` is given; a destructive prompt names its target.
+- The command line has no git commands (stage, commit, push, pull, discard): the Changes pane is a convenience over git, and a script runs git in the agent's folder, which `dux agents show` prints.
 
 ## Code
 

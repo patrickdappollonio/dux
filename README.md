@@ -332,7 +332,7 @@ dux remote add box https://box.tailnet-name.ts.net
 dux --remote box agents ls                       # the same commands, another machine
 ```
 
-Projects, agents, tabs, worktrees and terminals go through the dux that is running (the terminal UI, the flip, background serving or `dux server`, whichever it is); with none running the command says so and stops, and never reads dux's database behind its back. Macros, providers, keys, themes and the global environment live in `config.toml`, so those work with dux stopped too. A change waits until it has really finished, says how it went, and exits with a code a script can trust; one that would cut off somebody using an agent or a terminal is refused unless you add `--dangerously-ignore-connected`. A dux on another machine is a saved remote, signed in with its web password. The [command-line docs](https://getdux.app/docs/command-line) cover every command, flag and exit code.
+Projects, agents, tabs, worktrees and terminals go through the dux that is running (the terminal UI, the flip, background serving or `dux server`, whichever it is); with none running the command says so and stops, and never reads dux's database behind its back. Macros, providers, keys, themes and the global environment live in `config.toml`, so those work with dux stopped too. A change waits until it has really finished, says how it went, and exits with a code a script can trust; one that would cut off somebody using an agent or a terminal is refused unless you add `--dangerously-ignore-connected`. A dux on another machine is a saved remote, signed in with its web password. There is no command to stage, commit, push, pull or discard an agent's work — no `dux agents commit`, no `dux agents push` — and that is deliberate: the Changes pane is a convenience over git, so a script runs git in the agent's folder, which `dux agents show <agent>` prints as `worktree_path` (or `folder` for a standalone agent, which need not be a git repository). The [command-line docs](https://getdux.app/docs/command-line) cover every command, flag and exit code.
 
 ### Configuration
 
@@ -375,10 +375,11 @@ terminal is refused, naming them, unless you add `--dangerously-ignore-connected
 dux projects ls                     # Also: show <p>, add <path> [--name] [--checkout-default] [--init], rm <p> [--delete-worktrees]
 dux projects worktrees ls <p>       # The project's worktrees, and which agent holds each
 dux agents ls                       # Also: --project <p>, --worktrees; show <a>, stop <a>, start <a>
-dux agents add --project <p> --name feat   # Also: --existing-branch, --copy-uncommitted, --from-pr <pr> [--review-copy], --from-worktree <path>, --fork <a>, --standalone <folder> [--provider]
+dux agents add --project <p> --name feat   # Also: --existing-branch, --copy-uncommitted, --from-pr <pr> [--review-copy], --from-worktree <path>, --fork <a>, --standalone <folder> [--provider], --new-folder [--provider]
 dux agents add --from-pr <url>        # No project needed: clones the repository (or adds a checkout of it) when none has it; also: --path <folder>, --review-copy
-dux agents rm <a> --delete-worktree --keep-branch   # Also: --delete-branch, --delete-other-branches, --keep-other-branches; with no branch flag only the branch dux created goes
-dux agents tabs ls <a>              # Also: add <a> [--provider], rm|start|stop <a> <tab>
+dux agents rm <a> --delete-worktree --keep-branch   # Also: --delete-branch, --delete-other-branches, --keep-other-branches, --delete-folder, --keep-folder (a standalone agent's folder); with no branch flag only the branch dux created goes
+dux agents tabs ls <a>              # Also: add <a> [--provider], rm|start|stop <a> <tab>, make-first <a> <tab>
+dux agents prs ls <a>               # Also: attach <a> <ref>, detach|hide|unhide <a> <ref>, sort <a> auto|manual, move <a> <ref> <to>, branches <a>
 dux terminals ls                    # Also: add [--agent <a> | --project <p> | --row <row>], rm <t> [--row]
 ```
 

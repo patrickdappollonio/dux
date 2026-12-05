@@ -6,7 +6,10 @@ order: 55
 ---
 
 dux is a terminal UI, a web UI, and a command line. Everything you can see in the sidebar
-you can list from a shell, and most of what you can do to it you can do from a script:
+you can list from a shell, and the command line covers creating and removing projects,
+agents, tabs and terminals; starting and stopping agents and tabs; an agent's pull
+requests; and the resources kept in `config.toml` — macros, providers, keys, themes and
+the environment, each with its own commands:
 
 ```bash
 dux projects ls
@@ -53,11 +56,12 @@ environment) do not need dux running; [see below](#resources-kept-in-configtoml)
 | [`dux projects worktrees ls <project>`](/docs/cli-reference#dux-projects-worktrees-ls) | Every worktree the project has, which agent holds it, and whether it is dirty, in use, or being removed. |
 | [`dux agents ls`](/docs/cli-reference#dux-agents-ls), `show <agent>` | Agents and their state. `--project` keeps one project's; `--worktrees` prints just each agent's id and folder. |
 | [`dux agents add`](/docs/cli-reference#dux-agents-add) | Creates an agent: in a project, from a pull request, as a fork, or in a folder of your own. See [Creating an agent](#creating-an-agent). |
-| [`dux agents rm <agent>`](/docs/cli-reference#dux-agents-rm) | Deletes an agent. `--delete-worktree` removes its worktree too, and the line before the confirmation says how many of the worktree's files are not committed and will be deleted with it, as the delete dialogs do, whenever that is any at all (or that dux could not look). `--delete-branch` or `--keep-branch` decides the branch the worktree is on, and `--delete-other-branches` or `--keep-other-branches` decides every other branch it has been on, like the delete dialogs' two boxes. With a branch flag and `--delete-worktree`, the command reads the agent's branches first: the confirmation names each branch it will delete, the line before it says how many commits deleting them loses when that is any at all, and each is deleted only at the commit it pointed at when the command read it. The project's own branch is never deleted, and the confirmation says so. When a branch flag names only one of the two, keep or delete, the other is decided as the dialogs' box starts, ticked or not, and the confirmation names what that deletes and what it keeps, so `--keep-other-branches` alone still deletes the branch dux created for the agent when the dialog would. When dux could not read the branch the worktree is on, the confirmation says that branch is kept. When git could not count the unpushed commits a branch would lose, that branch is kept and the line before the confirmation says why, as the dialogs do; a flag asking to delete it is refused before anything is asked. With no branch flag at all, the command reads no branches and counts no commits, so none of that applies: the confirmation names no branch, and dux decides by who made each one, so only the branch dux created for the agent goes, and only while dux can prove it is still that branch. Without `--delete-worktree` every branch is kept. The delete flags need `--delete-worktree`, because git will not delete a branch a worktree still has checked out. |
+| [`dux agents rm <agent>`](/docs/cli-reference#dux-agents-rm) | Deletes an agent. `--delete-worktree` removes its worktree too, and the line before the confirmation says how many of the worktree's files are not committed and will be deleted with it, as the delete dialogs do, whenever that is any at all (or that dux could not look). `--delete-branch` or `--keep-branch` decides the branch the worktree is on, and `--delete-other-branches` or `--keep-other-branches` decides every other branch it has been on, like the delete dialogs' two boxes. With a branch flag and `--delete-worktree`, the command reads the agent's branches first: the confirmation names each branch it will delete, the line before it says how many commits deleting them loses when that is any at all, and each is deleted only at the commit it pointed at when the command read it. The project's own branch is never deleted, and the confirmation says so. When a branch flag names only one of the two, keep or delete, the other is decided as the dialogs' box starts, ticked or not, and the confirmation names what that deletes and what it keeps, so `--keep-other-branches` alone still deletes the branch dux created for the agent when the dialog would. When dux could not read the branch the worktree is on, the confirmation says that branch is kept. When git could not count the unpushed commits a branch would lose, that branch is kept and the line before the confirmation says why, as the dialogs do; a flag asking to delete it is refused before anything is asked. With no branch flag at all, the command reads no branches and counts no commits, so none of that applies: the confirmation names no branch, and dux decides by who made each one, so only the branch dux created for the agent goes, and only while dux can prove it is still that branch. Without `--delete-worktree` every branch is kept. The branch delete flags need `--delete-worktree`, because git will not delete a branch a worktree still has checked out. For a standalone agent, `--delete-folder` deletes its folder too, with everything in it; only a folder dux created can be, since a request to remove a folder you chose is refused. `--keep-folder` keeps the folder even when dux created it. With neither, a folder dux created goes and a folder you chose stays. |
 | [`dux agents stop <agent>`](/docs/cli-reference#dux-agents-stop), `start <agent>` | Stops everything an agent runs, or starts it again. |
 | [`dux agents tabs ls <agent>`](/docs/cli-reference#dux-agents-tabs-ls) | The agent's provider tabs and whether each is running. |
 | [`dux agents tabs add <agent>`](/docs/cli-reference#dux-agents-tabs-add) | Adds a tab, running the project's provider unless `--provider` names another. |
 | [`dux agents tabs rm`](/docs/cli-reference#dux-agents-tabs-rm), `start`, `stop` `<agent> <tab>` | Closes, starts or stops one tab. Stopping keeps the tab, closing removes it. |
+| [`dux agents tabs make-first <agent> <tab>`](/docs/cli-reference#dux-agents-tabs-make-first) | Makes a tab the agent's first: the one that starts and resumes the agent, whose provider becomes the agent's. Nothing restarts. |
 | [`dux agents prs ls <agent>`](/docs/cli-reference#dux-agents-prs-ls) | The agent's pull requests in its order, the one its banner shows first, then the hidden ones, each with its link. See [Pull requests](#pull-requests). |
 | [`dux agents prs attach <agent> <ref>`](/docs/cli-reference#dux-agents-prs-attach) | Attaches a pull request from any repository, beside the ones the agent has. |
 | [`dux agents prs detach`](/docs/cli-reference#dux-agents-prs-detach), [`hide`](/docs/cli-reference#dux-agents-prs-hide), [`unhide`](/docs/cli-reference#dux-agents-prs-unhide) `<agent> <ref>` | Detaches one you attached, hides one dux found, or shows a hidden one again in the place it had. |
@@ -76,9 +80,10 @@ environment) do not need dux running; [see below](#resources-kept-in-configtoml)
 | [`dux remote …`](/docs/cli-reference#dux-remote) | Other machines' duxes; see [below](#another-machines-dux). |
 | [`dux operations show <id>`](/docs/cli-reference#dux-operations-show) | Where a change started earlier stands. |
 
-A project, agent, tab, terminal or macro is named by its id or by its name. A name that
-two of them share is refused with both ids, so you can pick one. A new project, agent,
-tab or terminal's id is the last line `add` prints, which makes it easy to capture:
+A project, agent, tab or terminal is named by its id or by its name; a macro is named by
+its name. A name that two of them share is refused with both ids, so you can pick one. A
+new project, agent, tab or terminal's id is the last line `add` prints, which makes it
+easy to capture:
 
 ```bash
 agent=$(dux agents add --project web --name fix-login --yes | tail -n 1)
@@ -86,6 +91,19 @@ agent=$(dux agents add --project web --name fix-login --yes | tail -n 1)
 
 Paths you give are made absolute for the dux on this machine. A remote dux is another
 machine, so it refuses a relative path; give the whole thing.
+
+### Not a git client
+
+The Changes pane is a convenience over git, which does the staging, committing, pushing,
+pulling and discarding. The command line has no command for any of it — no
+`dux agents commit`, no `dux agents push` — and that is deliberate, because from a shell
+you already have git. A script runs git in the agent's folder itself:
+`dux agents show <agent>` prints that folder as `worktree_path`, or as `folder` for a
+standalone agent, whose folder need not be a git repository at all.
+
+```bash
+git -C "$(dux agents show fix-login | sed -n 's/^worktree_path: //p')" status
+```
 
 ### Pull requests
 
@@ -101,8 +119,10 @@ links are what `dux agents prs ls -q` prints, so its output feeds the other comm
 - `detach` is for pull requests you attached and `hide` for the ones dux found; asking for
   the other one is refused before anything is asked, naming the command that does it.
 - `move` takes `top`, `up`, `down` or a position counted from 1, and moves only a pull
-  request the agent shows: a hidden one, or a position past the ones it shows, is refused
-  before anything is asked.
+  request the agent shows: one you hid, or a position past the ones it shows, is refused
+  before anything is asked. One dux hid because it is finished is not refused up front:
+  the move is asked about like any other, then dux warns that it is hidden because it is
+  finished, and the command exits 1.
 - A move while the order is automatic switches to your own order, starting from the order
   you were looking at, and replaces any order you had saved; `sort <agent> manual` without
   a move brings a saved order back.
@@ -124,6 +144,8 @@ alone or with `--existing-branch`).
 - `--fork <agent>` forks another agent into a new worktree from its branch.
 - `--standalone <folder>` runs it in a folder of your own with no project, with an optional
   `--provider`.
+- `--new-folder` creates a standalone agent in a new folder dux creates for it, named
+  after `--name`, with an optional `--provider`.
 
 #### A pull request with no project named
 
@@ -262,9 +284,9 @@ This agent is being driven from Chrome on macOS right now, and only the device d
 The command line cannot take over. Add --dangerously-ignore-connected to make the change anyway.
 ```
 
-That covers `dux agents start`, `stop` and `rm`, `dux agents tabs add`, `start`, `stop`
-and `rm`, `dux terminals add --agent` and `--row`, and `dux terminals rm`, with or
-without `--row`. It also covers a command that would
+That covers `dux agents start`, `stop` and `rm`, `dux agents tabs add`, `start`, `stop`,
+`make-first` and `rm`, `dux terminals add --agent` and `--row`, and `dux terminals rm`,
+with or without `--row`. It also covers a command that would
 reach a driven agent without naming it: `dux projects rm` on the project it is in, and
 `dux agents start` on another agent that runs in the same folder, which would stop it;
 the refusal then names that agent. The command exits 3. The same flag,
