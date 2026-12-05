@@ -10,12 +10,8 @@ import { FOCUS_RING } from "@/lib/focusRing"
 import { proseText, renderProse, type Prose } from "@/lib/prose"
 import { cn } from "@/lib/utils"
 
-// A control's hint that stays readable while it is disabled: a disabled button
-// takes no pointer events or focus, so the hint hangs off a wrapper that takes
-// the focus, the ring and, for a finger, a tap. The wrapper is there either way,
-// so flipping `disabled` never remounts the control.
-// Focus in here moves to the wrapper on disabling, since a browser drops a
-// disabled button's focus to the page body, and back to the control on enabling.
+// Keeps a disabled control's tooltip reachable by focus and tap via a permanent wrapper
+// (avoiding remounts on toggle) and transfers focus between wrapper and control on state change.
 export function ExplainedWhenDisabled({
   disabled,
   hint,
@@ -44,9 +40,8 @@ export function ExplainedWhenDisabled({
     setHovered(false)
   }
   const open = !stateChanged && (hovered || tapped)
-  // The text stops following the hint once the tooltip closes, so its fade
-  // still says what it said while open.
-  // Compared by its words: a prose hint is a new array on every render.
+  // Freeze shown text while closing so the fade keeps the old hint; compare by
+  // text because a Prose hint is a fresh array on every render.
   const [shown, setShown] = useState(hint)
   if (open && hintWords(shown) !== hintWords(hint)) setShown(hint)
 

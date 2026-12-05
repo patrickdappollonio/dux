@@ -69,7 +69,6 @@ const said = (el: HTMLElement) =>
     .filter(Boolean)
     .map((id) => document.getElementById(id)?.textContent)
 
-// What the menu holds, top to bottom.
 function order(menu: HTMLElement): string[] {
   return Array.from(
     menu.querySelectorAll(

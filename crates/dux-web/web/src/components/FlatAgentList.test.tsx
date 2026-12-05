@@ -247,7 +247,6 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-// The one DndContext over the list's main rows.
 function listDragEnd(): (event: DragEndEvent) => void {
   const h = dragEndHandlers[0]
   if (!h) throw new Error("the list's DndContext is not mounted")
@@ -580,7 +579,6 @@ describe("FlatAgentList search by repository", () => {
     expect(zetaFirst).toBeTruthy()
   })
 
-  // The row's text, and the text of its search line's highlight.
   const row = (id: string) => document.querySelector(`[data-sidebar-row="agent:${id}"]`)
 
   it("says on a line of its own what a row was found through, with the match lit", () => {
@@ -915,13 +913,11 @@ describe("FlatAgentList agent row branch", () => {
       },
     } as DuxState
     render(<FlatAgentList handlers={handlers} />)
-    // The standalone terminal's tag: star, sr-only meaning, identity tone.
     const solo = screen.getByText("play").closest("span")?.parentElement
     expect(solo).toBeTruthy()
     expect(solo!.querySelector("[aria-hidden]")?.textContent).toBe("✷")
     expect(solo!.querySelector(".sr-only")?.textContent).toBe("standalone")
     expect(solo!.className).toContain("text-dux-standalone")
-    // The owned terminal keeps the muted arrow and no star.
     const owned = screen.getByText("p2").closest("span")?.parentElement
     expect(owned).toBeTruthy()
     expect(owned!.textContent).toContain("↳")
@@ -985,7 +981,6 @@ describe("FlatAgentList search-match highlight", () => {
     for (const mark of marks) {
       expect(mark.tagName).toBe("MARK")
     }
-    // At least one mark is the project tag itself.
     expect(marks.some((m) => m.parentElement?.textContent === "Repo")).toBe(true)
   })
 
@@ -1175,7 +1170,7 @@ describe("FlatAgentList PR chip", () => {
   })
 })
 
-// (b) the agent menu's editor entries: the in-app item is renamed to
+// The agent menu's editor entries: the in-app item is renamed to
 // distinguish surfaces and hidden on phones (where the overlay cannot open,
 // so it was a dead no-op), and a new-tab item opens the standalone editor
 // address. Every item keeps a leading icon.
@@ -1218,7 +1213,7 @@ describe("FlatAgentList editor menu entries", () => {
   })
 })
 
-// (c) the TERMINAL row menu's editor entries. A terminal gets an editor too,
+// The TERMINAL row menu's editor entries. A terminal gets an editor too,
 // rooted at the directory it was spawned in, and the two items follow the
 // agent-row idiom exactly. Which addresses they point at is decided by the
 // terminal's OWNER: one spawned in an agent's worktree is sent to that agent's
@@ -1545,7 +1540,6 @@ describe("FlatAgentList sort control", () => {
     const zToA = rows.find((i) => i.textContent === "Name (Z to A)")!
     expect(zToA).toBeTruthy()
     expect(zToA.querySelector("svg.lucide-check")).toBeTruthy()
-    // Exactly one checkmark in the menu, and it is that row.
     expect(
       rows.filter((i) => i.querySelector("svg.lucide-check")),
     ).toHaveLength(1)
@@ -1876,7 +1870,6 @@ describe("FlatAgentList search result state", () => {
 // these pin the alignment classes on the SHARED pieces both row kinds render:
 // nothing else jsdom can check, since it computes no layout.
 describe("FlatAgentList line two alignment", () => {
-  // The line-two container of the row that shows `word`.
   function lineTwo(word: string): HTMLElement {
     const el = screen.getByText(word).parentElement
     if (!el) throw new Error(`no line two around "${word}"`)
@@ -2185,7 +2178,6 @@ describe("FlatAgentList working cue", () => {
 
     const word = screen.getByText("Working")
     expect(word.className).toContain(PULSE)
-    // The name itself never animates.
     expect(screen.getByText("Alpha").className).not.toContain(PULSE)
   })
 
@@ -2221,8 +2213,6 @@ describe("FlatAgentList working cue", () => {
     expect(screen.getByText("Idle").className).not.toContain(PULSE)
   })
 
-  // A terminal row is an agent row: the same cue, on its own glyph and its own
-  // busy word.
   // Attention outranks working, so a row streaming its permission prompt shows
   // the cyan blink and NOTHING else: no pulsing glyph inside that blinking
   // wrapper (two opacity animations there multiply into a dip neither asks
@@ -2253,7 +2243,6 @@ describe("FlatAgentList working cue", () => {
     const glyph = container.querySelector("svg.lucide-bot")!
     expect(glyph.getAttribute("class")).not.toContain(PULSE)
     expect(frameOf(glyph).getAttribute("class")).not.toContain(BOUNCE)
-    // The frame is the one thing animating, and it is the attention blink.
     expect(frameOf(glyph).getAttribute("class")).toContain(
       "motion-safe:animate-attention-pulse",
     )
@@ -2347,7 +2336,6 @@ describe("FlatAgentList working cue", () => {
         : `${Number((((states - 1 - shown) / (states - 1)) * 100).toFixed(3))}%`
       expect(dots![1]).toContain(`${percent}% { clip-path: inset(0 ${hidden} 0 0); }`)
     }
-    // And it loops back to fully clipped.
     expect(dots![1]).toContain("100% { clip-path: inset(0 100% 0 0); }")
 
     // The slot's width is measured from real dots rather than declared in `ch`,
@@ -2389,7 +2377,6 @@ describe("FlatAgentList working cue", () => {
       .join(" ")
     expect(classes).toContain(PULSE)
     expect(classes).not.toMatch(/(?<!motion-safe:)animate-working-pulse/)
-    // The bounce is gated the same way, so reduced motion gets no bounce at all.
     expect(classes).toContain(BOUNCE)
     expect(classes).not.toMatch(/(?<!motion-safe:)animate-working-bounce/)
   })
