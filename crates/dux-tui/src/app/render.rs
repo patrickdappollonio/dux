@@ -7935,8 +7935,6 @@ impl App {
         };
     }
 
-    /// One row per provider choice for a project, the current one marked, each
-    /// with what picking it does.
     fn project_provider_items(
         &self,
         prompt: &crate::app::ChangeProjectDefaultProviderPrompt,
@@ -7996,8 +7994,6 @@ impl App {
             .collect::<Vec<_>>()
     }
 
-    /// The project provider picker's header lines: the project, its provider and
-    /// where that comes from, and the global default.
     fn project_provider_details(
         &self,
         prompt: &crate::app::ChangeProjectDefaultProviderPrompt,
@@ -8203,8 +8199,8 @@ impl App {
             .borders(Borders::LEFT | Borders::RIGHT | Borders::BOTTOM)
             .border_style(Style::default().fg(self.theme.overlay_border))
             .style(Style::default().bg(self.theme.overlay_bg));
-        // The visual rows always carry their own loading, error and empty
-        // lines, so the list itself is never empty and names no empty state.
+        // The visual rows carry their own loading, error and empty lines, so the
+        // list passes no empty-state text.
         let list = PickerList::new(items, selected_visual, "")
             .block(list_block)
             .render(frame, list_area, &self.theme);
@@ -8215,8 +8211,6 @@ impl App {
         };
     }
 
-    /// The manager's list items, one per visual row, the folder names in one
-    /// column wide enough for the longest.
     fn manage_worktree_items<'a>(
         &self,
         prompt: &'a crate::app::ManageWorktreesPrompt,
@@ -8256,8 +8250,6 @@ impl App {
             .collect::<Vec<_>>()
     }
 
-    /// One worktree row of the worktree manager: its folder, its branch, and
-    /// what stands in the way of removing it.
     fn manage_worktree_entry_item<'a>(
         &self,
         entry: &'a dux_core::worktree_manager::ManagedWorktree,
@@ -8279,9 +8271,8 @@ impl App {
         } else {
             self.theme.hint_dim_desc_fg
         });
-        // Dirtiness and the holding agent are the two facts
-        // the web's list carries too, so the two managers
-        // show the same thing.
+        // Dirtiness and the holding agent appear here because the web's list
+        // carries both; the two managers show the same facts.
         let mut suffix_spans = Vec::new();
         if entry.dirty {
             suffix_spans.push(Span::styled(
@@ -8289,8 +8280,6 @@ impl App {
                 Style::default().fg(self.theme.warning_fg),
             ));
         }
-        // Held by its agent, and in use by something other than
-        // that agent, are two facts; a row can carry both.
         if entry.being_removed {
             suffix_spans.push(Span::styled(
                 "  being removed",
@@ -8333,8 +8322,6 @@ impl App {
         ListItem::new(Line::from(spans))
     }
 
-    /// One left-over folder row of the worktree manager: its folder, the
-    /// branches kept with it, and why it is there or what is using it.
     fn manage_worktree_leftover_item<'a>(
         &self,
         folder: &'a dux_core::leftover_folders::LeftoverFolder,
@@ -8539,10 +8526,8 @@ impl App {
         };
     }
 
-    /// The left-over folder delete's prose, in dux-core's shared sentences:
-    /// the question, what goes from disk, what becomes of the kept branches a
-    /// delete can remove (following the box), whether one was never dux's,
-    /// and why each kept branch a delete cannot remove stays.
+    /// The left-over folder delete's prose comes from dux-core, shared with the
+    /// web; what becomes of the kept branches follows the box.
     fn delete_leftover_folder_body(
         &self,
         prompt: &crate::app::ConfirmDeleteLeftoverFolderPrompt,
@@ -8624,8 +8609,6 @@ impl App {
         };
 
         let body_lines = self.delete_worktree_body(prompt);
-        // The frame keeps a blank row between the checkbox and the buttons, so
-        // the checkbox never sits flush against the destructive button.
         let layout = self.render_confirm_dialog(
             frame,
             &ConfirmDialog {
@@ -8674,9 +8657,8 @@ impl App {
         };
     }
 
-    /// The worktree removal dialog's prose: what goes, and what happens to its
-    /// branch. The copy is the web dialog's, sentence for sentence, and both sides
-    /// pin it (see `delete_worktree_title` and the constants beside it).
+    /// The worktree removal dialog's prose; its words are the web dialog's,
+    /// pinned on both sides by `delete_worktree_title` and the constants beside it.
     fn delete_worktree_body(
         &self,
         prompt: &crate::app::ConfirmDeleteWorktreePrompt,
@@ -8823,8 +8805,8 @@ impl App {
             .borders(Borders::LEFT | Borders::RIGHT | Borders::BOTTOM)
             .border_style(Style::default().fg(self.theme.overlay_border))
             .style(Style::default().bg(self.theme.overlay_bg));
-        // The visual rows always carry their own loading, error and empty
-        // lines, so the list itself is never empty and names no empty state.
+        // The visual rows carry their own loading, error and empty lines, so the
+        // list passes no empty-state text.
         let list = PickerList::new(items, selected_visual, "")
             .block(list_block)
             .render(frame, list_area, &self.theme);
@@ -8835,8 +8817,6 @@ impl App {
         };
     }
 
-    /// One worktree row of the new-agent-from-worktree picker: its folder, what
-    /// kind of worktree it is, its branch, and the agent already on it.
     fn project_worktree_entry_item<'a>(
         &self,
         entry: &'a crate::app::ProjectWorktreeEntry,
@@ -8940,15 +8920,8 @@ impl App {
         };
     }
 
-    /// The project chooser, drawn into `area`: its header (the count line, or
-    /// the `/`-search field while a query is up, over an optional caption, with
-    /// the hint line on its border) and its rows. Shared by the project chooser
-    /// modal and the project half of the standalone picker, so the two cannot
-    /// drift. Returns the search field's rect, when it is the thing drawn, and
-    /// where the rows landed, for the caller to publish to the mouse.
-    ///
-    /// An unfocused chooser rests: a quiet border, no caret and no highlighted
-    /// row.
+    /// The project chooser's header and rows, shared by the chooser modal and the
+    /// standalone picker's project half; returns the search field's rect and row layout.
     fn draw_project_chooser(
         &self,
         frame: &mut Frame<'_>,
@@ -8956,8 +8929,6 @@ impl App {
         view: &ProjectChooserView<'_>,
     ) -> (Option<Rect>, PickerListLayout) {
         let list = view.list;
-        // The header is the count line (or the search field) over the
-        // caption, both wrapped to the width rather than cut.
         let (count, caption) = self.chooser_header_lines(view, area);
         let count_rows = usize_to_u16_wrapping(count.len());
         let header_rows = count_rows + usize_to_u16_wrapping(caption.len());
@@ -8966,11 +8937,9 @@ impl App {
             .constraints([Constraint::Length(header_rows + 2), Constraint::Min(2)])
             .areas(area);
 
-        // Header row: the `/`-search input while searching (or once a
-        // query has been typed), else the count line.
         let details_block = self.themed_overlay_block(view.title);
-        // With the keys, the header keeps the border the shared modal chrome
-        // gives it, refusal blink included.
+        // A focused header keeps the shared modal chrome's border, refusal blink
+        // included; an unfocused one rests.
         let details_block = if view.focused {
             details_block
         } else {
@@ -9039,9 +9008,8 @@ impl App {
         } else {
             "No matching projects."
         };
-        // The cursor always says where the list is scrolled to. What it looks
-        // like says whether the chooser has the keys, and whether the row
-        // under it can be picked at all.
+        // The cursor shows the scroll position; its look says whether the chooser
+        // has the keys and whether the row under it can be picked.
         let under_cursor = view
             .visible
             .get(list.selected)
@@ -9060,16 +9028,8 @@ impl App {
         (filter_input_rect, rendered)
     }
 
-    /// The count line's rows and the caption's rows as a chooser's header
-    /// draws them in `area`, the caption straight below the count line.
-    ///
-    /// The list keeps one row and its border and the header its two borders;
-    /// what is left is shared by the two sentences, each wrapped. Where both
-    /// cannot be whole the count line gives up rows first, down to one, and
-    /// then the caption does; each ends in an ellipsis where it is cut. With
-    /// a single row left for both, the caption takes it and the count line is
-    /// not drawn (the search field always keeps its row): of the two, the
-    /// caption is the one that must be read.
+    /// The count line's and caption's row budget for a chooser header: the caption
+    /// sits below the count line, and takes the last row when only one is left.
     fn chooser_header_lines(
         &self,
         view: &ProjectChooserView<'_>,
@@ -9104,9 +9064,8 @@ impl App {
         (count, caption)
     }
 
-    /// A sentence of a chooser's header wrapped for a header `width` columns
-    /// wide, one row of plain text each, before the leading space the header
-    /// draws them with.
+    /// A chooser header sentence wrapped to `width` columns, one plain row each,
+    /// before the header's leading space.
     fn chooser_header_rows(text: &str, width: u16) -> Vec<String> {
         wrap_styled_lines(
             &[Line::from(text.to_string())],
@@ -9122,10 +9081,8 @@ impl App {
         .collect()
     }
 
-    /// A sentence of a chooser's header as it is drawn in at most `max_rows`
-    /// rows: whole when it fits, and otherwise cut to the rows there are with
-    /// the last one ending in an ellipsis, so it never just stops
-    /// mid-sentence.
+    /// A chooser header sentence drawn in at most `max_rows` rows: whole when it
+    /// fits, otherwise cut to the rows there are, the last ending in an ellipsis.
     fn chooser_header_text(
         text: &str,
         width: u16,
@@ -9147,10 +9104,8 @@ impl App {
             .collect()
     }
 
-    /// The project chooser's rows for the `visible` entries, laid out in columns
-    /// sized to them and to `width`, with a symmetric one-space margin inside each
-    /// border. The warning glyph is a fixed gutter; the path takes the remaining
-    /// width and shows its TAIL (leading dirs elided) so the leaf stays readable.
+    /// The project chooser's rows in columns sized to the visible entries and
+    /// `width`; the path shows its TAIL, leading dirs elided, so the leaf reads.
     fn project_chooser_items(
         &self,
         entries: &[ProjectChooserEntry],
@@ -9177,7 +9132,6 @@ impl App {
             .map(|entry| display_width(&count_label(entry.agent_count)))
             .max()
             .unwrap_or(8);
-        // The base branch new agents start from, or what stands in for one.
         let base_label = |entry: &ProjectChooserEntry| match (&entry.base_branch, entry.orphaned) {
             (_, true) => "orphaned".to_string(),
             (Some(base), false) => base.clone(),
@@ -9190,7 +9144,6 @@ impl App {
             .max()
             .unwrap_or(8)
             .clamp(8, 20);
-        // margin(1) warn(1) sp(1) name sp(2) count sp(2) base sp(2) path margin(1)
         let gutters = 1 + 1 + 1 + 2 + count_col + 2 + 2 + 1;
         let room = usize::from(width).saturating_sub(gutters + PATH_FLOOR);
         if name_col + base_col > room {
@@ -9249,16 +9202,8 @@ impl App {
             .collect::<Vec<_>>()
     }
 
-    /// The standalone picker's rows: each project as a folder shortcut. A row
-    /// is the project's name and its folder (core's home-collapsed label, the
-    /// text the browser shows), with none of the project chooser's agent and
-    /// base-branch columns, which say nothing about a folder-only agent.
-    ///
-    /// A row that cannot be picked is dimmed whole and says why right after
-    /// its name, then its folder in whatever room is left. The reason takes
-    /// room on that row alone and is cut to the row, never the other way
-    /// round, so a row that can be picked always has the whole width after its
-    /// name for its folder, and no row is ever wider than `width`.
+    /// The standalone picker's rows: each project as a folder shortcut, without the
+    /// chooser's agent and base-branch columns; an unpickable row is dimmed and says why.
     fn folder_shortcut_items(
         &self,
         entries: &[ProjectChooserEntry],
@@ -9269,11 +9214,9 @@ impl App {
         // gives up width first, down to its floor.
         const FOLDER_FLOOR: usize = 14;
         const NAME_FLOOR: usize = 8;
-        // margin(1) warn(1) sp(1) name sp(2) rest margin(1)
         let room = usize::from(width).saturating_sub(6);
-        // With a greyed-out row among those shown, the name column also
-        // gives way to the longest reason, so the reason is read whole
-        // wherever the names can spare the room.
+        // A greyed-out row's reason takes width from the name column, so the
+        // reason reads whole wherever the names can spare it.
         let widest_reason = visible
             .iter()
             .filter_map(|i| entries.get(*i))
@@ -9312,7 +9255,6 @@ impl App {
                 // whose folder is still being checked is drawn as any other.
                 if let Some(reason) = entry.greyed_reason() {
                     let reason = ellipsize_end(reason, rest);
-                    // The folder follows only where its leaf still fits.
                     let folder_room = rest.saturating_sub(display_width(&reason) + 2);
                     spans.push(Span::styled(name, dim));
                     spans.push(Span::raw("  "));
@@ -9339,9 +9281,6 @@ impl App {
             .collect()
     }
 
-    /// `manage-projects`' second step: the project (or orphaned group) named in
-    /// a header, then its actions as picker rows. An unavailable row is dimmed
-    /// and says why beside its words; picking it says so on the status line.
     fn render_project_actions_prompt(&mut self, frame: &mut Frame<'_>) {
         let PromptState::ProjectActions(prompt) = &self.prompt else {
             return;
@@ -9413,8 +9352,6 @@ impl App {
         };
     }
 
-    /// The project actions screen's header: the project, its folder and branches,
-    /// or what is left of an orphaned group.
     fn project_actions_header(&self, target: &ProjectActionsTarget) -> Vec<Line<'static>> {
         let label_style = Style::default().fg(self.theme.hint_desc_fg);
         let text_style = Style::default().fg(self.theme.text_fg);
@@ -9482,10 +9419,8 @@ impl App {
         header
     }
 
-    /// The Change base branch picker: the project and its base in a header,
-    /// the fetch note (or the search row) beneath, and every branch the folder
-    /// can switch to. A branch another worktree holds is dimmed and names its
-    /// holder; the current base carries the picker's marker.
+    /// The Change base branch picker: its header, the fetch note or search row, and
+    /// every branch the folder can switch to; a held branch is dimmed and names its holder.
     fn render_change_base_branch_prompt(&mut self, frame: &mut Frame<'_>) {
         let PromptState::ChangeBaseBranch(prompt) = &self.prompt else {
             return;
@@ -9590,8 +9525,6 @@ impl App {
         };
     }
 
-    /// The base branch picker's header: the project and its base, then the
-    /// search field, a fetch warning wrapped to `width`, or what picking does.
     fn change_base_branch_details(
         &self,
         prompt: &crate::app::ChangeBaseBranchPrompt,
@@ -9635,8 +9568,6 @@ impl App {
         lines
     }
 
-    /// What a branch row of the base branch picker says after the name: why it
-    /// cannot be picked, where it lives, or that it is the current base.
     fn branch_choice_note(
         &self,
         prompt: &crate::app::ChangeBaseBranchPrompt,
@@ -9678,8 +9609,6 @@ impl App {
         }
     }
 
-    /// The base branch picker's footer: the search keys while searching, the
-    /// list keys otherwise.
     fn change_base_branch_hints(
         &self,
         prompt: &crate::app::ChangeBaseBranchPrompt,
@@ -9706,9 +9635,8 @@ impl App {
         modal_hint_line(&self.theme, &hints, width)
     }
 
-    /// "Change base branch?": the shared prose both surfaces print and a
-    /// Cancel / Change base branch pair, Cancel focused. The act is the safe
-    /// kind, like "Check out default branch": the switch loses nothing.
+    /// "Change base branch?": the shared prose and a Cancel / Change base branch
+    /// pair, Cancel focused. The act is the safe kind: the switch loses nothing.
     fn render_confirm_change_base_branch_prompt(&mut self, frame: &mut Frame<'_>) {
         let PromptState::ConfirmChangeBaseBranch(prompt) = &self.prompt else {
             return;
@@ -9746,8 +9674,6 @@ impl App {
         };
     }
 
-    /// The read-only Project info screen: the project's name, then one row per
-    /// fact, a name as a chip, and a Close that steps back to the action list.
     fn render_project_info_prompt(&mut self, frame: &mut Frame<'_>) {
         let PromptState::ProjectInfo(prompt) = &self.prompt else {
             return;
@@ -9936,10 +9862,8 @@ impl App {
                 Style::default().fg(self.theme.hint_desc_fg),
             )),
         ];
-        // The WHOLE error, never a `take(6)`. A TOML validation failure
-        // runs long and its tail is usually the part naming the actual
-        // problem, so the dialog scrolls (marker below) instead of
-        // dropping lines with nothing to say it did.
+        // The whole error is shown, not a prefix: a TOML validation failure's
+        // tail usually names the problem, and the dialog scrolls.
         for line in error.lines() {
             for row in indented_body_lines(line, inner_width) {
                 body_lines.push(Line::from(row));
@@ -9956,8 +9880,6 @@ impl App {
         self.last_error_dialog_height = dialog.body.height;
         self.last_error_dialog_lines = dialog.total_rows;
 
-        // The Confirm frame's spacing: a blank row above the checkbox and one
-        // below it, so it never sits flush against a button.
         let [_, checkbox_area, _, buttons_area] =
             stack_rows(dialog.rest, [1, checkbox_height, 1, BUTTON_HEIGHT]);
 
@@ -10021,10 +9943,8 @@ impl App {
             )),
             Line::from(""),
         ];
-        // The WHOLE message, never a `take(6)`: a rejected path plus the
-        // git error explaining it runs past six lines, and the tail is
-        // the part that says why. The body scrolls instead (marker in the
-        // border column).
+        // The whole message is shown, not a prefix: a rejected path and its git
+        // error run past six lines, and the tail says why; the body scrolls.
         let inner_width = dialog_width.saturating_sub(2);
         for line in message.lines() {
             for row in indented_body_lines(line, inner_width) {
@@ -10100,10 +10020,6 @@ impl App {
             Line::from(""),
         ];
         for (line, tone) in &prompt.lines {
-            // Style by the precomputed semantic tone (tag), never by
-            // re-parsing the prose. The drift note is the one line tagged
-            // Warning; everything else is neutral body text. All colors
-            // come from the theme.
             let style = match tone {
                 AgentInfoTone::Warning => Style::default().fg(self.theme.warning_fg),
                 AgentInfoTone::Neutral => Style::default().fg(self.theme.text_fg),
@@ -10170,9 +10086,8 @@ impl App {
         else {
             return;
         };
-        // A row's tabs are read as they are now, so a tab that closed while
-        // the dialog is up is not counted, and a row down to one tab reads as
-        // that one terminal.
+        // A row's tabs are read as they are now, so a tab that closed while the
+        // dialog is up is not counted.
         let row_tabs = whole_row
             .as_ref()
             .map(|row| self.open_terminal_row_tabs(&row.row_id));
@@ -10195,10 +10110,8 @@ impl App {
         let mut lines = self.prose_body(&dux_core::terminal_prose::close_terminal_prose(
             &label, tab_count,
         ));
-        // Only warn about killing a process when an app is actually
-        // running in the foreground. Closing an idle terminal merely
-        // ends the bare shell, which is not worth a warning. The terminals
-        // are asked as they are now, like the count above.
+        // Only a foreground program earns a kill warning: closing an idle
+        // terminal ends the bare shell, which is not worth one.
         let running: Vec<Prose> = match row_tabs.as_ref() {
             Some(tabs) => tabs
                 .iter()
@@ -10274,11 +10187,8 @@ impl App {
         else {
             return;
         };
-        // Closing the agent's last LIVE tab detaches the agent instead of ending
-        // a single tab; word the copy accordingly. Counted by LIVENESS, not by
-        // how many tabs exist: an agent reopened after a restart can have
-        // several tabs and no running process at all, and the tab count alone
-        // would promise that closing one of them changes nothing.
+        // Closing the agent's last LIVE tab detaches the agent; count by liveness,
+        // not tab count, since a reopened agent can have tabs and no process.
         let live_tabs = self
             .engine
             .tab_ids_for_session(session_id)
@@ -10324,9 +10234,8 @@ impl App {
         ));
         lines.extend(self.attached_section(attached, confirm_inner_width(frame.area())));
         let confirm_label = guarded_confirm_label("Close", attached);
-        // Sized to the wrapped prose by the shared frame: a fixed percentage
-        // clipped the whole tail on an 80x24 terminal, which is exactly where
-        // the promotion sentence has to be readable.
+        // The shared frame sizes to the wrapped prose: a fixed percentage clips
+        // the tail on an 80x24 terminal, exactly where the promotion sentence must read.
         let (cancel, act) = confirm_focus_buttons(
             *focus,
             ButtonPressedTarget::ConfirmCloseTabCancel,
@@ -10425,12 +10334,8 @@ impl App {
         };
     }
 
-    /// The detach confirmation. Prose plus a Cancel/Detach pair, the Confirm
-    /// family, Cancel focused.
-    ///
-    /// The body is `dux_core::engine::detach_confirm_body`, the same sentence
-    /// the browser's dialog renders, so the two surfaces cannot promise
-    /// different things about the same act.
+    /// The detach confirmation: prose plus a Cancel/Detach pair, Cancel focused.
+    /// The body is `dux_core::engine::detach_confirm_prose`, the browser's sentence too.
     fn render_confirm_detach_agent_prompt(&mut self, frame: &mut Frame<'_>) {
         let PromptState::ConfirmDetachAgent {
             label,
@@ -10444,9 +10349,8 @@ impl App {
             return;
         };
         let body = dux_core::engine::detach_confirm_prose(label, *grace_seconds, *live_tabs);
-        // Sized to the wrapped prose by the shared frame: a fixed percentage
-        // clips the tail on an 80x24 terminal, which is exactly where the "you
-        // can resume it later" half has to be readable.
+        // The shared frame sizes to the wrapped prose: a fixed percentage clips
+        // the tail on an 80x24 terminal, where the resume sentence must read.
         let mut lines = self.prose_body(&body);
         lines.extend(self.attached_section(attached, confirm_inner_width(frame.area())));
         let confirm_label = guarded_confirm_label("Detach", attached);
@@ -10476,13 +10380,8 @@ impl App {
         };
     }
 
-    /// The recreate-working-copy confirmation. Prose plus a Cancel/Recreate
-    /// pair, the Confirm family, Cancel focused, and the restart checkbox
-    /// whenever a running tab can be restarted to continue in the new copy.
-    ///
-    /// The body is `dux_core::working_copy::recreate_confirm_body` and the
-    /// checkbox `recreate_restart_checkbox_prose`, the same words the browser's
-    /// dialog renders.
+    /// The recreate-working-copy confirmation: prose, a Cancel/Recreate pair, and
+    /// the restart checkbox. Its words come from dux-core, shared with the browser.
     fn render_confirm_recreate_working_copy_prompt(&mut self, frame: &mut Frame<'_>) {
         let PromptState::ConfirmRecreateWorkingCopy {
             worktree_path,
@@ -10530,8 +10429,6 @@ impl App {
         });
         let confirm_label = guarded_confirm_label("Recreate", attached);
         let focus = *focus;
-        // The frame keeps a blank row between the checkbox and the buttons, so
-        // the checkbox never sits flush against the destructive button.
         let layout = self.render_confirm_dialog(
             frame,
             &ConfirmDialog {
@@ -10574,10 +10471,8 @@ impl App {
         };
     }
 
-    /// "Check out the default branch?": prose and a Cancel / confirm pair, the
-    /// Confirm family, Cancel focused. The body is
-    /// `dux_core::engine::checkout_default_branch_confirm_body`, the same words
-    /// the browser's dialog prints.
+    /// "Check out the default branch?": prose and a Cancel / confirm pair, Cancel
+    /// focused; the body is `dux_core::engine::checkout_default_branch_confirm_prose`.
     fn render_confirm_checkout_default_branch_prompt(&mut self, frame: &mut Frame<'_>) {
         let PromptState::ConfirmCheckoutDefaultBranch {
             project_name,
@@ -10621,10 +10516,8 @@ impl App {
         };
     }
 
-    /// "Delete project?": the core body (`project_prose`), the same words the
-    /// browser's Delete project dialog prints, and a Cancel / Delete pair with
-    /// Cancel focused. Delete is the Danger kind: the cascade removes every
-    /// agent's worktree from disk.
+    /// "Delete project?": the core body, the browser's words, and a Cancel /
+    /// Delete pair, Cancel focused. Delete is Danger: the cascade removes every worktree.
     fn render_confirm_delete_project_prompt(&mut self, frame: &mut Frame<'_>) {
         self.repaint_project_confirm_count();
         let PromptState::ConfirmDeleteProject {
@@ -10663,10 +10556,8 @@ impl App {
         };
     }
 
-    /// "Remove project?": the core body, the browser's Remove project dialog's
-    /// words, and a Cancel / Remove pair with Cancel focused. Remove is the
-    /// Danger kind like the browser's destructive button: it takes the project
-    /// (and any orphaned agents' records) out of dux.
+    /// "Remove project?": the core body, the browser's words, and a Cancel /
+    /// Remove pair, Cancel focused. Remove is Danger: it takes the project and orphaned records out.
     fn render_confirm_remove_project_prompt(&mut self, frame: &mut Frame<'_>) {
         self.repaint_project_confirm_count();
         let PromptState::ConfirmRemoveProject {
@@ -10702,13 +10593,8 @@ impl App {
         };
     }
 
-    /// Both project confirmations count the project's agents as it is NOW, the
-    /// way the browser's dialogs do, and record the painted number in the prompt:
-    /// the confirm compares it with a fresh count, so an agent that arrived after
-    /// this paint is never taken on consent given to a smaller number. A real
-    /// project's removal keeps its zero: it only opens with no agents, and its
-    /// confirm refuses outright once one arrives, so a body promising to delete
-    /// agents would describe an act that cannot happen.
+    /// Both project confirmations record the agent count they paint, and the confirm
+    /// compares it with a fresh count, so consent to a smaller number is never taken.
     fn repaint_project_confirm_count(&mut self) {
         let project_id = match &self.prompt {
             PromptState::ConfirmDeleteProject { project_id, .. }
@@ -10727,9 +10613,8 @@ impl App {
         }
     }
 
-    /// The shared body of the two project confirmations: prose in the shared
-    /// Confirm frame, and a Cancel / Danger pair. Returns the two button rects
-    /// for the caller to publish under its own layout variant.
+    /// The shared body of the two project confirmations: prose in the shared frame
+    /// and a Cancel / Danger pair; returns the two button rects.
     fn render_project_confirm(
         &mut self,
         frame: &mut Frame<'_>,
@@ -10877,8 +10762,6 @@ impl App {
         };
     }
 
-    /// The discard dialog's prose: what goes, what the delete keeps, and the
-    /// warning that it cannot be undone.
     fn discard_file_body(
         &self,
         file_path: &str,
@@ -10905,18 +10788,16 @@ impl App {
                 name_chip(&format!("{file_path}/"), &self.theme),
                 Span::raw(", a repository of its own, and everything inside it?"),
             ],
-            // Never opened for one (the discard key refuses it first), but
-            // named truthfully should it ever be.
+            // Unreachable: the discard key refuses a linked worktree first, but
+            // the arm names the case truthfully.
             dux_core::model::ChangedFileKind::LinkedWorktree => vec![
                 Span::raw(" "),
                 name_chip(&format!("{file_path}/"), &self.theme),
                 Span::raw(" is a worktree of this repository."),
             ],
         };
-        // What the delete keeps, said beside what it takes: a folder's ignored
-        // files were never counted, and a repository of its own inside it is
-        // not entered. A repository row is the opposite case and warns that
-        // its whole history goes with it.
+        // The notes say what the delete keeps beside what it takes: ignored files
+        // and nested repositories inside a folder survive.
         let mut notes: Vec<String> = Vec::new();
         let mut bare_note: Option<Line<'static>> = None;
         let mut warning = " This action cannot be undone.".to_string();
@@ -11132,10 +11013,6 @@ impl App {
         } else {
             0
         };
-        // Swap the confirm button label so the user sees exactly what
-        // pressing it will do. When the checkbox is on and we know the
-        // default branch, the action is a two-step (switch + add),
-        // otherwise it's the original "Add Anyway" add-as-is.
         let add_label = if has_checkbox && *checkout_default {
             "Check Out & Add"
         } else {
@@ -11192,9 +11069,8 @@ impl App {
         };
     }
 
-    /// The non-default branch dialog's prose: the warning, the note on which
-    /// branch new worktrees start from (padded to the same height whichever
-    /// way the box is ticked), and the heuristic note when dux only guessed.
+    /// The non-default branch dialog's prose: the warning, the note on which branch
+    /// new worktrees start from, and the heuristic note when dux only guessed.
     fn non_default_branch_body(
         &self,
         current_branch: &str,
@@ -11202,9 +11078,6 @@ impl App {
         checkout: dux_core::add_project_plan::DefaultCheckout,
         inner_width: u16,
     ) -> Vec<Line<'static>> {
-        // Body: warning text + the "new worktrees branch from …" note,
-        // plus a dim info line on the heuristic path explaining why dux
-        // won't offer to switch branches automatically.
         // The sentences are dux-core's, the web's word for word; their line
         // breaks are where this dialog breaks its rows.
         let known_default = match kind {
@@ -11219,9 +11092,8 @@ impl App {
             &self.theme,
         ));
         body_lines.push(Line::from(""));
-        // The sentence follows the box: the core rule names the branch new
-        // worktrees will start from, and only a branch other than the remote's
-        // default is worth a warning.
+        // The note follows the box; only a base other than the remote's default
+        // is worth a warning.
         let worktree_line = |checked: dux_core::add_project_plan::DefaultCheckout| {
             let base = dux_core::add_project_plan::project_base_at_add(
                 Some(current_branch),
@@ -11344,9 +11216,8 @@ impl App {
         let dialog_width = 62.min(frame.area().width.max(1));
         let inner_width = dialog_width.saturating_sub(2);
         let note = self.rename_session_note(inner_width);
-        // A standalone agent has no branch, so the checkbox is ABSENT
-        // rather than present-and-inert, and the modal shrinks to the
-        // one control it really has.
+        // A standalone agent has no branch, so the checkbox is absent rather than
+        // inert, and the modal shrinks to its one control.
         let checkbox_height = if *branch_named {
             checkbox
                 .height_at(inner_width)
@@ -11360,9 +11231,8 @@ impl App {
             9 + checkbox_spacing + checkbox_height,
             frame.area(),
         );
-        // The shared chrome trio (dim, clear-and-claim, titled ring).
-        // See `modal::App::open_modal_frame` for why the rect claim and
-        // the border ring cannot be hand-rolled per modal.
+        // The shared chrome trio through `open_modal_frame`: dim, clear-and-claim,
+        // titled ring.
         let inner = self.open_modal_frame(frame, "Rename Agent", area).inner;
 
         let [label_area, input_area, _, checkbox_area, hint_area] = Layout::default()
@@ -11421,9 +11291,7 @@ impl App {
     }
 
     /// The line under the rename dialog's branch box: what ticking it does, a
-    /// warning when the branch has an open pull request or a pushed copy that
-    /// would stay on the old name, and, with the box ticked and the name empty,
-    /// why the dialog will not confirm. Empty for an agent with no branch.
+    /// warning about an open pull request or pushed copy, and why an empty name will not confirm.
     fn rename_session_note(&self, inner_width: u16) -> Vec<Line<'static>> {
         let PromptState::RenameSession {
             session_id,
@@ -11468,16 +11336,12 @@ impl App {
         self.hanging_prose_lines(&prose, style, Checkbox::indent(), inner_width)
     }
 
-    /// Draw the rename dialog's name field into `area` and return the rect a
-    /// click lands the caret in.
     fn render_rename_session_field(&self, frame: &mut Frame<'_>, area: Rect) -> Rect {
         let PromptState::RenameSession { input, focus, .. } = &self.prompt else {
             return Rect::default();
         };
-        // The field draws its caret only while it HAS focus: with the
-        // checkbox focused the field takes no keystrokes, so a caret
-        // there would be a lie (and the key handler already drops
-        // every key on that basis).
+        // The field draws its caret only while it has focus: with the checkbox
+        // focused it takes no keystrokes, so a caret there would lie.
         let input_focused = FocusState::of(*focus, RenameSessionFocus::Input);
         let input_block = Block::default()
             .borders(Borders::ALL)
@@ -11493,7 +11357,6 @@ impl App {
             input_focused,
             input_inner.width,
         );
-        // What an empty name falls back to, shown where the name would be.
         if input.text.is_empty()
             && let Some(placeholder) = input.placeholder()
         {
@@ -11508,7 +11371,6 @@ impl App {
         input_inner
     }
 
-    /// The rename dialog's footer keys.
     fn rename_session_hints(&self, width: u16) -> Line<'static> {
         let PromptState::RenameSession {
             focus,
@@ -11653,9 +11515,8 @@ impl App {
         };
     }
 
-    /// A dialog's single-line field in a rounded ring, drawn into `area`, with
-    /// the caret only while it has focus: a field that takes no keystrokes must
-    /// not look like it does. Returns the rect a click lands the caret in.
+    /// A dialog's single-line field in a rounded ring, caret only while focused, so
+    /// a field taking no keystrokes does not look like it does; returns the caret rect.
     fn render_dialog_field(
         &self,
         frame: &mut Frame<'_>,
@@ -11682,8 +11543,6 @@ impl App {
         text_rect
     }
 
-    /// Draw a clone form's labelled fields, each a label row over its field,
-    /// and return the rects a click lands each field's caret in.
     fn render_clone_fields(
         &self,
         frame: &mut Frame<'_>,
@@ -11721,10 +11580,8 @@ impl App {
         modal_hint_line(&self.theme, &hints, width)
     }
 
-    /// The clone form in pull-request mode: which pull request the user is
-    /// agreeing to, the address read-only, the folder, the agent's name, the
-    /// review copy question when there is one, and the way to an existing
-    /// project.
+    /// The clone form in pull-request mode: the pull request, the read-only address,
+    /// the folder, the agent's name, and the review-copy question when there is one.
     fn render_pull_request_clone_prompt(&mut self, frame: &mut Frame<'_>) {
         let PromptState::CloneProject {
             address,
@@ -11921,8 +11778,6 @@ impl App {
         }
     }
 
-    /// The pull request clone form's "Choose an existing project…" button,
-    /// centred under the fields in `area`.
     fn render_choose_existing_button(
         &self,
         frame: &mut Frame<'_>,
@@ -11952,8 +11807,6 @@ impl App {
         button
     }
 
-    /// The pull request clone form's status line: its error, or that the
-    /// folder is being checked.
     fn pr_clone_status(&self, form: &PullRequestClone, hint_style: Style) -> Option<Span<'static>> {
         match (&form.error, form.checking) {
             (Some(error), _) => Some(Span::styled(
@@ -11965,8 +11818,6 @@ impl App {
         }
     }
 
-    /// The pull request clone form's footer keys, naming what the confirm key
-    /// does with the folder.
     fn pr_clone_hints(
         &self,
         form: &PullRequestClone,
@@ -12036,7 +11887,6 @@ impl App {
         let popup = self.centered_modal(80, 70, frame.area());
         self.clear_overlay_area(frame, popup);
 
-        // Split: content area + 1-line footer hint.
         let chunks = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).split(popup);
         let content_area = chunks[0];
         let hint_area = chunks[1];
@@ -12053,9 +11903,8 @@ impl App {
         let inner = block.inner(content_area);
         block.render(content_area, frame.buffer_mut());
 
-        // The header says what dux asked the host for; it stays in place above
-        // the log, which says what arrived. It wraps rather than being cut,
-        // and always leaves the log at least one row.
+        // The header says what dux asked the host for, above the log that says what
+        // arrived; it wraps rather than cuts and leaves the log a row.
         let header = wrap_styled_lines(
             &[Line::styled(
                 self.host_keys.asked_for(),
@@ -12079,9 +11928,8 @@ impl App {
         ))
         .render(rule_area, frame.buffer_mut());
 
-        // Compute the visible window. Each row is one stored line, so
-        // scrolling counts rows; a row wider than the dialog is cut with an
-        // ellipsis rather than wrapped.
+        // Each row is one stored line, so scrolling counts rows; a row wider than
+        // the dialog is cut with an ellipsis, not wrapped.
         let visible_h = usize::from(log_area.height);
         let total = lines.len();
         let max_offset = total.saturating_sub(visible_h);
@@ -12104,10 +11952,8 @@ impl App {
         let paragraph = Paragraph::new(visible);
         paragraph.render(log_area, frame.buffer_mut());
 
-        // Footer hint.
-        // Escape closes the input debugger unconditionally, outside the
-        // bindings (`handle_debug_input_prompt_key`), so that no binding can
-        // trap the user in it; "Scroll" is a mouse gesture.
+        // Escape closes the debugger outside the bindings, so no binding can trap
+        // the user; "Scroll" is a mouse gesture.
         let hint = modal_hint_line(
             &self.theme,
             &[
@@ -12153,9 +11999,8 @@ impl App {
         let labels = self.pull_request_input_labels(project.as_ref());
         Paragraph::new(labels).render(label_area, frame.buffer_mut());
 
-        // Focus is visible or it is not focus: the border and the caret
-        // both follow it, so a field that will not take your keystrokes
-        // never draws a caret.
+        // Focus is visible or it is not focus: the border and caret both follow
+        // it, so a field taking no keystrokes draws no caret.
         let field_focused = *focus == PullRequestInputFocus::Input;
         let input_inner = self.render_dialog_field(
             frame,
@@ -12164,9 +12009,8 @@ impl App {
             FocusState::of(*focus, PullRequestInputFocus::Input),
         );
 
-        // The secondary action, and the misclick-safe blank row above
-        // it. Only offered when no project has been chosen: with one
-        // already chosen this modal is exactly what it always was.
+        // The secondary action and its misclick-safe blank row, offered only when
+        // no project is chosen.
         let mut choose_button = None;
         if !has_project && action_area.height >= 4 {
             // The same words the inline refusal of a bare number uses,
@@ -12220,8 +12064,6 @@ impl App {
         };
     }
 
-    /// The pull request prompt's lines above its field: the chosen project and
-    /// what to type, or, with no project yet, how dux finds one.
     fn pull_request_input_labels(&self, project: Option<&Project>) -> Vec<Line<'static>> {
         match project {
             Some(project) => vec![
@@ -12323,7 +12165,6 @@ impl App {
             OverlayMouseLayout::AttachPullRequestInput { input: input_inner };
     }
 
-    /// The lines above and below the standalone-agent name field.
     fn standalone_name_lines(
         &self,
         folder: &crate::app::StandaloneFolder,
@@ -12388,8 +12229,6 @@ impl App {
         }
     }
 
-    /// The standalone-agent name field. A new folder's is followed by the folder
-    /// it names and a button on to the browser; a picked folder's says its default.
     fn render_name_standalone_agent_prompt(&mut self, frame: &mut Frame<'_>) {
         let PromptState::NameStandaloneAgent {
             folder,
@@ -12421,8 +12260,6 @@ impl App {
         } else {
             0
         };
-        // The labels, the field, the folder under it, the pet name box, the
-        // button with the blank row above it, the hint row, and the border.
         let action_height = if new_folder { 4 } else { 0 };
         let height = above_height
             .saturating_add(3)
@@ -12501,8 +12338,6 @@ impl App {
         };
     }
 
-    /// The standalone name step's way on to the folder browser, centred in
-    /// `area` with a misclick-safe blank row above it. Returns its rect.
     fn render_use_existing_folder_button(
         &self,
         frame: &mut Frame<'_>,
@@ -12528,9 +12363,8 @@ impl App {
         button
     }
 
-    /// The standalone name step's hint row: what the confirm key does from
-    /// `focus`, the move-focus key when there is more than the field, and how
-    /// to cancel.
+    /// The standalone name step's hint row: the confirm key's action from `focus`,
+    /// the move-focus key when there is more than the field, and cancel.
     fn standalone_name_hints(
         &self,
         folder: &crate::app::StandaloneFolder,
@@ -12665,10 +12499,8 @@ impl App {
         };
     }
 
-    /// A full-text field's body: its visible lines (or its placeholder when
-    /// empty), the one caret while it is engaged, and the scroll marker in the
-    /// field's frame `areas.0` for the text area `areas.1`. The input's layout
-    /// is already synced to `areas.1` by [`sync_multiline_field_layout`].
+    /// A full-text field's body: its visible lines or placeholder, the one caret
+    /// while engaged, and the scroll marker. The layout is synced by the caller.
     fn render_multiline_body(
         &self,
         frame: &mut Frame<'_>,
@@ -12710,9 +12542,8 @@ impl App {
             }
         }
 
-        // The body can hold more than the pane shows, so it carries the
-        // shared one-cell marker. Units are wrapped visual rows, which
-        // is what `render_input` counts after its layout sync.
+        // The body can hold more than the pane shows, so it carries the shared
+        // one-cell marker, measured in wrapped visual rows.
         render_scroll_marker(
             frame,
             input_area,
@@ -12724,8 +12555,6 @@ impl App {
         );
     }
 
-    /// The configure dialog's two label lines: the scope (a project, as a chip,
-    /// or all of them) and what to type.
     fn configure_labels(&self, project_name: &str, kind: ConfigureKind) -> Vec<Line<'static>> {
         let is_env = kind != ConfigureKind::StartupCommand;
         let is_global_env = kind == ConfigureKind::GlobalEnv;
@@ -12759,9 +12588,8 @@ impl App {
         ]
     }
 
-    /// The configure dialog's Cancel and Save buttons, centred in `area`.
-    /// Cancel discards typing, so the pair sits behind a blank row and a wide
-    /// gap, so an imprecise click cannot hit the wrong one.
+    /// The configure dialog's Cancel and Save buttons, centred behind a blank row
+    /// and a wide gap so an imprecise click cannot hit the wrong one.
     fn render_configure_buttons(
         &self,
         frame: &mut Frame<'_>,
@@ -12811,8 +12639,6 @@ impl App {
         (cancel_button, save_button)
     }
 
-    /// The configure dialog's footer keys. Every key is resolved through the
-    /// bindings.
     fn configure_hints(
         &self,
         engagement: FieldEngagement,
@@ -12849,10 +12675,8 @@ impl App {
                 hints.push(Hint::plain("Space act on focus"));
             }
             if field_focused {
-                // The clear key empties the FOCUSED full-text field, so
-                // it only answers while the body has focus; naming it
-                // from a button stop would promise a key nothing
-                // answers.
+                // The clear key empties the FOCUSED field, so it is named only
+                // while the body has focus; elsewhere it would promise nothing.
                 hints.push(Hint::key(
                     self.bindings.label_for(Action::ClearTextField),
                     "clear",
@@ -12917,10 +12741,8 @@ impl App {
             .title(" Runs ")
             .borders(Borders::ALL)
             .border_set(border::ROUNDED)
-            // Focus you cannot see is not focus: the Runs block owns
-            // one of the two focus stops, so its border says whether
-            // it holds it. The row highlight cannot say it instead, a
-            // selection is a value and stays visible either way.
+            // Focus you cannot see is not focus: the Runs block owns a focus
+            // stop, so its border says whether it holds it; the row highlight is a value.
             .border_style(self.theme.overlay_field_border_style(list_focused))
             .style(Style::default().bg(self.theme.overlay_bg));
         let list = PickerList::new(items, selected_visual, empty)
@@ -12957,7 +12779,6 @@ impl App {
         };
     }
 
-    /// The startup command log viewer's footer keys.
     fn startup_logs_footer(&self, width: u16) -> Line<'static> {
         let close_key = self.bindings.label_for(Action::CloseOverlay);
         modal_hint_line(
@@ -12980,9 +12801,8 @@ impl App {
                     self.bindings.label_for(Action::OpenStartupCommandLogFolder),
                     "open folder",
                 ),
-                // The focus key, named through the bindings and skipping any
-                // key the filter would type instead. Without it the Close
-                // button is reachable but undiscoverable.
+                // The focus key, skipping any key the filter would type instead;
+                // without it the Close button is reachable but undiscoverable.
                 Hint::maybe_key(
                     self.bindings
                         .label_for_text_field_dialog(Action::ToggleSelection),
@@ -12994,7 +12814,6 @@ impl App {
         )
     }
 
-    /// One two-line row per run the filter keeps: its name and when it ran.
     fn startup_log_items(
         &self,
         prompt: &crate::app::StartupCommandLogPrompt,
@@ -13020,9 +12839,8 @@ impl App {
                         Style::default().fg(self.theme.hint_desc_fg),
                     )),
                 ];
-                // The click mapping divides a screen row by this
-                // height to reach an item index; a third line here
-                // would silently select the wrong run.
+                // The click mapping divides a screen row by this height, so a
+                // third line would silently select the wrong run.
                 debug_assert_eq!(
                     lines.len(),
                     usize::from(crate::app::input::STARTUP_LOG_ROW_HEIGHT)
@@ -13032,8 +12850,6 @@ impl App {
             .collect::<Vec<_>>()
     }
 
-    /// The log viewer's filter field in `filter_area`, with its caret while
-    /// searching. Returns the rect a click lands the caret in.
     fn render_startup_logs_filter(
         &self,
         frame: &mut Frame<'_>,
@@ -13044,9 +12860,6 @@ impl App {
             .title(" Filter ")
             .borders(Borders::ALL)
             .border_set(border::ROUNDED)
-            // See `Theme::overlay_field_border_style`: drawing the
-            // unfocused state from `overlay_border` and the focused
-            // one from `border_focused` is the same colour.
             .border_style(self.theme.overlay_field_border_style(if prompt.searching {
                 FocusState::Focused
             } else {
@@ -13065,8 +12878,6 @@ impl App {
                 .style(Style::default().fg(self.theme.hint_desc_fg))
                 .render(filter_inner, frame.buffer_mut());
         } else {
-            // The one single-line renderer, never a hand-rolled
-            // copy.
             Paragraph::new(render_single_line_field(
                 "",
                 &prompt.filter.text,
@@ -13084,9 +12895,8 @@ impl App {
             .render(filter_inner, frame.buffer_mut());
         }
         if prompt.searching {
-            // A caret column is a DISPLAY column. `filter.cursor`
-            // is a byte offset, so using it directly put the caret
-            // past the end of anything non-ASCII.
+            // A caret column is a display column; `filter.cursor` is a byte offset,
+            // so using it directly would put the caret past non-ASCII text.
             let cursor_x = filter_inner
                 .x
                 .saturating_add(single_line_field_caret_column(
@@ -13101,9 +12911,8 @@ impl App {
         filter_inner
     }
 
-    /// The selected run's output in `body_area`, scrolled to the prompt's
-    /// offset, with the selection painted and the scroll indicator in its
-    /// right border. Returns the output's inner rect.
+    /// The selected run's output, scrolled to the prompt's offset, with the selection
+    /// painted and the scroll indicator in its right border; returns its inner rect.
     fn render_startup_log_output(
         &self,
         frame: &mut Frame<'_>,
@@ -13267,8 +13076,6 @@ impl App {
         }
     }
 
-    /// The kill list's footer keys: the search keys while searching, the list
-    /// keys otherwise.
     fn kill_running_hints(&self, prompt: &KillRunningPrompt, width: u16) -> Line<'static> {
         let search_key = self.bindings.label_for(Action::SearchToggle);
         let toggle_key = self.bindings.label_for(Action::ToggleMarked);
@@ -13295,8 +13102,6 @@ impl App {
         )
     }
 
-    /// The kill list's legend: what AGENT and TERM mean, a fixed line of
-    /// constant words.
     fn render_kill_running_legend(&self, frame: &mut Frame<'_>, area: Rect) {
         let legend = Line::from(vec![
             Span::raw("  "),
@@ -13324,14 +13129,12 @@ impl App {
             Span::raw("  "),
         ]);
         Paragraph::new(legend)
-            // chip-free: a fixed legend of constant words, never a name.
             .wrap(Wrap { trim: false })
             .render(area, frame.buffer_mut());
     }
 
-    /// How a kill-running footer button looks before any press: disabled
-    /// when it has nothing to act on, even with keyboard focus on it, else
-    /// focused or normal.
+    /// How a footer button looks before any press: disabled when it has nothing
+    /// to act on, even with focus; else focused or normal.
     fn kill_running_footer_resting(
         prompt: &KillRunningPrompt,
         action: KillRunningFooterAction,
@@ -13346,9 +13149,8 @@ impl App {
         }
     }
 
-    /// The kill list's four footer buttons, centred in `buttons_area`, each
-    /// disabled when it would act on nothing. These are four distinct actions,
-    /// not picker confirmation controls. Returns their rects in footer order.
+    /// The kill list's four footer buttons, centred and each disabled when it would
+    /// act on nothing; returns their rects in footer order.
     fn render_kill_running_buttons(
         &self,
         frame: &mut Frame<'_>,
@@ -13362,9 +13164,8 @@ impl App {
             KillRunningFooterAction::Visible,
         ];
         let gap = BUTTON_GAP;
-        // Extra width balances long labels, and gives way first when the
-        // dialog is too narrow for the row: the padding shrinks down to the
-        // borders alone before anything is clipped.
+        // Extra width balances long labels and gives way first on a narrow dialog:
+        // padding shrinks to the borders before anything clips.
         let row_width = |padding: u16| {
             let widths = buttons.map(|action| {
                 let label = u16::try_from(display_width(action.button_label())).unwrap_or(u16::MAX);
@@ -13485,9 +13286,8 @@ impl App {
         };
         let inner_width = confirm_inner_width(frame.area());
         let offers_checkbox = target.offers_worktree_checkbox();
-        // The branch boxes come and go with the worktree box, so the measured
-        // height has to ask the same question the renderer and the focus ring
-        // ask, or the dialog's frame stops matching its contents.
+        // The branch boxes come and go with the worktree box, so this measurement
+        // asks the same question the renderer and the focus ring ask.
         let on_delete = if *delete_worktree {
             dux_core::engine::WorktreeOnDelete::Remove
         } else {
@@ -13496,8 +13296,6 @@ impl App {
         let branch_boxes = target.offers_branch_checkbox(on_delete);
         let ready = offer.ready().filter(|_| branch_boxes);
         let branches = DeleteAgentBranchBoxes::of(ready, *delete_branch, *delete_other_branches);
-        // Under the worktree box: that git has not answered about the
-        // branches, or could not, and which of them are the project's own.
         let status_lines = if branch_boxes {
             let mut lines = self.delete_agent_worktree_files_lines(agent_label, offer, inner_width);
             lines.extend(self.delete_agent_branch_status_lines(offer, inner_width));
@@ -13528,10 +13326,7 @@ impl App {
         ];
 
         // Folder targets render first because they need `&mut self`; only managed
-        // targets reach this borrowed match. A STANDALONE agent has no managed
-        // identity, and every "also remove the worktree" affordance hangs off
-        // one: there is no removal to offer, so there is no checkbox to render
-        // and none to tick.
+        // targets reach here, and a standalone agent has no worktree affordance to draw.
         if matches!(target, DeleteAgentTarget::Folder { .. }) {
             return;
         }
@@ -13563,10 +13358,8 @@ impl App {
         );
     }
 
-    /// Paint the delete dialog's controls in the area its frame left for them,
-    /// top to bottom: the worktree box, the line standing in for the branch
-    /// boxes, and each branch box with its warning, and publish what a click
-    /// can land on.
+    /// Paint the delete dialog's controls where its frame left them and publish
+    /// what a click can land on.
     fn paint_delete_agent_controls(
         &mut self,
         frame: &mut Frame<'_>,
@@ -13621,8 +13414,6 @@ impl App {
         };
     }
 
-    /// The delete dialog's body above its controls: the question, what becomes
-    /// of the worktree, and who confirming would cut off.
     fn delete_agent_body(
         &self,
         agent_label: &str,
@@ -13645,8 +13436,6 @@ impl App {
         body_lines
     }
 
-    /// The warning under each branch box, hung under its label past the check
-    /// mark.
     fn delete_agent_branch_warnings(
         &self,
         branches: &DeleteAgentBranchBoxes,
@@ -13664,11 +13453,8 @@ impl App {
         [lines(&branches.current_warning), last]
     }
 
-    /// ONE measuring pass over every checkbox the delete dialog will paint
-    /// (the worktree box, when `worktree` says whether it is ticked, and the
-    /// two branch boxes), so a second box cannot silently overflow the frame
-    /// the first one sized. Each box is measured as the same widget it is
-    /// painted as; a box that is not painted measures 0.
+    /// One measuring pass over every checkbox the delete dialog will paint, each
+    /// measured as the widget it is painted as, so a later box cannot overflow the frame.
     fn delete_agent_checkbox_heights(
         &self,
         inner_width: u16,
@@ -13708,11 +13494,8 @@ impl App {
         ]
     }
 
-    /// What the ticked worktree box says about the files in `agent`'s
-    /// worktree: that git is still being asked, how many files are not
-    /// committed and go with it, or that git could not look. Nothing once git
-    /// counted none, as the branch boxes say nothing about a tick that loses
-    /// no commit.
+    /// What the ticked worktree box says about the files in the agent's worktree:
+    /// git is still being asked, how many are not committed, or that it could not look.
     fn delete_agent_worktree_files_lines(
         &self,
         agent: &str,
@@ -13731,10 +13514,8 @@ impl App {
         self.worktree_files_lines(agent, answer, inner_width)
     }
 
-    /// One worktree's uncommitted-files line, shared by the agent and the
-    /// project delete dialogs: muted while git is still being asked (`None`),
-    /// in the warning colour once it counted some files or could not look, and
-    /// nothing once it counted none.
+    /// One worktree's uncommitted-files line, shared by the agent and project delete
+    /// dialogs: muted while git is asked, warning once it counts files or fails, else nothing.
     fn worktree_files_lines(
         &self,
         agent: &str,
@@ -13755,10 +13536,8 @@ impl App {
         prose.map_or_default(|prose| self.indented_prose_lines(&prose, style, inner_width))
     }
 
-    /// The Delete Project dialog's line per agent worktree, in the agent
-    /// delete dialog's words and colours: that git is still being asked, how
-    /// many files are not committed and go with it, or that git could not
-    /// look. A clean worktree says nothing.
+    /// The Delete Project dialog's line per agent worktree, in the agent delete
+    /// dialog's words and colours; a clean worktree says nothing.
     fn project_worktree_files_lines(
         &self,
         worktree_files: &[crate::app::ProjectWorktreeFiles],
@@ -13772,9 +13551,8 @@ impl App {
             .collect()
     }
 
-    /// What stands in for the branch boxes while git has not answered about
-    /// them, or could not, and once it has, its answer above them: whether
-    /// deleting them would lose work that exists nowhere else.
+    /// What stands in for the branch boxes while git has not answered or could not,
+    /// and once it has, whether deleting them loses work that exists nowhere else.
     fn delete_agent_branch_status_lines(
         &self,
         offer: &crate::app::DeleteBranchOffer,
@@ -13851,9 +13629,8 @@ impl App {
         }
     }
 
-    /// What the delete dialog says about the agent's worktree: that it is
-    /// shared and stays, that its unsaved work goes with it, or that it stays
-    /// on disk. What the branches hold is said under each branch box.
+    /// What the delete dialog says about the agent's worktree: shared and stays,
+    /// its unsaved work goes with it, or it stays on disk.
     fn delete_agent_worktree_note(
         &self,
         target: &DeleteAgentTarget,
@@ -13889,10 +13666,8 @@ impl App {
         body_lines
     }
 
-    /// The delete dialog's worktree box and its two branch boxes, each painted
-    /// only in the area it is offered (`None` when it is not), so a click
-    /// cannot land on a control the user cannot see. Returns what each
-    /// publishes.
+    /// The delete dialog's worktree box and two branch boxes, each painted only
+    /// where offered, so a click cannot land on a control the user cannot see.
     fn render_delete_agent_checkboxes(
         &self,
         frame: &mut Frame<'_>,
@@ -14058,9 +13833,8 @@ impl App {
         );
     }
 
-    /// What the name-new-agent dialog measures before it lays out: each box's
-    /// height at `inner_width`, and the review-copy warning when a refused
-    /// pull-request create put the question.
+    /// What the name-new-agent dialog measures before laying out: each box's height
+    /// at `inner_width` and the review-copy warning when a refused PR create asked.
     fn name_new_agent_heights(&self, inner_width: u16) -> NameNewAgentHeights {
         let PromptState::NameNewAgent {
             request,
@@ -14112,8 +13886,6 @@ impl App {
         }
     }
 
-    /// The "Use randomized pet name" box with its hint under it, as every
-    /// dialog that names a new agent draws it. Returns the rect it publishes.
     fn render_pet_name_checkbox(
         &self,
         frame: &mut Frame<'_>,
@@ -14138,9 +13910,8 @@ impl App {
         rect
     }
 
-    /// The name-new-agent dialog's boxes: the random name box, the copy box
-    /// for a fresh project agent, and the review-copy question with its box.
-    /// Returns the rects each publishes.
+    /// The name-new-agent dialog's boxes: the random name box, the copy box for a
+    /// fresh project agent, and the review-copy question with its box.
     fn render_name_new_agent_boxes(
         &self,
         frame: &mut Frame<'_>,
@@ -14248,14 +14019,11 @@ impl App {
         }
     }
 
-    /// The name-new-agent dialog's footer keys.
     fn name_new_agent_hints(&self, focus: NameNewAgentFocus, width: u16) -> Line<'static> {
         let confirm_key = self.bindings.label_for(Action::Confirm);
         let close_key = self.bindings.label_for(Action::CloseOverlay);
-        // Same rule as the rename modal: the name field owns the
-        // letters and the horizontal arrows, so the hint names the
-        // first key of the action that still reaches focus movement
-        // here, and drops the segment when a rebinding leaves none.
+        // As in the rename modal, the name field owns letters and horizontal
+        // arrows; the hint names the first key that still moves focus, if any.
         let toggle_key = self
             .bindings
             .label_for_text_field_dialog(Action::ToggleSelection);
@@ -14319,9 +14087,8 @@ impl App {
             ]),
             Line::from(""),
         ];
-        // A folder dux created is said by its box; a folder the user chose is
-        // said to stay, because the question reads as though something on
-        // disk goes too.
+        // A folder dux created is said by its box; one the user chose is said to
+        // stay, since the question reads as though disk changes too.
         if created.is_none() {
             body_lines.push(Line::from(Span::styled(
                 " This removes dux's record of the agent only.",
@@ -14508,10 +14275,8 @@ impl App {
         // soft-wrapping before taking the immutable borrow on self.prompt.
         let popup = self.centered_modal_exact(MACRO_EDIT_POPUP.0, MACRO_EDIT_POPUP.1, frame.area());
         {
-            // Temporarily borrow prompt mutably to set the text input's
-            // viewport to match the available inner area after all borders,
-            // labels, and hint rows have been removed. The body is a permanent
-            // field now rather than a wizard stage, so it is always synced.
+            // Borrow the prompt mutably to sync the text input's viewport to the
+            // inner area; the body is a permanent field and is always synced.
             if let PromptState::EditMacros {
                 editing: Some(edit_state),
                 ..
@@ -14526,12 +14291,8 @@ impl App {
             _ => return,
         };
 
-        // The nested delete-confirm is a small box painted over the still-drawn
-        // list, so the list's footer would otherwise stay readable below it,
-        // advertising four keys the confirm has taken over: the new and delete
-        // keys do nothing, and the confirm and close keys mean Delete and
-        // Cancel. Its peers (Delete Terminal, Close Tab, Discard File) render
-        // no footer at all, so this one renders none either.
+        // The nested delete-confirm covers the list but not its footer, which would
+        // advertise keys the confirm has taken over; its peers render none either.
         let delete_confirm_open = matches!(
             &self.prompt,
             PromptState::EditMacros {
@@ -14543,10 +14304,8 @@ impl App {
         self.render_dim_overlay(frame);
         self.clear_overlay_area(frame, popup);
 
-        // Claim None up front so a previous modal's stale rects can never be
-        // hit-tested against this one. Each of the three states below then
-        // publishes its own: the list its rows, the editor its controls, and
-        // the nested delete-confirm its buttons, over the top of either.
+        // Claim None up front so a previous modal's stale rects cannot be
+        // hit-tested here; each state below then publishes its own.
         self.overlay_layout.active = OverlayMouseLayout::None;
 
         if let Some(edit_state) = editing_snapshot {
@@ -14558,7 +14317,6 @@ impl App {
             else {
                 return;
             };
-            // ── List view ──
             let outer = self.themed_overlay_block("Text Macros");
             let inner = outer.inner(popup);
             outer.render(popup, frame.buffer_mut());
@@ -14585,9 +14343,8 @@ impl App {
                         Span::styled(" - ", Style::default().fg(self.theme.input_label_fg)),
                     ];
                     let text_preview = text.replace('\n', "↵");
-                    // " " + name + " (label)" + " - ", counted in COLUMNS:
-                    // a macro name can hold wide glyphs just as the preview
-                    // can.
+                    // " " + name + " (label)" + " - ", counted in columns since a
+                    // macro name can hold wide glyphs just as the preview can.
                     let prefix_len = 1 + display_width(name) + display_width(&surface_label) + 3;
                     let max_len = usize::from(list_area.width).saturating_sub(prefix_len + 2);
                     spans.push(Span::styled(
@@ -14598,8 +14355,8 @@ impl App {
                 })
                 .collect();
 
-            // The empty state keeps the blank line above it that it has
-            // always had, so it reads as a sentence and not as a row.
+            // The empty state keeps a blank line above it, so it reads as a
+            // sentence and not as a row.
             let new_key = self.bindings.label_for(Action::NewMacro);
             let empty = vec![
                 Line::from(""),
@@ -14613,9 +14370,8 @@ impl App {
             let list = PickerList::new(items, Some(*selected), empty)
                 .indicator_frame(popup)
                 .render(frame, list_area, &self.theme);
-            // A picker's rows are clickable everywhere else in dux; this
-            // one published nothing, so it was the one list a mouse could
-            // not reach.
+            // A picker's rows are clickable everywhere else in dux, so this list
+            // publishes its layout too.
             let list_layout = OverlayMouseLayout::EditMacroList {
                 list: list.list,
                 items: list.items,
@@ -14644,13 +14400,8 @@ impl App {
         }
     }
 
-    /// The macro EDITOR: an ordinary modal with a focus concept.
-    ///
-    /// Layout, top to bottom: name label, name field, body label, body field,
-    /// blank, the surface selector, a blank misclick-safe spacer, the
-    /// Cancel/Save buttons, and the hint row. Every one of the five controls is
-    /// a focus stop and every one renders its focus, because focus you cannot
-    /// see is not focus.
+    /// The macro editor, an ordinary modal: name and body fields, the surface
+    /// selector, Cancel/Save, and hints, each a focus stop that renders its focus.
     fn render_macro_editor(&mut self, frame: &mut Frame<'_>, popup: Rect, state: &MacroEditState) {
         let title = match &state.id {
             Some(name) => Prose::new().text("Edit Macro: ").name(name.as_str()),
@@ -14680,7 +14431,7 @@ impl App {
         };
         let label_style = Style::default().fg(self.theme.input_label_fg);
 
-        // ── Name (single line: typing is immediate, no mode) ──────────────
+        // Name is single-line: typing is immediate, with no mode.
         Paragraph::new(Line::from(Span::styled(
             " Name (identifies this macro):",
             label_style,
@@ -14692,8 +14443,7 @@ impl App {
             FocusState::of(focus, MacroEditFocus::Name),
             None,
         );
-        // The one single-line renderer, never a hand-rolled copy: it owns the
-        // caret model and the character-boundary clamp.
+        // The shared single-line renderer owns the caret model and boundary clamp.
         Paragraph::new(render_single_line_field(
             " ",
             &state.name_input.text,
@@ -14705,7 +14455,7 @@ impl App {
         ))
         .render(name_inner, frame.buffer_mut());
 
-        // ── Body (multiline: needs the engage step, Enter is content) ─────
+        // Body is multiline: it needs the engage step, and Enter is content.
         let surface_desc = match state.surface {
             MacroSurface::Agent => "agent macro",
             MacroSurface::Terminal => "terminal macro",
@@ -14745,13 +14495,11 @@ impl App {
         let surface_options =
             self.render_macro_surface_selector(frame, surface_area, state, label_style);
 
-        // ── Cancel / Save ─────────────────────────────────────────────────
         // Cancel discards typing, so the two targets are separated by more than
         // the usual gap and by a blank row above.
         let (cancel_button, save_button) =
             self.render_macro_editor_buttons(frame, buttons_area, focus);
 
-        // ── Hints. Every key is resolved through the bindings. ────────────
         let hints = self.macro_editor_hints(focus, engagement);
         Paragraph::new(modal_hint_line(&self.theme, &hints, hint_area.width))
             .render(hint_area, frame.buffer_mut());
@@ -14765,9 +14513,8 @@ impl App {
         };
     }
 
-    /// Place the macro editor's one hardware caret: on the name field while it
-    /// has focus, or on the body while the body is ENGAGED. An unengaged body
-    /// takes no keystrokes, so showing a caret there would be a lie.
+    /// Place the macro editor's one hardware caret: on the name field while focused,
+    /// or on the body while engaged; an unengaged body takes no keys and shows none.
     fn place_macro_editor_caret(
         frame: &mut Frame<'_>,
         state: &MacroEditState,
@@ -14924,13 +14671,8 @@ impl App {
         hints
     }
 
-    /// Draw one modal text field's border and return its inner area.
-    ///
-    /// The focused field is drawn by the shared `overlay_field_border_style`,
-    /// never from `border_focused`: that token is what `overlay_border` defaults
-    /// to, so a focused and unfocused pair built from the two is one colour in
-    /// every shipped theme. `engaged_exit_key`, when present, marks the field as
-    /// engaged and names the key that leaves edit mode.
+    /// Draw one modal text field's border and return its inner area; the focused
+    /// border comes from the shared field-border style, and an engaged field names its exit key.
     fn render_modal_text_field_frame(
         &self,
         frame: &mut Frame<'_>,
@@ -15001,22 +14743,8 @@ impl App {
         };
     }
 
-    /// The project chooser's footer, in its two states.
-    ///
-    /// Search mode takes over most of this vocabulary: the vertical and search
-    /// keys are plain characters the filter swallows, and the close key leaves
-    /// search instead of cancelling. Only the confirm key still means what it
-    /// says, and it says `choose` because it picks the highlighted row, where the
-    /// filterable peers say `done`.
-    ///
-    /// The standalone segment's key changes with the state, so it is resolved
-    /// through the same predicate the input layer suppresses on
-    /// ([`RuntimeBindings::label_for_text_field_dialog`]): the bare letter idle,
-    /// the chord engaged, and nothing at all if a rebinding leaves only keys the
-    /// filter would swallow. It is last in both states, because this footer is a
-    /// `title_bottom` with no width logic of its own and what clips is what comes
-    /// last. It appears only for the new-agent intent, matching the key's own
-    /// gate in `super::input`.
+    /// The project chooser's footer in its two states: search takes over most keys
+    /// and the close key leaves search; the standalone segment comes last, filter-resolved.
     fn project_chooser_hint_line(
         &self,
         search: ListSearch,
@@ -15054,8 +14782,6 @@ impl App {
         modal_hint_line(&self.theme, &hints, width)
     }
 
-    /// The macro list's footer. Every key is resolved through the bindings, so a
-    /// rebind moves the hint with it.
     fn macro_list_hints(&self) -> Vec<Hint> {
         vec![
             Hint::key(self.bindings.label_for(Action::Confirm), "edit"),
@@ -15066,11 +14792,8 @@ impl App {
     }
 
     fn render_overlay(&mut self, frame: &mut Frame<'_>) {
-        // No fullscreen surface draws a tab strip, and the windowed center
-        // pane skips `render_agent_tab_strip_if_needed` (the only place that
-        // clears the registry) while one is up. Drop the rects here so the
-        // geometry a maximized frame leaves behind can never be clicked, even
-        // if some future path reaches the tab hit-test.
+        // No fullscreen surface draws a tab strip, and the windowed center pane
+        // skips the only place that clears the registry, so drop the rects here.
         if !matches!(self.fullscreen_overlay, FullscreenOverlay::None) {
             self.agent_tab_regions.clear();
         }
@@ -15113,7 +14836,6 @@ impl App {
         self.paint_modal_surface(frame, area, self.theme.app_bg);
         let title = match self.selected_session() {
             Some(session) => {
-                // Reflect the focused tab's provider in the fullscreen title.
                 let provider = capitalize(self.focused_tab_provider(session).as_str());
                 let name = session.display_label();
                 let pr_suffix = self
@@ -15126,10 +14848,8 @@ impl App {
         };
         let saved = self.session_surface;
         self.session_surface = SessionSurface::Agent;
-        // No tab strip in fullscreen: tabs cannot be switched there, so the
-        // strip would be dead chrome in a surface whose whole point is maximum
-        // terminal space. The windowed center pane is where tabs render and
-        // switch.
+        // No tab strip in fullscreen: tabs cannot be switched there, and the strip
+        // would be dead chrome against the surface's maximum terminal space.
         self.render_agent_terminal(
             frame,
             (CenterPart::Main, area),
@@ -15157,24 +14877,21 @@ impl App {
         self.session_surface = saved;
     }
 
-    /// What one terminal row of the sidebar shows.
     fn terminal_row_content<'a>(
         &self,
         row: &'a TerminalSidebarRow,
         spinner: char,
         highlight: Option<(&'a str, Style)>,
     ) -> TerminalRowContent<'a> {
-        // Terminal state precedence is typing, working, then idle;
-        // working includes output streaming or a foreground app. A row of
-        // several tabs is in the state of the busiest one.
+        // Terminal state precedence is typing, working, then idle; working includes
+        // streaming output or a foreground app, and a multi-tab row takes its busiest tab.
         let typing = row.tabs.iter().any(|tab| self.engine.is_typing(tab));
         let working = row
             .tabs
             .iter()
             .any(|tab| self.engine.terminal_is_working(tab));
-        // A project or standalone terminal row counts every browser with any
-        // of its tabs open; an agent's terminal is part of the agent's row, whose
-        // count is on the agent.
+        // A project or standalone row counts every browser with any tab open; an
+        // agent's terminal count lives on the agent's row.
         let own_row = matches!(
             self.engine.pty_row(&row.id),
             dux_core::pty_owners::RowKey::Terminal(_)
@@ -15245,13 +14962,8 @@ impl App {
             self.terminal_selection.as_ref(),
         );
 
-        // Scroll marker in the modal's right BORDER column, on the content
-        // pane's last row. It has to be the border column: the log is painted
-        // cell-by-cell with `set_string`, so a full-width line owns the pane's
-        // last content column and a marker drawn there would eat a character.
-        // Units are wrapped visual ROWS: `startup_command_log_visual_lines`
-        // pre-splits the content to the pane width, so one entry is one row,
-        // which is the same measure `max_scroll` above clamps with.
+        // The marker sits in the right border column: the log paints cell by cell, so
+        // a marker in the content would eat a character. Units are wrapped rows.
         let drawn_scroll = viewer.scroll_offset;
         let total_rows = lines.len();
         render_scroll_marker(
@@ -15282,8 +14994,6 @@ impl App {
         }
     }
 
-    /// The fullscreen startup log's footer keys: only the way out of the search
-    /// while searching, the viewer's keys otherwise.
     fn startup_log_viewer_hints(&self) -> Vec<Hint> {
         let close_key = self.bindings.label_for(Action::CloseOverlay);
         if self
@@ -15376,19 +15086,15 @@ impl App {
 
         let filtered = self.filtered_macros(&query);
 
-        // Compute total height: input block (3) + list block (variable).
-        // The list block shares borders with the input block (no top border).
         let list_content_h = usize_to_u16_wrapping(filtered.len()).clamp(1, 8);
-        // list block = content + bottom border (1). Left/right borders are sides.
-        let list_block_h = list_content_h + 1; // +1 for bottom border
-        let input_block_h: u16 = 3; // top border + input + bottom border (shared with list top)
+        let list_block_h = list_content_h + 1;
+        let input_block_h: u16 = 3;
         let total_h = (input_block_h + list_block_h).min(area.height);
 
         if area.height < 4 {
             return;
         }
 
-        // Bottom-anchor the bar.
         let bar_area = Rect::new(
             area.x,
             area.y + area.height.saturating_sub(total_h),
@@ -15397,16 +15103,13 @@ impl App {
         );
         self.clear_overlay_bar_area(frame, bar_area);
 
-        // Split into input area (top) and list area (bottom).
         let [input_area, list_area] = Layout::default()
             .direction(Direction::Vertical)
             .constraints([Constraint::Length(input_block_h), Constraint::Min(1)])
             .areas(bar_area);
 
-        // ── Input block (top, with title and hint badges) ──
-        // The bar sends, completes and closes on the literal Enter, Tab and
-        // Escape (`handle_macro_bar_key`), not through bindings, so those keys
-        // are named as they are.
+        // The bar uses the literal Enter, Tab and Escape, not bindings, so the
+        // hints name those keys as they are.
         let bottom_spans = modal_hint_line(
             &self.theme,
             &[
@@ -15433,7 +15136,6 @@ impl App {
         .block(input_block)
         .render(input_area, frame.buffer_mut());
 
-        // Place hardware cursor inside the input.
         let cursor_col = single_line_field_caret_column(&query, cursor, 0, input_inner.width);
         let cx = input_inner.x + cursor_col;
         let cy = input_inner.y;
@@ -15441,7 +15143,6 @@ impl App {
             frame.set_cursor_position((cx, cy));
         }
 
-        // ── List block (bottom, connected borders) ──
         let items = self.macro_bar_items(&filtered, list_area.width);
 
         let list_block = Block::default()
@@ -15463,16 +15164,15 @@ impl App {
         );
     }
 
-    /// The macro bar's rows: each macro's name, padded to the widest, and a
-    /// one-line preview of its text fitted to `width`; one quiet row when
-    /// nothing matches.
+    /// The macro bar's rows: each macro's name padded to the widest and a one-line
+    /// preview fitted to `width`; one quiet row when nothing matches.
     fn macro_bar_items(&self, filtered: &[(&str, &str)], width: u16) -> Vec<ListItem<'static>> {
         let name_col = filtered
             .iter()
             .map(|&(name, _)| display_width(name))
             .max()
             .unwrap_or(0);
-        let inner_w = usize::from(width.saturating_sub(3)); // borders + padding
+        let inner_w = usize::from(width.saturating_sub(3));
         let gap = 2usize;
 
         if filtered.is_empty() {
@@ -15512,9 +15212,8 @@ impl App {
         )
     }
 
-    /// The same block for a title that is already several styled pieces, such
-    /// as the changes groups' recap, whose figures wear the diff colors rather
-    /// than the title's.
+    /// A themed block for a title already made of styled pieces, such as the changes
+    /// groups' recap, whose figures wear the diff colours.
     fn themed_block_line<'a>(&self, title: Line<'a>, focused: FocusState) -> Block<'a> {
         Block::default()
             .title(title)
@@ -15523,29 +15222,16 @@ impl App {
             .border_style(self.theme.border_style(focused))
     }
 
-    /// Reset `area` to a blank surface and fill it with the modal overlay
-    /// background. Use this instead of a bare `Clear.render(area, ..)` for every
-    /// modal popup, so the whole popup, footer hints and inter-block gaps
-    /// included, tracks the active theme rather than whatever `Color::Reset`
-    /// falls through to. Fullscreen surfaces want `app_bg` and stay open-coded;
-    /// a strip that is not a modal of its own uses
-    /// [`Self::clear_overlay_bar_area`].
-    ///
-    /// This is also where the modal's outer rect is recorded for the
-    /// click-outside dismissal engine: a modal rect is a render-local value that
-    /// is gone by the time a click arrives, so the chokepoint every modal already
-    /// passes through is what stores it. Last write wins, so a nested modal is
-    /// the rect that ends up stored, see [`OverlayMouseLayoutState::frame`].
+    /// Reset `area` to the modal overlay background and record the modal's outer
+    /// rect for click-outside dismissal; a nested modal's rect wins.
     pub(super) fn clear_overlay_area(&self, frame: &mut Frame<'_>, area: Rect) {
         self.overlay_layout.frame.set(Some(area));
         self.paint_modal_surface(frame, area, self.theme.overlay_bg);
     }
 
     fn paint_modal_surface(&self, frame: &mut Frame<'_>, area: Rect, surface_bg: Color) {
-        // The surface carries the body text color as well as its background,
-        // so text a dialog paints with no color of its own reads in the
-        // theme's `text_fg` rather than the host terminal's default
-        // foreground, which is unreadable on a light theme's surface.
+        // The surface carries the body text colour too, so text with no colour of
+        // its own reads in the theme's body colour rather than the host terminal's default.
         let surface_style = Style::default().fg(self.theme.text_fg).bg(surface_bg);
         let isolation_style = Style::default()
             .fg(self.theme.overlay_dim_fg)
@@ -15557,12 +15243,8 @@ impl App {
         );
     }
 
-    /// Paint `area` as a modal surface WITHOUT claiming it as the topmost
-    /// modal's outer rect. For sub-strips that live inside another surface (the
-    /// fullscreen log viewer's search bar, the agent pane's macro bar): they
-    /// are not dismissible modals, and recording them would hand the dismissal
-    /// engine a rect that is smaller than, or unrelated to, the modal the
-    /// user sees, turning clicks inside the real modal into dismissals.
+    /// Paint `area` as a modal surface without claiming it as the topmost modal's
+    /// rect; sub-strips are not dismissible and would skew click-outside dismissal.
     fn clear_overlay_bar_area(&self, frame: &mut Frame<'_>, area: Rect) {
         Clear.render(area, frame.buffer_mut());
         frame
@@ -15591,20 +15273,13 @@ impl App {
     }
 
     fn overlay_block_titled<'a>(&self, title: Line<'a>) -> Block<'a> {
-        // Modals are presented after a `Clear.render(..)` which resets the
-        // popup cells to `Color::Reset`. Filling the block with overlay_bg
-        // means the modal interior (borders, surrounding chrome, the gap
-        // around the inner widgets) tracks the active theme instead of
-        // reading terminal-default behind the border ring. The body text
-        // color rides along, so prose with no color of its own is drawn
-        // in `text_fg`, never the host terminal's default foreground.
+        // Fill the block with the overlay surface so the modal interior and its
+        // prose track the active theme instead of terminal-default colours.
         self.ring_block_titled(title, self.theme.overlay_surface_style())
     }
 
-    /// A pane card's ring: the modal's ring and centred title, filled with the
-    /// pane-card surface (`pane_card_bg`, the pane's own background unless the
-    /// theme sets it) instead of the modal one. A pane card is part of the pane
-    /// it sits in, so a modal fill would draw a dialog where none exists.
+    /// A pane card's ring: the modal ring filled with the pane-card surface, since a
+    /// pane card is part of its pane and must not look like a dialog.
     fn pane_card_block<'a>(&self, title: &'a str) -> Block<'a> {
         self.ring_block_titled(
             Line::from(Span::styled(title, self.overlay_title_style())),
@@ -15620,11 +15295,8 @@ impl App {
             .title(title)
             .borders(Borders::ALL)
             .border_set(border::ROUNDED)
-            // The border ring doubles as the modal's refusal cue: while the
-            // one-shot blink armed by an outside click on an undismissable modal
-            // (see `overlay_dismiss`) is in a highlight phase, the ring flashes
-            // `overlay_border_refused`. Reusing the border keeps the cue on the
-            // element that already outlines the window and moves nothing inside.
+            // The border ring doubles as the refusal cue: during the outside-click
+            // blink on an undismissable modal, the ring flashes `overlay_border_refused`.
             .border_style(if self.refusal_blink_highlight() {
                 Style::default()
                     .fg(self.theme.overlay_border_refused)
@@ -15635,13 +15307,8 @@ impl App {
             .style(surface)
     }
 
-    /// Lay out and paint the scrollable message pane the error dialogs share, and
-    /// hand back the geometry the caller needs for the controls below it.
-    ///
-    /// `extra_inner_rows` is everything the caller lays out inside the border ring
-    /// below the message. The message pane takes as many rows as the message
-    /// needs, capped at what the terminal can show, so the buttons are never
-    /// squeezed out by a long error and the rest is reached by scrolling.
+    /// Lay out and paint the scrollable message pane the error dialogs share; the
+    /// message takes the rows it needs, capped so the buttons stay on screen.
     fn render_error_dialog_body(
         &self,
         frame: &mut Frame<'_>,
@@ -15652,17 +15319,13 @@ impl App {
         scroll: u16,
     ) -> ErrorDialogLayout {
         let inner_width = dialog_width.saturating_sub(2);
-        // Pre-wrap rather than letting the `Paragraph` do it: `wrapped.len()` is
-        // then the RENDERED row count by construction, which is the unit the
-        // scroll clamp and the marker are measured in. A wrapping paragraph draws
-        // more rows than it has lines and never reports how many, the trap the
-        // help page hit, where the bottom of the page was unreachable.
+        // Pre-wrap so the wrapped row count is the rendered count the scroll clamp
+        // and marker use; a wrapping Paragraph never reports its rows.
         let wrapped = wrap_indented_lines(body_lines, usize::from(inner_width));
         let total_rows = u16::try_from(wrapped.len()).unwrap_or(u16::MAX);
 
-        // Cap the message pane so the dialog still fits the terminal WITH its
-        // controls. Without the cap a 200-line error would size the dialog past
-        // the screen and the layout solver would eat the button row.
+        // Cap the message pane so the dialog still fits with its controls; an
+        // uncapped error would push the button row off screen.
         let max_body = frame
             .area()
             .height
@@ -15676,9 +15339,8 @@ impl App {
         );
         self.clear_overlay_area(frame, area);
 
-        // A scroll hint in the bottom border, but only when there is something to
-        // scroll: the keys are the Help scope's, so the labels come from the
-        // bindings rather than being hardcoded.
+        // A scroll hint in the bottom border only when there is something to scroll;
+        // the labels come from the Help scope's bindings.
         let scrollable = total_rows > body_height;
         let mut block = self.themed_overlay_block(title);
         if scrollable {
@@ -15709,9 +15371,8 @@ impl App {
             .scroll((scroll, 0))
             .render(body, frame.buffer_mut());
 
-        // Marker in the dialog's right BORDER column, on the message pane's last
-        // row, clear of the checkbox and buttons below. Units are wrapped rows,
-        // exactly what the clamp above uses.
+        // The marker sits in the dialog's right border on the message pane's last
+        // row; units are wrapped rows, as the clamp uses.
         render_scroll_marker(
             frame,
             area,
@@ -15731,13 +15392,10 @@ impl App {
 
     pub(super) fn center_pane_agent_title(&self) -> String {
         if let Some(session) = self.selected_session() {
-            // Reflect the FOCUSED tab's provider, not just the Main one.
             let provider = capitalize(self.focused_tab_provider(session).as_str());
             let base = format!("{provider} agent");
-            // Who else is looking at the terminal this caption names. The FOCUSED
-            // tab's own count, not the agent's total: the caption titles one pane
-            // showing one tab, and the sidebar row is where the agent-wide number
-            // belongs.
+            // The focused tab's own browser count, not the agent's total: the caption
+            // titles one pane, and the sidebar row carries the agent-wide number.
             let remote =
                 remote_viewers_segment(self.pty_browser_count(&self.focused_tab_id(&session.id)))
                     .map_or_default(|segment| format!(" · {segment}"));
@@ -15778,11 +15436,8 @@ impl App {
             .fg(self.theme.help_section_header_fg)
             .add_modifier(Modifier::BOLD);
 
-        // Rebalance the column budget from the real inner width instead of
-        // hardcoding rigid widths for PID/Procs/CPU/RSS: at narrow terminal
-        // sizes that left Name (the only flexible column) with only a
-        // couple of characters. See `resource_monitor_columns` for the
-        // rationale (CPU/RSS always survive; PID drops first, then Procs).
+        // The column budget comes from the real inner width: rigid widths left Name
+        // with a couple of characters at narrow sizes; see `resource_monitor_columns`.
         let columns = resource_monitor_columns(inner.width);
 
         let mut header_cells = vec![Cell::from("Name").style(header_style)];
