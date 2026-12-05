@@ -44,8 +44,6 @@ fn free_worktree(engine: &mut Engine, root: &Path) -> PathBuf {
         &repo,
         &["worktree", "add", "-b", "free", worktree.to_str().unwrap()],
     );
-    // An agent record only to borrow sample_session's project naming; removed.
-    let _ = sample_session("unused", "p1", "free");
     worktree
 }
 

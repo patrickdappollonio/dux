@@ -108,50 +108,6 @@ fn judge_cwds<'a>(
     unknown.map_or(CwdVerdict::Clear, CwdVerdict::Unknown)
 }
 
-/// The running processes of one recorded session that `touches` concerns, each
-/// judged by the rule a removal's last look uses, one process at a time.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ProcessesWhere {
-    /// Working in a place `touches` accepts, by its working directory read
-    /// natively (or the nearest readable one above it in its session).
-    pub inside: Vec<ProcRow>,
-    /// Whose working directory could not be read at all, in a session
-    /// started in a place `touches` accepts: possibly there.
-    pub unknown: Vec<ProcRow>,
-}
-
-/// [`ProcessesWhere`] for one recorded session. Blocking: reads the process
-/// table and each member's working directory.
-pub fn session_processes_where(
-    session: ProcessSession,
-    started_in: &std::path::Path,
-    known: &[ProcessIdentity],
-    touches: &dyn Fn(&std::path::Path) -> bool,
-) -> ProcessesWhere {
-    let table = read_process_table();
-    let running = members(&table, &[session], known, std::process::id());
-    let mut found = ProcessesWhere::default();
-    if running.is_empty() {
-        return found;
-    }
-    let pids: Vec<u32> = running.iter().map(|row| row.pid).collect();
-    let report = crate::file_drop::process_cwds(&pids);
-    for index in 0..running.len() {
-        match judge_cwds(
-            touches,
-            &running[index..=index],
-            &table,
-            &report,
-            started_in,
-        ) {
-            CwdVerdict::Clear => {}
-            CwdVerdict::Inside(row) => found.inside.push(row.clone()),
-            CwdVerdict::Unknown(row) => found.unknown.push(row.clone()),
-        }
-    }
-    found
-}
-
 /// End exactly `rows`, and nothing else of their sessions, then wait up to
 /// [`KILL_SETTLE`] past the grace; answers the ones still running.
 ///
@@ -2050,13 +2006,6 @@ impl AgentProcessRegistry {
         }
     }
 
-    /// Everything the registry knows in `folder` or under it: every session, live
-    /// or retired, with its owner's kind and recorded members.
-    pub fn snapshot_in(&self, folder: &std::path::Path) -> RegistrySnapshot {
-        let inner = self.lock();
-        Self::snapshot_in_locked(&inner, folder)
-    }
-
     fn snapshot_in_locked(inner: &RegistryInner, folder: &std::path::Path) -> RegistrySnapshot {
         let live = inner
             .sessions
@@ -2840,7 +2789,7 @@ mod tests {
 
     /// A factory reset never kills a process whose folder it can't read; it
     /// keeps that folder instead. It ends exactly
-    /// `session_processes_where(..).inside`, judged one process at a time, so
+    /// what `judge_cwds` puts inside, judged one process at a time, so
     /// a process whose OWN folder cannot be read is never put in `inside`, even
     /// when its shell stands in the folder.
     #[test]
@@ -2854,7 +2803,7 @@ mod tests {
         report
             .found
             .insert(100, std::path::PathBuf::from("/work/wt/src"));
-        // Exactly how `session_processes_where` asks: the job on its own.
+        // The way a removal's last look asks: the job on its own.
         let verdict = judge_cwds(
             &|dir| crate::worktree_ops::folder_contains(&folder, dir),
             &table[1..=1],

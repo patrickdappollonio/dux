@@ -2100,20 +2100,6 @@ impl Engine {
         reorder_in_place(&mut self.projects, |p| new_pos.get(p.id.as_str()).copied());
         Ok(())
     }
-
-    /// Persist the current in-memory session order to storage, so a sort
-    /// action's chosen order survives a reload.
-    ///
-    /// # Errors
-    ///
-    /// When the session database cannot store the order.
-    pub fn persist_session_order(&self) -> anyhow::Result<()> {
-        // Agents are one global list, so the in-memory Vec order is persisted
-        // as a single global `sort_order` permutation rather than per project.
-        let ids: Vec<String> = self.sessions.iter().map(|s| s.id.clone()).collect();
-        self.session_store.set_global_session_order(&ids)?;
-        Ok(())
-    }
 }
 
 fn project_added_reaction(
@@ -3396,30 +3382,6 @@ mod tests {
             .map(|_| ())
             .expect_err("duplicate id must error");
         assert!(err.to_string().contains("duplicate"), "err: {err}");
-    }
-
-    #[test]
-    fn persist_session_order_writes_current_vec_order() {
-        let (mut engine, _tmp) = test_engine();
-        for id in ["a", "b", "c"] {
-            let session = sample_session(id, "p1", id);
-            engine.session_store.upsert_session(&session).unwrap();
-            engine.sessions.push(session);
-        }
-        // Manually reorder the in-memory Vec (as a TUI sort action would), then
-        // persist. A reload must reflect the same order.
-        engine.sessions.reverse(); // c, b, a
-        engine.persist_session_order().expect("persist");
-
-        let reloaded: Vec<String> = engine
-            .session_store
-            .load_sessions()
-            .unwrap()
-            .into_iter()
-            .filter(|s| s.project_id().expect("managed test session") == "p1")
-            .map(|s| s.id)
-            .collect();
-        assert_eq!(reloaded, vec!["c", "b", "a"]);
     }
 
     /// Init a temp git repo with a committed `a.txt` so discard tests can both
