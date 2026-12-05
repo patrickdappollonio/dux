@@ -182,7 +182,9 @@ Every `ls` prints an aligned table with a header row. Two flags change that:
 `dux agents ls`, for example, has the columns `ID`, `NAME`, `PROJECT`, `WORKTREE`,
 `PROVIDER`, `STATE`, `TABS` (running of total) and `BROWSERS`. An agent's state is
 `active`, `detached` or `exited`, or `removing` while its deletion is still running.
-`show` prints one field per line.
+`show` prints one field per line. `dux projects show` prints a startup command that spans
+several lines, or starts with a double quote, as one JSON string on its line, and
+`startup_command_set` says whether the project has one at all.
 
 An agent's pull requests have no column in that table. `dux agents show` prints the one
 its banner shows as `pull_request` (`#418 open https://…`), every one it shows, in order,

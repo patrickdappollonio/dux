@@ -243,7 +243,7 @@ dux projects [OPTIONS] <COMMAND>
 
 - [`dux projects ls`](#dux-projects-ls): List projects.
 - [`dux projects show`](#dux-projects-show): Show one project.
-- [`dux projects set`](#dux-projects-set): Change a project's settings: the provider its new agents use, whether its agents reopen when dux starts, and the startup command run in each new worktree.
+- [`dux projects set`](#dux-projects-set): Change a project's settings: the provider its new agents use, whether its agents may reopen when dux starts, and the startup command run in each new worktree.
 - [`dux projects add`](#dux-projects-add): Add a project from a path and print its id last.
 - [`dux projects rm`](#dux-projects-rm): Remove a project. Its agents' worktrees stay on disk unless `--delete-worktrees` is given.
 - [`dux projects worktrees`](#dux-projects-worktrees): The worktrees of a project.
@@ -277,7 +277,7 @@ dux projects show [OPTIONS] <PROJECT>
 
 ### `dux projects set`
 
-Change a project's settings: the provider its new agents use, whether its agents reopen when dux starts, and the startup command run in each new worktree.
+Change a project's settings: the provider its new agents use, whether its agents may reopen when dux starts, and the startup command run in each new worktree.
 
 ```text
 dux projects set [OPTIONS] <--provider <NAME>|--inherit-provider|--auto-reopen|--no-auto-reopen|--startup-command <COMMAND>|--no-startup-command> <PROJECT>
@@ -291,7 +291,7 @@ dux projects set [OPTIONS] <--provider <NAME>|--inherit-provider|--auto-reopen|-
 |---|---|---|
 | `--provider` | `<NAME>` | The provider new agents in this project run. |
 | `--inherit-provider` |  | Use the global default provider for new agents in this project. |
-| `--auto-reopen` |  | Reopen this project's agents when dux starts. |
+| `--auto-reopen` |  | Allow this project's agents to reopen when dux starts; an agent reopens only while the global auto-reopen setting is on and the agent allows it. |
 | `--no-auto-reopen` |  | Do not reopen this project's agents when dux starts. |
 | `--startup-command` | `<COMMAND>` | The command run in each new agent worktree before its provider starts. |
 | `--no-startup-command` |  | Run no startup command in new agent worktrees. |
@@ -380,7 +380,7 @@ dux agents [OPTIONS] <COMMAND>
 - [`dux agents ls`](#dux-agents-ls): List agents.
 - [`dux agents show`](#dux-agents-show): Show one agent.
 - [`dux agents rename`](#dux-agents-rename): Rename an agent. With `--rename-branch` its git branch takes the new name too, and the question warns when the branch has a pushed copy or an open pull request that keeps the old name.
-- [`dux agents set`](#dux-agents-set): Change an agent's settings: the provider it runs and whether it reopens when dux starts. A provider change takes effect when the agent next starts; a running agent keeps its current provider.
+- [`dux agents set`](#dux-agents-set): Change an agent's settings: the provider it runs and whether it may reopen when dux starts. A provider change takes effect when the agent next starts; a running agent keeps its current provider.
 - [`dux agents add`](#dux-agents-add): Create an agent and print its id last.
 - [`dux agents rm`](#dux-agents-rm): Delete an agent. With no branch flag, only the branch dux made for the agent goes with the worktree, and only while dux can prove it is still that branch; every other branch is kept. With no folder flag, a standalone agent's folder goes only when dux created it.
 - [`dux agents stop`](#dux-agents-stop): Stop everything an agent runs.
@@ -440,7 +440,7 @@ dux agents rename [OPTIONS] <AGENT> <NAME>
 
 ### `dux agents set`
 
-Change an agent's settings: the provider it runs and whether it reopens when dux starts. A provider change takes effect when the agent next starts; a running agent keeps its current provider.
+Change an agent's settings: the provider it runs and whether it may reopen when dux starts. A provider change takes effect when the agent next starts; a running agent keeps its current provider.
 
 ```text
 dux agents set [OPTIONS] <--provider <NAME>|--auto-reopen|--no-auto-reopen> <AGENT>
@@ -453,7 +453,7 @@ dux agents set [OPTIONS] <--provider <NAME>|--auto-reopen|--no-auto-reopen> <AGE
 | Flag | Value | Description |
 |---|---|---|
 | `--provider` | `<NAME>` | The provider the agent runs. |
-| `--auto-reopen` |  | Reopen this agent when dux starts. |
+| `--auto-reopen` |  | Allow this agent to reopen when dux starts; it reopens only while the global auto-reopen setting is on and its project allows it. |
 | `--no-auto-reopen` |  | Do not reopen this agent when dux starts. |
 | `--yes` |  | Do not ask for confirmation (required without a terminal). |
 | `--dangerously-ignore-connected` |  | Go ahead even though another device is driving the agent, or lost its connection while driving it. |
