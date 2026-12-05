@@ -448,7 +448,7 @@ dux agents [OPTIONS] <COMMAND>
 - [`dux agents rm`](#dux-agents-rm): Delete an agent. With no branch flag, only the branch dux made for the agent goes with the worktree, and only while dux can prove it is still that branch; every other branch is kept. With no folder flag, a standalone agent's folder goes only when dux created it.
 - [`dux agents stop`](#dux-agents-stop): Stop everything an agent runs. Its programs are asked to shut down and given the configured grace to do it, unless `--force` is given.
 - [`dux agents start`](#dux-agents-start): Start an agent, picking its conversation back up when its provider can.
-- [`dux agents recreate`](#dux-agents-recreate): Recreate an agent's working copy whose folder is gone, by checking its branch out again at the same path. Asks first, naming the agent, the folder and the branch, and prints how the checkout ended.
+- [`dux agents recreate`](#dux-agents-recreate): Recreate an agent's working copy whose folder is gone, by checking its branch out again at the same path. dux looks at the folder first, and a folder that is there is refused. Asks first, naming the agent, the folder and the branch, and prints how the checkout ended.
 - [`dux agents startup`](#dux-agents-startup): The startup command of an agent's project, as it runs in the agent's worktree.
 - [`dux agents tabs`](#dux-agents-tabs): An agent's provider tabs.
 - [`dux agents prs`](#dux-agents-prs): An agent's pull requests: the ones dux found on the branches its worktree has been on, and the ones you attached from any repository.
@@ -619,7 +619,7 @@ dux agents start [OPTIONS] <AGENT>
 
 ### `dux agents recreate`
 
-Recreate an agent's working copy whose folder is gone, by checking its branch out again at the same path. Asks first, naming the agent, the folder and the branch, and prints how the checkout ended.
+Recreate an agent's working copy whose folder is gone, by checking its branch out again at the same path. dux looks at the folder first, and a folder that is there is refused. Asks first, naming the agent, the folder and the branch, and prints how the checkout ended.
 
 ```text
 dux agents recreate [OPTIONS] <AGENT>
@@ -645,12 +645,12 @@ The startup command of an agent's project, as it runs in the agent's worktree.
 dux agents startup [OPTIONS] <COMMAND>
 ```
 
-- [`dux agents startup rerun`](#dux-agents-startup-rerun): Run the project's startup command again in an agent's worktree, and print how the run ended. Its output goes to the agent's startup command logs. With `--no-wait` it says the run started and how to read its log, then prints the operation id.
-- [`dux agents startup logs`](#dux-agents-startup-logs): Print the newest log of the startup command in an agent's worktree.
+- [`dux agents startup rerun`](#dux-agents-startup-rerun): Run the project's startup command again in an agent's worktree, and print how the run ended. Its output goes to the agent's startup command logs. With `--no-wait` it prints the operation id, and says on standard error that the run started and how to read its log.
+- [`dux agents startup logs`](#dux-agents-startup-logs): Print the newest log of the startup command in an agent's worktree. A standalone agent has no startup command, so it has no logs.
 
 ### `dux agents startup rerun`
 
-Run the project's startup command again in an agent's worktree, and print how the run ended. Its output goes to the agent's startup command logs. With `--no-wait` it says the run started and how to read its log, then prints the operation id.
+Run the project's startup command again in an agent's worktree, and print how the run ended. Its output goes to the agent's startup command logs. With `--no-wait` it prints the operation id, and says on standard error that the run started and how to read its log.
 
 ```text
 dux agents startup rerun [OPTIONS] <AGENT>
@@ -669,7 +669,7 @@ dux agents startup rerun [OPTIONS] <AGENT>
 
 ### `dux agents startup logs`
 
-Print the newest log of the startup command in an agent's worktree.
+Print the newest log of the startup command in an agent's worktree. A standalone agent has no startup command, so it has no logs.
 
 ```text
 dux agents startup logs [OPTIONS] <AGENT>
