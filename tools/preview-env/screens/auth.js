@@ -132,7 +132,6 @@ async function bannerClip(page, testid, below = 140) {
 }
 
 module.exports = {
-  STRONG_PASSWORD,
   bannerClip,
   gateClip,
   WEAK_PASSWORD,

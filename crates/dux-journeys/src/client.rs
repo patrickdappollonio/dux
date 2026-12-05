@@ -194,13 +194,6 @@ impl Client {
         self
     }
 
-    /// Stop sending `Origin` on mutations, like a script rather than a browser.
-    #[must_use]
-    pub fn without_origin(mut self) -> Self {
-        self.origin = None;
-        self
-    }
-
     /// A second client sharing nothing with this one but the address (and the
     /// certificate authority it trusts, and the headers it sends).
     #[must_use]

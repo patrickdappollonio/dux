@@ -75,4 +75,4 @@ async function stripWith(H, page, count, what) {
   })
 }
 
-module.exports = { addTab, closeAddedTabsAfter, pressPlus, rowTabs, standaloneRow, stripPills, stripWith }
+module.exports = { addTab, closeAddedTabsAfter, pressPlus, standaloneRow, stripWith }
