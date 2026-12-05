@@ -1,11 +1,7 @@
-// Pure, framework-free logic for the docs screenshot lightbox, kept apart from
-// the DOM glue in ImageZoom.astro so the arithmetic is unit-testable.
-//
-// The viewer's transform is always `translate(x, y) scale(s)` around the
-// element's center, so every helper works in viewport pixels measured from the
-// stage center, and scale 1 is natural pixel size. The readout is a percentage of
-// natural size, never of the fitted view. The viewer opens fitted, with natural
-// size a double click or a snapping zoom step away.
+// Pure, framework-free logic for the docs screenshot lightbox, kept apart from the DOM
+// glue in ImageZoom.astro so the arithmetic is unit-testable. The transform is always
+// `translate(x, y) scale(s)` around the element's center, so helpers work in viewport
+// pixels from the stage center; the readout is a percentage of natural size.
 
 /** Smallest scale the controls step down to; a fitted view may sit below it. */
 export const MIN_SCALE = 0.25;
@@ -38,17 +34,16 @@ export interface ScaleBounds {
 const DEFAULT_BOUNDS: ScaleBounds = { min: MIN_SCALE, max: MAX_SCALE };
 
 /**
- * The bounds for a given fitted scale. A screenshot far larger than the window
- * fits below the ordinary floor, and zooming all the way out must still show the
- * whole image, so the floor may not fight the fit.
+ * The bounds for a given fitted scale: a screenshot far larger than the window fits
+ * below the ordinary floor, and zooming all the way out must still show the whole image.
  */
 export function boundsFor(fit: number): ScaleBounds {
   return { min: Math.min(MIN_SCALE, fit), max: MAX_SCALE };
 }
 
 /**
- * The scale at which the whole image is visible in the space available. Never
- * above 1, so a small screenshot is shown at its own size.
+ * The scale at which the whole image is visible in the space available; never above 1,
+ * so a small screenshot is shown at its own size.
  */
 export function fitScale(
   naturalWidth: number,
@@ -73,9 +68,8 @@ export function clampScale(scale: number, bounds: ScaleBounds = DEFAULT_BOUNDS):
 }
 
 /**
- * One press of Zoom in (`direction` 1) or Zoom out (`direction` -1).
- * Multiplicative, so a step feels the same at every scale, except that a step
- * crossing natural size lands on it: 100% is a stop, not a value to skip past.
+ * One press of Zoom in (`direction` 1) or out (`direction` -1), multiplicative so a step
+ * feels the same at every scale; a step crossing natural size lands on 100%, a stop.
  */
 export function stepScale(
   scale: number,
@@ -90,8 +84,8 @@ export function stepScale(
 }
 
 /**
- * What a double click switches to: fitted and natural size, back and forth. An
- * image already fitting at natural size has no third state, so it magnifies.
+ * What a double click switches to: fitted and natural size back and forth. An image
+ * already fitting at natural size has no third state, so it magnifies.
  */
 export function toggleScale(scale: number, fit: number): number {
   if (sameScale(fit, 1)) return sameScale(scale, 1) ? DOUBLE_TAP_SCALE : 1;
@@ -99,9 +93,8 @@ export function toggleScale(scale: number, fit: number): number {
 }
 
 /**
- * Whether an image is worth arming with the lightbox: only one the column had to
- * shrink has detail to reveal. The tolerance absorbs sub-pixel layout rounding,
- * which would otherwise arm images effectively at 1:1.
+ * Whether an image is worth arming: only one the column had to shrink has detail to
+ * reveal; the tolerance absorbs sub-pixel layout rounding.
  */
 export function shouldArm(
   naturalWidth: number,
@@ -113,9 +106,8 @@ export function shouldArm(
 }
 
 /**
- * Keep the image's translation inside the stage: one smaller than the stage is
- * pinned to the center, a larger one may be dragged until its edge meets the
- * stage edge, never past it.
+ * Keep the image's translation inside the stage: one smaller than the stage is pinned to
+ * the center, a larger one may be dragged until its edge meets the stage edge.
  */
 export function clampOffset(
   offset: number,
@@ -128,9 +120,8 @@ export function clampOffset(
 }
 
 /**
- * Change scale while holding the content point under `anchor` still, so wheel and
- * pinch zoom track the cursor or the fingers. `anchor` is in stage pixels from
- * the stage center; the button controls pass {x:0,y:0} and zoom on center.
+ * Change scale while holding the content point under `anchor` still, so wheel and pinch
+ * zoom track the cursor; the button controls pass {x:0,y:0} and zoom on center.
  */
 export function zoomAtPoint(
   transform: ViewerTransform,

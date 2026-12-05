@@ -47,9 +47,8 @@ const keywords = [
   "terminal UI",
   "TUI",
   "Rust TUI",
-  // dux has a web UI as well as the TUI, and people search for both. Neither
-  // set is a claim that dux is only one of them; see lib/site.ts for the
-  // positioning the copy has to carry.
+  // dux has a web UI as well as the TUI, and people search for both; neither set
+  // means dux is only one of them (see lib/site.ts for the positioning).
   "web UI",
   "dux server",
   "AI agents in the browser",
@@ -145,7 +144,6 @@ const sd = {
     <link rel="sitemap" type="application/xml" href="/sitemap-index.xml" />
     <link rel="alternate" type="application/rss+xml" title="dux blog" href="/rss.xml" />
 
-    {/* Open Graph */}
     <meta property="og:type" content="website" />
     <meta property="og:url" content={canonical} />
     <meta property="og:title" content={title} />
@@ -158,7 +156,6 @@ const sd = {
     <meta property="og:image:height" content="630" />
     <meta property="og:image:alt" content={ogImageAlt} />
 
-    {/* Twitter / X */}
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content={title} />
     <meta name="twitter:description" content={description} />
@@ -166,7 +163,6 @@ const sd = {
     <meta name="twitter:image:alt" content={ogImageAlt} />
     <meta name="twitter:creator" content="@patrickdap" />
 
-    {/* Preload / preconnect */}
     <link rel="preconnect" href="https://rsms.me" crossorigin />
     <link rel="preconnect" href="https://fonts.googleapis.com" crossorigin />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -206,9 +202,9 @@ const sd = {
         Cmd/Ctrl-K; the Pagefind engine is lazy-loaded only when first opened. */}
     <DocsSearch />
 
-    {/* Mark every off-site link: open in a new tab, harden rel, and (for
-        inline links) append an external-link glyph. Runs once on load and
-        covers both hand-authored components and rendered Markdown. */}
+    {/* Mark every off-site link: open in a new tab, harden rel, and append an
+        external-link glyph to inline links. Runs once on load and covers components
+        and rendered Markdown. */}
     <script is:inline>
       (() => {
         const ICON =

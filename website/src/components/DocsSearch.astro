@@ -1,8 +1,7 @@
 ---
-// Site search modal over every page carrying `data-pagefind-body`, mounted once
-// in Layout.astro and opened by the `open-search` event or the Cmd/Ctrl-K and "/"
-// shortcuts. The Pagefind engine is imported only on first open, so a page that
-// never searches ships none of it. Visuals derive from the global.css tokens.
+// Site search modal over every page carrying `data-pagefind-body`, mounted once in
+// Layout.astro and opened by the `open-search` event or the Cmd/Ctrl-K and "/"
+// shortcuts; the Pagefind engine is imported only on first open.
 ---
 
 <div id="docs-search" class="search-overlay" hidden>
@@ -89,7 +88,6 @@
   const status = document.getElementById("docs-search-status");
   const list = document.getElementById("docs-search-results");
 
-  // Bail quietly if the markup isn't present (defensive; it always is).
   if (overlay && input && status && list) {
     let pagefind: PagefindModule | null = null;
     let pagefindFailed = false;
@@ -98,9 +96,8 @@
     let lastFocused: HTMLElement | null = null;
     let searchToken = 0; // guards against out-of-order async responses
 
-    // Sassy prompt-state lines, rotated one at a time so the empty search box
-    // always has a bit of dux personality. Sequential (not random) so the same
-    // line never repeats back to back.
+    // Sassy prompt-state lines, rotated one at a time so the empty search box has a
+    // bit of dux personality; sequential so the same line never repeats back to back.
     const DUX_FACTS = [
       "Type to search the docs and the blog. dux runs your agents in parallel, one worktree each, or right in a folder you already have.",
       "Looking for something? dux spawns real CLIs in real PTYs. No protocol layer, no JSON-RPC, no nonsense.",
@@ -118,9 +115,8 @@
 
     const isOpen = () => !overlay.hasAttribute("hidden");
 
-    // Lazy-load the Pagefind runtime on first open. The specifier is built from
-    // BASE_URL so the import is non-static: Vite leaves it alone and the file
-    // (generated into /pagefind/ at build time) resolves at runtime.
+    // Lazy-load the Pagefind runtime on first open; the specifier is built from
+    // BASE_URL so Vite leaves the import alone and the build-time file resolves at runtime.
     function loadPagefind(): Promise<PagefindModule | null> {
       if (pagefind) return Promise.resolve(pagefind);
       if (pagefindFailed) return Promise.resolve(null);
@@ -523,9 +519,9 @@
     overflow-y: auto;
   }
 
-  /* Result rows are built with `document.createElement`, so they never receive
-     Astro's scoping attribute and their rules must be `:global()`; nesting each
-     under `.search-results` is what keeps them from leaking site-wide. */
+  /* Result rows are built with `document.createElement`, so they never receive Astro's
+     scoping attribute and their rules must be `:global()`; nesting under `.search-results`
+     keeps them from leaking site-wide. */
   .search-results :global(.search-result-group + .search-result-group) {
     margin-top: 0.15rem;
   }

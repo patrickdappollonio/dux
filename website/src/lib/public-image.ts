@@ -1,18 +1,13 @@
-// Build-time lookup for an optional PNG in `public/`: the markup asks whether the
-// file is there and renders its figure only when it is, so a screenshot that has
-// not been added yet is skipped rather than shipping a broken image reference.
-//
-// Dimensions are read from the PNG header rather than written down, so they
-// always describe the file on disk: a wrong ratio causes layout shift, and a
-// capture replaced at a different resolution would otherwise keep the old numbers.
+// Build-time lookup for an optional PNG in `public/`: the markup renders its figure only
+// when the file is there, so a missing screenshot is skipped rather than shipping a broken
+// reference. Dimensions are read from the PNG header, so they always describe the file on
+// disk; a wrong ratio causes layout shift.
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-// Resolved from the working directory, never `import.meta.url`: Astro bundles
-// this module into `dist/.prerender/chunks/`, so a module-relative `../../public`
-// resolves inside `dist/` and silently finds nothing. The working directory is
-// how Astro located the project at all, and if it is somehow not the project root
-// every lookup returns null, so the page degrades to "no screenshots".
+// Resolved from the working directory, never `import.meta.url`: Astro bundles this module
+// into `dist/.prerender/chunks/`, so a module-relative `../../public` resolves inside
+// `dist/` and silently finds nothing.
 const publicDir = resolve(process.cwd(), "public");
 
 export interface PublicImage {
@@ -30,9 +25,8 @@ export interface PublicImage {
 const PNG_MAGIC = "89504e470d0a1a0a";
 
 /**
- * Intrinsic size of a PNG, read from its IHDR chunk: width and height are
- * big-endian uint32s at offsets 16 and 20. Null for anything that is not a PNG,
- * so a mis-saved JPEG with a `.png` name is treated as "no image".
+ * Intrinsic size of a PNG, read from its IHDR chunk: width and height are big-endian
+ * uint32s at offsets 16 and 20; null for anything that is not a PNG.
  */
 export function pngSize(bytes: Buffer): { width: number; height: number } | null {
   if (bytes.length < 24) return null;
@@ -44,8 +38,8 @@ export function pngSize(bytes: Buffer): { width: number; height: number } | null
 }
 
 /**
- * Describe `public/<name>.png` if it exists and is a readable PNG, else null.
- * `name` is the bare basename, without directories or extension.
+ * Describe `public/<name>.png` if it exists and is a readable PNG, else null. `name`
+ * is the bare basename, without directories or extension.
  */
 export function publicPng(name: string): PublicImage | null {
   const file = resolve(publicDir, `${name}.png`);

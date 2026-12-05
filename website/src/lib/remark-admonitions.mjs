@@ -1,11 +1,7 @@
-// GitHub-style admonitions for Markdown prose, as a remark plugin on the shared
-// markdown processor. A blockquote whose first line is `> [!NOTE]` (or TIP,
-// IMPORTANT, WARNING, CAUTION) becomes an `.admonition` div with a titled header;
-// an ordinary blockquote is left untouched, and the styling lives in global.css.
-//
-// A small manual mdast walk, avoiding a unist-util-visit dependency the way
-// rehype-prose-images.mjs does. The octicon SVG is injected as hast through
-// `data.hChildren`, so its color follows the title's `currentColor`.
+// GitHub-style admonitions for Markdown prose: a blockquote whose first line is
+// `> [!NOTE]` (or TIP, IMPORTANT, WARNING, CAUTION) becomes an `.admonition` div with a
+// titled header, and an ordinary blockquote is left untouched. A manual mdast walk
+// avoids a unist-util-visit dependency; the octicon is hast with `currentColor`.
 
 const LABEL = {
   note: "Note",
@@ -15,9 +11,8 @@ const LABEL = {
   caution: "Caution",
 };
 
-// The first line of the blockquote must be exactly the marker (GitHub's rule):
-// `[!TYPE]` followed by optional trailing spaces/tabs and then a newline or the
-// end of the text. `[^\S\n]` is "whitespace but not a newline".
+// The first line of the blockquote must be exactly the marker, GitHub's rule:
+// `[!TYPE]` then optional trailing spaces/tabs and a newline or the end of the text.
 const MARKER = /^\[!(note|tip|important|warning|caution)\][^\S\n]*(?:\n|$)/i;
 
 // GitHub octicon path data (16x16), one per alert type. Injected as hast below.
@@ -54,8 +49,6 @@ function iconHast(type) {
   };
 }
 
-// Rewrite one blockquote into an admonition when its first line is a marker.
-// Returns true when it transformed the node.
 function transformBlockquote(node) {
   const first = node.children[0];
   if (!first || first.type !== "paragraph") return false;
@@ -72,7 +65,6 @@ function transformBlockquote(node) {
   if (firstText.value === "") first.children.shift();
   if (first.children.length === 0) node.children.shift();
 
-  // The title row: rendered as its own div carrying the octicon and the label.
   const title = {
     type: "paragraph",
     data: {

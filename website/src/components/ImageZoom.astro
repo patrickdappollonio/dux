@@ -1,9 +1,7 @@
 ---
 // Click-to-maximize for docs screenshots. Only an image the prose column had to
-// shrink is armed, because only that one has pixels the reader cannot see; an
-// image already at 1:1 keeps no cursor change, no affordance and no click
-// behaviour. The arithmetic lives in src/lib/image-zoom.ts and the script here is
-// wiring only. Rendered by DocsLayout, so it exists once per docs page.
+// shrink is armed; the arithmetic lives in src/lib/image-zoom.ts and this script is
+// wiring only. Rendered once per docs page by DocsLayout.
 import "../styles/image-zoom.css";
 ---
 
@@ -117,9 +115,8 @@ import "../styles/image-zoom.css";
     let bounds: ScaleBounds = boundsFor(1);
     let opener: HTMLElement | null = null;
 
-    // The space a fitted image has to live in: the stage, less the toolbar it
-    // would otherwise slide under and the caption below it. Both are measured, so
-    // an empty caption gives its room back.
+    // The space a fitted image has to live in: the stage less the toolbar and
+    // caption, both measured, so an empty caption gives its room back.
     const FIT_GAP = 16;
     const availableBox = () => {
       const box = stage.getBoundingClientRect();
@@ -322,9 +319,8 @@ import "../styles/image-zoom.css";
 
     window.addEventListener("resize", () => {
       if (!dialog.open || !naturalWidth) return;
-      // A reader who was looking at the whole image still wants the whole
-      // image after a rotate or a window drag; one who had zoomed in keeps the
-      // scale they chose.
+      // A reader looking at the whole image still wants the whole image after a
+      // rotate or a window drag; one who had zoomed keeps the scale they chose.
       const wasFitted = sameScale(transform.scale, fit);
       recomputeFit();
       if (wasFitted) transform.scale = fit;

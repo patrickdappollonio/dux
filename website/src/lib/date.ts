@@ -1,13 +1,8 @@
-// Shared date formatting for the blog (index list, post header, RSS dates).
-// Keeping one helper means the listing, the post page, and the feed never drift
-// in how a date reads.
+// Shared date formatting for the blog (index list, post header, RSS dates); one helper
+// means the listing, the post page and the feed never drift in how a date reads.
 
-// Format a publish/updated date as a long, human date, e.g. "June 8, 2026".
-//
-// Frontmatter dates written as a bare `2026-06-08` are parsed as UTC midnight.
-// Formatting in UTC keeps the displayed day stable regardless of the build
-// machine's timezone. Otherwise a build west of UTC would render the previous
-// day.
+// Long, human date, e.g. "June 8, 2026". A bare `2026-06-08` frontmatter date is parsed as
+// UTC midnight, so formatting in UTC keeps the displayed day stable on any build machine.
 export function formatDate(date: Date): string {
   return date.toLocaleDateString("en-US", {
     year: "numeric",

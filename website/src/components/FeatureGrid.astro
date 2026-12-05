@@ -1,11 +1,8 @@
 ---
-// Each feature is a CSS-mocked screenshot plus copy: static HTML and Tailwind.
-//
-// Every tile's surface marker (`Terminal`, `Web`, `Both`) is a promise, so it is
-// checked against the code rather than against the tile's own copy; `Both` is the
-// one that costs if it is wrong, because it reads as "this works in my browser".
-// Terminal mock boxes are `mono` and web-native ones `font-sans`, because a
-// monospace mock reads as another terminal.
+// Each feature is a CSS-mocked screenshot plus copy, in static HTML and Tailwind.
+// Every tile's surface marker (`Terminal`, `Web`, `Both`) is checked against the code
+// rather than the tile's copy; `Both` costs most if wrong, because it reads as "this
+// works in my browser". A terminal mock is `mono`, a web-native one `font-sans`.
 ---
 
 <section class="tile-filter-scope py-16 sm:py-24">
@@ -19,16 +16,13 @@
       <p class="mt-3 text-[color:var(--color-muted)]">
         Every dux feature exists because someone (read: me) got tired of doing it the dumb way. Hover over any tile for a closer look.
       </p>
-      {/* At most one chip active, or none, which is why this page's only script
-          exists: a radio cannot be un-picked without a fourth "All" chip, a
-          checkbox un-picks itself but allows two at once, and CSS can express
-          either alone and not both, so the checkboxes toggle and the script
-          clears the others. With no script the chips still filter, two at a
-          time; with no `:has()` support nothing is hidden and the grid is whole. */}
+      {/* At most one chip active, or none: a radio cannot be un-picked without a
+          fourth "All" chip, a checkbox un-picks itself but allows two at once, and CSS
+          cannot express both, so the checkboxes toggle and the script clears the
+          others. With no script two can be active; with no `:has()` nothing is hidden. */}
       <fieldset class="tile-filter mt-4 flex flex-wrap items-center gap-x-2 gap-y-1.5 border-0 p-0 text-[color:var(--color-dim)]">
-        {/* The legend names the group for assistive tech only: a visible `legend`
-            is laid out specially and does not behave as a flex child, so it lands
-            somewhere different in every browser. The visible sentence is a span. */}
+        {/* The legend names the group for assistive tech only; a visible `legend` is
+            laid out specially and does not behave as a flex child in every browser. */}
         <legend class="sr-only">Filter tiles by which front end they run on</legend>
         <span>dux has two front ends over one workspace, so each tile says where it lives:</span>
         <label class="tile-filter__chip pill pill-xs">
@@ -47,7 +41,6 @@
     </div>
 
     <div class="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-      <!-- 1. Bring Any CLI -->
       <article data-surface="both" class="feature-tile card p-5 transition-all hover:border-[color:var(--color-accent)]/50 hover:bg-[color:var(--color-panel-2)]">
         <div class="mb-4 rounded-lg border border-[color:var(--color-border-soft)] bg-[color:var(--color-ink)] p-3 mono text-[11px] leading-relaxed">
           <div class="text-[color:var(--color-dim)]">[providers.my-agent]</div>
@@ -64,7 +57,6 @@
         </p>
       </article>
 
-      <!-- 2. Themes -->
       <article data-surface="terminal" class="feature-tile card p-5 transition-all hover:border-[color:var(--color-accent)]/50 hover:bg-[color:var(--color-panel-2)]">
         <div class="mb-4 flex gap-1.5">
           <div class="flex-1 rounded-md border border-[color:var(--color-border-soft)] p-2 mono text-[10px]" style="background:#101018;color:#f4f7ff">
@@ -97,14 +89,12 @@
           rel="noopener"
           class="mt-3 inline-flex items-center gap-1 text-xs font-medium text-[color:var(--color-accent)] hover:underline"
         >
-          {/* No hand-written arrow: this link leaves the site, so the layout's
-              external-link script appends one. An internal link keeps its own,
-              because nothing is appended to those. */}
+          {/* No hand-written arrow: the layout's external-link script appends one to
+              links that leave the site; internal links keep their own. */}
           Watch every theme in action
         </a>
       </article>
 
-      <!-- 3. Macros -->
       <article data-surface="both" class="feature-tile card p-5 transition-all hover:border-[color:var(--color-accent)]/50 hover:bg-[color:var(--color-panel-2)]">
         <div class="mb-4 rounded-lg border border-[color:var(--color-border-soft)] bg-[color:var(--color-ink)] p-3 mono text-[11px] leading-relaxed">
           <div class="text-[color:var(--color-dim)]">[macros]</div>
@@ -121,7 +111,6 @@
         </p>
       </article>
 
-      <!-- 4. Command palette -->
       <article data-surface="terminal" class="feature-tile card p-5 transition-all hover:border-[color:var(--color-accent)]/50 hover:bg-[color:var(--color-panel-2)]">
         <div class="mb-4 rounded-lg border border-[color:var(--color-border-soft)] bg-[color:var(--color-ink)] p-3 mono text-[11px] leading-relaxed">
           <div class="flex items-center gap-2">
@@ -143,7 +132,6 @@
         </p>
       </article>
 
-      <!-- 5. Companion terminals -->
       <article data-surface="both" class="feature-tile card p-5 transition-all hover:border-[color:var(--color-accent)]/50 hover:bg-[color:var(--color-panel-2)]">
         <div class="mb-4 rounded-lg border border-[color:var(--color-border-soft)] bg-[color:var(--color-ink)] p-3 mono text-[11px] leading-relaxed">
           <div class="text-[color:var(--color-dim)]">$ cargo test --lib pty</div>
@@ -161,7 +149,6 @@
         </p>
       </article>
 
-      <!-- 6. Startup commands -->
       <article data-surface="both" class="feature-tile card p-5 transition-all hover:border-[color:var(--color-accent)]/50 hover:bg-[color:var(--color-panel-2)]">
         <div class="mb-4 rounded-lg border border-[color:var(--color-border-soft)] bg-[color:var(--color-ink)] p-3 mono text-[11px] leading-relaxed">
           <div class="text-[color:var(--color-dim)]">startup_command = """</div>
@@ -178,7 +165,6 @@
         </p>
       </article>
 
-      <!-- 7. Agent from a PR -->
       <article data-surface="both" class="feature-tile card p-5 transition-all hover:border-[color:var(--color-accent)]/50 hover:bg-[color:var(--color-panel-2)]">
         <div class="mb-4 rounded-lg border border-[color:var(--color-border-soft)] bg-[color:var(--color-ink)] p-3 mono text-[11px] leading-relaxed">
           <div class="flex items-center gap-2">
@@ -198,7 +184,6 @@
         </p>
       </article>
 
-      <!-- 8. gh CLI integration -->
       <article data-surface="both" class="feature-tile card p-5 transition-all hover:border-[color:var(--color-accent)]/50 hover:bg-[color:var(--color-panel-2)]">
         <div class="mb-4 rounded-lg border border-[color:var(--color-border-soft)] bg-[color:var(--color-ink)] p-3 mono text-[11px] leading-relaxed">
           <div class="flex items-center justify-between"><span class="text-[color:var(--color-text)]">refactor-pty</span><span class="rounded-full px-1.5 text-[10px]" style="background:rgba(74,222,128,.15);color:#4ade80">● open #243</span></div>
@@ -215,7 +200,6 @@
         </p>
       </article>
 
-      <!-- 9. Featherweight footprint -->
       <article data-surface="both" class="feature-tile card p-5 transition-all hover:border-[color:var(--color-accent)]/50 hover:bg-[color:var(--color-panel-2)]">
         <div class="mb-4 rounded-lg border border-[color:var(--color-border-soft)] bg-[color:var(--color-ink)] p-3 mono text-[11px] leading-relaxed">
           <div class="flex items-center justify-between text-[color:var(--color-dim)]"><span>resource-monitor</span><span>CPU · RSS</span></div>
@@ -234,7 +218,6 @@
         </p>
       </article>
 
-      <!-- 10. Mouse support -->
       <article data-surface="terminal" class="feature-tile card p-5 transition-all hover:border-[color:var(--color-accent)]/50 hover:bg-[color:var(--color-panel-2)]">
         <div class="mb-4 rounded-lg border border-[color:var(--color-border-soft)] bg-[color:var(--color-ink)] p-3 mono text-[11px] leading-relaxed space-y-0.5">
           <div><span class="text-[color:var(--color-accent)]">⌖</span> <span class="text-[color:var(--color-text)]">click pane</span> <span class="text-[color:var(--color-dim)]">→ focus it</span></div>
@@ -251,7 +234,6 @@
         </p>
       </article>
 
-      <!-- 11. Crash recovery / auto-reopen -->
       <article data-surface="both" class="feature-tile card p-5 transition-all hover:border-[color:var(--color-accent)]/50 hover:bg-[color:var(--color-panel-2)]">
         <div class="mb-4 rounded-lg border border-[color:var(--color-border-soft)] bg-[color:var(--color-ink)] p-3 mono text-[11px] leading-relaxed">
           <div class="text-[color:var(--color-dim)]">$ dux</div>
@@ -268,7 +250,6 @@
         </p>
       </article>
 
-      <!-- 12. Hot-reload config -->
       <article data-surface="both" class="feature-tile card p-5 transition-all hover:border-[color:var(--color-accent)]/50 hover:bg-[color:var(--color-panel-2)]">
         <div class="mb-4 rounded-lg border border-[color:var(--color-border-soft)] bg-[color:var(--color-ink)] p-3 mono text-[11px] leading-relaxed">
           <div class="flex items-center gap-2">
@@ -288,7 +269,6 @@
         </p>
       </article>
 
-      <!-- 13. Provider per worktree -->
       <article data-surface="both" class="feature-tile card p-5 transition-all hover:border-[color:var(--color-accent)]/50 hover:bg-[color:var(--color-panel-2)]">
         <div class="mb-4 rounded-lg border border-[color:var(--color-border-soft)] bg-[color:var(--color-ink)] p-3 mono text-[11px] leading-relaxed">
           <div class="flex items-center gap-2">
@@ -307,7 +287,6 @@
         </p>
       </article>
 
-      <!-- 14. Adopt an existing worktree -->
       <article data-surface="both" class="feature-tile card p-5 transition-all hover:border-[color:var(--color-accent)]/50 hover:bg-[color:var(--color-panel-2)]">
         <div class="mb-4 rounded-lg border border-[color:var(--color-border-soft)] bg-[color:var(--color-ink)] p-3 mono text-[11px] leading-relaxed">
           <div class="flex items-center gap-2">
@@ -327,7 +306,6 @@
         </p>
       </article>
 
-      <!-- 15. Jump to your editor -->
       <article data-surface="both" class="feature-tile card p-5 transition-all hover:border-[color:var(--color-accent)]/50 hover:bg-[color:var(--color-panel-2)]">
         <div class="mb-4 rounded-lg border border-[color:var(--color-border-soft)] bg-[color:var(--color-ink)] p-3 mono text-[11px] leading-relaxed">
           <div class="flex items-center gap-2">
@@ -346,7 +324,6 @@
         </p>
       </article>
 
-      <!-- 16. Git staging area -->
       <article data-surface="both" class="feature-tile card p-5 transition-all hover:border-[color:var(--color-accent)]/50 hover:bg-[color:var(--color-panel-2)]">
         <div class="mb-4 rounded-lg border border-[color:var(--color-border-soft)] bg-[color:var(--color-ink)] p-3 mono text-[11px] leading-relaxed">
           <div class="flex items-center justify-between text-[color:var(--color-dim)]"><span>Changes (3)</span><span>2 staged</span></div>
@@ -366,7 +343,6 @@
         </p>
       </article>
 
-      <!-- 17. Conservative git -->
       <article data-surface="both" class="feature-tile card p-5 transition-all hover:border-[color:var(--color-accent)]/50 hover:bg-[color:var(--color-panel-2)]">
         <div class="mb-4 rounded-lg border border-[color:var(--color-border-soft)] bg-[color:var(--color-ink)] p-3 mono text-[11px] leading-relaxed">
           <div class="text-[color:var(--color-dim)]">$ refresh checkout</div>
@@ -383,7 +359,6 @@
         </p>
       </article>
 
-      <!-- 18. Per-project env -->
       <article data-surface="both" class="feature-tile card p-5 transition-all hover:border-[color:var(--color-accent)]/50 hover:bg-[color:var(--color-panel-2)]">
         <div class="mb-4 rounded-lg border border-[color:var(--color-border-soft)] bg-[color:var(--color-ink)] p-3 mono text-[11px] leading-relaxed">
           <div class="text-[color:var(--color-dim)]">[env] <span class="text-[color:var(--color-dim)]"># every project</span></div>
@@ -400,8 +375,6 @@
         </p>
       </article>
 
-      <!-- 19. In-page code editor (web-native). Mock is font-sans on purpose:
-           a monospace box would read as another terminal. -->
       <article data-surface="web" class="feature-tile card p-5 transition-all hover:border-[color:var(--color-accent)]/50 hover:bg-[color:var(--color-panel-2)]">
         <div class="mb-4 rounded-lg border border-[color:var(--color-border-soft)] bg-[color:var(--color-ink)] p-3 font-sans text-[11px] leading-relaxed">
           <div class="flex items-center gap-1.5 border-b border-[color:var(--color-border-soft)] pb-2">
@@ -425,7 +398,6 @@
         </p>
       </article>
 
-      <!-- 20. One writer, many watchers (web-native). -->
       <article data-surface="web" class="feature-tile card p-5 transition-all hover:border-[color:var(--color-accent)]/50 hover:bg-[color:var(--color-panel-2)]">
         <div class="mb-4 rounded-lg border border-[color:var(--color-border-soft)] bg-[color:var(--color-ink)] p-3 font-sans text-[11px] leading-relaxed">
           <div class="text-[color:var(--color-dim)]">refactor-pty · claude</div>
@@ -445,7 +417,6 @@
         </p>
       </article>
 
-      <!-- 21. The phone shell (web-native). -->
       <article data-surface="web" class="feature-tile card p-5 transition-all hover:border-[color:var(--color-accent)]/50 hover:bg-[color:var(--color-panel-2)]">
         <div class="mb-4 rounded-lg border border-[color:var(--color-border-soft)] bg-[color:var(--color-ink)] p-3 font-sans text-[11px] leading-relaxed">
           <div class="flex flex-wrap gap-1 text-[color:var(--color-dim)]">
@@ -471,7 +442,6 @@
         </p>
       </article>
 
-      <!-- 22. Attention chrome (web-native). -->
       <article data-surface="web" class="feature-tile card p-5 transition-all hover:border-[color:var(--color-accent)]/50 hover:bg-[color:var(--color-panel-2)]">
         <div class="mb-4 rounded-lg border border-[color:var(--color-border-soft)] bg-[color:var(--color-ink)] p-3 font-sans text-[11px] leading-relaxed">
           <div class="flex items-center gap-2 rounded-t-md border border-[color:var(--color-border-soft)] bg-[color:var(--color-panel-2)] px-2 py-1">
@@ -492,11 +462,9 @@
         </p>
       </article>
 
-      <!-- 23. Ordering, dragged with the mouse on either surface -->
       <article data-surface="both" class="feature-tile card p-5 transition-all hover:border-[color:var(--color-accent)]/50 hover:bg-[color:var(--color-panel-2)]">
-        {/* Sans, not mono: this tile covers both surfaces, so the mock stands
-            for a list of rows rather than for either one's chrome; a monospace
-            mock would read as the terminal alone. */}
+        {/* Sans, not mono: this tile covers both surfaces, so the mock stands for a
+            list of rows rather than either one's chrome; monospace would read as the terminal alone. */}
         <div class="mb-4 rounded-lg border border-[color:var(--color-border-soft)] bg-[color:var(--color-ink)] p-3 text-[11px] leading-relaxed">
           <div class="flex items-center gap-2 text-[color:var(--color-text)]">
             <span class="text-[color:var(--color-dim)]">⠿</span> checkout-retry
@@ -518,7 +486,6 @@
         </p>
       </article>
 
-      <!-- 24. The flip, and its one precondition -->
       <article data-surface="terminal" class="feature-tile card p-5 transition-all hover:border-[color:var(--color-accent)]/50 hover:bg-[color:var(--color-panel-2)]">
         <div class="mb-4 rounded-lg border border-[color:var(--color-border-soft)] bg-[color:var(--color-ink)] p-3 mono text-[11px] leading-relaxed">
           <div class="flex items-center gap-2">
@@ -542,15 +509,9 @@
 
 <style>
   /* Every rule is an override on tiles visible by default, so no `:has()` support
-     and no stylesheet at all both leave the reader the whole grid. Anchored on
-     `.feature-tile`, never the bare attribute: Astro scopes a selector by hanging
-     its component id off a class or an element, so a lone `[data-surface="web"]`
-     ships as a page-wide rule. Terminal and Web each include the tiles that work
-     in both; Both includes only those. */
-  /* `display` cannot normally be transitioned, so the tile animates opacity and
-     scale while `transition-behavior: allow-discrete` holds `display` until the
-     fade finishes, and `@starting-style` gives a returning tile a state to
-     animate from. Without either, the tile still hides and shows, instantly. */
+     and no stylesheet leave the whole grid. Anchored on `.feature-tile`, never the
+     bare attribute: Astro scopes a selector by hanging its component id off a class
+     or element. `display` is held by `allow-discrete` so the fade can finish. */
   .feature-tile {
     transition:
       opacity 180ms ease,
@@ -576,9 +537,8 @@
     display: none;
   }
 
-  /* Movement is decoration here: the filter is what matters and it still works
-     instantly. Anyone who asked for less motion gets an instant swap with no
-     transition. */
+  /* Movement is decoration here: the filter is what matters and works instantly, so
+     a reader who asked for less motion gets an instant swap with no transition. */
   @media (prefers-reduced-motion: reduce) {
     .feature-tile {
       transition: none;

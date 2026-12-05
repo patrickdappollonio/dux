@@ -1,15 +1,8 @@
 #!/usr/bin/env node
-// Post-build guard for the search index. Run after `astro build` (the Pagefind
-// index is generated into dist/pagefind/). It proves four things so a future
-// change can't silently break or re-scope search:
-//
-//   1. The Pagefind runtime (pagefind.js) actually shipped.
-//   2. The docs are in the index: every page in website/docs has its /docs URL.
-//   3. The blog is in the index (at least one /blog URL).
-//   4. The marketing homepage is NOT in the index (scope stays docs + blog).
-//
-// Pagefind stores each indexed page as a gzip-compressed JSON "fragment"; we
-// decompress them to read the indexed URLs without booting the WASM runtime.
+// Post-build guard for the search index, run after `astro build`: proves the
+// Pagefind runtime shipped, every docs page and at least one blog page are indexed,
+// and the marketing homepage is not. Pagefind stores each indexed page as a
+// gzip-compressed JSON fragment, read here without booting the WASM runtime.
 
 import { readdirSync, readFileSync, existsSync, statSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
@@ -25,7 +18,6 @@ function fail(message) {
   process.exit(1);
 }
 
-// 1. The runtime must exist, or the modal can never load.
 const runtime = join(pagefindDir, "pagefind.js");
 if (!existsSync(runtime)) {
   fail(
@@ -33,7 +25,6 @@ if (!existsSync(runtime)) {
   );
 }
 
-// Recursively collect every Pagefind fragment file (*.pf_fragment).
 function findFragments(dir) {
   if (!existsSync(dir)) return [];
   const out = [];
@@ -55,9 +46,8 @@ if (fragments.length === 0) {
   );
 }
 
-// Decode each fragment's indexed URL. A decompressed fragment is a short
-// `pagefind_*` marker followed by a JSON object, so we parse from the first
-// `{` to the last `}`.
+// A decompressed fragment is a `pagefind_*` marker followed by a JSON object, so
+// each is parsed from the first `{` to the last `}`.
 const urls = [];
 for (const file of fragments) {
   try {
@@ -82,14 +72,12 @@ const isHomepage = (u) => {
   return p === "" || p === "/";
 };
 
-// 2. The docs must be indexed.
 if (!urls.some(isDocs)) {
   fail(
     `no /docs pages are indexed. Indexed URLs: ${JSON.stringify(urls)}`,
   );
 }
 
-// Every Markdown page in docs/ must be findable, a new one included.
 const docsSource = resolve(here, "..", "docs");
 const indexed = new Set(urls.map((u) => norm(u).replace(/\/+$/, "")));
 const missing = readdirSync(docsSource)
@@ -102,14 +90,12 @@ if (missing.length > 0) {
   );
 }
 
-// 3. The blog must be indexed.
 if (!urls.some(isBlog)) {
   fail(
     `no /blog pages are indexed. Is \`data-pagefind-body\` present on the blog post <article> (BlogLayout.astro)? Indexed URLs: ${JSON.stringify(urls)}`,
   );
 }
 
-// 4. The homepage must NOT be indexed (scope stays docs + blog).
 const leaked = urls.filter(isHomepage);
 if (leaked.length > 0) {
   fail(

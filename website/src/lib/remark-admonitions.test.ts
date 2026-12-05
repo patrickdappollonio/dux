@@ -37,7 +37,6 @@ describe("remark-admonitions", () => {
       title.data.hChildren.some((c: any) => c.type === "element" && c.tagName === "svg"),
     ).toBe(true);
 
-    // The marker is gone; the content survives.
     expect(bq.children[1].children[0].value).toBe("Heads up.");
   });
 
@@ -76,7 +75,6 @@ describe("remark-admonitions", () => {
     remarkAdmonitions()(tree);
     const bq: any = tree.children[0];
     expect(bq.data.hProperties.className).toContain("admonition-warning");
-    // Title, then the body paragraph (the empty marker paragraph is dropped).
     expect(bq.children[0].data.hProperties.className).toContain("admonition-title");
     expect(bq.children[1].children[0].value).toBe("Careful.");
     expect(bq.children).toHaveLength(2);

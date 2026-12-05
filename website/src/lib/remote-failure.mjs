@@ -1,28 +1,21 @@
-// One place that turns a failed build-time lookup into a line a human can act on,
-// shared by `src/lib/remote-json.ts` and `scripts/fetch-contributors.mjs`. Every
-// such input degrades rather than failing the build, and the degradation must
-// never be silent: a hidden counter and a broken counter otherwise look
-// identical, so each message names the input it skipped, what the server
-// answered, and what to do about it.
-//
-// Plain `.mjs` with no I/O, so both the TypeScript site code and the plain-Node
-// build scripts can import it and it is unit-testable without a network.
+// One place that turns a failed build-time lookup into a line a human can act on, shared
+// by `src/lib/remote-json.ts` and `scripts/fetch-contributors.mjs`. Such an input degrades
+// rather than failing the build, and the degradation must never be silent: each message
+// names the input it skipped, what the server answered, and what to do about it.
 
-// A token lifts the unauthenticated limit from about 60 requests an hour to 5000.
-// CI passes the workflow's own `github.token` as GH_TOKEN, so rate limiting shows
-// up locally far more often than on a deploy.
+// A token lifts the unauthenticated limit from about 60 requests an hour to 5000. CI
+// passes the workflow's own `github.token` as GH_TOKEN, so rate limiting shows up
+// locally far more often than on a deploy.
 const TOKEN_ADVICE =
   "Set GH_TOKEN to lift it (CI already does: see .github/workflows/pages.yml); " +
   "locally, `export GH_TOKEN=$(gh auth token)` is enough, and no token scopes " +
   "are needed for public data.";
 
-/** True for a URL served by the GitHub REST API, whose 403 means rate limit. */
 /**
- * Emit a degradation line: `console.warn` on a terminal, a `::warning::` workflow
- * command under GitHub Actions, where a green deploy would otherwise hide it in
- * a step nobody expands. Workflow commands are read from STDOUT, so that path
- * goes through `console.log`, and a command must be one line, so newlines are
- * percent-encoded rather than truncating the message at the first break.
+ * Emit a degradation line: `console.warn` on a terminal, a `::warning::` workflow command
+ * under GitHub Actions, where a green deploy would otherwise hide it. Workflow commands
+ * are read from STDOUT, so that path uses `console.log`, and newlines are percent-encoded
+ * to keep the command on one line.
  */
 export function emitDegradation(message) {
   if (process.env.GITHUB_ACTIONS === "true") {
@@ -32,6 +25,7 @@ export function emitDegradation(message) {
   console.warn(message)
 }
 
+/** True for a URL served by the GitHub REST API, whose 403 means rate limit. */
 export function isGitHubApi(url) {
   try {
     return new URL(url).hostname === "api.github.com";
@@ -52,12 +46,9 @@ function statusLine(status, statusText) {
 }
 
 /**
- * A readable reason from a thrown fetch error. Node's fetch reports every
- * transport problem as the bare string "fetch failed" and hides the useful part
- * on `cause`, so this unwraps one level.
- *
- * @param {unknown} e   The thrown value.
- * @param {string} timeoutText  What to say when the abort timer fired.
+ * A readable reason from a thrown fetch error: Node's fetch reports every transport
+ * problem as the bare string "fetch failed" and hides the useful part on `cause`, so
+ * this unwraps one level. `timeoutText` is what to say when the abort timer fired.
  */
 export function errorReason(e, timeoutText = "timed out") {
   if (e?.name === "AbortError") return timeoutText;
@@ -67,18 +58,9 @@ export function errorReason(e, timeoutText = "timed out") {
 }
 
 /**
- * The warning printed when a build-time lookup fails and the site degrades.
- *
- * @param {object} f
- * @param {string} f.label   What was being fetched, in prose, named first
- *                           because it says which piece of the page is missing.
- * @param {string} f.url     The exact endpoint, reproducible with curl.
- * @param {string} f.effect  What the site does instead ("the badge is hidden").
- * @param {number} [f.status]      HTTP status, when the server answered.
- * @param {string} [f.statusText]  HTTP status text, when there is one.
- * @param {string} [f.reason]      Error/abort reason, when nothing answered.
- * @param {boolean} [f.hasToken]   Whether a GitHub token was in play.
- * @returns {string} A single build-log line.
+ * The warning printed when a build-time lookup fails and the site degrades: `label` names
+ * the input, `effect` what the site does instead, and `status` or `reason` what happened;
+ * `hasToken` picks the rate-limit advice.
  */
 export function degradationWarning({
   label,
@@ -130,9 +112,8 @@ export function degradationWarning({
 }
 
 /**
- * The warning for a lookup that succeeded without carrying the value the site
- * needs. Separate from the transport failures above because there is nothing to
- * retry and no token to set: the endpoint answered, the shape did not match.
+ * The warning for a lookup that succeeded without carrying the value the site needs: the
+ * endpoint answered, the shape did not match, so there is nothing to retry and no token to set.
  */
 export function unexpectedShapeWarning({ label, url, effect, detail }) {
   return (

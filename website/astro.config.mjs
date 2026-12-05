@@ -17,21 +17,16 @@ export default defineConfig({
   site: "https://getdux.app",
   output: "static",
   trailingSlash: "ignore",
-  // mdx() inherits the markdown config below, so .mdx docs get the same treatment
-  // as .md. pagefind() indexes only pages carrying `data-pagefind-body`, which is
-  // the docs and blog layouts, so the marketing homepage stays out. The sitemap
-  // excludes the RSS endpoint; draft posts never reach it because the production
-  // build drops them entirely.
+  // mdx() inherits the markdown config below, and pagefind() indexes only pages
+  // carrying `data-pagefind-body` (the docs and blog layouts), so the homepage stays out.
   integrations: [
     mdx(),
-    // React is here only for the homepage's web-UI figure. No page carries a
-    // `client:*` directive, so no React runtime reaches a visitor, and the
-    // figure's whole claim is that it is the real UI with zero JavaScript.
+    // React is here only for the homepage's web-UI figure: no page carries a
+    // `client:*` directive, so no React runtime reaches a visitor.
     react(),
     pagefind(),
-    // Newsletter status pages are post-subscribe/post-confirm landing pages
-    // (noindex), so they stay out of the sitemap too. /figure/ is the web-UI
-    // figure's embed target, not a destination, so it stays out too.
+    // Newsletter status pages are `noindex`, and /figure/ is an embed target
+    // rather than a destination, so both stay out of the sitemap.
     sitemap({
       filter: (page) =>
         !page.endsWith("/rss.xml") &&
@@ -42,50 +37,40 @@ export default defineConfig({
   build: {
     inlineStylesheets: "auto",
   },
-  // Tailwind 4 through its Vite plugin, never the PostCSS one: under Vite 8 the
-  // bundled postcss-import resolves `@import "tailwindcss"` as a relative file
-  // and fails before Tailwind's plugin runs.
+  // Tailwind 4 through its Vite plugin: under Vite 8 the PostCSS one's bundled
+  // postcss-import resolves `@import "tailwindcss"` as a relative file and fails.
   vite: {
     plugins: [webUiReactBridge(), tailwindcss()],
     server: {
       fs: {
-        // Vite resolves a module outside its root but refuses to SERVE a file
-        // from there, and the figure's components load real assets out of the
-        // app's dependencies. Only the app's directory is added: this is a
-        // dev-server read permission, so it stays as narrow as its purpose.
+        // Vite resolves a module outside its root but refuses to SERVE its files, and the
+        // figure loads real assets from the app's dependencies; only the app's directory is added.
         allow: [".", WEB_UI_ROOT],
       },
     },
-    // The figure's components resolve through the app's own `@` alias, and every
-    // React copy in play has to collapse to one. Shared with `vitest.config.ts`
-    // so the drift guard renders the figure exactly the way this build does.
+    // The figure resolves through the app's own `@` alias, and every React copy
+    // must collapse to one; `vitest.config.ts` shares this so the drift guard renders it the same.
     resolve: { alias: webUiAlias() },
     build: {
-      // Match Tailwind's own compile targets. Tailwind emits the vendor
-      // prefixes those browsers need (notably `-webkit-backdrop-filter`, which
-      // Safari required before 18 and the sticky header's blur depends on),
-      // but Vite 8 minifies the result with Lightning CSS against a newer
-      // default target and strips them back out. Stating the floor here keeps
-      // the prefixes in the shipped CSS.
+      // Match Tailwind's own compile targets: Vite 8 minifies with Lightning CSS against a
+      // newer default target and strips the `-webkit-` prefixes Tailwind emits and the sticky
+      // header's blur needs. Stating the floor keeps them in.
       cssTarget: ["safari16.4", "chrome111", "firefox128", "edge111"],
     },
   },
   markdown: {
-    // GitHub's dark theme ships its token colors calibrated for the near-black
-    // background the site's panels use. shikiConfig and syntaxHighlight stay at
-    // the markdown level, from where Astro forwards them to the renderer.
+    // GitHub's dark theme is calibrated for the near-black panels; shikiConfig and
+    // syntaxHighlight stay at the markdown level, from where Astro forwards them.
     shikiConfig: { theme: "github-dark-default", wrap: false },
     // Astro 6 deprecated top-level markdown.rehypePlugins/remarkPlugins in
     // favor of a processor built with unified() from @astrojs/markdown-remark.
     processor: unified({
-      // Emoji shortcodes operate on text nodes only, so shortcodes inside code
-      // spans and blocks stay literal. remarkGraphviz runs last because it
-      // replaces its nodes with raw HTML.
+      // Emoji shortcodes operate on text nodes only, so code spans stay literal;
+      // remarkGraphviz runs last because it replaces its nodes with raw HTML.
       remarkPlugins: [remarkGemoji, remarkAdmonitions, remarkGraphviz],
       rehypePlugins: [
-        // Give every heading a stable slug id, then append a clickable "#"
-        // anchor so docs headings are linkable. The slug ids also power the
-        // heading-level deep links in docs search (see DocsSearch.astro).
+        // Give every heading a stable slug id, then append a clickable "#" anchor;
+        // the ids also power docs search's heading deep links (see DocsSearch.astro).
         rehypeSlug,
         [
           rehypeAutolinkHeadings,

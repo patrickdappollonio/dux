@@ -1,7 +1,6 @@
 ---
-// A Graphviz diagram rendered to inline SVG at build time: the .astro counterpart
-// of the ```dot fence in src/lib/remark-graphviz.mjs, so the homepage and the docs
-// draw through one renderer and share one stylesheet.
+// A Graphviz diagram rendered to inline SVG at build time, the .astro counterpart of
+// the ```dot fence in src/lib/remark-graphviz.mjs, so both draw through one renderer.
 import { renderDiagram } from "../lib/graphviz.mjs";
 
 interface Props {

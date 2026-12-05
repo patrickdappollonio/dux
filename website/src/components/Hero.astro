@@ -66,18 +66,10 @@ const fallback = [
       </div>
 
       <h1 class="hero-headline">
-        {/* Each word is its own accent unit, keeping a break available between
-            them, and the full stop lives inside the second unit's nowrap box:
-            outside the accent span it strands on a line of its own, because that
-            span is an inline-block and therefore an atomic inline, and one nowrap
-            unit for the whole phrase overflows a 320px column.
-
-            Each underline is anchored to a wrapper holding only its word, so the
-            rule never reaches under the dot, and the leading unit's rule is
-            extended by 1ch, exactly the space's advance in this monospaced
-            headline, so the two bars meet. The cost, stated rather than
-            discovered: when the words land on different lines the first bar
-            hangs one cell past its word. */}
+        {/* Each word is its own accent unit so a break can fall between them, with
+            the full stop inside the second nowrap box; the underline wrappers hold
+            only their word, and the leading rule extends 1ch so the two bars meet.
+            On separate lines the leading rule hangs one cell past its word. */}
         Your AI agents deserve a <span class="hero-mark"
           ><span class="hero-mark-words"
             ><span class="hero-mark-word">proper</span><span
@@ -137,9 +129,8 @@ const fallback = [
 </section>
 
 <style>
-  /* The hero owns the fold: the viewport minus the sticky header. The custom
-     property is the CSS layer's idea of the hero's height, which the scene
-     overwrites at mount; this default is what a scripts-off visit gets. */
+  /* The hero owns the fold, the viewport minus the sticky header; the custom property
+     is the CSS layer's idea of the hero's height, which the scene overwrites at mount. */
   .hero-fold {
     position: relative;
     min-height: calc(100svh - 3.5rem);
@@ -155,9 +146,8 @@ const fallback = [
     height: 100%;
     display: block;
     z-index: 0;
-    /* Crossfades in over the CSS layer on its first rendered frame, so the handoff
-       is not a pop. With no script, or WebGL refused, the CSS layer simply is
-       the background. */
+    /* Crossfades in over the CSS layer on its first rendered frame; with no script,
+       or WebGL refused, the CSS layer is the background. */
     opacity: 0;
     transition: opacity 260ms ease;
   }
@@ -172,9 +162,8 @@ const fallback = [
     }
   }
 
-  /* The pure-CSS rendition of the background pass, painted under the canvas.
-     Its gradients are generated from the same field list the shader is, so the
-     two agree on ink, anchors, tones, amplitudes and lattice pitch. */
+  /* The pure-CSS rendition of the background pass, painted under the canvas; its
+     gradients are generated from the same field list the shader is. */
   .hero-base {
     position: absolute;
     inset: 0;
@@ -182,9 +171,8 @@ const fallback = [
     pointer-events: none;
   }
 
-  /* The body paints its own faint glows over the ink and the hero's layers are
-     opaque, so dissolving the background layers (never the copy) over the last
-     stretch is what keeps a hard edge from showing where they stop. */
+  /* Dissolving the background layers, never the copy, over the last stretch keeps
+     a hard edge from showing where the opaque layers stop. */
   .hero-fold canvas,
   .hero-base,
   .hero-scrim {
@@ -262,9 +250,8 @@ const fallback = [
     background: color-mix(in oklab, var(--color-accent) 22%, transparent);
   }
 
-  /* Bridges the space between the two accent units so the underline reads as
-     one bar. `ch` is the advance of a character cell, which in a monospaced
-     face is exactly a space. */
+  /* Bridges the space between the two accent units so the underline reads as one bar;
+     `ch` is the advance of a character cell, a space in a monospaced face. */
   .hero-mark-rule-lead {
     right: -1ch;
   }

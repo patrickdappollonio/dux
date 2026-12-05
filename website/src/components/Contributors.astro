@@ -1,7 +1,6 @@
 ---
-// Homepage "thank you" strip of contributor avatars, read from the build-time
-// snapshot scripts/fetch-contributors.mjs writes. Renders nothing when the
-// snapshot is empty, so the page never shows a hollow section.
+// Homepage strip of contributor avatars, read from the snapshot
+// scripts/fetch-contributors.mjs writes; it renders nothing when the snapshot is empty.
 import contributors from "../data/contributors.json";
 
 // Defend against a malformed snapshot (e.g. a bad merge): treat anything that

@@ -1,7 +1,5 @@
-// Known blog authors and their personal links. Add a contributor here once and
-// every post with `author: "<their name>"` gets their byline auto-linked, so posts
-// never repeat the URL. An author not listed here renders as plain text (no
-// link), so a one-off guest writer still works without an entry.
+// Known blog authors and their personal links; a listed author's byline is auto-linked,
+// an unlisted one renders as plain text, so a one-off guest writer still works.
 
 export interface Author {
   name: string;

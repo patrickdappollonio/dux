@@ -1,30 +1,22 @@
 ---
-// The surface switch is two radio inputs plus `:has()` in the scoped styles, so
-// it costs no JavaScript; every rule that hides a panel is an override, so a
-// browser without `:has()` shows a panel rather than blanking.
+// The surface switch is two radio inputs plus `:has()` in the scoped styles, so it
+// costs no JavaScript and a browser without `:has()` shows a panel rather than blanking.
 //
-// The web panel is the dux web UI's own React components rendered to static HTML
-// at build time (see `src/figure/`), embedded from /figure/web-ui in an iframe.
-// The phone slot is an optional real capture: `publicPng` returns null when
-// public/dux-web-phone.png is absent and the whole block is skipped. PNG only,
-// because the size is read from the PNG header.
+// The web panel is the dux web UI's own React components rendered to static HTML at
+// build time (see `src/figure/`), embedded from /figure/web-ui in an iframe; the phone
+// slot is an optional real capture, sized from its own PNG header.
 import { publicPng } from "../lib/public-image";
 
 const phone = publicPng("dux-web-phone");
 
-// The iframe's logical viewport: it is laid out at exactly this size and scaled
-// down in CSS, so the app always renders its desktop layout however narrow the
-// visitor's screen is. Reaches the CSS as custom properties on the figure's
-// wrapper, not through `define:vars`, which stamps the pair onto every
-// top-level element the component renders.
+// The iframe's logical viewport, laid out at this size and scaled down in CSS so the app
+// always renders its desktop layout; the pair reaches CSS as custom properties on the wrapper.
 const FIGURE_W = 1440;
 const FIGURE_H = 900;
 const figureVars = `--figure-w: ${FIGURE_W}; --figure-h: ${FIGURE_H};`;
 
-// One class list for both tabs so the two cannot drift; the checked and focused
-// states live in the scoped stylesheet, because they hang off `:has()` rather
-// than off a class this file can toggle. The minimum height is a touch-target
-// floor: this is the figure's primary control, not a caption.
+// One class list for both tabs so the two cannot drift; the checked and focused states
+// live in the scoped stylesheet, and the minimum height is the touch-target floor.
 const tab =
   "surface-tab relative -mb-px inline-flex min-h-11 flex-1 cursor-pointer items-center justify-center rounded-t-lg border border-transparent px-3 text-[13px] font-medium text-[color:var(--color-muted)] transition-colors hover:bg-[color:var(--color-panel)] hover:text-[color:var(--color-text)] sm:flex-none sm:px-5 sm:text-sm";
 ---
@@ -32,10 +24,8 @@ const tab =
 {/* Anchor for the two front ends themselves; the what's-new badge links here. */}
 <section class="py-16 sm:py-24">
   <div id="surfaces" class="anchor-offset container-app">
-    {/* Full width, deliberately. This intro is not a narrow reading column
-        beside anything: nothing sits to its right, so a cap just left a hole
-        there. The pane cards and the window below both run the full container,
-        and the prose lines up with them. */}
+    {/* Full width, deliberately: nothing sits to the right of this intro, so a cap
+        would leave a hole, and the cards and window below run the full container. */}
     <div>
       <span class="pill">▸ the office tour</span>
       <h2 class="heading mt-3 text-3xl font-bold tracking-tight sm:text-4xl">
@@ -87,16 +77,12 @@ const tab =
     </div>
 
     <div class="surface-switch mt-10">
-      {/* Rebuilt from the install bar's utilities rather than reusing `.term-bar`,
-          which carries a bottom-only border because it caps a `.term` frame; this
-          bar stands above a panel bringing its own border and glow. */}
-      {/* One box: `.term` supplies the single border, rounding, overflow clip and
-          glow, so nothing inside carries its own border, rounding, shadow or
-          padding and the figure meets the bar and the frame's own edges. */}
+      {/* Rebuilt from the install bar's utilities rather than `.term-bar`, whose
+          bottom-only border caps a `.term` frame; `.term` still supplies the single
+          border, rounding, overflow clip and glow, so nothing inside adds its own. */}
       <div class="surface-window">
-        {/* Not `.term-bar`: that class centres its children inside `py-2`, and
-            these tabs have to reach the bar's bottom edge to join the panel
-            below them, sitting on the divider rather than floating above it. */}
+        {/* Not `.term-bar`: that class centres its children inside `py-2`, and these
+            tabs must reach the bar's bottom edge to join the panel below. */}
         <div class="surface-window__bar">
           <div class="surface-window__title">
             <span class="term-dot" style="background:#ff5f56"></span>
@@ -135,15 +121,10 @@ const tab =
 
           <div class="surface-panel" data-surface="web">
             <div class="webui-figure" style={figureVars}>
-              {/* Presented as a picture: the sandbox withholds scripts, form
-                  submission and navigation, and CSS turns off the pointer and the
-                  tab stops, so nothing inside is clickable or reachable.
-
-                  `allow-same-origin` is granted, and only that. A bare
-                  `sandbox=""` gives the frame an opaque origin, making every
-                  subresource request cross-origin, which the dev server refuses
-                  because it hands CSS over as a JavaScript module. The frame stays
-                  non-interactive regardless, because `allow-scripts` is withheld. */}
+              {/* Presented as a picture: the sandbox withholds scripts, form submission and
+                  navigation, and CSS turns off the pointer and tab stops. `allow-same-origin`
+                  alone is granted because a bare `sandbox=""` makes subresources cross-origin,
+                  which the dev server refuses; `allow-scripts` withheld keeps it inert. */}
               <iframe
                 src="/figure/web-ui"
                 title="The dux web UI, rendered from its own components"
@@ -159,10 +140,8 @@ const tab =
         </div>
       </div>
 
-      {/* Neither surface carries a caption. The tab above the window names which
-          one you are looking at, and the prose above the section has already
-          made the case, so a strip of small type under the frame was repeating
-          both. */}
+      {/* Neither surface carries a caption: the tab names the surface and the prose
+          above has made the case, so a strip of small type would repeat both. */}
       {
         phone && (
           <figure class="surface-panel mx-auto mt-6 max-w-[280px]" data-surface="web">
@@ -190,11 +169,9 @@ const tab =
 </section>
 
 <style>
-  /* Deliberately not `.term`, the site's terminal primitive: that class frames a
-     padded body, and a window is one object whose content meets its own edges.
-     `overflow: hidden` enforces it, so nothing inside needs its own rounding,
-     and the margin reset absorbs the spacing the figure, the SVG and the iframe
-     wrapper each arrive with. */
+  /* Deliberately not `.term`, which frames a padded body; a window is one object whose
+     content meets its own edges. `overflow: hidden` enforces it, and the margin reset
+     absorbs the spacing the figure, SVG and iframe wrapper each arrive with. */
   .surface-window {
     display: flex;
     flex-direction: column;
@@ -208,12 +185,9 @@ const tab =
       0 40px 120px -40px color-mix(in oklab, var(--color-pink) 20%, transparent);
   }
 
-  /* The title bar. `align-items: flex-end` is load-bearing: it drops the tabs
-     onto the bar's bottom edge so the active one can join the panel below,
-     which is the whole reason the tabs live in the bar rather than above it. */
-  /* One horizontal inset and no vertical padding of its own: the bar's height
-     comes from the tabs, and the lights and title centre themselves in whatever
-     that produces, so the cluster stays even if the tabs change size. */
+  /* `align-items: flex-end` is load-bearing: it drops the tabs onto the bar's
+     bottom edge so the active one can join the panel below. The bar's height comes
+     from the tabs, and the lights and title centre themselves in it. */
   .surface-window__bar {
     display: flex;
     flex-wrap: wrap;
@@ -253,11 +227,10 @@ const tab =
     display: block;
   }
 
-  /* Every rule is an override of a panel visible by default, so the web panel
-     survives no `:has()` support and no stylesheet at all, and its iframe is
-     never `display: none` at load. Anchored on the class, never the bare
-     attribute: Astro scopes a selector by hanging its component id off a class
-     or an element, so a lone `[data-surface="web"]` ships as a page-wide rule. */
+  /* Every rule is an override of a panel visible by default, so the web panel survives
+     no `:has()` support and no stylesheet. Anchored on the class, never the bare
+     attribute: Astro scopes a selector by hanging its component id off a class or
+     element, so a lone `[data-surface="web"]` ships as a page-wide rule. */
   .surface-panel[data-surface="tui"] {
     display: none;
   }
@@ -270,9 +243,8 @@ const tab =
     display: block;
   }
 
-  /* The radio stays the focusable control and is only visually replaced by its
-     tab. Collapsed inside the tab rather than moved out with `sr-only`, because
-     the tab has to be what the focus ring lands on. */
+  /* The radio stays the focusable control and is only visually replaced by its tab,
+     so it is collapsed inside the tab rather than moved out with `sr-only`. */
   .surface-radio {
     position: absolute;
     width: 1px;
@@ -281,10 +253,9 @@ const tab =
     pointer-events: none;
   }
 
-  /* The active tab joins the panel: it paints its bottom border in the panel's
-     own background over the bar's divider, which the `-mb-px` in the tab's class
-     list puts it on top of. Shape is the primary signal here, not colour; the
-     accent text is a second, redundant cue. */
+  /* The active tab joins the panel: its bottom border paints the panel's background
+     over the bar's divider, which `-mb-px` puts it on top of. Shape is the primary
+     signal; the accent text is a second, redundant cue. */
   .surface-tab:has(.surface-radio:checked) {
     background: var(--color-ink);
     border-color: var(--color-border);
@@ -301,17 +272,10 @@ const tab =
     outline-offset: -2px;
   }
 
-  /* `--figure-w` / `--figure-h` come inline from the frontmatter constants, so
-     the iframe's own width and height attributes and this scaling cannot
-     disagree; the aspect-ratio reserves the box before the lazy iframe lands.
-     The frame is presentation only, so a pointer and a caret are kept out too. */
-  /* The iframe is given the app's real desktop size and scaled down, so a phone
-     shows the whole desktop UI shrunk rather than the app re-flowing.
-     `--figure-scale` comes from the script below because CSS cannot divide one
-     length by another; the media-query values are the no-JavaScript floor.
-     Never `transform: scale(calc(100cqw / var(--figure-w)))`: that mixes a
-     length into `scale()`'s number slot, browsers drop the transform silently,
-     and `overflow: hidden` then crops the full-width layout. */
+  /* The iframe gets the app's real desktop size and is scaled down, so a phone shows
+     the whole desktop UI shrunk; `--figure-scale` comes from the script below because
+     CSS cannot divide one length by another, and the media-query values are the
+     no-JavaScript floor. A `scale(calc(...))` length mix is dropped, then cropped. */
   .webui-figure {
     aspect-ratio: var(--figure-w) / var(--figure-h);
     background: var(--color-ink);
@@ -362,10 +326,9 @@ const tab =
 </style>
 
 <script>
-  // Fits the figure to its box exactly: the factor is one width divided by
-  // another, and `calc()` will not divide a length by a length. This runs on the
-  // page around the iframe, which still ships no JavaScript of its own; if it
-  // never runs, the media-query values above still show the whole UI.
+  // Fits the figure to its box exactly: the factor is one width divided by another,
+  // and `calc()` will not divide a length by a length. If this never runs, the
+  // media-query values above still show the whole UI.
   const frames = document.querySelectorAll<HTMLElement>(".webui-figure")
   if (frames.length > 0 && "ResizeObserver" in window) {
     const fit = (frame: HTMLElement) => {

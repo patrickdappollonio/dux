@@ -1,19 +1,7 @@
-// Markdown image enhancements for prose pages (docs + blog). Runs as a rehype
-// plugin on the shared markdown processor (see astro.config.mjs), so plain
-// Markdown images get two upgrades without any HTML in the post:
-//
-//   1. Alignment via URL hash. `![alt](/img.png#right)` drops the `#right` from
-//      the src and adds an `align-right` class. Supported: left, right, center,
-//      full (full-width). No hash → default block image.
-//
-//   2. Modern formats. A local raster image (png/jpg/jpeg) is wrapped in a
-//      <picture> that offers a .webp <source> with the original as the <img>
-//      fallback, so the browser picks the smaller format. SVGs (already
-//      vector) and remote images are left as a plain <img>. The .webp siblings
-//      are produced at build time by scripts/generate-webp.mjs, which scans the
-//      same public rasters, so a <source> this plugin emits always resolves.
-//
-// Written as a small manual hast walk to avoid a unist-util-visit dependency.
+// Markdown image enhancements for prose pages: `![alt](/img.png#right)` pulls the
+// `#right` off the src and adds an `align-right` class (left, right, center, full), and
+// a local raster is wrapped in a <picture> offering the `.webp` sibling
+// `scripts/generate-webp.mjs` writes, with the original as the fallback.
 
 const ALIGN_CLASS = {
   left: "align-left",
@@ -78,8 +66,7 @@ function walk(node) {
     if (child.type === "element" && child.tagName === "img") {
       const replacement = transformImg(child);
       if (replacement) {
-        // Swap the <img> for its <picture> wrapper; the wrapped <img> is
-        // already processed, so don't descend into it.
+        // Swap the <img> for its <picture> wrapper; the wrapped <img> is already processed.
         node.children[i] = replacement;
         continue;
       }

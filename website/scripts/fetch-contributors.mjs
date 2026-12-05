@@ -1,12 +1,8 @@
 #!/usr/bin/env node
-// Build step and manual refresh (`npm run contributors`) for the homepage
-// contributor list: fetches contributors from the GitHub API, resizes each
-// avatar, and rewrites src/data/contributors.json and public/contributors/.
-//
-// The refresh is all-or-nothing: on any failure it leaves the committed snapshot
-// untouched and exits 0, so a rate limit never fails a contributor's build. It
-// must never fall back quietly, though, so every skipped refresh prints why, in
-// the wording shared with the site's own lookups (src/lib/remote-failure.mjs).
+// Build step and manual refresh for the homepage contributor list: fetches contributors
+// from the GitHub API, resizes each avatar, and rewrites the JSON snapshot and avatars.
+// All-or-nothing: on any failure it leaves the committed snapshot untouched, exits 0,
+// and prints why, in the wording shared with the site's lookups (remote-failure.mjs).
 
 import sharp from "sharp";
 import { mkdir, writeFile, readdir, rm } from "node:fs/promises";
@@ -45,9 +41,8 @@ function hasToken() {
   return Boolean(process.env.GH_TOKEN || process.env.GITHUB_TOKEN);
 }
 
-// The timeout covers reading the body too: `read` consumes the response while
-// the abort timer is still armed, so a stalled body cannot hang the build past
-// the deadline. Null on any failure, with the status or reason printed.
+// The timeout covers reading the body too: the abort timer stays armed while `read`
+// consumes the response, so a stalled body cannot hang the build past the deadline.
 async function fetchWithTimeout(url, headers, read, label) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
@@ -115,8 +110,8 @@ function avatarSourceUrl(avatarUrl) {
   return `${avatarUrl}${sep}s=${AVATAR_PX * 2}`;
 }
 
-// Download one avatar and re-encode it to a square AVATAR_PX PNG. Returns the
-// PNG buffer, or null on any failure (network, decode, resize).
+// Download one avatar and re-encode it to a square AVATAR_PX PNG; null on any
+// failure (network, decode, resize).
 async function downloadAvatar(avatarUrl, login) {
   const body = await fetchWithTimeout(
     avatarSourceUrl(avatarUrl),
@@ -138,9 +133,8 @@ async function downloadAvatar(avatarUrl, login) {
   }
 }
 
-// Remove avatar PNGs no longer in the contributor set. `keepLogins` is lowercased
-// and the comparison is case-insensitive: GitHub logins are, so a casing change
-// between runs must not delete the file the new snapshot references.
+// `keepLogins` is lowercased because GitHub logins are case-insensitive: a casing
+// change between runs must not delete the file the new snapshot references.
 async function pruneStaleAvatars(keepLogins) {
   let entries;
   try {

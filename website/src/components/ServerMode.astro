@@ -1,14 +1,8 @@
 ---
-// dux's password is optional and off until it is set, so "host it anywhere" is
-// only true as "host it with a gate and HTTPS in front". That sentence is the
-// section's second paragraph rather than a footnote, and the card for the two
-// built-in guards (the Host allowlist and the same-origin check) says outright
-// that they are not access control: they stop a browser being tricked into
-// talking to your dux, and do nothing about a person who visits the URL.
-//
-// The topology is laid out by Graphviz at build time and emitted as inline SVG
-// (see src/lib/graphviz.mjs). The DOT below names classes and never colors, so
-// every color comes from the site's tokens through global.css's `.diagram` rules.
+// dux's password is optional and off until it is set, so "host it anywhere" is only
+// true as "host it with a gate and HTTPS in front"; the guards card says the Host
+// allowlist and same-origin check are not access control. The Graphviz topology names
+// classes, never colors, so every color comes from global.css's `.diagram` rules.
 import Diagram from "./Diagram.astro";
 
 const topology = `digraph server_mode {

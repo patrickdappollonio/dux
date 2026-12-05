@@ -8,9 +8,8 @@ import {
   unstagedFiles,
 } from "./workspace"
 
-// Puts the fabricated workspace into the REAL store, so the components read it
-// through the real `useDux()` with nothing mocked and no prop threaded. Runs once
-// at build time, before `renderToStaticMarkup`; never shipped to a browser.
+// Puts the fabricated workspace into the REAL store, so the components read it through the
+// real `useDux()`; runs once at build time, before `renderToStaticMarkup`, never in a browser.
 let seeded = false
 
 export function seedFigureWorkspace(): void {
