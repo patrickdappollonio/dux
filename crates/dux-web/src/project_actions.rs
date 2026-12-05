@@ -21,7 +21,7 @@ use crate::engine_actor::ProjectSaveFailure;
 use crate::rest_common::{
     Accepted, AwaitedCreate, CREATE_AWAIT_TIMEOUT, ForceConnectedQuery, OperationQuery,
     await_new_project, create_failed, delete_operation_response, delete_wire_response,
-    dispatch_guarded, id_within_bound, idempotency_key, operation_accepted,
+    dispatch_guarded, engine_unavailable, id_within_bound, idempotency_key, operation_accepted,
     require_configured_provider, scope_from_headers,
 };
 use crate::server::AppState;
@@ -716,13 +716,6 @@ fn unknown_project() -> Response {
     (StatusCode::NOT_FOUND, "unknown project").into_response()
 }
 
-fn engine_unavailable() -> Response {
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        "the engine is unavailable; retry shortly",
-    )
-        .into_response()
-}
 
 #[cfg(test)]
 mod tests {

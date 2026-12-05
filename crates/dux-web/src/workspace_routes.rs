@@ -31,7 +31,7 @@ use axum::{
 use dux_core::viewmodel::{ProjectView, SessionView, TerminalOwnerView, TerminalView};
 use serde::Serialize;
 
-use crate::rest_common::{id_within_bound, unknown_session};
+use crate::rest_common::{engine_unavailable, id_within_bound, unknown_session};
 use crate::server::AppState;
 
 /// A `SessionView` with its terminals nested under it, the shape the thin session
@@ -111,15 +111,6 @@ fn nest_terminals_by_owner(
     (by_session, by_project)
 }
 
-/// The 503 returned when the engine actor is gone, so a dead engine is
-/// distinguishable from a real (possibly empty) payload.
-fn engine_unavailable() -> Response {
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        "the engine is unavailable; retry shortly",
-    )
-        .into_response()
-}
 
 /// The workspace read routes.
 pub fn routes() -> Router<AppState> {

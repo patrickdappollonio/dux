@@ -1281,15 +1281,8 @@ impl EngineHandle {
         &self,
         through: RowChange,
     ) -> Result<dux_core::engine::DrivenFolders, crate::rest_common::RouteRejection> {
-        use axum::response::IntoResponse;
         let unavailable = || {
-            crate::rest_common::RouteRejection::from(
-                (
-                    axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                    "the engine is unavailable; retry shortly",
-                )
-                    .into_response(),
-            )
+            crate::rest_common::RouteRejection::from(crate::rest_common::engine_unavailable())
         };
         let (tx, rx) = oneshot::channel();
         self.req_tx

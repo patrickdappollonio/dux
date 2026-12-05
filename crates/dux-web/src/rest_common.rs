@@ -221,6 +221,16 @@ pub fn unknown_session() -> Response {
     (StatusCode::NOT_FOUND, "unknown session").into_response()
 }
 
+/// The 503 returned when the engine actor is gone, so a dead engine is
+/// distinguishable from a real (possibly empty) payload.
+pub fn engine_unavailable() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        "the engine is unavailable; retry shortly",
+    )
+        .into_response()
+}
+
 /// Whether a wire outcome is a soft refusal returned through an error status.
 pub(crate) fn outcome_is_error(outcome: &WireCommandOutcome) -> bool {
     outcome
@@ -510,12 +520,7 @@ pub(crate) async fn require_configured_provider(
         )
             .into_response()
             .into()),
-        None => Err((
-            StatusCode::SERVICE_UNAVAILABLE,
-            "the engine is unavailable; retry shortly",
-        )
-            .into_response()
-            .into()),
+        None => Err(engine_unavailable().into()),
     }
 }
 
