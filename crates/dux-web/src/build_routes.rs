@@ -28,9 +28,8 @@ pub struct BuildIdentity {
     /// The binary's display version, the same string shown under the logo
     /// (`vX.Y.Z` for a release build, `development` otherwise).
     pub version: String,
-    /// This RUN of the server. Minted once at first read and never again for the
-    /// life of the process, so it is stable across every request a client makes
-    /// and different on the other side of a restart.
+    /// This run of the server, minted once per process: stable across every
+    /// request a client makes and different after a restart.
     pub process: String,
     /// The REST API version, which the command line checks before anything
     /// else; the browser ignores it.
@@ -53,7 +52,6 @@ pub fn build_identity() -> &'static BuildIdentity {
     &IDENTITY
 }
 
-/// The build-identity read route.
 pub fn routes() -> Router<AppState> {
     Router::new().route("/api/v1/build", get(get_build))
 }
@@ -69,9 +67,8 @@ struct BuildDoc<'a> {
 }
 
 async fn get_build(State(state): State<AppState>) -> Response {
-    // `no-store`, not `no-cache`: this is the probe a reconnecting client uses to
-    // decide whether its own code is stale, so a cached answer would report what
-    // the tab already believes and defeat the check entirely.
+    // `no-store`, not `no-cache`: this is the reconnect probe that decides whether a
+    // client's code is stale, and a cached answer would report what the tab already believes.
     (
         [(header::CACHE_CONTROL, "no-store")],
         Json(BuildDoc {

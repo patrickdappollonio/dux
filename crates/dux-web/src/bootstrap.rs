@@ -21,12 +21,8 @@ use dux_core::model::GhStatus;
 use dux_core::storage::SessionStore;
 use dux_core::worker::{ReloadedConfig, WorkerEvent};
 
-/// Config surface for the web server: a reload that reads `config.toml`,
-/// reconciles its `[[projects]]` with the session database (writing back only
-/// what that sync changed) and builds the runtime project list for the apply to
-/// adopt, and recover rendering as plain comment-free TOML, since the canonical
-/// commented renderer needs the TUI's `RuntimeBindings`. The engine owns every
-/// other write.
+/// Config surface for the web server: a reload that reads `config.toml`, reconciles
+/// its `[[projects]]` with the session database, and recovery renders plain TOML.
 #[derive(Debug)]
 pub struct WebConfigSurface;
 
@@ -38,14 +34,11 @@ impl ConfigSurface for WebConfigSurface {
 
     fn reload(&self, paths: DuxPaths, worker_tx: mpsc::Sender<WorkerEvent>) {
         std::thread::spawn(move || {
-            // The guard guarantees a `ConfigReloadReady` is posted even if the
-            // read-only load below panics. Otherwise the engine's reload barrier
-            // would never close and config saves would freeze.
+            // Posted even if the read-only load below panics, so the engine's
+            // reload barrier always closes and config saves cannot freeze.
             let guard = ReloadCompletionGuard::new(worker_tx);
-            // Re-read config from disk (a read-only load, same as bootstrap). Returns the
-            // REAL config, not Config::default().
-            // A file whose [server.auth] cannot be read rejects the whole
-            // reload: the running config, password included, stays as it was.
+            // Re-read config from disk (read-only, as at bootstrap); a file whose
+            // `[server.auth]` cannot be read rejects the reload and the running config stays.
             let mut config = match dux_core::config::load_config_for_reload(&paths) {
                 Ok(config) => config,
                 Err(error) => {
@@ -72,9 +65,8 @@ impl ConfigSurface for WebConfigSurface {
                 )));
                 return;
             }
-            // Config wins: an edited `[[projects]]` applies its preferences to
-            // SQLite on a live serve. Errors ride the reload result rather than
-            // crashing the reload thread.
+            // Config wins: an edited `[[projects]]` applies its preferences to SQLite
+            // on a live serve. Errors ride the reload result rather than crashing the thread.
             let reconciled = SessionStore::open_live(&paths.sessions_db_path)
                 .map_err(|e| format!("{e:#}"))
                 .and_then(|store| {
@@ -103,9 +95,8 @@ impl ConfigSurface for WebConfigSurface {
                             &config,
                         );
                     }
-                    // Built here, where reading SQLite and asking git may
-                    // block, so the apply adopts it (see
-                    // `Engine::take_reloaded_projects`).
+                    // Built here, where reading SQLite and asking git may block, so the
+                    // apply adopts it instead (see `Engine::take_reloaded_projects`).
                     Ok(dux_core::project_browser::reload_project_list(
                         &store, &config,
                     ))
@@ -127,12 +118,10 @@ impl ConfigSurface for WebConfigSurface {
 }
 
 /// Assemble a headless `Engine` from `paths`, loading sessions from the store and
-/// acquiring the single-instance lock at `paths.lock_path`. Config is read
-/// read-only: no file creation, migration, or write-back happens here.
+/// acquiring the single-instance lock at `paths.lock_path`; config is read read-only.
 ///
-/// Persisted session statuses are normalized before returning, since nothing is
-/// running yet: a session whose worktree still exists becomes `Detached`, one
-/// whose worktree vanished becomes `Exited`.
+/// Persisted session statuses are normalized first: an existing worktree becomes
+/// `Detached`, a vanished one `Exited`.
 ///
 /// # Errors
 ///
@@ -151,9 +140,8 @@ pub fn bootstrap_engine(paths: &DuxPaths) -> Result<Engine> {
     // start rather than serving with no password.
     let mut config = dux_core::config::load_config(paths)
         .map_err(|e| anyhow::anyhow!("dux cannot start: {e}"))?;
-    // The one list of start checks, the same the terminal UI and `dux config
-    // get`/`set` ask. A host or port the command line can override is left to
-    // `resolve_server_plan`, which knows the command line.
+    // The one list of start checks, the same the terminal UI and `dux config get`/`set`
+    // ask; a host or port the command line can override is left to `resolve_server_plan`.
     if let Some(refusal) = config
         .source_text
         .as_str()
@@ -163,10 +151,8 @@ pub fn bootstrap_engine(paths: &DuxPaths) -> Result<Engine> {
         anyhow::bail!("dux cannot start: {refusal}");
     }
     let session_store = SessionStore::open(&paths.sessions_db_path)?;
-    // Config wins: adopt config-only projects, apply config-edited preferences to
-    // SQLite, and validate identity conflicts, persisting any normalization back
-    // through the core save path. The write is sync-direct because bootstrap runs
-    // before the engine's config-write queue exists.
+    // Config wins: adopt config-only projects, apply config-edited preferences to SQLite,
+    // and validate identity conflicts; the write is sync-direct before the config queue exists.
     let base = config.clone();
     let mut written: Option<String> = None;
     dux_core::config_sync::reconcile_config_projects(&mut config, &session_store, |config| {

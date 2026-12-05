@@ -41,7 +41,6 @@ use dux_core::wire::{SettingsPatch, WireCommand, WireMacroEntry, WireProviderEnt
 use crate::rest_common::{OperationQuery, operation_accepted, refusal, scope_from_headers};
 use crate::server::AppState;
 
-/// The config-mutation routes.
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/macros", put(update_macros))
@@ -91,9 +90,8 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/server/tailscale-mode", post(set_tailscale_mode))
         .route(
             "/api/v1/config/raw",
-            // A config.toml is a few KB; 256 KB is generous. The cap stops a
-            // client from streaming a multi-MB body that the engine thread would
-            // then parse and fsync.
+            // A config.toml is a few KB; 256 KB is generous, and the cap stops a client from
+            // streaming a multi-MB body the engine thread would then parse and fsync.
             get(read_raw_config)
                 .put(write_raw_config)
                 .layer(axum::extract::DefaultBodyLimit::max(256 * 1024)),
@@ -104,9 +102,8 @@ pub fn routes() -> Router<AppState> {
 
 #[derive(Deserialize)]
 struct UpdateMacrosBody {
-    /// The whole macro set, in order. `WireMacroEntry` is `{name, text, surface}`,
-    /// matching the frontend's `MacroView`. The engine validates wholesale
-    /// (empty/duplicate names, empty text, unknown surface all rejected).
+    /// The whole macro set, in order; `WireMacroEntry` is `{name, text, surface}`,
+    /// matching the frontend's `MacroView`. The engine validates the set wholesale.
     entries: Vec<WireMacroEntry>,
     /// The bootstrap's `macros_version` the edit started from; absent, the save
     /// replaces whatever is there.
@@ -512,9 +509,8 @@ struct AgentSortBody {
     sort: String,
 }
 
-/// `POST /api/v1/ui/agent-sort`. Set the web agent-list sort mode
-/// (`ui.agent_sort`) to an explicit value. The engine validates it and rejects
-/// unknown modes. The sidebar's sort control and a drag-reorder both call this.
+/// `POST /api/v1/ui/agent-sort`. Set the web agent-list sort mode (`ui.agent_sort`)
+/// to an explicit value; the engine rejects unknown modes.
 async fn set_agent_sort(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -534,9 +530,8 @@ async fn toggle_github_integration(State(state): State<AppState>, headers: Heade
     dispatch(&state, &headers, WireCommand::ToggleGithubIntegration {}).await
 }
 
-/// `POST /api/v1/github/recheck`. Ask `gh` again right now. Writes no config;
-/// the reply is the routed status, and a change in availability separately
-/// nudges every client to refetch its bootstrap document.
+/// `POST /api/v1/github/recheck`. Ask `gh` again right now; it writes no config and
+/// answers the routed status, while a change in availability separately nudges clients.
 async fn recheck_github(State(state): State<AppState>, headers: HeaderMap) -> Response {
     dispatch(&state, &headers, WireCommand::RecheckGithub {}).await
 }
@@ -556,9 +551,8 @@ async fn toggle_always_show_tab_strip(
     dispatch(&state, &headers, WireCommand::ToggleAlwaysShowTabStrip {}).await
 }
 
-/// `POST /api/v1/ui/toggle-hide-finished-pull-requests`. Flip whether finished
-/// pull requests step aside while their agent shows a live one
-/// (`ui.hide_finished_pull_requests`).
+/// `POST /api/v1/ui/toggle-hide-finished-pull-requests`. Flip whether finished pull
+/// requests step aside while their agent shows a live one (`ui.hide_finished_pull_requests`).
 async fn toggle_hide_finished_pull_requests(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -573,9 +567,8 @@ async fn toggle_hide_finished_pull_requests(
 
 // ── Instance identity (customize-webapp dialog) ──────────────────────────────
 
-/// The instance identity body. Both fields are `#[serde(default)]` so a single-field
-/// body (`{"favicon":"amber"}`) or an empty body (`{}`) both deserialize: the
-/// handler only touches the fields that are present, and an empty body is a no-op.
+/// The instance identity body. Both fields are `#[serde(default)]`, so a single-field
+/// body or an empty one deserializes; the handler only touches the fields present.
 #[derive(Deserialize, Default)]
 struct InstanceIdentityBody {
     #[serde(default)]
@@ -584,9 +577,8 @@ struct InstanceIdentityBody {
     favicon: Option<String>,
 }
 
-/// `POST /api/v1/config/instance-identity`. Persist this instance's browser tab
-/// title (`config.server.title`) and favicon color (`config.server.favicon`). Bare
-/// `200`, or plain-text `400` when the engine rejects an unknown favicon color.
+/// `POST /api/v1/config/instance-identity`. Persist this instance's browser tab title
+/// and favicon color, a bare `200` or a plain-text `400` for an unknown favicon color.
 async fn set_instance_identity(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -603,38 +595,30 @@ async fn set_instance_identity(
     .await
 }
 
-// The settings-PATCH body nests typed sub-structs by config section, each
-// `#[serde(default, deny_unknown_fields)]` with `Option<T>` fields: a flat map
-// could enforce neither per-field types nor unknown-key rejection, and flat
-// dotted-rename keys fight `deny_unknown_fields` across two groups.
+// The settings-PATCH body nests typed sub-structs by config section, each with
+// `Option<T>` fields: a flat map could enforce neither per-field types nor unknown-key rejection.
 
-/// The `[ui]` half of a settings-PATCH body. Every field is optional; an
-/// absent field is left untouched. Unknown fields are rejected (400) so a
-/// typo or a client/server drift surfaces immediately instead of silently
-/// no-opping.
+/// The `[ui]` half of a settings-PATCH body: every field optional, unknown fields
+/// rejected (400), so a client typo or field-set drift surfaces instead of silently no-opping.
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 struct UiSettingsPatch {
     copy_on_select: Option<bool>,
     compose_bar: Option<String>,
     mobile_accessory_bar: Option<bool>,
-    /// Whether the agent upload directory keeps a self-ignoring `.gitignore`.
-    /// Its companion `upload_directory` is deliberately not settable here: it
-    /// is a path, and the web has no directory picker to edit one with.
+    /// Whether the agent upload directory keeps a self-ignoring `.gitignore`; its
+    /// companion `upload_directory` is not settable here, since the web has no directory picker.
     upload_write_gitignore: Option<bool>,
-    /// How many characters a text paste onto an agent pane may run to before
-    /// the web saves it as a file and pastes the path. Out-of-range values are
-    /// clamped engine-side (see `normalized_upload_pasted_text_chars`), not
-    /// rejected here.
+    /// How many characters a text paste onto an agent pane may run to before the web
+    /// saves it as a file and pastes the path; out-of-range values are clamped engine-side.
     upload_pasted_text_chars: Option<usize>,
     auto_reopen_agents: Option<bool>,
     show_changes_pane: Option<bool>,
     always_show_tab_strip: Option<bool>,
     hide_finished_pull_requests: Option<bool>,
     tab_reaches_agent: Option<bool>,
-    /// Whether the TUI asks its host terminal for extended keys (`auto`, `on`
-    /// or `off`). TUI-only, carried so the Preferences dialog can change it
-    /// from a browser; an unknown value is refused engine-side.
+    /// Whether the TUI asks its host terminal for extended keys (`auto`, `on` or `off`).
+    /// TUI-only, carried so the Preferences dialog can change it; the engine refuses unknown values.
     extended_keys: Option<String>,
     /// Whether the TUI draws its icons from a Nerd Font. TUI-only, carried so
     /// the Preferences dialog can change it from a browser.
@@ -650,13 +634,11 @@ struct UiSettingsPatch {
     /// Suppresses the AUTOMATIC what's-new screen only; the app menu's on-demand
     /// entry still opens it.
     disable_release_notes: Option<bool>,
-    /// A font name installed on the viewing device, placed ahead of dux's
-    /// bundled web terminal font stack. Empty string is a valid value (it
-    /// means "use the bundled stack only"). Web UI only.
+    /// A font name installed on the viewing device, placed ahead of dux's bundled web
+    /// terminal font stack; an empty string means the bundled stack only, web UI only.
     terminal_font_family: Option<String>,
-    /// The web terminal's font size in pixels. Out-of-range values are
-    /// normalized engine-side (see `normalized_terminal_font_size`), not
-    /// rejected here.
+    /// The web terminal's font size in pixels; out-of-range values are normalized
+    /// engine-side, not rejected here.
     terminal_font_size: Option<u16>,
 }
 
@@ -669,10 +651,8 @@ struct CapabilitiesSettingsPatch {
     hyperlinks: Option<bool>,
 }
 
-/// The `[defaults]` half of a settings-PATCH body, shaped like [`UiSettingsPatch`].
-/// `provider` is the global default for new agents in projects with no override of
-/// their own, validated engine-side against the configured provider list; a
-/// project's `default_provider` has its own wire path.
+/// The `[defaults]` half of a settings-PATCH body, shaped like [`UiSettingsPatch`]:
+/// `provider` is the global default for new agents, validated against the provider list.
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 struct DefaultsSettingsPatch {
@@ -680,37 +660,28 @@ struct DefaultsSettingsPatch {
     provider: Option<String>,
 }
 
-/// `PATCH /api/v1/config/settings` body: every group and every leaf optional.
-/// `title` and `favicon` stay on `POST /api/v1/config/instance-identity`, and
-/// `ui.github_integration` keeps its own endpoint because flipping it arms or
-/// disarms background PR syncing.
+/// `PATCH /api/v1/config/settings` body: every group and leaf optional. `title` and
+/// `favicon` have their own route, and `ui.github_integration` its endpoint for PR sync.
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 struct SettingsBody {
     ui: UiSettingsPatch,
     capabilities: CapabilitiesSettingsPatch,
     defaults: DefaultsSettingsPatch,
-    /// Suppress this request's info status. Top-level because it is not a settings
-    /// field, and honored by the engine only for a patch confined to the
-    /// accessory-bar field, so it can silence no other settings write.
+    /// Suppress this request's info status: top-level because it is not a settings field,
+    /// and honored only for a patch confined to the accessory-bar field.
     quiet: bool,
 }
 
-/// `PATCH /api/v1/config/settings`. Set explicit values for the Settings modal's
-/// fields in one request; an omitted field is left untouched and an empty body is
-/// a no-op `200`. A validation error is a plain-text `400` and mutates nothing.
-/// The engine clamps numeric fields server-side, so a client's own bounds are
-/// UX-only and the saved value comes from the post-save bootstrap refetch.
+/// `PATCH /api/v1/config/settings`. Set the Settings modal's fields in one request; an omitted
+/// field is untouched, an empty body a no-op `200`, and a validation error a plain-text `400`.
 async fn set_settings(
     State(state): State<AppState>,
     headers: HeaderMap,
     body: Result<Json<SettingsBody>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    // Deliberately unlike `set_instance_identity`, which lets axum answer a bad
-    // body with its default 422: this route's nested `deny_unknown_fields` structs
-    // turn a client typo or field-set drift into a deserialize rejection, so it is
-    // mapped to the same plain-text 400 its own validation failures use and a
-    // caller need only branch on ok versus 4xx-with-a-message.
+    // Deliberately unlike `set_instance_identity`, which lets axum answer a bad body with 422:
+    // this route maps a deserialize rejection to the same plain-text 400 its validation uses.
     let Json(body) = match body {
         Ok(json) => json,
         Err(rejection) => {
@@ -720,9 +691,8 @@ async fn set_settings(
     dispatch(
         &state,
         &headers,
-        // The regrouping from the body's config-section groups onto the flat
-        // patch is real work, so it stays hand-written: this is the contract
-        // boundary between the public HTTP shape and the wire command.
+        // The regrouping from the body's config-section groups onto the flat patch is real
+        // work, so it stays hand-written: this is the contract boundary between HTTP and wire.
         WireCommand::SetSettings(SettingsPatch {
             copy_on_select: body.ui.copy_on_select,
             compose_bar: body.ui.compose_bar,
@@ -777,9 +747,8 @@ struct WriteRawConfigBody {
     token: Option<String>,
 }
 
-/// `GET /api/v1/config/raw`. Return the raw `config.toml` text for the editor. A
-/// read failure, or a missing engine, is a `503` so the editor surfaces an error
-/// instead of opening on blank content.
+/// `GET /api/v1/config/raw`. Return the raw `config.toml` text for the editor; a read
+/// failure or a missing engine is a `503`, so the editor surfaces an error instead of blank content.
 async fn read_raw_config(State(state): State<AppState>) -> Response {
     match state.engine.read_raw_config().await {
         Ok(raw) => Json(RawConfigBody {
@@ -791,13 +760,8 @@ async fn read_raw_config(State(state): State<AppState>) -> Response {
     }
 }
 
-/// `PUT /api/v1/config/raw`. Validate and write the raw `config.toml` text
-/// verbatim, over the file the editor read: `409 {error:"config_changed",
-/// message}` when the file changed since that read (nothing written; the
-/// editor offers to reload or keep editing), and a plain-text `400` with the
-/// reason for anything else, a missing token included. Persists only: the
-/// running config is untouched and no `config.changed` fires until
-/// `POST /api/v1/config/reload`, which is the single apply point.
+/// `PUT /api/v1/config/raw`. Write the raw `config.toml` verbatim over the file the editor
+/// read: `409 config_changed` if it changed since, `400` otherwise; persists, then reload applies.
 async fn write_raw_config(
     State(state): State<AppState>,
     Json(body): Json<WriteRawConfigBody>,
@@ -828,9 +792,8 @@ struct TailscaleModeBody {
     mode: String,
 }
 
-/// What the mode change did, for the browser to raise as a toast. The sentence
-/// travels rather than being rebuilt client-side: the terminal UI shows the same
-/// one, and a second copy in TypeScript is how the two drift apart.
+/// What the mode change did, for the browser to raise as a toast. The sentence travels
+/// rather than being rebuilt client-side, since a second copy in TypeScript would drift.
 #[derive(Serialize)]
 struct TailscaleModeReply {
     /// The mode that was saved, canonicalized.
@@ -844,12 +807,8 @@ struct TailscaleModeReply {
     segments: Option<Vec<dux_core::prose::ProseSegment>>,
 }
 
-/// `POST /api/v1/server/tailscale-mode`. Save `[server] tailscale`, then apply it
-/// to the running listener: the write comes first so the choice survives whatever
-/// happens to the listener, and the reply says so when nothing is serving.
-///
-/// A browser on the Tailscale leg choosing `no` cuts its own connection; the reply
-/// is written before the unbind lands so this response still arrives.
+/// `POST /api/v1/server/tailscale-mode`. Save `[server] tailscale`, then apply it to the
+/// listener; a browser choosing `no` on the Tailscale leg gets its reply before the unbind.
 async fn set_tailscale_mode(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -867,9 +826,8 @@ async fn set_tailscale_mode(
     {
         return (StatusCode::BAD_REQUEST, e).into_response();
     }
-    // Parsing again rather than threading the engine's answer back: the engine
-    // has already refused anything outside the tri-state, so this cannot fail,
-    // and it keeps the reply's `mode` canonical.
+    // Parsing again rather than threading the engine's answer back: the engine has already
+    // refused anything outside the tri-state, so this cannot fail and keeps `mode` canonical.
     let mode = dux_core::config::TailscaleMode::parse(&body.mode).unwrap_or_default();
     let outcome = match state.tailscale_mode.as_ref() {
         Some(control) => control.set_mode(mode).await,
@@ -889,8 +847,7 @@ async fn set_tailscale_mode(
 // ── Shared dispatch ─────────────────────────────────────────────────────────────
 
 /// Dispatch a config-mutating wire command, scoping its status toasts to the
-/// originating connection. `200 OK` on success; `400` with the engine's
-/// user-facing validation message otherwise.
+/// originating connection: `200 OK` on success, `400` with the engine's message otherwise.
 async fn dispatch(state: &AppState, headers: &HeaderMap, cmd: WireCommand) -> Response {
     match state
         .engine

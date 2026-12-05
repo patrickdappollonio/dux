@@ -1,25 +1,9 @@
 //! The web server's console: the timestamped log of the server's life, the one
 //! producer behind both places it is shown.
 //!
-//! Every line is a [`dux_core::serve_log::LogLine`], built here once. Where it
-//! goes depends on how the console was made:
-//!
-//! - [`Console::stdout`] is `dux server`'s terminal, colored or plain per [`detect`].
-//! - [`Console::capture`] is the `start-web-server` flip; it prints nothing and
-//!   records each line into the `ActivityRing` the flip's log viewer draws.
-//! - [`Console::noop`] does neither.
-//! - [`Console::server_log_only`] is the background server's; it prints nothing.
-//!
-//! Any of them can also write every line to a [`ServerLog`], the `server.log`
-//! file, in the plain spelling `dux server` prints with color off. The flip
-//! shows exactly the lines `dux server` prints, access log included.
-//!
-//! The console is additive to `dux.log`. The access log is the one line
-//! `dux.log` never gets; it lives in the console and `server.log`.
-//!
-//! Color is hand-rolled minimal ANSI in [`dux_core::serve_log`]. [`detect`]
-//! decides from the `[server] color` setting plus `IsTerminal`, `NO_COLOR` and
-//! `TERM`; with color off a line prints its plain ASCII spelling.
+//! Every line is a [`dux_core::serve_log::LogLine`], built here once. Any console can
+//! also write every line to `server.log` in the plain spelling `dux server` prints.
+//! The console is additive to `dux.log`; the access log is the one line `dux.log` never gets.
 
 use std::io::{IsTerminal, Write};
 use std::net::IpAddr;
@@ -50,12 +34,7 @@ pub struct ColorInputs<'a> {
     pub term: Option<&'a str>,
 }
 
-/// Pure color decision over injected inputs.
-///
-/// - `always` → on (ignores everything else).
-/// - `never`  → off.
-/// - `auto` (or any unrecognized value) → on only when stdout is a terminal AND
-///   `NO_COLOR` is unset/empty AND `TERM` is not `dumb`.
+/// Pure color decision over injected inputs; an unrecognized setting behaves as `auto`.
 pub fn decide_color(inputs: &ColorInputs<'_>) -> bool {
     use dux_core::config_effective::{ServerColor, effective_server_color};
     match effective_server_color(inputs.setting) {
@@ -109,39 +88,29 @@ pub fn detect(setting: &str) -> Coloring {
 
 // ── Writer seam ────────────────────────────────────────────────────────────
 
-/// How long [`Console::flush`] waits for the writer before giving up. A writer
-/// blocked on a pipe nobody reads (`dux server | less`, stopped) would otherwise
-/// hold the exit, the force-exit hatch included, for as long as it stays blocked.
-/// A safety bound on an exit path rather than a preference, so not a setting.
+/// How long [`Console::flush`] waits for a writer blocked on a pipe nobody reads
+/// (`dux server | less`, stopped): a safety bound on an exit path, not a setting.
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// The bound on the writer channel. Emitters `try_send`, so a stalled stdout
-/// consumer drops lines rather than blocking the emitting tokio worker; sized for
-/// a momentary stall at a fixed, bounded cost.
+/// The bound on the writer channel: emitters `try_send`, so a stalled stdout
+/// consumer drops lines rather than blocking the emitting tokio worker.
 const WRITER_CHANNEL_BOUND: usize = 1024;
 
-/// The bound on the stderr copy's queue. Warnings are rare, so a short queue
-/// that fills means stderr is stuck, and then the copy is dropped and counted
-/// rather than waited for.
+/// The bound on the stderr copy's queue: a short queue that fills means stderr is
+/// stuck, and the copy is dropped and counted rather than waited for.
 const ECHO_CHANNEL_BOUND: usize = 64;
 
 /// A message handed to a writer thread.
 enum WriterMsg {
     /// One already-formatted line to write + flush.
     Line(String),
-    /// A barrier: the writer thread sends `()` back once it has processed every
-    /// message queued before this one. [`Console::flush`] waits on it so the
-    /// last lines of a run (its shutdown) reach their stream before the process
-    /// exits.
+    /// A barrier: the writer thread sends `()` back once every message queued
+    /// before it is processed, so a flush can wait for the last lines of a run.
     Sync(SyncSender<()>),
 }
 
-/// One output stream behind its own writer THREAD and bounded queue, so a
-/// stalled consumer can never park the thread that emitted a line on a blocking
-/// `write()`: a full queue drops the line and counts it instead, and the next
-/// line that fits is preceded by one note saying how many were lost. stdout has
-/// one; the stderr copy of warnings has its own, so neither can hold up the
-/// other or the emitter.
+/// One output stream behind its own writer thread and bounded queue, so a stalled
+/// consumer drops a line rather than parking the emitter; stdout and the stderr copy each have one.
 struct LineWriter {
     tx: SyncSender<WriterMsg>,
     /// Lines dropped while the queue was full, awaiting the note. Relaxed: it
@@ -217,10 +186,8 @@ impl LineWriter {
         }
     }
 
-    /// Wait, until `deadline` at the latest, for everything queued so far to be
-    /// written. The barrier waits for room in a full queue (a slow consumer is
-    /// still moving) and the acknowledgement has the same deadline (a stuck one
-    /// is not), so a consumer that never drains cannot hold the exit.
+    /// Wait, until `deadline` at the latest, for everything queued so far to be written:
+    /// the barrier waits for room in a full queue, so a consumer that never drains cannot hold the exit.
     fn flush_by(&self, deadline: Instant) {
         let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel::<()>(1);
         let mut barrier = WriterMsg::Sync(ack_tx);
@@ -255,12 +222,8 @@ type Clock = fn() -> String;
 
 /// The shared console handle. Cheap to clone (`Arc`).
 ///
-/// ## Shutdown
-///
-/// A writer thread lives as long as any `Console` clone does: when the LAST one
-/// drops, its queue closes and the thread exits on its own. It is a plain
-/// `std::thread`, so a hard process exit simply tears it down; a caller that
-/// must not lose queued lines calls [`Console::flush`] first.
+/// A writer thread lives as long as any clone does and exits when the last drops;
+/// a caller that must not lose queued lines calls [`Console::flush`] first.
 #[derive(Clone)]
 pub struct Console(Arc<ConsoleInner>);
 
@@ -272,9 +235,8 @@ impl std::fmt::Debug for Console {
 
 struct ConsoleInner {
     sink: Sink,
-    /// The flip's log viewer buffer. Every line is pushed here as well, and
-    /// connect/disconnect move its connection counter. `None` for every console
-    /// but the flip's.
+    /// The flip's log viewer buffer, also carrying its connection counter; `None`
+    /// for every console but the flip's.
     capture: Option<ActivityRing>,
     /// `server.log`. Every line that reaches the console is also written here,
     /// whatever else the console does with it.
@@ -283,12 +245,8 @@ struct ConsoleInner {
     /// the format `dux.log` uses. The terminal and the flip keep the short clock.
     stamp: Clock,
     clock: Clock,
-    /// Where warning and error lines are ALSO written, in their plain spelling:
-    /// stderr, for `dux server` when its stdout went to a file or pipe while
-    /// stderr is still the terminal (see
-    /// [`dux_core::serve_log::StdStreams::echo_warnings`]), so
-    /// `dux server > access.log` never hides one. Behind its own writer thread,
-    /// so a stalled stderr never parks the emitter.
+    /// Where warning and error lines are also written to stderr in plain spelling
+    /// when stdout is redirected (see [`dux_core::serve_log::StdStreams::echo_warnings`]).
     echo: Option<LineWriter>,
     /// Whether [`Console::qr_codes`] shows anything. Off until a serve path that
     /// wants the codes turns it on, from `[server] qr_codes`.
@@ -312,9 +270,8 @@ enum Echo {
 }
 
 impl Console {
-    /// A real console writing to stdout. `coloring` comes from [`detect`];
-    /// warning and error lines also go to stderr when `streams` says they would
-    /// otherwise go unseen.
+    /// A real console writing to stdout; warning and error lines also go to stderr
+    /// when `streams` says they would otherwise go unseen.
     pub fn stdout(coloring: Coloring, streams: dux_core::serve_log::StdStreams) -> Self {
         let mut console = Self::with_writer(
             coloring,
@@ -549,11 +506,8 @@ impl Console {
         }
     }
 
-    /// Wait, at most [`FLUSH_TIMEOUT`] in all, until every line handed over so
-    /// far has been written, to stdout and to the stderr copy alike. Called
-    /// before the process exits so the last lines of a run are not lost in a
-    /// queue. A slow consumer still gets them; one that never drains cannot hold
-    /// the exit. A no-op for a console that prints nothing.
+    /// Wait, at most [`FLUSH_TIMEOUT`] in all, until every line handed over so far is
+    /// written to stdout and the stderr copy alike; a consumer that never drains cannot hold the exit.
     pub fn flush(&self) {
         let deadline = Instant::now() + FLUSH_TIMEOUT;
         if let Sink::Writer(writer) = &self.0.sink {
@@ -606,10 +560,8 @@ impl Console {
         self.emit(LogTone::Info, message);
     }
 
-    /// A progress line: the shutdown starting and how it went. Informational,
-    /// but echoed to stderr like a warning when stdout is redirected, because a
-    /// shutdown can wait out its whole grace and a terminal that shows nothing
-    /// for that long reads as a hang.
+    /// A progress line: informational, but echoed to stderr like a warning when stdout
+    /// is redirected, because a shutdown can wait out its whole grace and read as a hang.
     pub fn progress(&self, message: &str) {
         if !self.is_recording() {
             return;
@@ -632,9 +584,8 @@ impl Console {
         self.emit(LogTone::Warn, message);
     }
 
-    /// A warning line the caller already printed to stderr itself (the
-    /// non-loopback alarm, printed before anything loads), so it is not echoed
-    /// there a second time.
+    /// A warning line the caller already printed to stderr itself, so it is not
+    /// echoed there a second time.
     pub fn warn_already_on_stderr(&self, message: &str) {
         if !self.is_recording() {
             return;
@@ -650,12 +601,8 @@ impl Console {
         self.emit(LogTone::Error, message);
     }
 
-    /// The post-bind startup banner: a header, one row per bound listener, then
-    /// the warning rows and the reachability note.
-    ///
-    /// In the flip's buffer the banner, and every line logged before it (the
-    /// startup warnings), are pinned, so however busy the server gets they are
-    /// never evicted from the top of the viewer.
+    /// The post-bind startup banner: a header, one row per bound listener, then the
+    /// warning rows and the reachability note. The flip pins it and everything logged before it.
     pub fn banner(&self, banner: &Banner) {
         if !self.is_recording() {
             return;
@@ -675,9 +622,8 @@ impl Console {
         }
     }
 
-    /// Turn the QR codes on for this console, from `[server] qr_codes`. They
-    /// start off. `dux server` asks for them only when the setting is on AND
-    /// stdout is a terminal, so a piped log is never filled with blocks.
+    /// Turn the QR codes on for this console, from `[server] qr_codes`; they start
+    /// off, and `dux server` asks for them only when stdout is a terminal.
     pub fn show_qr_codes(&self) {
         self.0
             .qr_codes
@@ -693,11 +639,8 @@ impl Console {
             .store(columns, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// QR codes for `urls` (the Tailscale IP URL, then the `MagicDNS` one), as
-    /// log lines built by [`dux_core::serve_log::qr_lines`], so `dux server`
-    /// prints them and the flip's viewer shows them identically. Laid out for
-    /// the terminal's width (less the viewer's chrome for the flip's console).
-    /// Nothing when the codes are off or there is nothing to show.
+    /// QR codes for `urls` as log lines built by [`dux_core::serve_log::qr_lines`], laid
+    /// out for the terminal's width; nothing when the codes are off or there is nothing to show.
     pub fn qr_codes(&self, urls: &[String]) {
         if !self.0.qr_codes.load(std::sync::atomic::Ordering::Relaxed)
             || urls.is_empty()
@@ -716,9 +659,8 @@ impl Console {
         }
     }
 
-    /// Listener rows for addresses that became known after the banner (this
-    /// machine's `MagicDNS` URL, a `tailscale serve` route), drawn exactly like
-    /// the banner's own rows on both surfaces.
+    /// Listener rows for addresses that became known after the banner, drawn exactly
+    /// like the banner's own rows on both surfaces.
     pub fn tailnet_rows(&self, rows: &[ListenerRow]) {
         if !self.is_recording() {
             return;
@@ -728,19 +670,16 @@ impl Console {
         }
     }
 
-    /// Hand the serve's live URL list to the flip's ring, which its header
-    /// lists, so the header follows the Tailscale leg and this machine's name.
-    /// Any other console does nothing: `dux server` prints its banner once and
-    /// the rows above say what changed.
+    /// Hand the serve's live URL list to the flip's ring, whose header lists it; any
+    /// other console does nothing, since `dux server` prints its banner once.
     pub fn serve_urls(&self, urls: &[String]) {
         if let Some(ring) = &self.0.capture {
             ring.set_serve_urls(urls.to_vec());
         }
     }
 
-    /// One socket arriving, in the log. The flip's browser count is not kept
-    /// here: it is the connection registry's, which knows which sockets are one
-    /// browser.
+    /// One socket arriving, in the log. The browser count belongs to the connection
+    /// registry, which knows which sockets are one browser.
     pub fn client_connected(&self, ip: IpAddr) {
         self.emit(LogTone::Info, &format!("client connected from {ip}"));
     }
@@ -755,10 +694,8 @@ impl Console {
         self.emit(LogTone::Warn, message);
     }
 
-    /// A listener the server ADDED or DROPPED while running: the Tailscale leg
-    /// following its interface. Deliberately not [`Self::bind_degraded`]: a leg
-    /// arriving is good news, and a leg leaving on `auto` is expected news, so
-    /// neither belongs under a ⚠ that means something went wrong.
+    /// A listener the server added or dropped while running. Deliberately not
+    /// [`Self::bind_degraded`]: a leg arriving is good news, and one leaving on `auto` is expected.
     pub fn leg_changed(&self, message: &str) {
         self.emit(LogTone::Info, message);
     }
@@ -800,9 +737,8 @@ impl Console {
     }
 }
 
-/// The dedicated writer thread body: own the writer, drain the channel, write +
-/// flush each line, acknowledge each barrier once everything before it has been
-/// written. The loop ends, and the thread exits, when the channel closes.
+/// The dedicated writer thread body: own the writer, drain the channel, write and
+/// flush each line, acknowledge each barrier; the thread exits when the channel closes.
 fn writer_loop(mut writer: Box<dyn Write + Send>, rx: &std::sync::mpsc::Receiver<WriterMsg>) {
     while let Ok(msg) = rx.recv() {
         match msg {

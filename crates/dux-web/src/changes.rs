@@ -93,14 +93,12 @@ const POLL_FANOUT: usize = 8;
 /// Backoff before restarting the poll loop after a panic.
 const POLL_RESTART_BACKOFF: Duration = Duration::from_secs(1);
 
-/// How long a session's cache entry lingers after its interest reaches zero
-/// before the poller evicts it (a short grace so a quick unsubscribe/resubscribe,
-/// e.g. a reconnect, does not throw away a still-valid entry).
+/// How long a session's cache entry lingers after its interest reaches zero, a short
+/// grace so a quick unsubscribe/resubscribe (a reconnect) does not throw away a valid entry.
 const EVICT_GRACE: Duration = Duration::from_secs(30);
 
-/// Lock a `Mutex` poison-tolerantly. These maps are plain caches whose invariants
-/// the next compute re-establishes, so recovering the inner guard beats
-/// propagating one panic across every interested session.
+/// Lock a `Mutex` poison-tolerantly: these maps are plain caches whose invariants
+/// the next compute re-establishes, so a recovered guard beats propagating one panic.
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -111,9 +109,8 @@ enum Cached {
     /// change detection and served verbatim to GETs.
     Ok {
         rev: u64,
-        /// The invalidation generation observed when this compute STARTED reading
-        /// the filesystem. A waiter requiring a newer generation re-elects rather
-        /// than accepting this snapshot (see [`ChangesService::compute_cached`]).
+        /// The invalidation generation observed when this compute started reading,
+        /// so a waiter requiring a newer one re-elects rather than accepting a stale snapshot.
         generation: u64,
         prev: (Vec<ChangedFileView>, Vec<ChangedFileView>),
     },
@@ -124,10 +121,8 @@ enum Cached {
         /// `Ok::generation` so the waiter freshness check is uniform across variants).
         generation: u64,
         at: Instant,
-        /// The listing from before a change, kept when the read the change asked
-        /// for failed: served in place of the 409, as stale and never as
-        /// current, until a read succeeds. Its own `rev`, so a client that
-        /// already holds it applies nothing.
+        /// The listing from before a change, kept when the read the change asked for
+        /// failed: served as stale in place of the 409, with its own `rev`, until a read succeeds.
         previous: Option<(u64, Lists)>,
     },
 }
@@ -183,13 +178,8 @@ pub(crate) struct ChangesService {
     inflight: Mutex<HashMap<String, watch::Receiver<bool>>>,
     /// First time each cache entry was seen with zero interest, for grace eviction.
     uninterested_since: Mutex<HashMap<String, Instant>>,
-    /// Each session's monotonic invalidation generation, bumped by
-    /// [`Self::invalidate`] after a change to that session's files. A compute
-    /// stamps its entry with its session's value observed when it began reading
-    /// the filesystem, so an entry stamped older than its session's value is not
-    /// served as current, and a waiter that wakes to one re-elects as owner and
-    /// recomputes: the post-mutation state always wins. Per session, so a change
-    /// in one session leaves every other session's entry current.
+    /// Each session's monotonic invalidation generation, bumped after a change to its files;
+    /// an entry stamped older than it is never served as current, and a waiter re-elects.
     invalidations: Mutex<HashMap<String, u64>>,
     /// How long a [`Read::Request`] waits for its turn: always
     /// [`dux_core::changes_lane::REQUEST_TURN_WAIT`] outside tests.
@@ -198,14 +188,12 @@ pub(crate) struct ChangesService {
     timings_tx: watch::Sender<PollTimings>,
     /// Total git computes run. Test instrumentation for the single-flight test.
     compute_count: AtomicUsize,
-    /// Full listings read outside the cache to validate a folder-children
-    /// request (a cold cache). Test instrumentation: expanding folders must
-    /// not multiply full statuses. Absent outside tests.
+    /// Full listings read outside the cache to validate a folder-children request;
+    /// test instrumentation, absent outside tests.
     #[cfg(test)]
     fresh_validation_reads: AtomicUsize,
-    /// Callers that joined a compute already in flight as waiters. Test
-    /// instrumentation: the point a test knows a waiter is parked. Absent
-    /// outside tests.
+    /// Callers that joined a compute already in flight as waiters; test
+    /// instrumentation, absent outside tests.
     #[cfg(test)]
     waiters_joined: AtomicUsize,
 }
@@ -221,9 +209,8 @@ enum Failure {
 }
 
 impl ChangesService {
-    /// Build the service and spawn the supervised poll loop. MUST be called from
-    /// within a tokio runtime context (the serve paths call it inside their
-    /// runtime; the flip wraps its `build_app` in `runtime.enter()`).
+    /// Build the service and spawn the supervised poll loop; must be called inside a
+    /// tokio runtime context (the flip wraps its `build_app` in `runtime.enter()`).
     pub(crate) fn new(engine: EngineHandle, bus: Arc<EventBus>) -> Arc<Self> {
         let initial_timings = NEXT_POLL_TIMINGS
             .with(std::cell::Cell::get)
@@ -261,12 +248,8 @@ impl ChangesService {
                         dux_core::logger::error(&format!(
                             "changed-files poller panicked; restarting after backoff: {join_err}"
                         ));
-                        // Surface the degradation before the restart, keyed so a
-                        // repeated restart replaces rather than stacks. On the
-                        // WORKER LANE rather than the web's own broadcast: the
-                        // terminal UI runs a poller answering the same question
-                        // and its user is owed the same warning, in the same
-                        // words and under the same key.
+                        // Surface the degradation before the restart, keyed so a repeated restart
+                        // replaces rather than stacks, in the words the terminal UI's poller uses.
                         let Some(svc) = weak.upgrade() else {
                             break;
                         };
@@ -406,9 +389,7 @@ impl ChangesService {
     }
 
     /// The poll loop body: pick a cadence from `has_active_processes`, sleep,
-    /// recompute every interested session with bounded fan-out and a per-session
-    /// timeout, then grace-evict entries that lost all interest. Exits when the
-    /// service is dropped and the `Weak` stops upgrading.
+    /// recompute every interested session, then grace-evict entries that lost all interest.
     async fn poll_loop(weak: Weak<Self>) {
         let mut timings_rx = match weak.upgrade() {
             Some(svc) => svc.timings_tx.subscribe(),
@@ -439,10 +420,8 @@ impl ChangesService {
             let Some(svc) = weak.upgrade() else {
                 return;
             };
-            // The engine thread is in its shutdown grace wait and answers no
-            // round-trips, so a compute issued now would only block to
-            // PER_SESSION_TIMEOUT and log a spurious error. Returning stops the
-            // supervisor too.
+            // The engine thread is in its shutdown grace wait and answers no round-trips,
+            // so a compute now would only block to `PER_SESSION_TIMEOUT`; returning stops us.
             if svc.engine.shutdown_flag().load(Ordering::SeqCst) {
                 return;
             }
@@ -460,9 +439,8 @@ impl ChangesService {
                             .await
                             .is_err()
                             {
-                                // A shutdown that began mid-compute leaves the engine
-                                // unable to answer, so this timeout is expected and
-                                // must not escalate to a cached error.
+                                // A shutdown that began mid-compute leaves the engine unable
+                                // to answer, so this timeout is expected and is not a cached error.
                                 if svc.engine.shutdown_flag().load(Ordering::SeqCst) {
                                     dux_core::logger::debug(&format!(
                                         "changed-files compute for session {id_for_err} \
@@ -478,10 +456,8 @@ impl ChangesService {
                                 ));
                                 let rev = svc.engine.next_changes_rev(id_for_err.clone()).await;
                                 let generation = svc.invalidation_of(&id_for_err);
-                                // `Failure::Timeout`: this timeout races a freshly
-                                // elected owner whose good `Cached::Ok` carries a lower
-                                // rev, which the plain `rev >= existing` guard would let
-                                // this error overwrite into a spurious 409.
+                                // `Failure::Timeout`: this timeout races a freshly elected owner whose
+                                // good `Cached::Ok` carries a lower rev, which this error must not overwrite.
                                 dux_core::logger::error(&format!(
                                     "changed-files computation for session {id_for_err} \
                                      timed out"
@@ -497,8 +473,7 @@ impl ChangesService {
     }
 
     /// Evict cache entries for sessions that have had zero interest for longer than
-    /// [`EVICT_GRACE`]. Also covers session deletion: a deleted session loses its
-    /// last subscriber, so it ages out here.
+    /// [`EVICT_GRACE`]; a deleted session loses its last subscriber and ages out here.
     fn evict_uninterested(&self) {
         let interested: HashSet<String> = self.bus.interested_sessions().into_iter().collect();
         let now = Instant::now();
@@ -520,11 +495,8 @@ impl ChangesService {
         since.retain(|k, _| cache.contains_key(k));
     }
 
-    /// Serve the cached changed files, computing under single-flight on a miss.
-    ///
-    /// A compute stores nothing for a vanished session, so an absent entry after one
-    /// means either an unknown session ([`GitError::SessionNotFound`]) or an eviction
-    /// racing this call, which is retried exactly once rather than returning a 409.
+    /// Serve the cached changed files, computing under single-flight on a miss. An absent entry
+    /// is a 404, or a raced eviction that is retried once.
     pub(crate) async fn get(
         self: &Arc<Self>,
         session_id: &str,
@@ -537,9 +509,8 @@ impl ChangesService {
         if let Some(result) = self.read_cached(session_id) {
             return result;
         }
-        // No entry after the compute. Distinguish "session gone" (404) from "real
-        // session, entry raced with an evict" (retry once). A gone session has no
-        // worktree.
+        // No entry after the compute. An unknown session (no worktree) is a 404; a real
+        // session whose entry raced with an evict is retried once.
         if self
             .engine
             .session_worktree(session_id.to_string())
@@ -554,8 +525,8 @@ impl ChangesService {
             .await;
         match self.read_cached(session_id) {
             Some(result) => result,
-            // Still nothing: it vanished during the retry (or raced again), so treat
-            // it as gone so the client stops polling it.
+            // Still nothing: it vanished during the retry, so treat it as gone so the
+            // client stops polling it.
             None => Err(GitError::SessionNotFound),
         }
     }
@@ -567,9 +538,8 @@ impl ChangesService {
         cache.get(session_id).map(project)
     }
 
-    /// Return a cached result if it is fresh: stamped at its session's current
-    /// invalidation generation or newer, and, for an `Err`, within
-    /// [`ERROR_TTL`]. `None` means a compute is needed.
+    /// Return a cached result if it is fresh: stamped at its session's current invalidation
+    /// generation or newer and, for an `Err`, within [`ERROR_TTL`]; `None` means compute.
     fn read_fresh(&self, session_id: &str) -> Option<Result<ChangesResponse, GitError>> {
         let current = self.invalidation_of(session_id);
         let cache = lock(&self.cache);
@@ -594,9 +564,8 @@ impl ChangesService {
             .unwrap_or(0)
     }
 
-    /// The session's cached listing as model rows, or `None` when nothing
-    /// successful is cached. It is what the pane is showing, so a folder the
-    /// pane can expand is validated against it without another full status.
+    /// The session's cached listing as model rows, or `None` when nothing successful is
+    /// cached; a folder the pane can expand is validated against it without another full status.
     pub(crate) fn cached_listing(
         &self,
         session_id: &str,
@@ -614,9 +583,8 @@ impl ChangesService {
         }
     }
 
-    /// Record a full listing read outside the cache (see
-    /// `fresh_validation_reads`).
-    /// Nothing outside tests.
+    /// Record a full listing read outside the cache (see `fresh_validation_reads`);
+    /// nothing outside tests.
     #[cfg_attr(
         not(test),
         expect(
@@ -636,19 +604,12 @@ impl ChangesService {
         self.fresh_validation_reads.load(Ordering::SeqCst)
     }
 
-    /// Mark a session's cached lists stale and trigger a fresh compute and emit,
-    /// so the pane refreshes right after a git or file mutation rather than at
-    /// the next poll.
-    ///
-    /// The entry stays: a stale entry is never served as current (a GET runs or
-    /// joins the compute this starts), but it is what the compute compares its
-    /// rows with, so a change that left the rows as they were bumps no `rev`, and
-    /// it is what a GET serves, marked stale, if that compute fails.
+    /// Mark a session's cached lists stale and trigger a fresh compute and emit. The entry
+    /// stays: never served as current, but compared against and served stale if the compute fails.
     pub(crate) fn invalidate(self: &Arc<Self>, session_id: String) {
-        // Bumped first: an in-flight compute that already read the pre-mutation
-        // filesystem still stores its snapshot under the older stamp, and
-        // requiring this newer one is what makes the recompute below re-elect as
-        // owner instead of waiting on it and serving pre-mutation files.
+        // Bumped first: an in-flight compute that already read the pre-mutation filesystem
+        // still stores under the older stamp, and requiring this newer one makes the
+        // recompute below re-elect instead of waiting on it and serving pre-mutation files.
         *lock(&self.invalidations)
             .entry(session_id.clone())
             .or_insert(0) += 1;
@@ -659,8 +620,7 @@ impl ChangesService {
     }
 
     /// The cached `rev` for a session, used to stamp the synthetic `session.changes`
-    /// frame the `/ws/events` catch-ups send. `None` for a cold cache, which the
-    /// caller serialises as an absent `rev` and the client reads as a force-refetch.
+    /// frame the `/ws/events` catch-ups send; `None` for a cold cache, read as a force-refetch.
     pub(crate) fn peek_rev(&self, session_id: &str) -> Option<u64> {
         let cache = lock(&self.cache);
         match cache.get(session_id) {
@@ -669,10 +629,8 @@ impl ChangesService {
         }
     }
 
-    /// Session `session_id`'s current invalidation generation. Test-only: a
-    /// route that must invalidate the cache has no other observable proof it
-    /// did, since the invalidate also spawns a recompute that refreshes the
-    /// entry.
+    /// Session `session_id`'s current invalidation generation. Test-only: a route that
+    /// must invalidate the cache has no other observable proof it did.
     #[cfg(test)]
     pub(crate) fn invalidation_generation(&self, session_id: &str) -> u64 {
         self.invalidation_of(session_id)
@@ -695,9 +653,8 @@ impl ChangesService {
         *lock(&self.request_turn_wait)
     }
 
-    /// Seed the cache with a known `rev` for `session_id`. Test-only: lets
-    /// server-level unit tests assert subscribe catch-up behaviour without
-    /// spinning up a git repo or a real poller compute.
+    /// Seed the cache with a known `rev` for `session_id`. Test-only: lets server-level
+    /// tests assert subscribe catch-up without a git repo or a real poller compute.
     #[cfg(test)]
     pub(crate) fn seed_rev_for_test(&self, session_id: &str, rev: u64) {
         let mut cache = lock(&self.cache);
@@ -711,14 +668,11 @@ impl ChangesService {
         );
     }
 
-    /// Single-flight wrapper around [`Self::compute`]. Exactly one compute runs per
-    /// session at a time; late callers wait for the owner and re-read the cache,
-    /// re-electing a new owner if the previous owner was cancelled before storing.
+    /// Single-flight wrapper around [`Self::compute`]. Exactly one compute runs per session
+    /// at a time; late callers wait and re-read, re-electing if the owner was cancelled.
     async fn compute_cached(self: &Arc<Self>, session_id: String, read: Read) {
-        // The minimum invalidation generation this call must see reflected in the
-        // cache before accepting another compute's result. Captured once at entry:
-        // a recompute spawned by `invalidate()` runs AFTER the bump, so it requires
-        // the post-mutation generation and will not accept a stale owner's snapshot.
+        // The minimum invalidation generation this call must see in the cache before
+        // accepting another compute's result, captured once at entry, after any bump.
         let required_gen = self.invalidation_of(&session_id);
         loop {
             enum Role {
@@ -748,10 +702,8 @@ impl ChangesService {
                     let fresh_enough = {
                         let cache = lock(&self.cache);
                         match cache.get(&session_id) {
-                            // Accept only an entry stamped at our required generation
-                            // or newer. An older stamp means the owner read the
-                            // pre-mutation filesystem (it started before our
-                            // `invalidate()` bump), so re-elect and recompute.
+                            // Accept only an entry stamped at our required generation or newer;
+                            // an older stamp means the owner read the pre-mutation filesystem.
                             Some(entry) => entry.generation() >= required_gen,
                             None => false,
                         }
@@ -759,17 +711,15 @@ impl ChangesService {
                     if fresh_enough {
                         return;
                     }
-                    // The owner was cancelled before storing, skipped a busy lane,
-                    // or stored a snapshot older than our required generation, so
-                    // the loop goes round again and re-elects a new owner.
+                    // The owner was cancelled before storing, skipped a busy lane, or stored a
+                    // snapshot older than our required generation, so re-elect a new owner.
                 }
             }
         }
     }
 
-    /// Run the compute as the single-flight owner. A drop guard clears the inflight
-    /// slot and wakes waiters on EVERY exit path (success, error, or future
-    /// cancellation at an `.await`).
+    /// Run the compute as the single-flight owner. A drop guard clears the inflight slot
+    /// and wakes waiters on every exit path (success, error, or cancellation at an `.await`).
     async fn run_owned_compute(
         self: &Arc<Self>,
         session_id: &str,
@@ -801,30 +751,16 @@ impl ChangesService {
     }
 
     /// The two-stage compute: resolve the worktree on the async thread, then run
-    /// `git status` in `spawn_blocking`. Stores the result and, on a detected
-    /// change (or recovery from an error), bumps `rev` and emits `session.changes`.
+    /// `git status` in `spawn_blocking`, storing the result and emitting on a change.
     async fn compute(self: &Arc<Self>, session_id: &str, read: Read) {
         self.compute_count.fetch_add(1, Ordering::SeqCst);
 
-        // Stamp this compute with the invalidation generation observed at its START
-        // (before any filesystem read), so a result based on the pre-mutation tree
-        // is recognizably older than a generation a waiting `invalidate()` requires.
+        // Stamp this compute with the invalidation generation observed at its start,
+        // before any filesystem read, so a pre-mutation result is recognizably older.
         let generation = self.invalidation_of(session_id);
 
-        // Stage 1: resolve the worktree. An unknown session (no worktree) is NOT a
-        // git error: storing one would recreate a phantom SQLite rev row every
-        // poll tick, strand a permanent All-scoped warning, and make GETs return
-        // 409 instead of 404. So leave no cache entry at all: `get` distinguishes
-        // "no entry, session gone" (404) from a real git error (409).
-        //
-        // The resolution is FOLDER-DRIVEN for a standalone agent: it yields a
-        // directory only when that folder is itself a repository. A plain
-        // folder stores an empty-but-successful result instead of running git
-        // in it, because running git there answers with an error every poll
-        // cycle and surfaces as "the repository is busy", which is a lie about
-        // a folder that simply has no repository. The honest sentence travels
-        // with the agent's workspace on the wire, so the panel can say what is
-        // actually going on without this ever producing an error.
+        // An unknown session leaves no cache entry, so `get` can tell a 404 from a real git
+        // error. A standalone agent whose folder is not a repository stores an empty success.
         let worktree = match self.engine.session_git_access(session_id.to_string()).await {
             Some(access) if access.changes_panel_works() => access.directory().to_path_buf(),
             Some(_) => {
@@ -835,11 +771,8 @@ impl ChangesService {
             None => return,
         };
 
-        // Stage 2: the git work, off the reactor, in the worktree's lane. A poll
-        // that finds the lane busy reads nothing and stores nothing: no failure,
-        // no warning streak, and the waiters it wakes re-elect an owner. A
-        // failure carries the worktree's resolved path, resolved here, so its
-        // text can be redacted of both forms git may print.
+        // The git work, off the reactor, in the worktree's lane: a poll that finds the lane
+        // busy reads and stores nothing, and a failure's text has the worktree path redacted.
         let wt = worktree.clone();
         let request_wait = self.request_turn_wait();
         let computed = tokio::task::spawn_blocking(move || match read {
@@ -865,9 +798,8 @@ impl ChangesService {
                 dux_core::logger::error(&format!(
                     "changed-files compute failed for session {session_id}: {message}"
                 ));
-                // The warning both surfaces show carries no git text; the
-                // whole chain went to dux.log just above.
-                // A genuine git failure must replace a now-stale success (`clobber_ok`).
+                // The warning both surfaces show carries no git text; the whole chain went
+                // to dux.log just above. A genuine failure must replace a now-stale success.
                 let _ = self.store_err(session_id, rev, generation, Failure::Real);
             }
             Err(join_err) => {
@@ -880,9 +812,8 @@ impl ChangesService {
         }
     }
 
-    /// Store a successful compute and emit `session.changes` if the lists changed
-    /// (or the session is recovering from a cached error). Stores conditionally:
-    /// a slow compute never overwrites a newer entry (keep the higher `rev`).
+    /// Store a successful compute and emit `session.changes` if the lists changed (or the
+    /// session is recovering from a cached error); a slow compute never overwrites a newer entry.
     async fn store_ok_and_maybe_emit(
         self: &Arc<Self>,
         session_id: &str,
@@ -907,11 +838,8 @@ impl ChangesService {
         self.reset_error_streak(session_id);
 
         if !changed {
-            // The rows are as they were, so no `rev` and no emit, but the entry is
-            // now known current as of this compute's stamp: a waiter requiring it
-            // is satisfied without a rerun. Only ever raised, so a slower, older
-            // completion never makes the entry look newer than a later
-            // invalidation.
+            // The rows are as they were, so no `rev` and no emit, but the entry is now current
+            // as of this compute's stamp; only ever raised, so a slower completion cannot undo it.
             let mut cache = lock(&self.cache);
             if let Some(Cached::Ok {
                 generation: stored, ..
@@ -923,17 +851,14 @@ impl ChangesService {
         }
 
         let rev = self.engine.next_changes_rev(session_id.to_string()).await;
-        // A rev of 0 is the engine-gone fallback (logged in `next_changes_rev`).
-        // Emitting `session.changes` with it would only trigger redundant client
-        // refetches, so skip both the store and the emit.
+        // A rev of 0 is the engine-gone fallback (logged in `next_changes_rev`); emitting
+        // `session.changes` with it would only trigger redundant client refetches.
         if rev == 0 {
             return;
         }
 
-        // Store conditionally: re-read under the lock and keep the higher rev so a
-        // slow compute cannot clobber a newer one that landed while we awaited.
-        // Only emit when we actually stored, so a slow compute that lost the race
-        // does not signal a `session.changes` the newer compute already announced.
+        // Store conditionally, keeping the higher rev, and emit only when we stored, so a
+        // slow compute that lost the race does not signal what the newer compute announced.
         let stored = {
             let mut cache = lock(&self.cache);
             let should_store = match cache.get(session_id) {
@@ -969,18 +894,8 @@ impl ChangesService {
 
     /// Store a cached error and escalate to a keyed `Warning` after a streak.
     ///
-    /// `failure` decides whether this error may overwrite an existing
-    /// `Cached::Ok`. The real-failure paths in [`Self::compute`] pass
-    /// [`Failure::Real`]: git genuinely failed, so a now-stale success must yield
-    /// to the error. The poll-tick timeout path passes [`Failure::Timeout`]: it
-    /// runs after its compute was
-    /// cancelled and races a freshly-elected owner whose successful `Cached::Ok`
-    /// (stored with a LOWER rev than this later-minted timeout rev) must not be
-    /// clobbered by a giving-up timeout, which would surface a spurious 409. A
-    /// timeout that thus declines to overwrite a concurrent success is not a real
-    /// error for this session and does not escalate the warning streak.
-    /// Answers whether the failure was actually reported to the engine, which
-    /// is what a declined timeout must not do.
+    /// `Failure::Timeout` never overwrites a concurrent success, so a giving-up timeout
+    /// cannot surface a spurious 409; the answer says whether the failure was reported.
     fn store_err(
         self: &Arc<Self>,
         session_id: &str,
@@ -1000,17 +915,16 @@ impl ChangesService {
                 None => true,
             };
             if should_store {
-                // A listing a change made stale, whose fresh read failed, is
-                // still what the pane is owed in place of a 409; it travels on
-                // the error, marked stale, and a success replaces both.
+                // A listing a change made stale, whose fresh read failed, is still what
+                // the pane is owed in place of a 409; a success replaces both.
                 let previous = match cache.remove(session_id) {
                     Some(Cached::Ok {
                         rev: kept,
                         generation: stamped,
                         prev,
                     }) if stamped < current => {
-                        // Said once, when the stale listing first stands in;
-                        // the failures after it carry it on quietly.
+                        // Said once, when the stale listing first stands in; the failures
+                        // after it carry it on quietly.
                         dux_core::logger::warn(&format!(
                             "changed-files read for session {session_id} failed after a \
                              change; serving the listing from before the change, marked \
@@ -1034,17 +948,14 @@ impl ChangesService {
             should_store
         };
 
-        // A timeout that declined to clobber a concurrent success recorded nothing
-        // and must not escalate the streak; a real error always does (its streak
-        // tracking is independent of whether a higher-rev entry won the store race).
+        // A timeout that declined to clobber a concurrent success recorded nothing and does
+        // not escalate the streak; a real error always does, whatever won the store race.
         if !stored && !clobber_ok {
             return false;
         }
 
-        // The streak, the threshold and the sentence belong to the engine, which
-        // the terminal UI's own poller feeds too: one failing repository must not
-        // produce two different screens. The status it decides to raise travels
-        // the engine's worker lane, so it reaches whichever surface is draining.
+        // The streak, threshold and sentence belong to the engine, which the terminal UI's
+        // poller feeds too: one failing repository must not produce two different screens.
         let engine = self.engine.clone();
         let session_id = session_id.to_string();
         tokio::spawn(async move {
@@ -1058,10 +969,8 @@ impl ChangesService {
         true
     }
 
-    /// Reset a session's error streak; withdraw the keyed warning ONLY when one
-    /// was actually emitted for this session (the streak had reached the
-    /// threshold). A 1-2 error blip that never showed a warning has nothing to
-    /// take down.
+    /// Reset a session's error streak; withdraw the keyed warning only when one was
+    /// actually emitted for this session, since a blip that never showed a warning has nothing to take down.
     fn reset_error_streak(self: &Arc<Self>, session_id: &str) {
         let engine = self.engine.clone();
         let session_id = session_id.to_string();
@@ -1114,8 +1023,6 @@ fn view_from(f: &ChangedFile) -> ChangedFileView {
     }
 }
 
-/// Project and sort a changed-files list by `(path, status)` so change detection
-/// is stable regardless of git's output order.
 /// A wire row back as a model row, with what validating a path needs: its
 /// path, status and kind, a folder's counts and the repositories inside it.
 fn model_from_view(view: &ChangedFileView) -> ChangedFile {

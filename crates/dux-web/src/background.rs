@@ -42,12 +42,10 @@ pub struct BackgroundServer {
     /// with the serve, which releases everything on stop. `None` on a control-only core.
     ownership: Option<dux_core::background_serve::TuiOwnership>,
     /// The two buses this serve announces the terminal UI's ownership changes on,
-    /// filled by `build_app`. Empty is survivable: nothing is announced and
-    /// browsers fall back to the fingerprint backstop and the handshake.
+    /// filled by `build_app`; empty is survivable, and browsers fall back to the fingerprint.
     publisher: Arc<std::sync::OnceLock<crate::ownership_publish::OwnershipPublisher>>,
-    /// How many browsers are connected, kept up to date by the router's
-    /// connection registry. An atomic because the terminal UI reads it once per
-    /// rendered frame from the thread that also services this serve.
+    /// How many browsers are connected, kept up to date by the router's connection
+    /// registry; an atomic because the terminal UI reads it once per rendered frame.
     browsers: Arc<AtomicUsize>,
     /// The file this serve's console writes, which a reload of `[server]
     /// log_path` does not move for as long as this serve runs.
@@ -66,9 +64,8 @@ impl std::fmt::Debug for BackgroundServer {
 /// What a hand-over left behind.
 #[derive(Debug)]
 pub struct HandedOver {
-    /// What the turns that finished the accepted requests did: a change one of
-    /// them made and the statuses it raised are still owed to the terminal UI,
-    /// whose next turn is the one that reports them.
+    /// What the turns that finished the accepted requests did: a change one of them
+    /// made and the statuses it raised are still owed to the terminal UI's next turn.
     pub drained: ServiceOutcome,
     /// Unwatched warnings/errors held by the retiring core for the first browser.
     pub held_unwatched: Vec<dux_core::statusline::KeyedWireStatus>,
@@ -80,22 +77,18 @@ pub struct HandedOver {
 /// answered before the core stops anyway.
 const HAND_OVER_BOUND: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// Choose between the live address list and the one captured at start.
-///
-/// `None` is the registry saying it could not answer; an empty list is it saying
-/// there is nothing to answer with, and only the first is worth papering over.
+/// Choose between the live address list and the one captured at start. Only `None`,
+/// the registry saying it could not answer, uses the captured list; an empty list is an answer.
 fn urls_to_show(live: Option<Vec<String>>, captured: &[String]) -> Vec<String> {
     live.unwrap_or_else(|| captured.to_vec())
 }
 
 impl BackgroundServer {
-    /// Start serving `engine` on `listeners`, which the caller already bound: a
-    /// bind failure is then a status line message, not a half-torn-down process.
+    /// Start serving `engine` on `listeners`, which the caller already bound, so a bind
+    /// failure is a status line message rather than a half-torn-down process.
     ///
-    /// With [`ServeClaims::UndrivenPtys`], every running pty nobody drives is
-    /// claimed for the terminal UI before any listener accepts a connection, and
-    /// the claims are announced once the serve is up. See
-    /// [`dux_core::background_serve::BackgroundServeCompanion::start`].
+    /// With [`ServeClaims::UndrivenPtys`], every running pty nobody drives is claimed
+    /// for the terminal UI before any listener accepts a connection.
     ///
     /// # Errors
     ///
@@ -155,10 +148,8 @@ impl BackgroundServer {
         // The connection id comes from the same process-global counter every
         // browser socket draws from, so the two compare and cannot collide.
         let ownership = dux_core::background_serve::TuiOwnership::seat(handle.pty_input_owners());
-        // Seeded BEFORE any leg is spawned below: nothing can be connected yet,
-        // so no browser tab that is already reconnecting can win a plain-attach
-        // claim first, and every handshake reads the terminal UI as the owner.
-        // Announced once the serve is up and its publisher exists.
+        // Seeded before any leg is spawned, so no reconnecting browser tab can win a
+        // plain-attach claim first; announced once the serve is up and its publisher exists.
         let seeded_claims = match claims {
             ServeClaims::UndrivenPtys => ownership.claim_every_running_pty(engine),
             ServeClaims::Nothing => Vec::new(),
@@ -230,11 +221,8 @@ impl BackgroundServer {
         self.ownership.is_some()
     }
 
-    /// Stop serving, first letting the control socket finish the requests it
-    /// already accepted, servicing `engine` meanwhile; later connections wait for the next core.
-    ///
-    /// An operation wait answers at once; any other request still open after
-    /// [`HAND_OVER_BOUND`] is cut.
+    /// Stop serving, first letting the control socket finish accepted requests; any other
+    /// request still open after [`HAND_OVER_BOUND`] is cut, while an operation wait answers at once.
     pub fn hand_over(mut self, engine: &mut Engine) -> HandedOver {
         self.core.stop_control_socket();
         let deadline = std::time::Instant::now() + HAND_OVER_BOUND;
@@ -274,15 +262,8 @@ impl BackgroundServer {
         self.browsers.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// The addresses this serve is reachable on right now.
-    ///
-    /// Read from the live leg registry, not from the list the caller bound and
-    /// handed over: the Tailscale leg comes and goes underneath a running serve,
-    /// and the terminal UI shows these addresses for as long as it serves. The
-    /// captured list is the fallback for the one case where the registry COULD
-    /// NOT BE READ, and for that case only: a serve whose legs have all gone is
-    /// reachable nowhere, and answering it with the addresses it bound at start
-    /// puts a dead address on screen.
+    /// The addresses this serve is reachable on right now, read from the live leg
+    /// registry; the captured list is the fallback only when the registry cannot be read.
     pub fn urls(&self) -> Vec<String> {
         urls_to_show(self.core.live_urls(), &self.urls)
     }
@@ -299,9 +280,8 @@ impl BackgroundServer {
         self.core.installed_signal_handlers()
     }
 
-    /// Ask this serve to change `[server] tailscale`, reporting through the
-    /// terminal UI's worker event lane. Never blocks: the caller is the run loop
-    /// that also services this serve, so waiting would stop both surfaces.
+    /// Ask this serve to change `[server] tailscale`, reporting through the terminal
+    /// UI's worker event lane. Never blocks, since the caller also services this serve.
     pub fn set_tailscale_mode(
         &self,
         mode: dux_core::config::TailscaleMode,
@@ -315,14 +295,13 @@ impl BackgroundServer {
             });
     }
 
-    /// Stop serving and release everything, bounded. Returns the first listener
-    /// failure if one was recorded. Consumes `self` because dropping the runtime
-    /// is what reaps the tasks `build_app` spawned.
+    /// Stop serving and release everything, bounded. Returns the first listener failure
+    /// if one was recorded. Consumes `self` because dropping the runtime reaps the tasks.
     pub fn stop(self) -> Option<anyhow::Error> {
         self.core.stop(&self.shutdown_flag)
     }
 
-    /// Do the web layer's share of ONE reaction the terminal UI drained, before
+    /// Do the web layer's share of one reaction the terminal UI drained, before
     /// the terminal UI applies it.
     pub fn on_reaction(&mut self, engine: &mut Engine, reaction: &EventReaction) {
         // ByOrigin, not RunEverything: the terminal UI drained this reaction and
@@ -335,9 +314,8 @@ impl BackgroundServer {
         self.service.note_mutation();
     }
 
-    /// Emit the browser-facing half of the maintenance sweeps the terminal UI ran
-    /// this iteration: the exit and close notices, and the change gate they open.
-    /// Nothing is swept here, because the drainer already swept it.
+    /// Emit the browser-facing half of the maintenance sweeps the terminal UI ran this
+    /// iteration: the exit and close notices, and the change gate they open.
     pub fn note_maintenance(
         &mut self,
         maintenance: &dux_core::background_serve::DrainedMaintenance,
@@ -375,8 +353,7 @@ impl BackgroundServer {
     }
 
     /// Announce ownership facts the terminal UI produced, on the same two buses a
-    /// browser's own claim announces on. A publisher `build_app` never filled is
-    /// logged once per batch rather than swallowed.
+    /// browser's own claim uses; a missing publisher is logged once per batch, not swallowed.
     pub fn publish_ownership_events(
         &mut self,
         events: &[dux_core::background_serve::PtyOwnershipEvent],
@@ -400,9 +377,8 @@ impl BackgroundServer {
         self.service.note_config_applied(config);
     }
 
-    /// Open the spine-change gate when the terminal UI applied anything since the
-    /// last iteration: it applies over channels `request_mutates_spine` never sees,
-    /// so without this a browser waits for the fingerprint backstop.
+    /// Open the spine-change gate when the terminal UI applied anything since the last iteration:
+    /// it applies over unseen channels, so without this a browser waits for the fingerprint backstop.
     pub fn note_engine_activity(&mut self, command_applies: u64) {
         if command_applies != self.last_command_applies {
             self.last_command_applies = command_applies;
@@ -983,7 +959,6 @@ mod tests {
     /// Toggling the background serve back on builds a fresh app rather than
     /// reviving the old one.
     fn toggling_back_on_serves_a_fresh_app(engine: &mut dux_core::engine::Engine) {
-        // Toggling back on builds a fresh app rather than reviving the old one.
         engine.config.server.access_log = false;
         let (listener, second_addr) = loopback_listener();
         let server = BackgroundServer::start(
@@ -1010,9 +985,6 @@ mod tests {
         root: &std::path::Path,
         first_addr: std::net::SocketAddr,
     ) {
-        // Serving in the background prints nothing over the terminal UI, but the
-        // file keeps the request lines of the serve that had `access_log` on, and
-        // none of the one that had it off, and never the health probe's.
         let log = std::fs::read_to_string(root.join("server.log")).expect("server.log");
         let page_requests: Vec<&str> = log
             .lines()
