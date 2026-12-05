@@ -116,22 +116,6 @@ export function sameOwner(
   }
 }
 
-export function sameWireOwner(
-  a: TerminalOwnerWire,
-  b: TerminalOwnerWire,
-): boolean {
-  switch (a.kind) {
-    case "session":
-      return b.kind === "session" && a.session_id === b.session_id
-    case "project":
-      return b.kind === "project" && a.project_id === b.project_id
-    case "standalone":
-      return b.kind === "standalone"
-    default:
-      return assertNever(a)
-  }
-}
-
 // Stable Map key; the `kind` prefix prevents session/project id collisions.
 export function ownerKey(owner: TerminalOwnerWire): string {
   switch (owner.kind) {

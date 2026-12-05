@@ -28,7 +28,6 @@ export interface AgentVitalsModel {
   rows: AgentVitalsRow[]
 }
 
-// Mirrors StatusBadge's status precedence.
 function vitalsStatusLabel(session: SessionView): string {
   if (session.needs_attention) return "Needs attention"
   if (session.status === "active" && session.working) return "Working"

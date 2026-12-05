@@ -35,20 +35,12 @@ describe("DormantTabCard", () => {
     expect(body).not.toMatch(/doesn’t restore/)
   })
 
-  // A tab that is simply not running does not reach this card at all any more
-  // (`DormantTabSurface` sends it to the idle screen), but the card must still
-  // be honest if it is rendered without one: no failure sentence out of nowhere.
-  it("says nothing about a failure for a tab that simply is not running", () => {
-    render(<DormantTabCard sessionId="s1" tabId="b2" provider="claude" />)
-    expect(document.body.textContent ?? "").not.toMatch(/last run/i)
-  })
-
   // Neutral on purpose: a non-zero exit is often the user quitting the CLI, so
   // the sentence reports what dux saw and what it therefore did not do, and
   // never accuses the provider of crashing.
   it("explains, without accusing, why a failed tab waits for a press", () => {
     render(
-      <DormantTabCard sessionId="s1" tabId="b2" provider="claude" lastRunFailed />,
+      <DormantTabCard sessionId="s1" tabId="b2" provider="claude" />,
     )
     const body = document.body.textContent ?? ""
     // The flag with no verdict beside it is an OLDER SERVER: this build always
@@ -73,7 +65,6 @@ describe("DormantTabCard", () => {
         sessionId="s1"
         tabId="b2"
         provider="codex"
-        lastRunFailed
         lastRunVerdict={{
           ending: "exited",
           status: 1,
@@ -102,7 +93,6 @@ describe("DormantTabCard", () => {
         sessionId="s1"
         tabId="b2"
         provider="claude"
-        lastRunFailed
         lastRunVerdict={{
           ending: "launch_failed",
           error: "no such file or directory",
@@ -126,7 +116,6 @@ describe("DormantTabCard", () => {
         sessionId="s1"
         tabId="b2"
         provider="claude"
-        lastRunFailed
         lastRunVerdict={{
           ending: "rapid_clean_exit",
           ended_at: CLOCK,
@@ -148,7 +137,6 @@ describe("DormantTabCard", () => {
         sessionId="s1"
         tabId="b2"
         provider="claude"
-        lastRunFailed
         lastRunVerdict={{
           ending: "exited",
           status: null,
@@ -170,7 +158,6 @@ describe("DormantTabCard", () => {
         sessionId="s1"
         tabId="b2"
         provider="claude"
-        lastRunFailed
         lastRunVerdict={{
           ending: "signalled_by_the_kernel",
           ended_at: CLOCK - 5,
@@ -193,7 +180,6 @@ describe("DormantTabCard", () => {
         sessionId="s1"
         tabId="b2"
         provider="claude"
-        lastRunFailed
         lastRunVerdict={{ ending: "exited", status: 1, ended_at: CLOCK, excerpt: [] }}
       />,
     )
@@ -213,7 +199,6 @@ describe("DormantTabCard", () => {
         sessionId="s1"
         tabId="b2"
         provider="claude"
-        lastRunFailed
         lastRunVerdict={{ ending: "exited", status: 1, ended_at: CLOCK, excerpt: [] }}
       />,
     )

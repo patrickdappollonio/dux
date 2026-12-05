@@ -921,7 +921,7 @@ describe("TaskManagerDialog", () => {
 
   it("the_live_pills_dot_reuses_the_already_reduced_motion_safe_status_dot", async () => {
     // Rather than a fresh, unguarded animation, the blinking dot reuses
-    // StatusBadge's `.agent-status-dot`/`--on` mechanism, whose
+    // the `.agent-status-dot`/`--on` mechanism, whose
     // `prefers-reduced-motion` handling (index.css) already applies here for
     // free.
     seed({ spine: { sessions: [] } } as Partial<DuxState>)

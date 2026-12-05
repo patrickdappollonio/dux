@@ -13,7 +13,6 @@ import {
   saveResolutionOutcome,
   setTabDirty,
   setTabMode,
-  shouldConfirmClose,
   shouldPromoteOnEdit,
 } from "./editorTabs"
 import type { EditorTab, EditorTabsState } from "./editorTabs"
@@ -339,22 +338,6 @@ describe("activateTab", () => {
       "t2",
     )
     expect(state.activeId).toBe("t2")
-  })
-})
-
-describe("shouldConfirmClose", () => {
-  it("reflects the target tab's dirty flag", () => {
-    const state: EditorTabsState = {
-      tabs: [
-        { id: "t1", path: "a.ts", mode: "file", preview: false, dirty: true },
-        { id: "t2", path: "b.ts", mode: "file", preview: false, dirty: false },
-      ],
-      activeId: "t1",
-    }
-    expect(shouldConfirmClose(state, "t1")).toBe(true)
-    expect(shouldConfirmClose(state, "t2")).toBe(false)
-    // A vanished tab id is not dirty by definition.
-    expect(shouldConfirmClose(state, "gone")).toBe(false)
   })
 })
 

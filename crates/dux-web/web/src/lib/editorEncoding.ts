@@ -13,8 +13,6 @@ export interface SaveEncoding {
 
 export const UTF8 = "UTF-8"
 
-export const PLAIN_UTF8: SaveEncoding = { encoding: UTF8, bom: false }
-
 interface EncodingEntry {
   // The canonical WHATWG name, exactly as the server reports it.
   name: string

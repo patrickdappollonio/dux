@@ -8,7 +8,6 @@ import {
   phoneSwitch,
   resolvePhoneView,
   resolveStackOpening,
-  shouldPersistDividerRatio,
   shouldShowStackStrips,
   type StackOpeningInputs,
 } from "./layoutModel"
@@ -66,14 +65,6 @@ describe("foldForDivider", () => {
     expect(
       foldForDivider({ agentShare: 10, dockShare: 10, agentMin: 20, dockMin: 20 }),
     ).toBe("agent")
-  })
-})
-
-describe("shouldPersistDividerRatio", () => {
-  it("persists only a release that did not fold", () => {
-    expect(shouldPersistDividerRatio(null)).toBe(true)
-    expect(shouldPersistDividerRatio("agent")).toBe(false)
-    expect(shouldPersistDividerRatio("terminal")).toBe(false)
   })
 })
 

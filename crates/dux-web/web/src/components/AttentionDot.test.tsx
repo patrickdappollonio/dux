@@ -10,7 +10,7 @@ afterEach(() => {
 
 describe("AttentionDot", () => {
   it("renders the cyan-frost fill and keeps the pulse animation", () => {
-    render(<AttentionDot withTooltip={false} />)
+    render(<AttentionDot />)
     const dot = screen.getByLabelText("Needs attention")
     expect(dot.className).toContain("bg-cyan-100")
     expect(dot.className).toContain("motion-safe:animate-attention-pulse")

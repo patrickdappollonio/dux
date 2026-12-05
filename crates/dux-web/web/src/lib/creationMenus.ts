@@ -144,7 +144,7 @@ export function addProjectMenuItems(): CreationMenuItem[] {
 /** Launcher-only row id; opens the agent-picking step rather than a direct store action. */
 export const NEW_AGENT_TERMINAL_ID = "new-terminal-for-agent"
 
-export type NewLauncherAction =
+type NewLauncherAction =
   | { kind: "run"; run: () => void }
   | { kind: "pick-agent" }
 

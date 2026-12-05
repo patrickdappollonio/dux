@@ -235,7 +235,7 @@ function footerActions(props: ModalProps): readonly ModalAction[] {
     case "confirm":
       return props.alternative ? [props.alternative, props.confirm] : [props.confirm]
     case "form":
-      return props.secondary ? [props.secondary, props.submit] : [props.submit]
+      return [props.submit]
     case "report":
       return props.actions ?? []
     case "picker":

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { guardOpeningTouch, touchIsDown, trackTouches } from "./openingTouch"
+import { guardOpeningTouch, trackTouches } from "./openingTouch"
 
 // jsdom has no touch stack, so these fire the events a browser would and pin
 // the rule: the touch that opened a card chooses nothing from it, and the first
@@ -40,14 +40,6 @@ function card() {
 }
 
 describe("the touch that opened a card", () => {
-  it("knows whether a finger is down", () => {
-    expect(touchIsDown()).toBe(false)
-    touch("touchstart", document.body, 1)
-    expect(touchIsDown()).toBe(true)
-    touch("touchend", document.body, 0)
-    expect(touchIsDown()).toBe(false)
-  })
-
   it("chooses nothing when it lifts: its release is cancelled and a click that follows is swallowed", () => {
     const { item, onClick } = card()
     touch("touchstart", document.body, 1)

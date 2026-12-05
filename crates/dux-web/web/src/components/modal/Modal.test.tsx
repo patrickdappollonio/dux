@@ -1306,11 +1306,10 @@ describe("a busy modal", () => {
         title="Sample"
         historyEntry={false}
         back={{ label: "Start", onSelect: pressed }}
-        secondary={{ label: "Other", tone: "plain", onSelect: pressed }}
         submit={{ label: "Save", tone: "primary", onSelect: pressed }}
       />,
     )
-    for (const name of ["Back to Start", "Other", "Save"]) {
+    for (const name of ["Back to Start", "Save"]) {
       const control = screen.getByRole("button", { name }) as HTMLButtonElement
       fireEvent.click(control)
       expect(control.disabled, name).toBe(false)

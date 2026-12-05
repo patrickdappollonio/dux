@@ -1,5 +1,4 @@
 import { useLayoutEffect, useRef, type RefObject } from "react"
-import type { FitAddon } from "@xterm/addon-fit"
 import type { Terminal } from "@xterm/xterm"
 
 import {
@@ -15,7 +14,6 @@ type TerminalRelayoutOptions = {
   hostRef: RefObject<HTMLDivElement | null>
   containerRef: RefObject<HTMLDivElement | null>
   termRef: RefObject<Terminal | null>
-  fitAddonRef: RefObject<FitAddon | null>
   viewerRegridRef: RefObject<(() => void) | null>
   ownerRefitRef: RefObject<(() => void) | null>
   setViewerOverflow: (overflow: boolean) => void
@@ -34,7 +32,6 @@ type MountedTerminal = Pick<
   TerminalRelayoutOptions,
   | "containerRef"
   | "termRef"
-  | "fitAddonRef"
   | "viewerRegridRef"
   | "ownerRefitRef"
   | "setViewerOverflow"
@@ -179,7 +176,6 @@ export function useTerminalRelayout(
     hostRef,
     containerRef,
     termRef,
-    fitAddonRef,
     viewerRegridRef,
     ownerRefitRef,
     setViewerOverflow,
@@ -195,7 +191,6 @@ export function useTerminalRelayout(
       hostRef,
       containerRef,
       termRef,
-      fitAddonRef,
       viewerRegridRef,
       ownerRefitRef,
       viewerRelayoutRef,
@@ -222,7 +217,6 @@ export function useTerminalRelayout(
   }, [
     containerRef,
     faithfulWatcher,
-    fitAddonRef,
     fontFamilySetting,
     fontSizeSetting,
     hostRef,

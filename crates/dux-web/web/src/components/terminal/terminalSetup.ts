@@ -1,5 +1,4 @@
 import type { RefObject } from "react"
-import { FitAddon } from "@xterm/addon-fit"
 import { Unicode11Addon } from "@xterm/addon-unicode11"
 import { Terminal } from "@xterm/xterm"
 
@@ -130,10 +129,8 @@ export function createTerminalSetup(
 type OpenTerminalOptions = {
   setup: TerminalSetup
   container: HTMLDivElement
-  fit: FitAddon
   resize: ResizeCoordinator
   termRef: RefObject<Terminal | null>
-  fitAddonRef: RefObject<FitAddon | null>
   noteLocalGrid: (grid: { rows: number; cols: number }) => void
 }
 
@@ -141,10 +138,8 @@ export function openTerminal(options: OpenTerminalOptions): Disposable {
   const {
     setup,
     container,
-    fit,
     resize,
     termRef,
-    fitAddonRef,
     noteLocalGrid,
   } = options
   const { term, fontFamily, fontSize } = setup
@@ -169,7 +164,6 @@ export function openTerminal(options: OpenTerminalOptions): Disposable {
     noteLocalGrid({ rows, cols }),
   )
   termRef.current = term
-  fitAddonRef.current = fit
   loadTerminalFontsThenRefit(
     term,
     termRef,

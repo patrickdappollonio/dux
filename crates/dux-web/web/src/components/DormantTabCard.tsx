@@ -11,13 +11,11 @@ export function DormantTabCard({
   sessionId,
   tabId,
   provider,
-  lastRunFailed,
   lastRunVerdict,
 }: {
   sessionId: string
   tabId: string
   provider: string
-  lastRunFailed?: boolean
   lastRunVerdict?: TabRunVerdict | null
 }) {
   useSecondTicks(lastRunVerdict != null)
@@ -28,13 +26,11 @@ export function DormantTabCard({
         renderProse(prose`This ${chip(provider)} tab isn’t running.`)
       }
       subtitle={
-        lastRunFailed
-          ? lastRunVerdict
-            ? verdictSentenceNow(lastRunVerdict)
-            : genericEndingSentence()
-          : null
+        lastRunVerdict
+          ? verdictSentenceNow(lastRunVerdict)
+          : genericEndingSentence()
       }
-      output={lastRunFailed ? (lastRunVerdict?.excerpt ?? []) : []}
+      output={lastRunVerdict?.excerpt ?? []}
       details={
         <>
           Starting it picks up this provider&rsquo;s most recent conversation in

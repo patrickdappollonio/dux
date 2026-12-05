@@ -15,7 +15,7 @@ import type { EditorRoot } from "@/lib/editorRoot"
 interface MarkdownPreviewProps {
   content: string
   root: EditorRoot
-  path: string | null
+  path: string
 }
 
 // Untrusted markdown rendered in dux's origin; sanitization runs after raw HTML and heading slugs.
@@ -27,7 +27,7 @@ export default function MarkdownPreview({
   const scrollerRef = useRef<HTMLDivElement>(null)
 
   function transformUrl(url: string, key: string): string {
-    if (key === "src" && path !== null) {
+    if (key === "src") {
       const proxied = markdownAssetUrl(root, path, url)
       if (proxied !== null) return proxied
     }
