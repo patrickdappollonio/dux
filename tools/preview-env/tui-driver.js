@@ -283,7 +283,7 @@ async function focusPane() {
 ///
 /// Two confirmations, each waited for by name rather than slept over: the
 /// palette command opens the provider chooser, and the chooser's own Enter is
-/// what creates the tab, which is seen as the new pill's ordinal in the tab
+/// what creates the tab, which is seen as the new tab's ordinal in the tab
 /// strip. Not the sidebar row's "N tabs": a narrow sidebar gives the tab count
 /// up first, so it is not on screen at every grid. The pane is then focused
 /// AND interactive, so the focus is aimed back at dux before the caller's next
@@ -292,7 +292,17 @@ async function addTab(expectedCount) {
   await palette("new-agent-tab")
   await waitFor("New Tab Provider", 15000)
   sendKeys("Enter")
-  await waitFor(`│ ${expectedCount} │`, 30000)
+  // The strip shares a row with the sidebar title; the slice after its right
+  // corner keeps the sidebar's own digits out of the match.
+  const newTab = new RegExp(`(^| )${expectedCount}(?: \\S)? +[a-z]`)
+  await waitUntil(
+    (text) => {
+      const row = text.split("\n").find((line) => line.includes("Agents & Terminals")) || ""
+      return newTab.test(row.slice(row.indexOf("╮") + 1))
+    },
+    `the tab strip to show tab ${expectedCount}`,
+    30000,
+  )
   await focusSidebar()
 }
 
