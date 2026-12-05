@@ -99,6 +99,9 @@ pub enum OperationKind {
     /// Placing a tab among an agent's tabs.
     #[serde(rename = "tab.move")]
     TabMove,
+    /// Choosing how the sidebar sorts its rows.
+    #[serde(rename = "sidebar.sort")]
+    SidebarSort,
 }
 
 impl OperationKind {
@@ -133,6 +136,7 @@ impl OperationKind {
             Self::SidebarMove => "moving a row in the sidebar",
             Self::ProjectMove => "moving a project",
             Self::TabMove => "moving a tab",
+            Self::SidebarSort => "sorting the sidebar",
         }
     }
 }

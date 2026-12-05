@@ -1170,7 +1170,6 @@ pub struct ProjectAddChoices {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StaleKind {
     Sidebar,
-    Sort,
     Projects,
     Tabs,
 }
@@ -1181,10 +1180,6 @@ impl StaleKind {
             Self::Sidebar => {
                 "The sidebar's list changed while this command was moving the row, so nothing was \
                  moved. Run the command again to place the row from the new order."
-            }
-            Self::Sort => {
-                "The sidebar's list changed while this command was setting its sort, so the sort \
-                 was not changed. Run the command again to set it."
             }
             Self::Projects => {
                 "The project list changed while this command was moving the project, so nothing \
@@ -3957,34 +3952,18 @@ pub fn tabs_move(
 ///
 /// Fails when the dux cannot be reached or refuses.
 pub fn agents_sort(client: &Client, mode: &str) -> Result<Planned, CliError> {
-    let state = sidebar_state(client)?;
-    if state.sort == mode {
+    let now: AgentSortRead = client.get_json("/api/v1/bootstrap")?;
+    if now.agent_sort == mode {
         return Ok(Planned::nothing(format!(
             "The sidebar already sorts by \"{mode}\", so nothing changed.\n"
         )));
     }
-    let update = SidebarUpdate {
-        session_ids: state
-            .sessions
-            .iter()
-            .map(|agent| agent.id.clone())
-            .collect(),
-        terminal_ids: state
-            .terminals
-            .iter()
-            .map(|terminal| terminal.id.clone())
-            .collect(),
-        anchors: Vec::new(),
-        placements: Vec::new(),
-    };
     Ok(Planned::new(
         format!("Sort the sidebar by \"{mode}\""),
         Method::Post,
-        "/api/v1/sidebar/order".to_string(),
-        Some(sidebar_body(&state, &update, mode)),
-    )
-    .saying(format!("The sidebar now sorts by \"{mode}\".\n"))
-    .stale(StaleKind::Sort))
+        "/api/v1/ui/agent-sort".to_string(),
+        Some(json!({ "sort": mode })),
+    ))
 }
 
 #[cfg(test)]
@@ -6499,8 +6478,9 @@ mod ordering_tests {
     }
 
     #[test]
-    fn the_sort_names_the_mode_it_now_holds() {
-        let dux = dux_that_takes(Vec::new(), &[], "active");
+    fn the_sort_changes_only_the_sort_and_says_what_the_dux_did() {
+        const SORTED: &str = r#"{"id":"op-1","kind":"sidebar.sort","state":"succeeded","message":"Agent list now sorted by manual.","created":[],"removed":[],"parts":[]}"#;
+        let dux = dux(Vec::new(), &[], "active", |_| Reply::json(202, SORTED));
         let planned = agents_sort(&dux.client, "active").unwrap();
         assert_eq!(
             apply(&dux, &planned).unwrap(),
@@ -6511,29 +6491,23 @@ mod ordering_tests {
         let planned = agents_sort(&dux.client, "manual").unwrap();
         assert_eq!(
             apply(&dux, &planned).unwrap(),
-            "The sidebar now sorts by \"manual\".\n"
+            "Agent list now sorted by manual.\n"
         );
         let posts = posts(&dux);
         assert_eq!(posts.len(), 1, "{posts:?}");
-        assert!(posts[0].path.starts_with("/api/v1/sidebar/order"));
-        assert_eq!(body(&posts[0])["sort"], "manual");
-        assert_eq!(body(&posts[0])["expected_sort"], "active");
+        assert!(posts[0].path.starts_with("/api/v1/ui/agent-sort"));
+        assert_eq!(body(&posts[0]), json!({ "sort": "manual" }));
     }
 
     #[test]
-    fn a_stale_sort_says_the_sort_was_not_changed() {
-        let dux = dux(Vec::new(), &[], "active", |seen| match seen.path.as_str() {
-            path if path.starts_with("/api/v1/sidebar/order") => {
-                Reply::json(409, r#"{"error":"changed","message":"The list changed."}"#)
-            }
-            _ => Reply::json(202, RECORD),
-        });
-        let planned = agents_sort(&dux.client, "name").unwrap();
+    fn a_sort_the_dux_refuses_exits_with_its_reason() {
+        const REFUSED: &str = r#"{"id":"op-1","kind":"sidebar.sort","state":"failed","message":"Unknown agent sort mystery. Expected one of: active.","created":[],"removed":[],"parts":[]}"#;
+        let dux = dux(Vec::new(), &[], "active", |_| Reply::json(202, REFUSED));
+        let planned = agents_sort(&dux.client, "mystery").unwrap();
         let refused = apply(&dux, &planned).unwrap_err();
         assert_eq!(refused.exit, Exit::Failed);
         assert!(
-            refused.message.contains("the sort was not changed")
-                && refused.message.contains("Run the command again"),
+            refused.message.contains("Unknown agent sort mystery."),
             "{}",
             refused.message
         );
