@@ -24,7 +24,6 @@ export function DormantTabSurface({
         sessionId={sessionId}
         tabId={tabId}
         provider={provider}
-        lastRunFailed
         lastRunVerdict={lastRunVerdict}
       />
     )
