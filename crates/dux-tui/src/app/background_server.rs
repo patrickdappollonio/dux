@@ -791,7 +791,11 @@ impl App {
         ))
         .resolve_in_handler(move |outcome: &dux_core::config::TailscaleModeOutcome| {
             let report = outcome.report(mode);
-            crate::app::worktree_manager::report_final(report.warning, report.message)
+            if report.warning {
+                dux_core::engine::Final::warning(report.message)
+            } else {
+                dux_core::engine::Final::info(report.message)
+            }
         });
         let pending = self.engine.begin_status_op(&op);
         self.apply_reaction(EventReaction::Status(pending));
