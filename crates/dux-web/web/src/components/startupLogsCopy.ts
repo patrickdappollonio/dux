@@ -1,11 +1,7 @@
 import { chip, type Prose } from "@/lib/prose"
 import type { StartupLogsScope } from "@/lib/store"
 
-// One dialog serves both scopes of `StartupCommandLogScope`, and only the
-// naming differs: the title says which entity and the subtitle says how wide
-// the list is, or an agent's runs and a project's would look identical. The
-// entity's name is a chip; the generic noun standing in for a missing one is
-// prose.
+/** Copy for `StartupLogsDialog` across `StartupCommandLogScope` variants; missing entity names fall back to plain prose rather than chips. */
 export function startupLogsCopy(
   scope: StartupLogsScope,
   projectName: string | undefined,

@@ -178,7 +178,6 @@ describe("assembleFlatTerminals", () => {
     ]
     const flat = assembleFlatTerminals(terminals, sessions, [], projectName)
     expect(flat[0].ownerLabel).toBe("Login flow@Web App")
-    // Untitled agent falls back to its branch name, still at its project.
     expect(flat[1].ownerLabel).toBe("s2-branch@Web App")
   })
 
@@ -211,7 +210,6 @@ describe("assembleFlatTerminals", () => {
   })
 })
 
-// The search over the assembled terminals, with BOTH kinds of owner present.
 describe("the flat terminal list pipeline with both owners", () => {
   const projectName = (id: string) => ({ p1: "Web App", p2: "API" })[id] ?? id
   const sessions = [
@@ -221,7 +219,6 @@ describe("the flat terminal list pipeline with both owners", () => {
   const projects = [project({ id: "p1" }), project({ id: "p2" })]
 
   const terminals = [
-    // Project p1's own terminal.
     term({
       id: "t-p1",
       owner: { kind: "project", project_id: "p1" },
@@ -230,10 +227,6 @@ describe("the flat terminal list pipeline with both owners", () => {
       created_at: "2026-07-17T12:00:20Z",
       updated_at: "2026-07-17T12:00:05Z",
     }),
-    // Project p2's own terminal, being typed into, no foreground app (so it
-    // falls back to its label for the name sort). The hot pair is deliberately
-    // one terminal of EACH owner, so the active float has to cross the owner
-    // grouping in both its halves.
     term({
       id: "t-p2",
       owner: { kind: "project", project_id: "p2" },
@@ -244,7 +237,6 @@ describe("the flat terminal list pipeline with both owners", () => {
       created_at: "2026-07-17T12:00:00Z",
       updated_at: "2026-07-17T12:00:20Z",
     }),
-    // s1's companion terminal, streaming.
     term({
       id: "t-s1",
       owner: { kind: "session", session_id: "s1" },
@@ -254,7 +246,6 @@ describe("the flat terminal list pipeline with both owners", () => {
       created_at: "2026-07-17T12:00:30Z",
       updated_at: "2026-07-17T12:00:30Z",
     }),
-    // s2's companion terminal, being typed into.
     term({
       id: "t-s2",
       owner: { kind: "session", session_id: "s2" },
@@ -265,7 +256,6 @@ describe("the flat terminal list pipeline with both owners", () => {
     }),
   ]
 
-  // Assemble for the owner labels, then filter by the query.
   function pipeline(query = ""): string[] {
     const assembled = assembleFlatTerminals(
       terminals,
@@ -354,7 +344,6 @@ describe("the flat terminal list with a standalone terminal in it", () => {
     )
     const solo = flat.find((f) => f.terminal.id === "t-solo")
     expect(solo?.ownerLabel).toBe("~/code")
-    // Truthfully empty: it belongs to no project, so there is no project tag.
     expect(solo?.projectName).toBe("")
     expect(solo?.owner).toEqual({ kind: "standalone" })
   })

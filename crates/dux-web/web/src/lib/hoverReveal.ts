@@ -3,11 +3,8 @@ import { ALWAYS_REVEALED_ON_TOUCH } from "./touchReveal"
 /** The row or pill whose hover and keyboard focus reveal its `⋯` wrapper. */
 export const REVEAL_ROW = "group/reveal"
 
-/**
- * The wrapper around a hover-revealed `⋯`, opened to the site's `--reveal-cap`
- * on hover, an open menu, keyboard focus in its row, and always under a coarse
- * pointer; its clip lifts while the `⋯` holds keyboard focus.
- */
+/** Hover/focus-revealed `⋯` wrapper; pair with `REVEAL_ROW` on the row and `--reveal-cap`
+ * for the open width. Stays revealed on touch and lifts overflow clipping on `:focus-visible`. */
 export const HOVER_REVEAL = [
   "flex shrink-0 items-center overflow-hidden transition-[max-width,opacity] duration-200 ease-out motion-reduce:transition-none",
   "max-w-0 opacity-0",
@@ -19,7 +16,7 @@ export const HOVER_REVEAL = [
   ALWAYS_REVEALED_ON_TOUCH,
 ].join(" ")
 
-/** Also reveals on mouse focus inside the row, for the rows that always have. */
+/** Opt-in modifier to also reveal on mouse focus (`:focus-within`). */
 export const REVEALED_ON_ANY_FOCUS =
   "group-focus-within/reveal:max-w-(--reveal-cap) group-focus-within/reveal:opacity-100"
 

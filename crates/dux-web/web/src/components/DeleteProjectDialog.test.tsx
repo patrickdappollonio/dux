@@ -4,8 +4,6 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 
 import type { DuxState } from "@/lib/store"
 
-// Override `useDux` (seeded spine + target) and spy the store actions the
-// dialog fires, while every other store export stays intact.
 let mockState: DuxState
 vi.mock("@/lib/store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/store")>()
@@ -109,8 +107,6 @@ describe("DeleteProjectDialog", () => {
     expect(screen.getByText(/worktrees on disk/)).toBeTruthy()
   })
 
-  // Refused while somebody else is attached to one of its terminals, it stays
-  // open naming them and deletes only through Delete anyway.
   it("dispatches the cascade delete on confirm, over who is attached only once they are named", async () => {
     seed("p1", [project1], [sessionA])
     deleteProject.mockResolvedValueOnce([

@@ -1,19 +1,5 @@
-// The one door every protected HTTP request goes through. It resolves the URL
-// (`apiBase.ts`), refuses to send while the page is signed out, blocked or
-// broken, and reports the contract's auth refusals to the gate. Everything else
-// (the status, the body, a network failure) reaches the caller exactly as
-// `fetch` would have handed it over.
-//
-// A SUCCESSFUL answer is always delivered, even when the session it was sent in
-// has ended since: the server did the work, and calling a completed mutation
-// interrupted would be a lie. Reads that could overwrite newer state are
-// already ordered by their own sequence guards in the store. What an ended
-// session's answer may NOT do is speak for the new one: its auth refusal is
-// not reported to the gate, because a 401 for the old cookie says nothing about
-// the session the user has just started.
-//
-// The public auth routes do not come through here (`authApi.ts`): they must
-// work while signed out, and their 401 means a wrong password.
+// Protected HTTP requests go through here (public auth routes in `authApi.ts` call `fetch` directly).
+// 2xx answers still deliver after a session ends; auth refusals from an ended session are not reported to the gate.
 
 import { apiUrl } from "./apiBase"
 import { brokenDetail, isAuthRequired, isBlocked, readErrorBody, str } from "./authErrors"
@@ -29,17 +15,11 @@ import { PAGE_HEADER, actingPageIds } from "./pageSeat"
 import { ROW_DRIVEN_STATUS } from "./rowDriven"
 import { takeoverRefusalFor } from "./takeoverFlight"
 
-/// A request that did not get to finish because the page is not signed in.
-/// `not_sent`: refused before it left, so nothing happened on the server.
-/// `refused`: the server answered that the session is gone, so nothing
-/// happened there either. Callers need not special-case it: the page is
-/// already showing the login, blocked or broken screen, and notifications are
-/// held while it does.
+// Thrown when the auth gate stops a request (`not_sent` before leaving, `refused` by the server).
+// Callers need not special-case it: the auth screen is already shown and notifications are held.
 export class AuthInterruptedError extends Error {
   readonly status = 401
   readonly reason: "not_sent" | "refused"
-  /// What the server said, for a refusal: the session is gone, the address is
-  /// blocked, or the auth config is broken. Null for a request never sent.
   readonly refusal: "signed_out" | "blocked" | "broken" | null
   constructor(
     reason: "not_sent" | "refused",
@@ -60,16 +40,12 @@ export function isAuthInterruption(e: unknown): e is AuthInterruptedError {
   return e instanceof AuthInterruptedError
 }
 
-/// For a helper that turns a thrown fetch into its own "could not reach the
-/// server" error: an auth interruption is not that, and must reach the caller as
-/// itself.
+// Re-throws auth interruptions inside catch blocks that otherwise wrap fetch errors.
 export function rethrowAuthInterruption(e: unknown): void {
   if (isAuthInterruption(e)) throw e
 }
 
-/// `init` naming the pages this tab acts as, on every request that is not a
-/// plain read: the server lets a change to a driven row through only for the
-/// page that drives it.
+// Attaches the acting-page header on writes so the server admits changes to rows this page drives.
 function namingThisPage(init: RequestInit): RequestInit {
   if (isRead(init)) return init
   const pages = actingPageIds().join(",")
@@ -83,7 +59,6 @@ function namingThisPage(init: RequestInit): RequestInit {
   return { ...init, headers }
 }
 
-/// Whether `init` is a plain read, which changes nothing and names no page.
 function isRead(init: RequestInit | undefined): boolean {
   const method = (init?.method ?? "GET").toUpperCase()
   return method === "GET" || method === "HEAD"
@@ -96,8 +71,7 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
   const held = isRead(init) ? null : takeoverRefusalFor(path)
   if (held !== null) {
     const refusal = await held
-    // The server's own status for a change to a driven row, so every caller
-    // reads this as it reads that refusal.
+    // Synthesize a driven-row Response so callers handle takeover refusal like the server's.
     if (refusal !== null) return new Response(refusal, { status: ROW_DRIVEN_STATUS })
     if (authPaused()) throw new AuthInterruptedError("not_sent")
   }

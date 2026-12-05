@@ -27,7 +27,6 @@ export function useProjectSearch(
   }, [rows, query])
   const pick = useSearchPick({
     query,
-    // A list without `onPick` has nothing for Enter to do.
     items: onPick ? filtered : [],
     keyOf: (row) => row.id,
     onPick: (row) => onPick?.(row.id),

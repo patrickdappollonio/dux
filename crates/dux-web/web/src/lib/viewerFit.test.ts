@@ -63,7 +63,6 @@ describe("viewerFontFit", () => {
   })
 
   it("is bound by the tighter of the two axes", () => {
-    // Plenty of width, half the height.
     const fit = viewerFontFit({
       ...base,
       available: { width: 4000, height: 24 * 17 * 0.5 },

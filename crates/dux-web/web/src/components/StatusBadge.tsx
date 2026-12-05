@@ -10,10 +10,8 @@ import {
 import type { SessionStatus } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
-// The one session-status badge, colour and icon mirroring the TUI. The colour
-// lives on the icon and label only, with no pill background. `bg-transparent` is
-// explicit because the base Badge's default variant would otherwise show its
-// `bg-primary` through.
+// `bg-transparent` overrides `Badge`'s default `bg-primary` fill so only the
+// icon and label carry status color.
 const STATUS: Record<
   SessionStatus,
   { className: string; Icon: typeof Circle; fill: boolean; label: string }
@@ -44,21 +42,15 @@ export function StatusBadge({
   working = false,
 }: {
   status: SessionStatus
-  // Compact mode for tight rows (the sidebar): show just the colored icon and
-  // reveal the label in a tooltip on hover, so long agent names keep their room.
+  // Show only the colored icon, with the label in a hover tooltip.
   iconOnly?: boolean
-  // Extends an active badge's label while the agent streams output. The motion
-  // cues for working live on the agent row, so the badge stays calm. Honored for
-  // the active status only.
+  // Appends ", working" and pulses the dot; honored for "active" status only.
   working?: boolean
 }) {
   const s = STATUS[status]
   const streaming = status === "active" && working
   const label = streaming ? `${s.label}, working` : s.label
 
-  // Status icons rest slightly transparent, being quiet metadata. Only the active
-  // dot pulses its opacity while the agent works, settling back to the resting
-  // value when work stops (see .agent-status-dot in index.css).
   const dotClass = cn(
     "size-2.5 agent-status-dot",
     s.fill && "fill-current",

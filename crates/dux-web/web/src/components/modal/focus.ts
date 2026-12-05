@@ -23,7 +23,6 @@ export interface FocusParts {
   /** The pointer is a finger, so a focused text field would raise the keyboard. */
   coarse: boolean
   popup: HTMLElement
-  /** Null when the modal has no body. */
   body: HTMLElement | null
   /** The caller's `initialFocus`, when it names something on screen. */
   named: HTMLElement | null
@@ -34,14 +33,8 @@ export interface FocusParts {
   closeControl: HTMLElement | null
 }
 
-/** What takes focus when a modal opens or changes step, or null to leave
- * focus where a control inside the modal already took it. The pointer decides
- * whether a text field may be it; the layout plays no part.
- *
- * Under a fine pointer focus always lands on a real control, so a keyboard
- * user sees a ring. A form with no field takes its Cancel, as a confirm does:
- * it is there from the first frame and loses nothing, where the body's first
- * control may be a row that has not loaded yet or one that commits. */
+/** Chooses initial focus on modal open or step change, or `null` to keep focus on an
+ * inner control. Pointer coarseness (not layout) blocks text inputs; fieldless forms fall back to Cancel. */
 export function focusTarget(parts: FocusParts): HTMLElement | null {
   const { kind, coarse, popup, body, named, safeButton, search, closeControl } = parts
   if (kind === "confirm") return safeButton ?? popup

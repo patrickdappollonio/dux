@@ -1,14 +1,9 @@
-// What this device remembers about each agent's stack: the layout it was last
-// left in, the part a phone last showed, and the dock terminal last in front. Per device and per agent, in the
-// browser's own storage, because it is a view preference rather than a fact
-// about the agent. Every access is guarded: private mode or blocked site data
-// throws, and losing the memory costs only the convenience.
+// Per-device, per-agent stack view state stored in `localStorage` (best-effort if storage throws).
 
 import type { ComputerLayout, PhoneView } from "./layoutModel"
 
 export interface StackMemory {
   layout: ComputerLayout | null
-  /** The part a phone last showed: the agent or its terminals. */
   view: PhoneView | null
   terminal: string | null
   /** The provider tab last on top of the agent's stack. */
@@ -43,7 +38,6 @@ export function readStackMemory(sessionId: string): StackMemory {
       tab: typeof tab === "string" ? tab : null,
     }
   } catch {
-    // A half-written or foreign entry is no memory at all.
     return empty
   }
 }

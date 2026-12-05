@@ -1,30 +1,19 @@
-// Pure layout rules for an agent's stack: its provider-tab terminal (the
-// "agent" part) above a dock of its companion terminals (the "dock" part). A
-// computer shows the two as a vertical split; a phone shows one at a time. This
-// module decides what the stack looks like and holds no state of its own: the
-// caller owns the remembered values and passes them in.
+// Stateless layout rules for an agent pane and its companion-terminal dock on computer and phone.
 
 import { agentRowVisual } from "./agentRow"
 import { shouldShowTabStrip } from "./agentTabs"
 import { terminalStateWord } from "./flatTerminals"
 import type { AgentTabView, SessionView, TerminalView } from "./types"
 
-/** A computer's stack: agent maximized, both parts, or terminal maximized. */
 export type ComputerLayout = "agent" | "split" | "terminal"
 
-/** A phone shows one part of the stack at a time. */
 export type PhoneView = "agent" | "terminals"
 
 export type StackPart = "agent" | "dock"
 
-/** The controls the dock strip and the floating pill offer on a computer. */
 export type LayoutAction = "hideTerminals" | "maximizeTerminal" | "restore"
 
-/**
- * The layout after `action`. An action that is not offered in `layout` (hiding
- * terminals that are already hidden, restoring a split) leaves it unchanged
- * rather than guessing what the press meant.
- */
+/** Applies `action` to `layout`, returning `layout` unchanged when the action does not apply. */
 export function applyLayoutAction(
   layout: ComputerLayout,
   action: LayoutAction,
@@ -40,31 +29,22 @@ export function applyLayoutAction(
   }
 }
 
-/** The layout a stopped agent comes back in when it is started. */
 export function layoutOnStart(
   remembered: ComputerLayout | null | undefined,
 ): ComputerLayout {
   return remembered ?? "split"
 }
 
+/** Stack height shares and fold thresholds, in percent (0–100). */
 export interface DividerShares {
-  /** The agent part's share of the stack height, in percent. */
   agentShare: number
-  /** The dock's share of the stack height, in percent. */
   dockShare: number
-  /** The smallest share the agent part may keep before it folds, in percent. */
   agentMin: number
-  /** The smallest share the dock may keep before it folds, in percent. */
   dockMin: number
 }
 
-/**
- * The layout a divider position folds into, or null while both parts keep
- * their minimum and the stack stays split. Dragging a part below its minimum
- * folds it away and maximizes the other, so a squeezed part never renders at a
- * size too small to use. The dock is checked first, so a stack too short for
- * both minimums keeps the agent.
- */
+/** Returns the folded layout when a part drops below its minimum share, or null to stay split.
+ * Checks the dock first so a stack too short for both minimums keeps the agent. */
 export function foldForDivider(
   shares: DividerShares,
 ): Exclude<ComputerLayout, "split"> | null {
@@ -73,22 +53,14 @@ export function foldForDivider(
   return null
 }
 
-/**
- * Whether a divider release's ratio is worth remembering. A release that
- * folded a part says "hide this", not "this is the split I want", and storing
- * it would make the next restore come back at a size that folds again.
- */
+/** Returns true only when release stayed split; persisting a folded ratio would re-fold on restore. */
 export function shouldPersistDividerRatio(
   fold: ComputerLayout | null,
 ): boolean {
   return fold === null
 }
 
-/**
- * Whether the stack's two strips (the agent's provider strip and the dock
- * strip) are shown. They show together or not at all, so the agent part and
- * the dock always line up under strips of the same height.
- */
+/** Mirrors `dux_core::agent_tabs::strips_shown`; both strips show together so heights align. */
 export function shouldShowStackStrips(
   tabs: AgentTabView[],
   terminalCount: number,
@@ -99,7 +71,6 @@ export function shouldShowStackStrips(
 
 export interface PhoneViewInputs {
   terminalCount: number
-  /** The address names one of the agent's terminals, with or without a tab. */
   addressNamesTerminal: boolean
   /** The agent's first tab is not running. */
   agentStopped: boolean
@@ -107,13 +78,8 @@ export interface PhoneViewInputs {
   remembered: PhoneView | null | undefined
 }
 
-/**
- * Which part a phone opens on. An address naming a terminal opens the
- * terminals even when that terminal is gone, so its not-found screen is what
- * shows rather than a quiet fallback to the agent. A stopped agent with a
- * terminal still running opens on the terminals, because that is the only part
- * with anything live in it.
- */
+/** Chooses the initial phone view; a URL naming a missing terminal still opens `"terminals"`
+ * so its not-found screen renders instead of falling back to the agent. */
 export function resolvePhoneView(inputs: PhoneViewInputs): PhoneView {
   if (inputs.addressNamesTerminal) return "terminals"
   if (inputs.terminalCount === 0) return "agent"
@@ -121,26 +87,15 @@ export function resolvePhoneView(inputs: PhoneViewInputs): PhoneView {
   return inputs.remembered ?? "agent"
 }
 
-/** The state a phone's agent/terminals switch shows for the part it points
- * to. */
 export type PartCue = "attention" | "working" | "plain"
 
 export interface PhoneSwitch {
-  /** The part a press brings on screen, which is the icon it wears. */
   shows: PhoneView
-  /** How many terminals the agent has, shown beside the terminal icon. */
   count: number | null
   cue: PartCue
 }
 
-/**
- * What the switch between an agent and its terminals shows, or null when the
- * agent has no terminal to switch to. It points at the part that is not on
- * screen and carries that part's state, read off the list's own ladder for
- * that part (`agentRowVisual`, `terminalStateWord`): needs-you over working,
- * and a part being typed into is not working. Terminals have no needs-you
- * state.
- */
+/** Model for the phone agent/terminals switch targeting the off-screen part, or null with no terminals. */
 export function phoneSwitch(
   view: PhoneView,
   session: Pick<SessionView, "needs_attention" | "status" | "working" | "typing">,
@@ -161,37 +116,22 @@ export function phoneSwitch(
   return { shows: "agent", count: null, cue }
 }
 
-/**
- * What the agent's tab on top is doing, as far as mounting it goes:
- *   - "live": its process is running, so a socket only attaches.
- *   - "startsOnSight": dormant, and the dormant-card rule says showing it
- *     starts it (a healthy first tab, as selecting an agent does today).
- *   - "dormant": dormant, and nothing that opens the stack may start it.
- */
+/** Mounting behavior for the agent's active tab: `"live"` attaches, `"startsOnSight"`
+ * starts when shown, and `"dormant"` stays on its card until started explicitly. */
 export type AgentTabState = "live" | "startsOnSight" | "dormant"
 
-/** The layout or phone view the stack is in, as resolved by the functions
- * above. They fall back to the agent alone when there is no dock, except for
- * an address naming a terminal that is gone, which opens the dock so its
- * not-found screen lands where the terminal would be. */
 export type StackPresentation = (
   | { surface: "computer"; layout: ComputerLayout }
   | { surface: "phone"; view: PhoneView }
 ) & { agentTab: AgentTabState }
 
 export type StackParts = Record<StackPart, boolean> & {
-  /** Whether the agent part may hold a live socket. Subscribing to a dormant
-   * tab's pty LAUNCHES it whether or not the pane is on screen, so a dormant
-   * tab gets its card instead of a socket unless it is on screen and showing
-   * it is what starts it. */
+  /** Whether the agent pane may open a PTY socket; subscribing launches a dormant PTY even
+   * off-screen, so `"startsOnSight"` only gets a socket while the agent part is visible. */
   agentLiveSocket: boolean
 }
 
-/**
- * Which parts are on screen. A part that is off screen may stay mounted, but
- * it raises no attention of its own and makes no first claim of a row: nobody
- * can see it, so it must not act as if somebody were looking at it.
- */
+/** Visibility and socket gating for mounted stack parts; off-screen parts must not claim a row or raise attention. */
 export function partsOnScreen(presentation: StackPresentation): StackParts {
   const shown = shownParts(presentation)
   const agentLiveSocket =
@@ -218,7 +158,6 @@ function shownParts(
 }
 
 export interface StackOpeningInputs {
-  /** The terminal the address names, if it names one. */
   addressTerminal: string | null | undefined
   rememberedTerminal: string | null | undefined
   rememberedLayout: ComputerLayout | null | undefined
@@ -230,24 +169,16 @@ export interface StackOpeningInputs {
 }
 
 export interface StackOpening {
-  /** The dock terminal in front, or null when there is none to show. */
   activeTerminal: string | null
-  /** The address named a terminal that is gone; the UI says so. */
   terminalNotFound: boolean
   layout: ComputerLayout
-  /** What the remembered dock terminal should be after opening. */
   rememberTerminal: string | null
-  /** A bare agent address resolved to a remembered terminal and should be
-   * rewritten in place (replace, never push) to name it. */
+  /** True when a bare agent URL resolved to a remembered terminal and should replace history in place. */
   rewriteAddress: boolean
 }
 
-/**
- * How an agent's stack opens. The address is a position and wins over memory;
- * memory is a convenience, so a remembered terminal that is gone is forgotten
- * quietly while an address naming a gone terminal is reported, never quietly
- * redirected to another one.
- */
+/** Resolves initial dock terminal and layout; URL address wins over remembered state.
+ * A missing remembered terminal is dropped, while a missing URL terminal sets `terminalNotFound`. */
 export function resolveStackOpening(inputs: StackOpeningInputs): StackOpening {
   const live = inputs.dockTerminals
   const named = inputs.addressTerminal ?? null
@@ -280,8 +211,7 @@ export function resolveStackOpening(inputs: StackOpeningInputs): StackOpening {
   }
 }
 
-// A named terminal opens at least the split even when it turned out to be
-// gone, so the not-found screen lands where the terminal would have been.
+// Keep the dock open for a URL-named terminal even if missing, so the not-found screen renders.
 function openingLayout(
   inputs: StackOpeningInputs,
   addressNamesTerminal: boolean,
@@ -294,15 +224,8 @@ function openingLayout(
   return inputs.rememberedLayout ?? "split"
 }
 
-/**
- * The part typing goes to: the one chosen, while it is still a part of the
- * stack and on screen, else the first part on screen, else none: a part off
- * screen is never where typing goes, so with nothing typeable on screen no part
- * takes focus or renders input rows, and the chosen target stays. One
- * rule, read by the stack that routes the keystrokes and by the agent's screen
- * that hands the answer back to the store, so the header's controls, the top
- * menu and the stack never disagree about where typing goes.
- */
+/** Resolves the active typing target: `chosen` if still on screen, else the first on-screen part or null.
+ * Shared by keystroke routing and header/menu state so off-screen parts never receive input. */
 export function stackTypingTarget(
   parts: readonly { id: string; onScreen?: boolean }[],
   chosen: string | null,

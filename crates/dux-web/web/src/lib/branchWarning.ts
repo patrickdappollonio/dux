@@ -1,14 +1,7 @@
-// The branch sentences a delete confirmation shows beside its "also delete the
-// branch" box: the box's label, and why a branch dux did not create deserves a
-// second look. Shared by the agent-delete dialog and the worktree manager's
-// left-over folder dialog, which offer the same choice about the same kind of
-// branch.
+// Delete-dialog copy for branch provenance warnings and the "also delete branch" checkbox.
 
 import { chip, type Prose } from "@/lib/prose"
 
-// Why a branch predates the agent, one clause per provenance; an unrecognized
-// provenance gets its own, since nothing here can claim the branch is older.
-// `subject` names the branch once there are two on screen.
 function existedBeforeSentence(provenance: string, subject: Prose): Prose {
   if (provenance === "adopted")
     return [...subject, " came with the worktree this agent adopted."]
@@ -16,9 +9,7 @@ function existedBeforeSentence(provenance: string, subject: Prose): Prose {
   return [...subject, " existed before the agent."]
 }
 
-// The predates sentence for `branches`, or `null` for a branch dux created.
-// With two branches the second is the one the agent was born on, which is the
-// one its provenance describes, so it is named; with one it is "This branch".
+// With two branches, `branches[1]` is the agent's birth branch whose provenance is being described.
 export function predatesSentence(
   provenance: string,
   branches: string[],
@@ -30,8 +21,6 @@ export function predatesSentence(
   )
 }
 
-// The branch checkbox's label, naming EVERY branch the tick would delete: a box
-// promising one deletion and performing two takes consent it was not given.
 export function branchCheckboxLabel(branches: string[]): Prose {
   if (branches.length === 0) return []
   if (branches.length === 1) return ["Also delete the branch ", chip(branches[0])]

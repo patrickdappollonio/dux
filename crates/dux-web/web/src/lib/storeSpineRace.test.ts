@@ -36,7 +36,6 @@ let spineResolvers: ((body: Spine) => void)[] = []
 let workspaceClockHeader: string | null = null
 
 const fetchMock = vi.fn(async (url: string) => {
-  // The public status route answers as every dux does: no password here.
   if (String(url).includes("/api/v1/auth/status")) {
     return new Response(
       JSON.stringify({ password_set: false, required_here: false, signed_in: false }),
@@ -45,7 +44,6 @@ const fetchMock = vi.fn(async (url: string) => {
   }
   const u = String(url)
   if (u.includes("/api/v1/workspace")) {
-    // Park until the test resolves this specific call with a body.
     const body = await new Promise<Spine>((resolve) => {
       spineResolvers.push(resolve)
     })
@@ -104,7 +102,6 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-// Wait until a spine fetch has parked (its resolver is registered).
 async function waitForResolvers(count: number): Promise<void> {
   await vi.waitFor(() => {
     expect(spineResolvers.length).toBeGreaterThanOrEqual(count)

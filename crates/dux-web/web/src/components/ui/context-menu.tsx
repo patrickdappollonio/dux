@@ -13,12 +13,9 @@ import {
 } from "@/components/ui/popupSheet"
 import { ChevronRightIcon, CheckIcon } from "lucide-react"
 
-// An open context menu closes on the browser's Back, the way Escape closes it
-// (`useBackDismiss`).
 function ContextMenu({ ...props }: ContextMenuPrimitive.Root.Props) {
   const back = useBackDismiss(props)
-  // Whether a finger is down is only knowable from before the menu opens, so
-  // the watch starts with the first menu on the page (`lib/openingTouch.ts`).
+  // Starts tracking touches on mount so a finger already down when the menu opens is detected.
   React.useEffect(() => trackTouches(), [])
   return <ContextMenuPrimitive.Root data-slot="context-menu" {...props} {...back} />
 }
@@ -63,18 +60,8 @@ function ContextMenuContent({
     "align" | "alignOffset" | "side" | "sideOffset" | "anchor"
   >) {
   const isMobile = useIsMobile()
-  // The same close-focus rule as the dropdown: a dialog that an item opened
-  // keeps the focus it took. Inert until a caller names a `finalFocus`, so a
-  // menu that names none closes exactly as it did.
   const [attachPopup, closeFocus] = usePopupFinalFocus(finalFocus)
   if (isMobile) {
-    // On a phone a long press opens the menu as the same bottom sheet every
-    // dropdown becomes there (ui/popupSheet.ts), rather than a popup floating
-    // where the finger was. Only the geometry differs: the root is modal on
-    // every device already, so the backdrop is where a tap outside lands, as
-    // the invisible one was before, and focus and Back are unchanged. The
-    // finger that opened it is often still over an item, so the guard makes
-    // that touch choose nothing (`lib/openingTouch.ts`).
     return (
       <ContextMenuPrimitive.Portal>
         <ContextMenuPrimitive.Backdrop
@@ -164,8 +151,6 @@ function ContextMenuItem({
       data-slot="context-menu-item"
       data-inset={inset}
       data-variant={variant}
-      // Every row here takes `DropdownMenuItem`'s heights: 44px below md, 40px
-      // for a finger at md and up, compact only for a fine pointer at md and up.
       className={cn(
         "group/context-menu-item relative flex min-h-11 cursor-default items-center gap-1.5 rounded-md px-1.5 py-1 text-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground data-inset:pl-7 md:pointer-coarse:min-h-10 md:not-pointer-coarse:min-h-0 data-[variant=destructive]:text-destructive data-[variant=destructive]:focus:bg-destructive/10 data-[variant=destructive]:focus:text-destructive dark:data-[variant=destructive]:focus:bg-destructive/20 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 focus:*:[svg]:text-accent-foreground data-[variant=destructive]:*:[svg]:text-destructive",
         className

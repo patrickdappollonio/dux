@@ -7,9 +7,7 @@ import {
   useDux,
 } from "@/lib/store"
 
-// Confirms switching a project's SOURCE checkout back to its default branch, which
-// moves HEAD in a shared checkout. The server decides the target branch, so the
-// copy describes the action generically.
+// Server resolves the default branch, so the dialog copy omits the branch name.
 export function CheckoutDefaultBranchDialog() {
   const { checkoutDefaultBranchTarget, spine } = useDux()
 
@@ -28,7 +26,6 @@ export function CheckoutDefaultBranchDialog() {
     <Modal
       kind="confirm"
       open={checkoutDefaultBranchTarget !== null}
-      // Checking out a branch of a project that no longer exists is moot.
       vanished={project === undefined}
       onClose={closeCheckoutDefaultBranch}
       title="Check out default branch?"
@@ -36,7 +33,6 @@ export function CheckoutDefaultBranchDialog() {
         checkoutDefaultBranchProse(name, project?.leading_branch ?? null),
       )}
       cancelLabel="Cancel"
-      // The terminal UI's confirm button reads the same.
       confirm={{ label: "Check out default branch", tone: "primary", onSelect: handleConfirm }}
     />
   )

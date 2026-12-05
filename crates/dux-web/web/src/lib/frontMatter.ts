@@ -1,38 +1,22 @@
-// A deliberately small YAML front-matter reader for the editor's markdown
-// preview, which renders the leading `--- … ---` block as a key/value table the
-// way GitHub does.
-//
-// Not a YAML implementation: it reads the subset front matter is written in
-// (scalars, quoted strings, flow and block lists, one level of nested map) and
-// shows anything else as raw text. It never throws and never drops text: an
-// unreadable value is displayed verbatim, and a block that yields no rows is
-// reported through `unreadable`, since the block is stripped from the body
-// either way. Anchors, aliases, tags, multi-document streams, flow maps and
-// deeper nesting are raw text; a comment is stripped only after a space on an
-// unquoted scalar, the form YAML itself requires.
+// Minimal YAML front-matter reader for markdown preview: handles scalars, lists, and one-level maps.
+// Unsupported constructs fall back to raw text without throwing or dropping content.
 
 export type FrontMatterScalar = string | number | boolean | null
 export type FrontMatterValue = FrontMatterScalar | FrontMatterScalar[]
 
 export interface FrontMatterRow {
-  // Display key. A nested map contributes one row per leaf, keyed `parent.child`.
+  // Nested maps flatten one level to `parent.child`.
   key: string
   value: FrontMatterValue
 }
 
 export interface FrontMatterSplit {
   rows: FrontMatterRow[]
-  // The block's own text, when it holds content that produced no rows. The
-  // caller shows it verbatim, or the stripped block's text is lost.
+  // Raw block text when non-empty front matter yielded no rows; callers display it verbatim.
   unreadable: string | null
-  // The document with the front-matter block removed, ready for the markdown
-  // renderer.
   body: string
 }
 
-// Split a document into its front-matter rows and its markdown body, or null
-// when there is no front matter. Front matter exists only when the document's
-// FIRST line is exactly `---` and a later line is exactly `---` or `...`.
 export function splitFrontMatter(content: string): FrontMatterSplit | null {
   const lines = stripByteOrderMark(content).split("\n").map(stripCarriageReturn)
   if (lines.length === 0) return null
@@ -57,8 +41,7 @@ export function splitFrontMatter(content: string): FrontMatterSplit | null {
   }
 }
 
-// Parse the lines BETWEEN the fences. Exported for tests and so a caller with
-// its own extraction can reuse the value reader.
+// Parses lines between opening and closing front-matter fences.
 export function parseFrontMatterBlock(lines: string[]): FrontMatterRow[] {
   const rows: FrontMatterRow[] = []
   let i = 0
@@ -85,16 +68,13 @@ export function parseFrontMatterBlock(lines: string[]): FrontMatterRow[] {
   return rows
 }
 
-// Render one value the way the table shows it. Lists join inline with commas,
-// which is what GitHub does with front-matter arrays.
 export function formatFrontMatterValue(value: FrontMatterValue): string {
   if (Array.isArray(value)) return value.map(formatScalar).join(", ")
   return formatScalar(value)
 }
 
 function formatScalar(value: FrontMatterScalar): string {
-  // An absent value is an empty cell. The word "null" in a table reads as a
-  // value the author wrote, and usually they wrote nothing at all.
+  // Render null as empty rather than "null" so omitted values do not look authored.
   if (value === null) return ""
   if (typeof value === "boolean") return value ? "true" : "false"
   if (typeof value === "number") return String(value)
@@ -137,8 +117,6 @@ function pushEntry(
   rows.push({ key, value: rawText(block) })
 }
 
-// One level of nesting becomes `parent.child` rows. A child that itself opens a
-// deeper block keeps that block as raw text rather than growing a third column.
 function readNestedMap(parent: string, block: string[]): FrontMatterRow[] {
   const base = indentOf(block.find((line) => !isIgnorable(line)) ?? "")
   const rows: FrontMatterRow[] = []
@@ -149,12 +127,9 @@ function readNestedMap(parent: string, block: string[]): FrontMatterRow[] {
       i += 1
       continue
     }
-    // Deeper lines are consumed as a child's own block below, so anything left
-    // at a different indent is a mis-indented sibling: bail rather than drop it.
+    // Mis-indented sibling; bail out so the caller falls back to raw text instead of dropping lines.
     if (indentOf(line) !== base) return []
     const entry = splitKey(line)
-    // Neither an entry at this level nor a continuation: give up on the whole
-    // block, so the caller shows its text rather than a table missing rows.
     if (entry === null) return []
     const inner = childBlock(block, i + 1, base)
     const held = nestedEntryValue(entry.rest, trimBlankEdges(inner))
@@ -165,8 +140,6 @@ function readNestedMap(parent: string, block: string[]): FrontMatterRow[] {
   return rows
 }
 
-// The lines belonging to the entry above `from`: everything indented deeper than
-// the level's own base, blank lines included, up to the next sibling.
 export function childBlock(block: string[], from: number, base: number): string[] {
   const inner: string[] = []
   let j = from
@@ -177,9 +150,7 @@ export function childBlock(block: string[], from: number, base: number): string[
   return inner
 }
 
-// The value of one nested entry, wrapped so a genuine `null` value stays
-// distinguishable from a block this reader cannot flatten, which comes back as
-// null and sends the caller to raw text.
+// Returns `null` when the block cannot be flattened (distinguished from `{ value: null }`).
 export function nestedEntryValue(
   rest: string,
   block: string[],
@@ -193,9 +164,7 @@ export function nestedEntryValue(
   return { value: rawText(block) }
 }
 
-// A block list of plain scalars, or null when it is something else: a list of
-// maps whose continuation lines this would drop, or a `-b` that is not an item
-// at all. Null means the caller shows the block's raw text.
+// Returns null if any non-ignorable line is not a plain `- ` item, falling back to raw text.
 function readBlockList(block: string[]): FrontMatterScalar[] | null {
   const items: FrontMatterScalar[] = []
   for (const line of block) {
@@ -225,8 +194,6 @@ function parseScalarOrList(text: string): FrontMatterValue {
   return flow === null ? parseScalar(text) : flow
 }
 
-// `[a, b, "c, d"]`. Returns null when the text is not a well-formed flow list,
-// so the caller falls back to showing it as a plain string.
 function parseFlowList(text: string): FrontMatterScalar[] | null {
   if (!text.startsWith("[") || !text.endsWith("]")) return null
   const inner = text.slice(1, -1).trim()
@@ -235,9 +202,7 @@ function parseFlowList(text: string): FrontMatterScalar[] | null {
   return items === null ? null : items.map((item) => parseScalar(item.trim()))
 }
 
-// The comma-separated items inside a flow list's brackets, quoted commas kept
-// whole. Null when the text is not a flat list of scalars: an unterminated
-// quote, or a nested list or map, whose own commas this would split on.
+// Splits top-level comma items inside a flow list; returns null on unterminated quotes or nested brackets.
 export function splitFlowItems(inner: string): string[] | null {
   const items: string[] = []
   let current = ""
@@ -274,15 +239,12 @@ function isFlowBracket(ch: string): boolean {
   return ch === "[" || ch === "]" || ch === "{" || ch === "}"
 }
 
-// A single YAML scalar. Anything this does not recognize is its own text, which
-// is the fallback that keeps the table honest instead of empty.
 export function parseScalar(text: string): FrontMatterScalar {
   const trimmed = text.trim()
   const quoted = unquote(trimmed)
   if (quoted !== null) return quoted
   const bare = stripTrailingComment(trimmed)
-  // A quoted scalar may carry a trailing comment, which leaves the quotes on the
-  // end of `trimmed`: retry the unquote once the comment is off.
+  // Retry unquoting once a trailing comment is stripped from the end of a quoted scalar.
   const quotedBeforeComment = bare === trimmed ? null : unquote(bare)
   if (quotedBeforeComment !== null) return quotedBeforeComment
   if (bare === "" || bare === "~") return null
@@ -291,15 +253,12 @@ export function parseScalar(text: string): FrontMatterScalar {
   if (/^(false|no|off)$/i.test(bare)) return false
   if (/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(bare)) {
     const n = Number(bare)
-    // Only when the number survives the round trip: `007`, `1.10` and `-0` come
-    // back different, and the table must show what the author wrote.
+    // Keep numbers as strings when JS formatting alters them (e.g. "007", "1.10", "-0").
     if (Number.isFinite(n) && String(n) === bare) return n
   }
   return bare
 }
 
-// A fully quoted scalar, unescaped. Returns null when the text is not one, so a
-// value with a stray quote in it stays raw rather than being mangled.
 function unquote(text: string): string | null {
   if (text.length < 2) return null
   const q = text[0]
@@ -310,8 +269,6 @@ function unquote(text: string): string | null {
     if (/(^|[^'])'($|[^'])/.test(inner)) return null
     return inner.replace(/''/g, "'")
   }
-  // A double-quoted scalar may contain escaped quotes; an unescaped one means
-  // the text is not a single quoted scalar.
   let out = ""
   for (let i = 0; i < inner.length; i += 1) {
     const ch = inner[i]
@@ -327,8 +284,7 @@ function unquote(text: string): string | null {
   return out
 }
 
-// YAML ends an unquoted scalar at ` #`. The leading space matters: it is what
-// keeps `http://host/page#anchor` intact.
+// YAML requires whitespace before `#`, keeping URL fragments like `http://host/page#anchor` intact.
 function stripTrailingComment(text: string): string {
   const at = text.search(/\s#/)
   return at === -1 ? text : text.slice(0, at).trimEnd()
@@ -384,8 +340,6 @@ function trimBlankEdges(lines: string[]): string[] {
   return lines.slice(start, end)
 }
 
-// An editor that writes a BOM puts it before the opening fence, where it would
-// otherwise make the first line something other than `---`.
 function stripByteOrderMark(content: string): string {
   return content.startsWith("﻿") ? content.slice(1) : content
 }

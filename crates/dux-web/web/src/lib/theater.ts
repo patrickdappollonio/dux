@@ -1,12 +1,5 @@
-// Theater mode: the one-pane, no-chrome layout for a terminal surface. The pure
-// rules live here (the memory key, the Escape verdict, how the mode rides the
-// address); the store owns the live flag and the URL write. It hides the top
-// chrome only, so the message box and the key row stay, and it shows the part
-// typing goes to alone (`agentStackModel.ts`).
-//
-// Theater is not the browser's Fullscreen API: Android hard-clips a
-// fullscreen page against the keyboard-shrunk viewport, and what is reclaimed
-// here is dux's own chrome, which no system mode could give back.
+// Pure rules for theater mode (memory keys, Escape exit, route eligibility).
+// Uses dux's own chrome instead of the Fullscreen API, which Android clips against the keyboard.
 
 import type { SelectedTarget } from "./store"
 import { matchOwner } from "./terminalOwner"
@@ -15,16 +8,12 @@ import { terminalRowOf } from "./terminals"
 /** The `localStorage` key prefix every row's theater memory is filed under. */
 export const THEATER_STORAGE_PREFIX = "dux:theater:"
 
-/**
- * A row of the agents list, which is what theater is remembered for: an agent,
- * a terminal row, or a project or standalone terminal no row is known for.
- */
+/** An agents-list row that theater memory is keyed by. */
 export type TheaterRow =
   | { kind: "agent"; sessionId: string }
   | { kind: "terminal-row"; rowId: string }
   | { kind: "terminal"; terminalId: string }
 
-/** The key a row's theater memory lives at. */
 export function theaterRowKey(row: TheaterRow): string {
   switch (row.kind) {
     case "agent":
@@ -36,11 +25,8 @@ export function theaterRowKey(row: TheaterRow): string {
   }
 }
 
-/**
- * The row a focused part belongs to, or `null` when nothing is focused. Every
- * tab of an agent and of a terminal row answers with its row, so switching
- * between them never enters or leaves theater.
- */
+/** Maps a focused target to its agents-list row so switching tabs inside an agent
+ * or terminal row keeps theater state unchanged. */
 export function theaterRow(target: SelectedTarget | null): TheaterRow | null {
   if (!target) return null
   if (target.kind === "agent") return { kind: "agent", sessionId: target.sessionId }
@@ -56,14 +42,12 @@ export function theaterRow(target: SelectedTarget | null): TheaterRow | null {
   })
 }
 
-/** The memory key of the row a focused part belongs to. */
 export function theaterMemoryKey(target: SelectedTarget | null): string | null {
   const row = theaterRow(target)
   return row === null ? null : theaterRowKey(row)
 }
 
-// Storage can be missing or throw outright (private mode, a browser set to block
-// site data). Both degrade to "not in theater", the state a pane starts in.
+// Degrades to null when localStorage is unavailable or throws (e.g. private mode).
 function storage(): Storage | null {
   try {
     return typeof localStorage === "undefined" ? null : localStorage
@@ -91,28 +75,16 @@ export function writeTheaterMemory(key: string | null, on: boolean): void {
     if (on) store.setItem(key, "on")
     else store.removeItem(key)
   } catch {
-    // Storage refused. The live mode still works for the life of the page; only
-    // the memory is lost, which is the cheap half.
+    // Ignore storage failures; live theater state still works for the page session.
   }
 }
 
-/**
- * Forget a row's theater memory outright. Losing input ownership calls this:
- * after another device takes over, re-entering theater is a fresh choice.
- */
+/** Clears a row's stored theater preference (called on ownership loss). */
 export function clearTheaterMemory(key: string | null): void {
   writeTheaterMemory(key, false)
 }
 
-// How theater rides the address (`?view=theater` after the position) is the
-// query tail's business, written and read in `lib/routeQuery.ts` together with
-// the editor's view. What may carry it is decided here.
-
-/**
- * Whether a route may carry the modifier at all. Theater modifies a focused
- * pane, so it is dropped for every address with no PTY to give the height to,
- * which would otherwise restore a mode nothing can honour.
- */
+/** Reports whether a route has a focused PTY pane that can carry `?view=theater`. */
 export function theaterSerializable(route: {
   target: unknown | null
   changes: boolean
@@ -137,30 +109,17 @@ export interface TheaterEscEvent {
   metaKey: boolean
   isComposing: boolean
   keyCode: number
-  /// Whether the keystroke landed in something that can be typed into: the
-  /// compose textarea, xterm's own helper textarea, a dialog's field.
+  /** True when focus is in an input, textarea, select, contenteditable, or xterm helper. */
   inTypingSurface: boolean
-  /// Whether an overlay has already answered this Escape.
+  /** True when an overlay has already handled this Escape. */
   defaultPrevented: boolean
-  /// Whether the pane is in theater at all.
   theater: boolean
 }
 
-/** What one Escape does in theater. */
 export type TheaterEscapeAction = "none" | "exit"
 
-/**
- * Does this Escape belong to theater, and what does it do?
- *
- * It is the exit only where nothing else wants the key. Over a focused compose
- * box or xterm the Escape is the child's (`composeHardwareKeyForwards`), and an
- * overlay that answered by closing marks the keydown `defaultPrevented`, so one
- * press never both closes a menu and leaves the mode. The pill and the header
- * button are the exits that always work.
- *
- * The modifier and IME guards mirror `termkeys.ts`: a modified Escape is
- * somebody else's chord, and mid-composition Escape cancels the composition.
- */
+/** Exits theater on an unmodified Escape outside typing surfaces and overlays
+ * (matching `termkeys.ts` modifier/IME guards so one press never closes both a menu and theater). */
 export function theaterEscapeAction(ev: TheaterEscEvent): TheaterEscapeAction {
   if (!ev.theater) return "none"
   if (ev.type !== "keydown") return "none"
@@ -172,11 +131,8 @@ export function theaterEscapeAction(ev: TheaterEscEvent): TheaterEscapeAction {
   return "exit"
 }
 
-/**
- * Watching a pane's input ownership for the one transition theater cares about.
- * `isOwner` is a foreground guess until the server answers, so the first real
- * verdict is never a transition however far it differs from that guess.
- */
+/** Tracks input-ownership transitions for theater exit; ignores the initial
+ * server verdict because `isOwner` is an optimistic guess before handshake. */
 export interface TheaterOwnershipWatch {
   verdictSeen: boolean
   wasOwner: boolean
@@ -197,11 +153,8 @@ export function theaterOwnershipStep(
   return { state, lost: prev.wasOwner && !next.isOwner }
 }
 
-/**
- * Is this element something a keystroke is being typed into? Takes a minimal
- * shape rather than an `Element` so the rule is testable without a DOM.
- * `select` counts, because an open select consumes Escape to close itself.
- */
+/** Reports whether an element consumes keystrokes (including `<select>`, which
+ * uses Escape to close). Accepts a minimal shape for DOM-free tests. */
 export function isTypingSurfaceElement(
   el: { tagName?: string; isContentEditable?: boolean } | null | undefined,
 ): boolean {
@@ -211,42 +164,20 @@ export function isTypingSurfaceElement(
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT"
 }
 
-// The pill carries controls that act and no tab status: the agents list and the
-// tab strip are where tab status lives, and a second copy of it could disagree.
-// The accepted cost is that in theater on a phone, where both are off screen, a
-// hidden tab needing attention has no on-screen signal until the mode is left.
-
-/// What a shell's top chrome reads to decide whether it is on screen.
 export interface TopChromeInputs {
-  /// The mode itself, as the address and the store hold it.
   theater: boolean
-  /// A full-pane cover (the take-over card, the Reconnect box) speaks for the
-  /// pane. The transparent spinner is not one of them.
+  /** True for a full-pane cover (take-over card, Reconnect box); excludes the transparent spinner. */
   coverOwnsPane: boolean
 }
 
-/**
- * Is a shell's top chrome hidden? Theater hides it, except while a full-pane
- * cover owns the terminal: a covered terminal is not one anybody is looking at,
- * and the pill that would carry the way out is withheld under such a cover, so
- * the top bar is the only route left.
- *
- * Both surfaces ask it. The computer layout is what a tablet gets by itself, so one with
- * no keyboard lands there with no Escape either; only its TOP bar comes back,
- * since its side panels are not a way out of anything.
- *
- * Nothing here writes the mode: the address stays in theater throughout, and
- * the chrome leaves again by itself once the cover goes.
- */
+/** Hides top chrome in theater unless a full-pane cover owns the terminal
+ * (covers hide the floating pill, leaving the top bar as the only exit). */
 export function topChromeHidden(input: TopChromeInputs): boolean {
   return input.theater && !input.coverOwnsPane
 }
 
-/**
- * How long the chrome takes to leave, in milliseconds. The PTY refit lands when
- * this elapses, so under reduced motion it must be zero: there is no transition
- * to wait for, and waiting would hold the terminal at the wrong grid.
- */
+/** Chrome collapse duration in ms; `theaterTransitionMs` returns 0 under reduced
+ * motion so the PTY refit does not wait on a skipped transition. */
 export const THEATER_TRANSITION_MS = 300
 
 export function theaterTransitionMs(reducedMotion: boolean): number {

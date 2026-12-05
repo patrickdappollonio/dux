@@ -1,12 +1,5 @@
-// The two PUBLIC auth routes: the status read and the login. Deliberately plain
-// `fetch` rather than `apiFetch`: they must work while the page is signed out,
-// and a login's 401 means "wrong password", not "the session ended". Every
-// protected auth route (logout, password, the warning's dismissal) lives in
-// `authActions.ts` and goes through the door like any other request.
-//
-// Both are bounded by the browser's request deadline (the configured
-// reconnect-attempt timeout), so a server that never answers cannot leave the
-// page waiting on a blank screen.
+// Public auth routes (status and login); deliberately use plain `fetch` rather than `apiFetch`
+// because they run while signed out and a login 401 means wrong password, not session expiry.
 
 import { apiUrl } from "./apiBase"
 import {
@@ -25,10 +18,7 @@ import { isDeadline, withDeadline } from "./deadline"
 
 export { retryAfterSeconds }
 
-/// `GET /api/v1/auth/status`, normalized. A missing flag reads as false, so a
-/// partial answer never invents a login; the transport stays unknown (null)
-/// rather than being called unencrypted, and the minimums stay null when the
-/// server does not report them.
+/** Normalized GET /api/v1/auth/status payload (missing booleans default false; unknown transport/minimums stay null). */
 export interface AuthStatus {
   password_set: boolean
   required_here: boolean
@@ -39,18 +29,15 @@ export interface AuthStatus {
   no_auth_warning: boolean
   weak_password: boolean
   can_set_first_password: boolean
-  /** Null when auth is healthy; otherwise the server's description of the
-   * problem, empty when it gave none (it gives one only to this machine and
-   * the tailnet). */
+  /** Null when auth is healthy; otherwise the server's error detail (empty string
+   *  when omitted for non-local/non-tailnet callers). */
   auth_broken: string | null
   minimum_password_length: number | null
   minimum_password_score: number | null
-  /** Why this device, which reached dux over loopback, is treated as the
-   * network (so it signs in, and cannot set the first password). One line,
-   * setting names in backticks for the chip renderer. Null when it is not. */
+  /** Reason a loopback client is treated as network (backticked setting names for
+   *  the chip renderer), or null when not applicable. */
   required_reason: string | null
-  /** Which dux this is, kept across its restarts (`duxInstance.ts`). Null
-   * from a dux too old to say. */
+  /** Stable instance id across restarts (duxInstance.ts), or null from older servers. */
   instance: string | null
 }
 
@@ -84,14 +71,7 @@ export function normalizeAuthStatus(raw: unknown): AuthStatus {
   }
 }
 
-// Whether an answer from the status route shows that something other than dux
-// is listening. The route is public on every dux, so a page in its place, a
-// bare 401 or a 404 is somebody else's. Only answers that a working dux never
-// gives count: a gateway's 5xx while dux restarts behind it, a 408, a 429 or a
-// 403 in words (dux's own Host check) stay unknown, because a flaky path to a
-// real dux must never be called "not dux".
-// The status document as every dux sends it: its three sign-in flags. The
-// instance may be absent (a dux too old to have one); these never are.
+// Every dux status payload includes the three sign-in flags; instance may be absent on older builds.
 function isStatusDocument(raw: unknown): boolean {
   const r = record(raw)
   return (
@@ -101,6 +81,7 @@ function isStatusDocument(raw: unknown): boolean {
   )
 }
 
+// Statuses a working dux never returns on the public status route; transient 5xx/408/429/403 stay unknown.
 function foreignRefusal(status: number): boolean {
   return status === 401 || status === 404 || status === 405
 }
@@ -117,8 +98,7 @@ export type StatusAnswer =
   | { kind: "unreachable"; timedOut: boolean }
 
 export async function fetchAuthStatus(): Promise<StatusAnswer> {
-  // One deadline over the whole read, body included: a server that sends its
-  // headers and then stalls must not hold whoever is waiting on the answer.
+  // Deadline covers headers and body read together so a stalled body cannot hang callers.
   try {
     return await withDeadline(reconnectAttemptTimeoutMs(), readAuthStatus)
   } catch (e) {
@@ -147,8 +127,7 @@ async function readAuthStatus(signal: AbortSignal): Promise<StatusAnswer> {
     }
     return { kind: "not_dux" }
   }
-  // Only a full answer whose body arrived and is not JSON counts as foreign (a
-  // parse error); a connection cut mid-read, or another 2xx, stays unknown.
+  // Only a complete non-JSON 200 (SyntaxError) proves a foreign server; mid-read cuts stay unknown.
   if (resp.status !== 200) return { kind: "unknown" }
   let raw: unknown
   try {

@@ -1,6 +1,4 @@
-// The Preferences dialog's pure half: how a row's value compares with its
-// default and its saved value, what a row's small line says, what the search
-// reads, and the write bodies Save sends. `CustomizeWebappDialog.tsx` renders it.
+// Pure model for `CustomizeWebappDialog.tsx`.
 
 import type { LucideIcon } from "lucide-react"
 import { Bell, Bot, Keyboard, Palette, Shield, SquareTerminal } from "lucide-react"
@@ -15,8 +13,7 @@ import {
   type SettingValue,
 } from "@/lib/settingsDescriptors"
 
-// What a value counts as when two are compared: an identity field left empty
-// is the shipped title or favicon, which is what the server resolves it to.
+// Empty identity fields resolve on the server to `d.default`.
 function comparable(d: SettingDescriptor, v: SettingValue): SettingValue {
   return d.writeTarget === "identity" && v === "" ? d.default : v
 }
@@ -25,14 +22,12 @@ export function sameValue(d: SettingDescriptor, a: SettingValue, b: SettingValue
   return comparable(d, a) === comparable(d, b)
 }
 
-// The value a reset drafts: EMPTY for identity fields, so the file follows the
-// shipped title and favicon. The server sends the resolved title, so an
-// explicit `title = "dux"` reads as the default, offers no reset and stays.
+// Identity fields reset to `""` so config omits them and follows shipped
+// defaults; an explicit default value still compares equal and stays put.
 export function resetValue(d: SettingDescriptor): SettingValue {
   return d.writeTarget === "identity" ? "" : d.default
 }
 
-// A value as a row names it in words.
 export function valueText(d: SettingDescriptor, value: SettingValue): string {
   const v = comparable(d, value)
   switch (d.control.kind) {
@@ -55,19 +50,16 @@ export function valueText(d: SettingDescriptor, value: SettingValue): string {
   }
 }
 
-// The documented default as a row's small line names it.
 export function defaultValueText(d: SettingDescriptor): string {
   return valueText(d, d.default)
 }
 
-// What 0 means for a number row that gives it a meaning of its own.
 export function zeroText(d: SettingDescriptor): string | null {
   return d.control.kind === "number" && d.control.zeroMeaning
     ? `0 = ${d.control.zeroMeaning}`
     : null
 }
 
-/** What the right side shows: the changed settings, or one topic's. */
 export type View = "changed" | SettingTopic
 
 export const TOPIC_ICON: Record<SettingTopic, LucideIcon> = {
@@ -85,8 +77,6 @@ export function topicLabel(topic: SettingTopic): string {
   return SETTING_TOPICS.find((t) => t.id === topic)?.label ?? topic
 }
 
-// A row's small line: where it applies, its default once it differs from it,
-// and outside its own topic that topic, the one part the search reads.
 export function rowMeta(
   d: SettingDescriptor,
   changed: boolean,
@@ -110,8 +100,6 @@ export function listNames(names: string[]): string {
   return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`
 }
 
-// A row is shown only when EVERY word of the query is in its label, prose,
-// config key, options or topic, never in where it applies or its default.
 export function searchWords(query: string): string[] {
   return normalizeQuery(query).split(/\s+/).filter((w) => w !== "")
 }
@@ -120,9 +108,7 @@ export function rowMatches(fields: string[], words: string[]): boolean {
   return words.every((word) => haystackHas(word, ...fields))
 }
 
-// What a row is searched by. A locked row shows its lock sentence in place of
-// its description. `extra` is any other sentence the row shows, in its
-// backticked source form.
+// `extra` entries are backticked source copy, matching the row's rendered sentences.
 export function settingSearchFields(
   d: SettingDescriptor,
   lock: string | null,
@@ -149,8 +135,7 @@ export interface SettingsBody {
   defaults?: SettingsGroup
 }
 
-// The settings patch, or null when no group changed. An untouched group is
-// omitted rather than sent empty, so the server writes only what the user moved.
+// Untouched groups are omitted rather than sent empty so the server writes only changed ones.
 function settingsBody(groups: Required<SettingsBody>): SettingsBody | null {
   const changed = (rows: SettingsGroup) =>
     Object.keys(rows).length ? rows : undefined
@@ -163,11 +148,8 @@ function settingsBody(groups: Required<SettingsBody>): SettingsBody | null {
   return body
 }
 
-// Build the write bodies for [descriptor, value] pairs, sending only entries that
-// differ from their pre-touch value; null when there is nothing to write.
-// `originalOf` supplies that baseline and must be override-aware for any field
-// something outside this dialog can flip live, or a toggle back to a stale
-// bootstrap value reads as a no-op. See `writeTarget` in `settingsDescriptors.ts`.
+// Builds write payloads for entries that differ from `originalOf(d)`.
+// `originalOf` must reflect live overrides so toggling back from a stale bootstrap value is not skipped.
 export function buildWrites(
   entries: [SettingDescriptor, SettingValue][],
   originalOf: (d: SettingDescriptor) => SettingValue,

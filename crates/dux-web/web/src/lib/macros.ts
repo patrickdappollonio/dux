@@ -1,15 +1,11 @@
-// Pure helpers for the web macro surfaces. The web writes a macro's payload straight
-// to the focused PTY socket rather than through a server command, so both the byte
-// transform and the surface gate are mirrored from `dux_core::macros`.
+// Web sends macro bytes directly to the PTY socket, mirroring `dux_core::macros` for payload encoding and surface gating.
 
 import { prose, quotedChip, type Prose } from "@/lib/prose"
 import type { MacroSurface, MacroView } from "@/lib/types"
 import type { SelectedTarget } from "@/lib/store"
 
-// Builds the byte payload for a macro send, an exact port of
-// `dux_core::macros::macro_payload_bytes` over UTF-8 bytes. Every newline form
-// becomes Alt+Enter (ESC then CR), so a multi-line macro is entered as one prompt
-// instead of submitting at each line.
+// Mirrors `dux_core::macros::macro_payload_bytes`: encodes every newline form as Alt+Enter
+// so multi-line macros enter as one prompt instead of submitting each line.
 export function macroPayloadBytes(text: string): Uint8Array {
   const ALT_ENTER = [0x1b, 0x0d] // ESC, CR
   const bytes = new TextEncoder().encode(text)
@@ -31,9 +27,7 @@ export function macroPayloadBytes(text: string): Uint8Array {
   return new Uint8Array(out)
 }
 
-// Whether a macro of `macroSurface` is available on a target of `targetKind`, an
-// exact mirror of `dux_core::macros::macro_matches_surface`: "both" everywhere,
-// "agent" and "terminal" only on their own target kind.
+// Mirrors `dux_core::macros::macro_matches_surface`.
 export function macroMatchesSurface(
   macroSurface: MacroSurface,
   targetKind: "agent" | "terminal",
@@ -48,9 +42,6 @@ export function macroMatchesSurface(
   }
 }
 
-// The macros (in config order) available on the focused target's surface. The
-// popover renders this; an empty result with a non-empty `macros` means "no
-// macros for this target kind", while an empty `macros` means "none at all".
 export function macrosForTarget(
   macros: MacroView[],
   target: SelectedTarget,
@@ -58,8 +49,7 @@ export function macrosForTarget(
   return macros.filter((m) => macroMatchesSurface(m.surface, target.kind))
 }
 
-// The surface options for the editor's "Shown on" choice, in config-comment order
-// with the wording mirrored from the canonical `config.toml` `[macros]` comment.
+// Order and wording mirror the canonical `config.toml` `[macros]` comment.
 export const MACRO_SURFACE_OPTIONS: {
   value: MacroSurface
   label: string
@@ -82,18 +72,13 @@ export const MACRO_SURFACE_OPTIONS: {
   },
 ]
 
-// Why the macro editor's list cannot be saved: the sentence, naming the macro
-// as a chip, the index of the macro at fault and which of its fields to fix.
 export interface MacroProblem {
   message: Prose
   index: number
   field: "name" | "text" | "surface"
 }
 
-// A client-side validation error for the macro editor, or null when the set is
-// valid: a fast-feedback mirror of rules the server re-runs on every Save, and
-// deliberately not pinned to it by a test. Drift fails safe, since a lenient client
-// only earns a server refusal and a strict one only over-blocks.
+// Client-side UX pre-check; the server re-validates on save.
 export function validateMacros(macros: MacroView[]): MacroProblem | null {
   const seen = new Set<string>()
   for (const [index, macro] of macros.entries()) {
@@ -113,21 +98,15 @@ export function validateMacros(macros: MacroView[]): MacroProblem | null {
   return null
 }
 
-// Narrow an arbitrary string to a known `MacroSurface`.
 export function isMacroSurface(value: string): value is MacroSurface {
   return value === "agent" || value === "terminal" || value === "both"
 }
 
-// A macro as the Macros dialog edits it: `origin` is the index in the saved
-// list of the macro it started as, null for one added in the dialog. Matching
-// by that index rather than by name keeps a renamed macro one change.
+// `origin` indexes the original entry in `baseline` (null if added) so renames stay one edit.
 export interface EditedMacro extends MacroView {
   origin: number | null
 }
 
-// An editing session of the Macros dialog, whole: the macros as edited, the
-// saved list their origins index (the list the edits were made against) and
-// its version, and the index in `macros` of the macro on screen.
 export interface MacrosEdit {
   macros: EditedMacro[]
   baseline: MacroView[]
@@ -135,7 +114,6 @@ export interface MacrosEdit {
   selected: number | null
 }
 
-// A session with nothing edited yet, on no macro.
 export function savedMacrosEdit(saved: MacroView[], version: string | null): MacrosEdit {
   return {
     macros: saved.map((macro, origin) => ({ ...macro, origin })),
@@ -145,8 +123,6 @@ export function savedMacrosEdit(saved: MacroView[], version: string | null): Mac
   }
 }
 
-// Single-line preview of a macro's text: newlines collapse to a visible glyph, and
-// truncation counts characters rather than bytes so a multi-byte glyph never splits.
 export function macroTextPreview(text: string, maxChars = 80): string {
   const oneLine = text.replace(/\r\n|\r|\n/g, " ⏎ ")
   const chars = [...oneLine]

@@ -73,8 +73,6 @@ describe("fetchWorkspace", () => {
             worktree_path: "",
           },
           tabs: [],
-          // A session that omits `typing` (an older server) is coerced to
-          // `typing: false`.
           typing: false,
           needs_attention: false,
           last_focused_tab: null,
@@ -137,8 +135,6 @@ describe("fetchWorkspace", () => {
     )
 
     const result = await fetchWorkspace()
-    // Flat, in the `sort_order` order the new shape promises, each carrying the
-    // owner it was nested under.
     expect(result.terminals.map((t) => [t.id, t.owner])).toEqual([
       ["t-s1a", { kind: "session", session_id: "s1" }],
       ["t-p1", { kind: "project", project_id: "p1" }],
@@ -214,7 +210,6 @@ describe("fetchWorkspace", () => {
   it("synthesizes the managed workspace from an older server's flat git fields", async () => {
     const body = {
       projects: [],
-      // A session from an older server omits the two branch fields (and tabs).
       sessions: [{ id: "s1", project_id: "p1" }],
       sidebar: { groups: [], agentless_start: null },
     }

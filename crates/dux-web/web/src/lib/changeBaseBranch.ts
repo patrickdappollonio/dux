@@ -1,17 +1,7 @@
-// Copy for the "Change base branch" confirmation on an existing project, built
-// as prose (`./prose`) so the web draws the project and the branches as chips.
-
 import { type Prose, quotedChip } from "./prose"
 
-/**
- * The confirmation body: the project folder switches to `to`, and new
- * worktrees branch from `to` afterwards instead of `from`, the project's
- * recorded base (`ProjectView.leading_branch`, `null` when there is none yet).
- *
- * dux-core's `change_base_branch_confirm_prose` builds the same segments for
- * the terminal UI, and both are pinned by
- * `crates/dux-core/tests/fixtures/prose_cross_language.json`.
- */
+/** Confirmation prose for switching a project's base branch (`from` is `ProjectView.leading_branch` or null).
+ *  Mirrors `dux-core`'s `change_base_branch_confirm_prose`, pinned by `prose_cross_language.json`. */
 export function changeBaseBranchProse(
   projectName: string,
   from: string | null,

@@ -8,28 +8,22 @@ import { matchLanguageChoices, type LanguageChoice } from "@/lib/editorLanguage"
 import { matchCharRanges } from "@/lib/searchMatch"
 import { cn } from "@/lib/utils"
 
-// Scrolls a row into view, the optional call because jsdom has neither layout
-// nor scrollIntoView.
+// Optional chaining guards jsdom, which omits `scrollIntoView`.
 function reveal(rowId: string | undefined): void {
   if (rowId === undefined) return
   document.getElementById(rowId)?.scrollIntoView?.({ block: "nearest" })
 }
 
-// A row's key: a language's id, or null for Auto.
 type RowKey = string | null
 const AUTO: RowKey = null
 
-// The highlighted row, and whether it got there by a move the list scrolls to
-// (the search or the keyboard) rather than by the pointer, which is already
-// over a row the user can see.
+// `reveal` is true for search/keyboard moves that should scroll into view,
+// and false for pointer hover.
 interface Highlight {
   row: RowKey
   reveal: boolean
 }
 
-// Where the highlight lands when the search becomes `query`: the best match,
-// or no row at all when nothing matches. With no search it is the current
-// choice, or Auto when that choice is not a language the list has.
 function highlightFor(
   query: string,
   choices: readonly LanguageChoice[],
@@ -44,21 +38,8 @@ function highlightFor(
     : { row: AUTO, reveal: true }
 }
 
-// The editor's language picker: a search field over every registered
-// language, with "Auto" pinned above the matches whatever the query, because
-// it is the state every file starts in and the one a user goes looking for to
-// undo a pick; it CLEARS the override rather than selecting a language, so it
-// is checked exactly when no override is set. Shared by the status bar's
-// popover and the phone fold's sheet so the two cannot drift.
-//
-// A combobox: the field owns the keyboard and points a screen reader at the
-// highlighted row through `aria-activedescendant`. The highlight is decided
-// here alone. Every search change puts it on the best match, or on no row when
-// nothing matches, so Enter cannot quietly undo a pick; an arrow key or the
-// pointer moves it until the next search change. Mounted inside the popup, so
-// the search starts empty on every open. The filter is `matchLanguageChoices`;
-// the lit letters are the query's plain occurrences in the label, which is
-// what that filter matched when it matched the label.
+/** Searchable language combobox with "Auto" pinned at top (`onPick(null)` clears
+ * the override). Mount inside the popup so search resets on open. */
 export function LanguagePickerList({
   choices,
   current,
@@ -66,10 +47,10 @@ export function LanguagePickerList({
   fieldRef,
 }: {
   choices: readonly LanguageChoice[]
-  // The override in force, or undefined for Auto.
+  /** Active language override, or `undefined` for Auto. */
   current: string | undefined
   onPick: (id: string | null) => void
-  // The search field, for a popup that must name it as its initial focus.
+  /** Ref to the search input for popups that pass it as initial focus. */
   fieldRef?: React.Ref<HTMLInputElement>
 }) {
   const baseId = useId()
@@ -84,19 +65,12 @@ export function LanguagePickerList({
   const matches = matchLanguageChoices(choices, search)
   const needle = search.trim().toLowerCase()
   const rows: RowKey[] = [AUTO, ...matches.map((c) => c.id)]
-  // A highlighted language the list no longer holds (the registry changed
-  // under it) highlights no row rather than one that is not there.
   const active =
     highlight !== null && rows.includes(highlight.row) ? highlight : null
   const activeId = active === null ? undefined : rowId(active.row)
 
-  // A highlight the search or the keyboard moved is scrolled into view, and
-  // brought back into view whenever the list's box changes size: the popup is
-  // placed and height-capped only after it mounts, and a soft keyboard shrinks
-  // it later, either of which can undo the first scroll. That second part
-  // lasts only until the user scrolls the list themselves (a wheel, a touch
-  // drag, a press on the scrollbar) or the pointer takes the highlight, so a
-  // list they have moved is never moved for them.
+  // Re-reveal on resize to survive post-mount popup capping and soft keyboards;
+  // user scroll input cancels pending reveals so manual scroll position sticks.
   const scrollerRef = useRef<HTMLDivElement | null>(null)
   const pendingReveal = useRef<string | undefined>(undefined)
   const revealing = active !== null && active.reveal
@@ -131,18 +105,14 @@ export function LanguagePickerList({
   }
 
   function move(step: 1 | -1): void {
-    // From no highlight, Down lands on the first row and Up on the last.
     const at = active === null ? -1 : rows.indexOf(active.row)
     const next = at === -1 ? (step === 1 ? 0 : rows.length - 1) : at + step
     if (next < 0 || next >= rows.length) return
     setHighlight({ row: rows[next], reveal: true })
   }
 
-  // The keys `useSearchPick` answers to, by its rules: a plain press, or the
-  // menus' Ctrl chords, and nothing mid-composition. The hook itself does not
-  // fit: it has no highlight on an empty query and always starts on the first
-  // row, where this list keeps the current choice and passes over the pinned
-  // Auto row to the best match.
+  // Mirrors `useSearchPick` keybindings directly: that hook has no empty-query
+  // highlight and starts on row 0, whereas this list preserves `current` and skips Auto.
   function onKeyDown(event: React.KeyboardEvent<HTMLInputElement>): void {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return
     const chord =
@@ -191,9 +161,7 @@ export function LanguagePickerList({
           if (!selected) setHighlight({ row: key, reveal: false })
         }}
         onClick={() => onPick(key)}
-        // The searchable lists' row look (ui/command.tsx's CommandItem). A
-        // 44px floor on a phone and for a finger at any width; only a pointer
-        // that is not coarse at desktop width gets the compact row.
+        // Matches `CommandItem` row styling in `ui/command.tsx`.
         className="relative flex min-h-11 cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-hidden select-none data-selected:bg-muted data-selected:text-foreground md:not-pointer-coarse:min-h-0 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4"
       >
         {icon}
@@ -204,14 +172,9 @@ export function LanguagePickerList({
   }
 
   return (
-    // min-h-0 lets the column shrink when the popup hits its viewport cap, so
-    // the list scrolls instead of pushing the field off screen. The field and
-    // the list wear the searchable lists' look (ui/command.tsx).
     <div
       className="flex min-h-0 flex-col overflow-hidden rounded-xl bg-popover p-1 text-popover-foreground"
-      // A press anywhere but the field (a row, the separator, the padding,
-      // the no-match sentence) keeps focus in the field, which owns the
-      // keyboard; a row still picks on its click.
+      // Prevents presses outside the input from blurring it while letting clicks fire.
       onPointerDown={keepFieldFocus}
       onMouseDown={keepFieldFocus}
     >
@@ -228,8 +191,7 @@ export function LanguagePickerList({
           autoComplete="off"
           autoCorrect="off"
           spellCheck={false}
-          // Focused on open on every pointer and layout, a phone included,
-          // where it brings the soft keyboard up at once.
+          // Deliberately focuses on phones too so typing starts immediately.
           autoFocus
           value={search}
           onChange={changeSearch}

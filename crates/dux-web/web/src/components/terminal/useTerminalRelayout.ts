@@ -116,9 +116,8 @@ function applyFont(
   if (faithful) {
     context.viewerRegridRef.current?.()
   } else if (familyChanged || sizeChanged || wasFaithful) {
-    // Through the coordinator, never a bare `fit.fit()`: this refit fires while the
-    // attach is in flight, and a fit between the handshake and the replay undoes the
-    // grid adopted for it. The coordinator holds it until the replay is on screen.
+    // Uses the coordinator so a font refit during attach is held until replay lands,
+    // preserving the grid adopted from the handshake.
     context.ownerRefitRef.current?.()
   }
 

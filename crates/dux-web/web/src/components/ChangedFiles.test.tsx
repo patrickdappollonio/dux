@@ -409,8 +409,6 @@ describe("ChangedFiles for a standalone agent", () => {
     expect(screen.getByText(/rooted elsewhere/)).toBeTruthy()
   })
 
-  // And when the folder IS a repository the panel is ordinary: no quiet copy,
-  // the real changes view.
   it("renders the ordinary changes view when the folder is a repository", () => {
     mockState = standaloneState("working_repo", "")
     render(<ChangedFiles />)
@@ -556,7 +554,6 @@ describe("the Changes pane header in a quiet state", () => {
     })
   }
 
-  // The reason line is the shared menu reason, which the git items name.
   it("says the reason through the shared menu reason", async () => {
     mockState = folderAt("no_repo", folderStates[0]!.sentence)
     render(<ChangedFiles />)
@@ -1384,7 +1381,6 @@ describe("the bulk bar's Select all toggle", () => {
     fireEvent.change(screen.getByLabelText("Filter changed files"), {
       target: { value: "a.ts" },
     })
-    // The part of the path the filter matched is lit.
     expect(screen.getByText("a.ts").tagName).toBe("MARK")
 
     fireEvent.click(selectionMenu().getByRole("menuitem", { name: "Select all" }))
@@ -1505,7 +1501,6 @@ describe("the multi-file discard confirm", () => {
 
     const dialog = within(screen.getByRole("dialog"))
     expect(dialog.getByText(/2 files/)).toBeTruthy()
-    // One untracked (deleted from disk) and one tracked (restored).
     expect(dialog.getByText(/1 untracked/)).toBeTruthy()
     expect(dialog.getByText(/1 .*restored/)).toBeTruthy()
     const cancel = dialog.getByRole("button", { name: "Cancel" })
@@ -1817,8 +1812,6 @@ describe("the changes pane's group recaps", () => {
     )
   })
 
-  // A file the repository excludes from diffs has no counts either, and its own
-  // marker and tally say so without calling it binary.
   it("marks a diff-excluded file with its own marker and tally", () => {
     mockState = withCounted(
       [],
@@ -1997,7 +1990,6 @@ function headerWidth(width: number): () => void {
     }),
     vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
       if (this.getAttribute("aria-label") === "Changes actions") return 32
-      // The editor button with its word on it.
       return this.getAttribute("data-slot") === "button" && this.textContent === "Editor" ? 86 : 0
     }),
   ]
@@ -2321,10 +2313,8 @@ describe("the Changes pane's windowed list", () => {
   })
 })
 
-// Folding: a wholly untracked folder is ONE row on the wire. The browser's
-// expand control is a later change; until then a folder row must still read as
-// a folder (its path with a trailing slash and how many files it stands for)
-// and must never open a diff, which would try to read a directory as a file.
+// A wholly untracked folder is one row on the wire: it reads as a folder
+// (trailing slash and file count) and does not open a diff on click.
 describe("a folded folder row", () => {
   function withFolder(): DuxState {
     return {

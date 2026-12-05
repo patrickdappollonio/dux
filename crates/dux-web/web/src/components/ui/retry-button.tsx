@@ -6,20 +6,12 @@ import { ErrorLine } from "@/components/ErrorLine"
 import { Button } from "@/components/ui/button"
 import { ListLine } from "@/components/ui/empty"
 
-/**
- * The size is the only look a caller chooses, and each one has its place:
- * - `default`: a pane or a list whose load failed.
- * - `row`: an outlined button inside a list row.
- * - `quiet`: a short text-only button among a row's other controls.
- * - `fill`: the button is the whole row (a fixed-height tree row), so nothing
- *   of it can reach past the row's own height.
- * - `page`: a full-screen gate page, where it is the one control.
- */
+/** Presentation preset for RetryButton: pane/list (default), list row (row),
+ * compact inline control (quiet), full tree-row fill (fill), or gate screen (page). */
 export type RetryButtonSize = "default" | "row" | "quiet" | "fill" | "page"
 
 const SIZE: Record<RetryButtonSize, { variant: "outline" | "ghost"; className: string }> = {
   default: { variant: "outline", className: "max-md:min-h-10 pointer-coarse:min-h-10" },
-  // 44px on a phone and under a finger, like every control in a list row.
   row: { variant: "outline", className: "h-8 max-md:h-11 pointer-coarse:min-h-11" },
   quiet: {
     variant: "ghost",
@@ -45,13 +37,8 @@ export interface RetryButtonProps
   warning?: boolean
 }
 
-/**
- * The one control that repeats a failed load, with the one retry icon.
- *
- * It passes on everything a wrapper hands its child (a tooltip's trigger, a
- * menu's, a disabled-reason wrapper) and its ref, so it works inside any
- * `render=` slot.
- */
+/** Repeats a failed load with the shared retry icon; forwards ref and wrapper
+ * props (e.g. tooltip or menu triggers) so it works inside render= slots. */
 export function RetryButton({
   onRetry,
   size = "default",
@@ -79,13 +66,8 @@ export function RetryButton({
   )
 }
 
-/**
- * A failed load: its sentence, then the button that repeats it. `list` sits
- * where a list's empty and loading lines sit (`ListLine`), `center` fills a
- * pane. The sentence is the caller's, the server's or the deadline's; it is the
- * dialog error line, so it is the only red here and a screen reader hears it
- * once, when the load fails.
- */
+/** Error message paired with a RetryButton: "list" matches ListLine geometry
+ * for list placeholders, and "center" fills a pane. */
 export function FailedLoad({
   message,
   onRetry,

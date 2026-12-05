@@ -1,23 +1,12 @@
-// The parts of the phone's flying cluster that animate on clocks of their own:
-// the grip and the flap's fillets, plus the theater toggle's glyph swap, which
-// belongs to the press rather than to the flight. The box itself (its travel,
-// corners and shadow) is the choreography's inline transitions; these are short
-// animations inside it.
-//
-// They run through the Web Animations API rather than as keyframes named by a
-// class. A flight turned around in mid-air has to take each part back from the
-// frame on screen, and an animation object can be reversed where it stands,
-// while a keyframe animation swapped by a class change restarts from its first
-// frame: a glyph half faded snaps back to full, a grip half gone reappears.
+// Web Animations for the flying pill's grip, fillets, and theater-toggle glyph swap.
+// Uses WAAPI rather than CSS keyframes so a mid-flight reversal continues from the current frame.
 
 import type { FlightPhase } from "@/lib/theaterFlight"
 
-/// The stages that animate parts. The resting ones settle them.
 export type PartStage = Extract<FlightPhase, "detaching" | "returning" | "attaching">
 
 type Part = "grip" | "fillets"
 
-/// The animations a pill is running, by part, so a turn can find them.
 export type FlightParts = Map<Part, Animation[]>
 
 const GLYPH_OUT: Keyframe[] = [
@@ -28,9 +17,8 @@ const GLYPH_IN: Keyframe[] = [
   { opacity: 0, transform: "rotate(-90deg) scale(0.6)" },
   { opacity: 1, transform: "none" },
 ]
-/// No fill: each glyph ends on the value its resting rule gives it (the hidden
-/// one's rotation is invisible at zero opacity), so a finished swap hands the
-/// glyphs back to the stylesheet without moving them.
+// No fill: each glyph ends on its resting stylesheet value so finished swaps
+// hand back to CSS without snapping.
 const GLYPH_TIMING: KeyframeAnimationOptions = {
   duration: 180,
   easing: "ease",
@@ -43,7 +31,6 @@ const FILLETS_IN: Keyframe[] = [
   { opacity: 0, transform: "scale(0.25)" },
   { opacity: 1, transform: "none" },
 ]
-/// How long a fillet takes to fade out or grow in.
 export const FILLET_FADE_MS = 180
 const FILLET_TIMING: KeyframeAnimationOptions = {
   duration: FILLET_FADE_MS,
@@ -63,12 +50,10 @@ const MIN = '.dux-ic-min'
 const GRIP = '[data-testid="theater-pill-grip"]'
 const FILLETS = ".dux-pill-fillet"
 
-/// What each stage animates when it starts from a resting end.
 function stageParts(stage: PartStage): PartAnimation[] {
   switch (stage) {
     case "detaching":
       return [
-        // The grip arrives with the slot it sits in, late in the travel.
         {
           part: "grip",
           selector: GRIP,
@@ -103,17 +88,14 @@ function start(box: HTMLElement, parts: FlightParts, anim: PartAnimation): void 
   if (running.length > 0) parts.set(anim.part, running)
 }
 
-/// Let every part go back to what the stylesheet says. Each animation ends on
-/// the value its resting state has, so cancelling one moves nothing.
+// Cancels running animations to hand control back to resting CSS without shifting.
 export function settleParts(parts: FlightParts): void {
   for (const running of parts.values()) running.forEach((a) => a.cancel())
   parts.clear()
 }
 
-/// A stage started from a resting end, or off the band: its parts run from
-/// their first frame. The snap only grows the fillets: the return's grip stays
-/// held on its last frame, so nothing about it moves when the snap starts, and
-/// a snap turned back into a departure finds it to reverse.
+// Starts a stage's part animations from frame zero. On "attaching", keeps the
+// returning grip held so a reversal back to detaching can turn it around.
 export function startParts(
   box: HTMLElement,
   parts: FlightParts,
@@ -129,11 +111,8 @@ export function startParts(
   for (const anim of stageParts(stage)) start(box, parts, anim)
 }
 
-/// Send one animation back the way it came from the frame it is on. Not
-/// `reverse()`: an animation that has not moved yet (still pending its first
-/// frame, at time zero) is rewound by it to its far end, which paints the
-/// other end in one frame. One already at the end the new direction heads for
-/// is held there instead, because playing it would rewind it the same way.
+// Reverses from the current frame instead of anim.reverse(), which rewinds
+// a pending or already-at-end animation straight to its opposite end.
 function turnAround(anim: Animation): void {
   const end = Number(anim.effect?.getComputedTiming().endTime ?? 0)
   const rate = -anim.playbackRate
@@ -146,15 +125,8 @@ function turnAround(anim: Animation): void {
   anim.play()
 }
 
-/// A flight turned around. Every part already moving heads back the way it
-/// came from where it is, finished ones included, since their last frame is
-/// what is on screen. A part this stage needs that nothing was running starts
-/// afresh.
-///
-/// The fillets are the exception, because a tab shape never flies: they only
-/// ever grow against the band, in the snap. A turn out of the snap shrinks
-/// them back from where they are; a turn in mid-air leaves whatever fade they
-/// are in to run on toward gone, and starts none.
+// Reverses running parts on a mid-flight turn and starts missing ones for stage.
+// Fillets are skipped while inAir so they finish fading instead of growing mid-flight.
 export function turnParts(
   box: HTMLElement,
   parts: FlightParts,
@@ -172,13 +144,7 @@ export function turnParts(
   }
 }
 
-/// The theater toggle's glyph swap, on the toggle whose mode just flipped to
-/// `theater`. It is the press's, not the flight's: it plays at once on the
-/// cluster under the finger, which stays on screen through the chrome stage, so
-/// it has finished before a travel starts and the travel has nothing to swap.
-///
-/// A swap still playing when the mode flips back is turned around from the
-/// frame it shows rather than started over.
+// Swaps the theater toggle glyphs immediately on press, reversing if already mid-swap.
 export function swapTheaterGlyphs(
   root: HTMLElement,
   swaps: Animation[],

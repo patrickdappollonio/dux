@@ -21,18 +21,10 @@ import {
 import type { BranchChoiceView } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
-// "Change base branch…": pick any branch of the project, local or only on
-// origin, as the one new agents start from. The server switches the project
-// folder to it (creating the local branch first when only origin has it) and
-// then saves it as the base, so the pick is confirmed before anything moves.
-//
-// The confirmation is a sibling dialog over the picker, so cancelling it lands
-// back on the list, the way the Worktrees dialog's confirmation does.
 export function ChangeBaseBranchDialog() {
   const { changeBaseBranchTarget } = useDux()
   const open = changeBaseBranchTarget !== null
   const life = useModalLifetime(open)
-  // Keyed by the open, so the search and the pick start empty each time.
   return life.mounted ? (
     <BranchPicker key={life.epoch} open={open} onClosed={life.onClosed} />
   ) : null
@@ -40,13 +32,11 @@ export function ChangeBaseBranchDialog() {
 
 function BranchPicker({ open, onClosed }: { open: boolean; onClosed: () => void }) {
   const { changeBaseBranchTarget, changeBaseBranchListing, spine } = useDux()
-  // The listing as it was when the close began, kept while the close animates.
   const listing = useHeldWhileClosed(open, changeBaseBranchListing)
   // The project this open is about, kept while the close animates.
   const [targetId] = useState(changeBaseBranchTarget)
   const project = spine?.projects.find((p) => p.id === targetId)
   const sessions = spine?.sessions ?? []
-  // The branch picked and awaiting confirmation.
   const [picked, setPicked] = useState<string | null>(null)
   const [query, setQuery] = useState("")
   const filtered = useMemo(() => {
@@ -73,9 +63,6 @@ function BranchPicker({ open, onClosed }: { open: boolean; onClosed: () => void 
     closeChangeBaseBranch()
   }
 
-  // A held branch is named by what holds it: the agent whose worktree it is,
-  // or, for a worktree no agent owns, its folder. Either is a name in a
-  // sentence, so it is the shared chip.
   function holder(path: string): ReactNode {
     const session = sessions.find((s) => workspaceDirectory(s.workspace) === path)
     return session ? (
@@ -94,7 +81,6 @@ function BranchPicker({ open, onClosed }: { open: boolean; onClosed: () => void 
       <Modal
         kind="picker"
         open={open}
-        // Switching the folder of a project that no longer exists is moot.
         vanished={open && project === undefined}
         onClose={closeChangeBaseBranch}
         onClosed={onClosed}
@@ -113,7 +99,6 @@ function BranchPicker({ open, onClosed }: { open: boolean; onClosed: () => void 
           label: "Search branches",
           fieldProps: pick.fieldProps,
         }}
-        // No resizing as the user types, and room for the soft keyboard.
         steadyHeight
         toolbar={
           listing.kind === "loaded" && !listing.fetched && listing.fetchError ? (
@@ -173,7 +158,6 @@ function BranchPicker({ open, onClosed }: { open: boolean; onClosed: () => void 
             : null
         }
         cancelLabel="Cancel"
-        // The terminal UI's confirm button reads the same.
         confirm={{ label: "Change base branch", tone: "primary", onSelect: handleConfirm }}
       />
     </>
@@ -194,17 +178,13 @@ function BranchRow({
   needle,
 }: {
   id: string
-  // The row Enter in the search field would pick, ringed as if focused.
   active: boolean
   branch: BranchChoiceView
   isBase: boolean
   heldBy: ReactNode | null
   onPick: (branch: string) => void
-  // The filter's normalized query, lit in the name it matched.
   needle: string
 }) {
-  // What sits after the name, quietest last: why it cannot be picked, then
-  // what is special about it.
   const notes = [
     heldBy,
     isBase ? "current base" : null,

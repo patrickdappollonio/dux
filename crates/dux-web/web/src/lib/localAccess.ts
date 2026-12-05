@@ -1,12 +1,5 @@
-// Whether the dux server is reachable at a local-access URL, which gates the editor's "Open in
-// editor" action, spawning a GUI editor on the server rather than in the browser. Local means
-// localhost, loopback (0.0.0.0 included) and the RFC1918 private IPv4 ranges. Deliberately not
-// local: Tailscale's CGNAT range (100.64.0.0/10), public IPs, and any hostname or domain. IPv6
-// is remote except ::1, so a Tailscale IPv6 is never misread as local.
-//
-// A private LAN IP only means "some host on this network", which may be a different machine
-// than the browser, where the editor opens on the server rather than the user's screen.
-// Loopback is the only true same-machine guarantee; LAN IPs are included by explicit request.
+// Gates "Open in editor" (spawns on the server): allows loopback and RFC1918 LAN IPs,
+// excluding Tailscale CGNAT (100.64.0.0/10), public IPs, non-`::1` IPv6, and domains.
 export function isLocalAccessHost(hostname: string): boolean {
   const host = hostname.trim().toLowerCase()
   if (isLoopbackName(host)) return true
@@ -14,8 +7,6 @@ export function isLocalAccessHost(hostname: string): boolean {
   return octets !== null && isPrivateIpv4(octets)
 }
 
-// The names that resolve to this machine. `[::1]` appears bracketed because that is the form a
-// URL carries; IPv6 otherwise falls through to remote.
 export function isLoopbackName(host: string): boolean {
   return (
     host === "localhost" ||
@@ -26,8 +17,6 @@ export function isLoopbackName(host: string): boolean {
   )
 }
 
-// The four octets of a dotted quad, or null for anything else: a domain, an IPv6 literal, a
-// short quad, or an octet above 255.
 export function parseIpv4(host: string): [number, number, number, number] | null {
   const m = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
   if (!m) return null
@@ -36,8 +25,6 @@ export function parseIpv4(host: string): [number, number, number, number] | null
   return oct as [number, number, number, number]
 }
 
-// Loopback plus the RFC1918 ranges. 100.64.0.0/10 (Tailscale CGNAT) and everything else fall
-// through as remote.
 export function isPrivateIpv4([a, b]: readonly number[]): boolean {
   if (a === 127) return true // 127.0.0.0/8 loopback
   if (a === 10) return true // 10.0.0.0/8

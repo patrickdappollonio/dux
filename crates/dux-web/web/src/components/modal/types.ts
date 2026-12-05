@@ -94,18 +94,15 @@ export interface ModalUnsavedEdits {
   setAside?: () => void
 }
 
-/** The way out that was taken. */
 export type ModalCloseReason =
   /** The safe button: Cancel, or a report's Close. */
   | "cancel"
   /** The corner close or a cover's title-row close. */
   | "close-control"
   | "escape"
-  /** A press outside the card. */
   | "outside"
   /** The browser's Back, or a phone's back gesture. */
   | "back"
-  /** `vanished` turned true. */
   | "vanished"
 
 interface ModalBase {
@@ -113,9 +110,8 @@ interface ModalBase {
   /** The modal is closing by a way out that is not an action; the caller
    * turns `open` false. */
   onClose: (reason: ModalCloseReason) => void
-  /** Asked before every way out but a vanished target, and before the
-   * unsaved-edits question. "stay" keeps the modal open: the caller answered
-   * the press some other way. */
+  /** Called before non-vanished closes and before the discard prompt; return
+   * `"stay"` to keep the modal open. */
   beforeClose?: (reason: ModalCloseReason) => "close" | "stay"
   /** True once what the modal is about is gone: it closes at once, busy or
    * not, and asks nothing. */
@@ -132,13 +128,11 @@ interface ModalBase {
    * the modal once it is false. */
   busy?: boolean
   finalFocus?: RefObject<HTMLElement | null> | (() => HTMLElement | boolean)
-  /** The agent's or the terminal's row the modal's own action (a confirm's
-   * confirm, a form's submit) changes. While this device may not change that
-   * row, the action is disabled with the reason the agent's menu gives. */
+  /** Row modified by the modal's primary action; disables that action with the
+   * row-lock reason while another device drives it. */
   row?: ModalRow | null
-  /** Why this page may not make the modal's change now, answered by the caller
-   * itself rather than through `row` (the editor's write-blocked answer). The
-   * action is disabled with it exactly as with the row's reason. */
+  /** Caller-supplied write-block reason (used when `row` does not apply, e.g.
+   * the editor); disables the primary action like `row`. */
   writeBlocked?: string | null
 }
 
@@ -180,7 +174,6 @@ export interface FormModalProps extends ModalBase, ModalFrame {
   secondary?: ModalAction
   cancelLabel?: string
   footerNote?: ReactNode
-  /** With changes above zero, every way out asks before the edits are lost. */
   unsavedEdits?: ModalUnsavedEdits | null
   safeRef?: Ref<HTMLButtonElement>
 }
@@ -201,9 +194,8 @@ interface ReportModalBase extends ModalBase, ModalFrame {
   footerNote?: ReactNode
 }
 
-/** Where a card's way out is: a Close ending its footer, or the corner close a
- * picker has, with no Close in the footer. A cover closes from its title row
- * either way. */
+/** Card close placement: footer Close button (default) or corner button.
+ * Covers always close from their title row. */
 export type ReportModalProps = ReportModalBase &
   (
     | {

@@ -1,8 +1,5 @@
-// Pure geometry for the editor's image viewer (`ImageZoomViewer`): how big the
-// picture is drawn in each mode, where it sits inside the scrollable canvas,
-// and which scroll offset keeps a chosen point of the picture under a chosen
-// point of the viewport while the scale changes. Everything is in CSS pixels;
-// "image" coordinates are the picture's natural pixels.
+// Pure geometry for `ImageZoomViewer`: scale modes, canvas layout, and pointer-anchored scroll.
+// Viewport and canvas values are CSS pixels; image coordinates are natural image pixels.
 
 export interface Size {
   width: number
@@ -20,10 +17,9 @@ export type ZoomMode = "fit" | "width" | "free"
 
 export const MIN_ZOOM = 0.1
 export const MAX_ZOOM = 8
-/** Clear space kept around the picture, matching the old frame's padding. */
+/** Padding in CSS pixels around the image inside the scroll canvas. */
 export const CANVAS_PAD = 16
 
-/** The stops the zoom buttons walk. */
 const ZOOM_STOPS = [
   0.1, 0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1, 1.25, 1.5, 2, 3, 4, 6, 8,
 ]
@@ -33,9 +29,7 @@ export function clampZoom(scale: number): number {
   return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, scale))
 }
 
-// Fit may go below MIN_ZOOM: showing the whole picture is its promise, and a
-// very long strip needs less than 10% to keep it. This floor only stops a
-// degenerate pane from producing a zero scale.
+// Lower than MIN_ZOOM so fit mode can show very long images whole without hitting zero scale.
 const FIT_FLOOR = 0.01
 
 function clampFit(scale: number): number {
@@ -46,7 +40,6 @@ function available(viewport: number): number {
   return Math.max(1, viewport - 2 * CANVAS_PAD)
 }
 
-/** The whole picture inside the pane, never enlarged past its own pixels. */
 export function fitScale(natural: Size, viewport: Size): number {
   if (natural.width <= 0 || natural.height <= 0) return 1
   return clampFit(
@@ -58,8 +51,7 @@ export function fitScale(natural: Size, viewport: Size): number {
   )
 }
 
-/** The picture as wide as the pane; it may enlarge a small picture, because
- * pressing Fit width is asking for exactly that. */
+/** Fills viewport width, intentionally enlarging images narrower than the pane. */
 export function fitWidthScale(natural: Size, viewport: Size): number {
   if (natural.width <= 0) return 1
   return clampFit(available(viewport.width) / natural.width)
@@ -81,9 +73,7 @@ export function resolveScale(
   }
 }
 
-/** The next stop above (direction 1) or below (-1) the current scale. A scale
- * between stops (from a pinch or a fit) moves to the neighbouring stop rather
- * than skipping one. */
+/** Steps to the adjacent zoom stop above (1) or below (-1) without skipping stops. */
 export function stepZoom(scale: number, direction: 1 | -1): number {
   const eps = 1e-6
   if (direction > 0) {
@@ -95,21 +85,17 @@ export function stepZoom(scale: number, direction: 1 | -1): number {
   return MIN_ZOOM
 }
 
-/** Multiplier for one Ctrl/Cmd+wheel event. A trackpad pinch arrives as many
- * small pixel deltas and a mouse notch as one large one, so an exponential of
- * the delta treats both proportionally. Lines and pages are converted to
- * pixels first. */
+/** Scale multiplier for one Ctrl/Cmd+wheel event; exponential mapping keeps trackpad pinches
+ * and coarse mouse wheel notches proportional after normalizing line/page deltaMode. */
 export function wheelZoomFactor(deltaY: number, deltaMode: number): number {
   const pixels = deltaMode === 1 ? deltaY * 16 : deltaMode === 2 ? deltaY * 400 : deltaY
-  // Cap one event so a coarse notch never jumps more than about 2x.
+  // Cap a single event so a coarse wheel notch jumps by at most ~2x.
   const capped = Math.max(-350, Math.min(350, pixels))
   return Math.exp(-capped * 0.002)
 }
 
 export interface CanvasLayout {
-  /** Scrollable canvas size: at least the viewport, else the picture plus padding. */
   canvas: Size
-  /** The picture's drawn rectangle inside the canvas. */
   left: number
   top: number
   width: number
@@ -138,7 +124,6 @@ export function canvasLayout(
   }
 }
 
-/** Whether the canvas is bigger than the viewport, so a drag has something to pan. */
 export function canPan(layout: CanvasLayout, viewport: Size): boolean {
   return (
     layout.canvas.width > viewport.width + 0.5 ||
@@ -146,8 +131,7 @@ export function canPan(layout: CanvasLayout, viewport: Size): boolean {
   )
 }
 
-/** The picture pixel at a point of the canvas (not clamped to the picture, so
- * a point in the margin still anchors sensibly). */
+/** Natural image pixel at `canvasPoint`; intentionally unclamped so margin points still anchor. */
 export function imagePointAt(layout: CanvasLayout, canvasPoint: Point): Point {
   return {
     x: (canvasPoint.x - layout.left) / layout.scale,
@@ -164,9 +148,7 @@ export function clampScroll(layout: CanvasLayout, viewport: Size, scroll: Point)
   }
 }
 
-/** The scroll offset that puts picture pixel `imagePoint` at `viewportPoint`
- * (a point measured from the viewport's top-left), clamped to what the canvas
- * can scroll. Zooming around the pointer is this with the pointer as both. */
+/** Clamped scroll offset placing `imagePoint` under `viewportPoint` (viewport top-left origin). */
 export function anchoredScroll(
   layout: CanvasLayout,
   viewport: Size,
@@ -183,10 +165,8 @@ export function zoomPercent(scale: number): string {
   return `${Math.round(scale * 100)}%`
 }
 
-/** The size an SVG declares on its root element (numeric width and height, or
- * else its viewBox). A browser reports a viewBox-only SVG at a made-up 150px
- * height, so the declared size is the better truth. Null when the text
- * declares neither or does not parse. */
+/** Parses explicit px width/height or viewBox from an SVG root, or null if neither is valid.
+ * Avoids the browser's synthetic 150px height for viewBox-only SVGs. */
 export function svgIntrinsicSize(text: string): Size | null {
   if (typeof DOMParser === "undefined") return null
   const root = new DOMParser().parseFromString(text, "image/svg+xml").documentElement

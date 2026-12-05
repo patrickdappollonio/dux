@@ -1,13 +1,10 @@
-// Which auth banners this page load has been told to hide. Page memory only:
-// "Dismiss" writes nothing, so the banner is back on the next load (see
-// `components/AuthBanners.tsx`).
+// In-memory auth banner dismissals for the current page load (reset on reload).
 
 import { useSyncExternalStore } from "react"
 
 export type AuthBannerId = "no_auth" | "weak"
 
-// An immutable snapshot replaced on every change, so `useSyncExternalStore`
-// sees a new identity exactly when something moved.
+// Replaced on each change so useSyncExternalStore detects updates by reference.
 let dismissed: ReadonlySet<AuthBannerId> = new Set()
 const listeners = new Set<() => void>()
 

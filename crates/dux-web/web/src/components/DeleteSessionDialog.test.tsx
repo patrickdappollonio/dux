@@ -5,8 +5,6 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import type { DuxState } from "@/lib/store"
 import { installBrowserHistory } from "@/test/browserHistory"
 
-// Override `useDux` (seeded spine + target) and spy the store actions the
-// dialog fires, while every other store export stays intact.
 let mockState: DuxState
 vi.mock("@/lib/store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/store")>()
@@ -18,8 +16,8 @@ vi.mock("@/lib/store", async (importOriginal) => {
   }
 })
 
-// The branch-risk read is a real HTTP call; stub the one method the dialog
-// uses and leave the rest of the client alone.
+// The branch-risk and folder-file reads are real HTTP calls; stub only those
+// methods and leave the rest of the client alone.
 vi.mock("@/lib/sessionsApi", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/sessionsApi")>()
   return {
@@ -161,8 +159,6 @@ function othersBox(): HTMLElement | null {
 }
 
 describe("DeleteSessionDialog", () => {
-  // The browser's Back abandons the dialog exactly as Cancel does: it closes,
-  // and the agent is not deleted.
   it("opens for an existing session, and the browser's Back abandons it", async () => {
     seed("s1", [session1])
     const before = browser.index
@@ -256,9 +252,6 @@ describe("DeleteSessionDialog", () => {
     )
   })
 
-  // A box left out of the body would let the server decide, so a missing
-  // current branch fails BOTH boxes, the second one included.
-  // Only the box git could not read fails; the other box still answers.
   it("fails the first box alone when git could not read the current branch", async () => {
     branchUnpushed.mockResolvedValue(
       offer(null, [{ name: "spike", origin: "dux", oid: OID_B }]),
@@ -332,7 +325,6 @@ describe("DeleteSessionDialog", () => {
     }
   })
 
-  // A box with nothing it can answer is drawn disabled, and so is its label.
   it("draws the first box and its label disabled while it cannot be answered", () => {
     branchUnpushed.mockReturnValue(new Promise(() => {}))
     seed("s1", [session1])
@@ -461,8 +453,6 @@ describe("DeleteSessionDialog", () => {
     expect(othersBox()!.getAttribute("aria-checked")).toBe("true")
   })
 
-  // The delete carries exactly the entries the offer pinned, each with the
-  // oid it was shown at, and an unticked box carries none.
   it("sends the pinned entries of a ticked box and nothing for an unticked one", async () => {
     branchUnpushed.mockResolvedValue(
       offer({ name: "dux/s1", origin: "dux" }, [
@@ -811,7 +801,6 @@ describe("DeleteSessionDialog", () => {
     }
   })
 
-  // A count git could not make is said in the warning pill, which stays.
   it("keeps the warning pill when git could not count the unpushed commits", async () => {
     vi.useFakeTimers()
     try {
@@ -954,7 +943,6 @@ describe("DeleteSessionDialog", () => {
     }
   })
 
-  // Reopening is a new question: the answers and the offer start over.
   it("forgets the answers and the offer on reopen", async () => {
     vi.useFakeTimers()
     try {
