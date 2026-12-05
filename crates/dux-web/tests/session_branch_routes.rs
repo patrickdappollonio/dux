@@ -32,18 +32,9 @@ use engine_tick::TEST_ENGINE_TICK;
 use dux_web::server::{AppState, RouterParams, build_app};
 use futures_util::StreamExt;
 
-fn git(dir: &Path, args: &[&str]) {
-    let out = dux_core::test_git::fixture_git()
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .expect("run git");
-    assert!(
-        out.status.success(),
-        "git {args:?} failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
+#[path = "support/git.rs"]
+mod git_support;
+use git_support::git;
 
 /// A managed agent on `branch_name`, born on `initial_branch`.
 fn managed_session(

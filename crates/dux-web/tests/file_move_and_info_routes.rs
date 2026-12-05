@@ -16,7 +16,6 @@
 
 use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
 
 use axum::Router;
 use dux_core::config::{DuxPaths, ProjectConfig};
@@ -33,19 +32,9 @@ use dux_web::server::{AppState, RouterParams, build_app};
 mod sample_session;
 use sample_session::sample_session;
 
-fn git(repo: &Path, args: &[&str]) {
-    let out = dux_core::test_git::fixture_git()
-        .args(args)
-        .current_dir(repo)
-        .output()
-        .expect("run git");
-    assert!(
-        out.status.success(),
-        "git {:?} failed: {}",
-        args,
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
+#[path = "support/git.rs"]
+mod git_support;
+use git_support::git;
 
 /// Boot a server with one session (`s1`) whose worktree is a real git
 /// repository holding a committed file, a subdirectory to move into, and a
