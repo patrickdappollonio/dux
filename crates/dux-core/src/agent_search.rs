@@ -26,9 +26,6 @@ pub fn matches_session(
     query: &str,
 ) -> bool {
     let q = normalize_query(query);
-    if q.is_empty() {
-        return true;
-    }
     haystack_has(&q, &[title, branch_name, location])
 }
 
