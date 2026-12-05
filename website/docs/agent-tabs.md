@@ -44,7 +44,7 @@ UI draws the pin as `⚲`, and there nothing starts just because you looked at a
 the pin only says which tab is first. The pin moves when you move it, or when the first
 tab closes and its place passes on.
 
-![The terminal UI tab strip with the first pill wearing the ⚲ pin after its name.](/screens/tui-tabs-strip-ordinals.png)
+![The terminal UI tab strip with the first tab wearing the ⚲ pin after its name.](/screens/tui-tabs-strip-ordinals.png)
 
 - **On the web**, the `+` button on the strip adds a tab running the project's default
   provider immediately. The dropdown attached to it picks a different one.
@@ -113,7 +113,7 @@ like a browser tab, so Back takes you to the tab you were on before.
 
 ### Reordering tabs
 
-Tabs sit in the order you give them, like tabs in a browser. Drag a pill along the strip and
+Tabs sit in the order you give them, like tabs in a browser. Drag a tab along the strip and
 drop it where you want it: on the web with the mouse, or with a press and hold on a touch
 screen, and in the terminal UI with the mouse. The terminal UI also has the
 `move-tab-left` and `move-tab-right` palette commands, which move the focused tab one place
@@ -143,25 +143,25 @@ in-app help overlay shows your current bindings.
 
 - **Chords:** the defaults are modifier chords, and chords stay dux's even while you type
   into the agent in the windowed pane, so you can hop tabs mid-sentence.
-- **Numbers:** each pill carries its position number, so the switch-by-number keys have a
+- **Numbers:** each tab carries its position number, so the switch-by-number keys have a
   visible address.
-- **Activity:** a pill reports what its own tab is up to, with the same cues the agent
+- **Activity:** a tab reports what its own session is up to, with the same cues the agent
   list uses: a spinner while that tab's provider is working, and a blinking dot when it
   wants you.
-- **Highlight:** the pill you are looking at is the highlighted one.
+- **Highlight:** the tab you are looking at is the highlighted one.
 - **The dock:** while an agent's [terminal dock](/docs/ordering-the-sidebar#terminals-beside-their-agent)
   has focus, the next and previous tab keys, the switch-by-number keys and the move-tab
-  commands act on its terminals instead, whose pills are numbered the same way.
+  commands act on its terminals instead, whose tabs are numbered the same way.
 - **Terminals:** a project or standalone terminal with several shells shows them in
   the same strip, and the same keys and commands act on them (see
   [terminals with several tabs](/docs/ordering-the-sidebar#terminals-with-several-tabs)).
   In the terminal UI that strip shows once the terminal has a second tab, or from the first
   tab while **Always show tab strip** is on.
 
-This is the terminal UI strip: the third pill is highlighted because it is the tab on
+This is the terminal UI strip: the third tab is highlighted because it is the tab on
 screen.
 
-![The terminal UI tab strip above an agent's terminal, three numbered pills for the same provider with the third one highlighted.](/screens/tui-tabs-strip-ordinals.png)
+![The terminal UI tab strip above an agent's terminal, three numbered tabs for the same provider with the third one highlighted.](/screens/tui-tabs-strip-ordinals.png)
 
 > [!IMPORTANT]
 > Fullscreen gives every key straight to the agent and does not draw the strip at all.
@@ -238,7 +238,7 @@ it; on the web the entry is greyed out with the reason.
 ### Stopping a tab keeps it
 
 To end a tab's session without throwing the tab away, stop it instead. dux asks first,
-then ends the tab's process; the pill stays in the strip, dormant, ready to start again.
+then ends the tab's process; the tab stays in the strip, dormant, ready to start again.
 
 - **On the web:** **Stop tab** in a running tab's menu.
 - **In the terminal UI:** the `stop-agent-tab` palette command, which acts on the focused
@@ -260,7 +260,7 @@ nothing to stop, so the web menu leaves the entry out for it.
 
 ## What happens on restart
 
-Tabs come back **dormant**: the pills are there and no processes are running. A tab that
+Tabs come back **dormant**: they are there and no processes are running. A tab that
 comes up alone for its provider resumes automatically, per the rule above, which again
 means the newest conversation in the worktree rather than a specific tab's.
 
