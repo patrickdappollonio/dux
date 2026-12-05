@@ -28,8 +28,7 @@ use std::collections::HashSet;
 use super::{Engine, EventReaction};
 
 /// The web pending-op id sets the routing consults, read either live off the
-/// engine or from a snapshot. One trait, so the exhaustive match in
-/// [`owner_of_reaction`] cannot drift between the live and snapshot forms.
+/// engine or from a snapshot, so the live and snapshot forms cannot drift apart.
 pub trait WebFollowupOpsView {
     /// Whether a web pull-request lookup op with this id is pending.
     fn has_pr_lookup(&self, id: &str) -> bool;
@@ -66,8 +65,7 @@ impl WebFollowupOpsView for Engine {
 }
 
 /// A point-in-time copy of the web pending-op ids, so an ownership verdict is
-/// decided before anything can consume the entry it depends on. Ids only: the
-/// ops are not `Clone` and routing does not need them.
+/// decided before anything can consume the entry it depends on.
 #[derive(Debug, Clone, Default)]
 pub struct WebFollowupOps {
     pr_lookup: HashSet<String>,
@@ -105,24 +103,17 @@ impl WebFollowupOpsView for WebFollowupOps {
 /// The surface that owns the side-effecting follow-up for one reaction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FollowupOwner {
-    /// A web client started this operation: the id the reaction carries is in one
-    /// of the engine's web pending-op maps. The web layer's `drive_*` follow-up
-    /// runs it, and the surface that drained the event skips its own arm.
+    /// A web client started this operation: its id is in one of the engine's web
+    /// pending-op maps, so the web layer runs the follow-up and the drainer skips its arm.
     Web,
     /// Nothing claims this reaction, so the surface that drained the worker event
-    /// owns the follow-up. That is the web layer for `dux server` and the flip,
-    /// and the terminal UI while the background server is on.
+    /// owns the follow-up: the web layer or the terminal UI, whichever drained it.
     Drainer,
 }
 
 impl Engine {
     /// Which surface owns the follow-up work for `reaction`, read from the live
-    /// pending-op maps.
-    ///
-    /// Correct only for a surface that asks before it drives (`dux server` and
-    /// the flip). The concurrent drainer must route against a
-    /// [`WebFollowupOps`] snapshot, because the web fanout it runs first removes
-    /// the entries this would have consulted.
+    /// pending-op maps. The concurrent drainer must route against a snapshot instead.
     pub fn followup_owner(&self, reaction: &EventReaction) -> FollowupOwner {
         owner_of_reaction(self, reaction)
     }
@@ -146,18 +137,12 @@ impl Engine {
     }
 }
 
-/// Which surface owns the follow-up work for `reaction`.
-///
-/// Only reactions whose follow-up does something route; everything else answers
-/// [`FollowupOwner::Drainer`], the only answer a single-surface process needs.
-/// `dux server` and the flip therefore get `Web` for their own operations and
-/// `Drainer` for anything a worker started on its own.
+/// Which surface owns the follow-up work for `reaction`. Only reactions whose
+/// follow-up does something route; everything else answers [`FollowupOwner::Drainer`].
 pub fn owner_of_reaction(ops: &impl WebFollowupOpsView, reaction: &EventReaction) -> FollowupOwner {
     match reaction {
-            // A PR lookup resolved. The web dispatches the create straight away
-            // because the browser already sent the name; the TUI opens a name
-            // prompt. Both at once is a prompt the user did not ask for on top of
-            // an agent that is already being created.
+            // A PR lookup: the web dispatches the create at once from the browser's
+            // name, the TUI opens a name prompt, and both would prompt over a new agent.
             EventReaction::OpenNewAgentPromptForPr { status_op_id, .. } => {
                 owner_by_id(status_op_id.as_deref(), |id| ops.has_pr_lookup(id))
             }
@@ -175,38 +160,26 @@ pub fn owner_of_reaction(ops: &impl WebFollowupOpsView, reaction: &EventReaction
                 owner_by_id(done.status_op_id.as_deref(), |id| ops.has_web_clone(id))
             }
 
-            // A project setting saved. A browser's save is answered, mirrored
-            // into config.toml and reported by the web layer; the terminal UI
-            // running its own arm too wrote config.toml a second time and put
-            // the browser's outcome on its status line.
+            // A project setting saved: the web answers the browser's save, mirrors it
+            // into config.toml and reports it; the TUI's arm would do all three again.
             EventReaction::ProjectPersistenceOutcome(outcome) => {
                 owner_by_id(outcome.status_op_id.as_deref(), |id| {
                     ops.has_web_project_save(id)
                 })
             }
 
-            // Worker 1 inspected the default branch and the follow-up SPAWNS
-            // worker 2. Two spawns are two concurrent `git switch` runs in one
-            // repository.
+            // Worker 1 inspected the default branch and this follow-up SPAWNS worker 2:
+            // two spawns are two concurrent `git switch` runs in one repository.
             EventReaction::DispatchProjectDefaultBranchCheckout { status_op_id, .. } => {
                 owner_by_id(status_op_id.as_deref(), |id| ops.has_checkout(id))
             }
 
-            // A `Multi` is applied leaf by leaf (the TUI's `apply_reaction`
-            // recurses, and the web's `drive_*` follow-ups match bare variants
-            // only), so routing is decided per leaf where the leaf is handled.
-            // Answering for the wrapper would skip unrelated siblings.
+            // A `Multi` is applied leaf by leaf, so routing is decided per leaf where
+            // it is handled; answering for the wrapper would skip unrelated siblings.
             EventReaction::Multi(_)
 
-            // Everything below is safe on both surfaces at once, and each arm
-            // says why rather than leaning on a wildcard. Statuses and clears:
-            // each surface renders its own copy.
-            //
-            // `drive_delete_followup` and `drive_web_launch_followup` are
-            // unrouted and self-guard: each looks its session up in a web
-            // pending map and does nothing when it is absent. That works only
-            // because they resolve a keyed op the web itself opened; the routed
-            // arms above start new work, so they cannot use the same trick.
+            // Everything below is safe on both surfaces at once. The delete and launch
+            // follow-ups are unrouted and self-guard by looking their op up in a web map.
             | EventReaction::Nothing
             | EventReaction::Status(_)
             | EventReaction::ClearStatus(_)
@@ -214,9 +187,8 @@ pub fn owner_of_reaction(ops: &impl WebFollowupOpsView, reaction: &EventReaction
             | EventReaction::RebuildLeftItems
             | EventReaction::ReloadChangedFiles
             | EventReaction::ClampFilesCursor
-            // Launch outcomes: the web arm resolves its own pending launch op
-            // (keyed by session id, present only for a web-started launch) and
-            // the TUI arm updates its own view of the same agent. Both must run.
+            // Launch outcomes: the web arm resolves its own pending launch op and the
+            // TUI arm updates its own view of the same agent; both must run.
             | EventReaction::AgentLaunchReadyView(_)
             | EventReaction::AgentLaunchFailedView(_)
             // Picker and browser payloads: TUI-only overlays. The web reads the
@@ -227,9 +199,8 @@ pub fn owner_of_reaction(ops: &impl WebFollowupOpsView, reaction: &EventReaction
             | EventReaction::StartupLogsArrived { .. }
             | EventReaction::StartupLogContentArrived { .. }
             | EventReaction::ResourceStatsArrived(..)
-            // Deletion: the web arm resolves a pending delete op keyed by session
-            // id and present only for a web-started delete; the TUI arm updates
-            // its own selection and message.
+            // Deletion: the web arm resolves a pending delete op present only for a
+            // web-started delete; the TUI arm updates its own selection and message.
             | EventReaction::WorktreeRemoveSucceeded { .. }
             | EventReaction::WorktreeRemoveFailed { .. }
             // A waiting removal re-titles the delete op's spinner, which each
@@ -237,13 +208,11 @@ pub fn owner_of_reaction(ops: &impl WebFollowupOpsView, reaction: &EventReaction
             | EventReaction::WorktreeRemoveWaiting { .. }
             | EventReaction::FinishDeleteSessionView(_)
             | EventReaction::BeginDeleteSessionView(_)
-            // A create-agent branch inspection continuing. The web has no
-            // follow-up for it at all (it validates and dispatches inside its own
-            // request), so there is nothing to double-run.
+            // A create-agent branch inspection continuing: the web has no follow-up
+            // for it, so there is nothing to double-run.
             | EventReaction::ContinueCreateAgentAfterInspection { .. }
-            // Config reload: the drainer applies the config, and the web layer's
-            // hook separately fires the `config.changed` emit its own reload arm
-            // used to. Neither mutates what the other does.
+            // Config reload: the drainer applies the config and the web hook fires the
+            // `config.changed` emit; neither mutates what the other does.
             | EventReaction::ApplyReloadedConfig(_)
             | EventReaction::OpenConfigReloadFailedModal(_)
             | EventReaction::ConfigAdopted { .. }
@@ -251,20 +220,15 @@ pub fn owner_of_reaction(ops: &impl WebFollowupOpsView, reaction: &EventReaction
             // describe it to their own surface.
             | EventReaction::DispatchAgentLaunchView(_)
             | EventReaction::DeleteTerminalView(_)
-            // Both pre-flights' listeners are the TUI's to stash; the web has no
-            // arm for either, and by construction it cannot: they only exist on a
-            // surface that can bind before it hands anything over.
+            // Both pre-flights' listeners are the TUI's to stash, on the one surface
+            // that can bind before it hands anything over; the web has no arm for either.
             | EventReaction::ServerFlipPreflightReady { .. }
             | EventReaction::BackgroundServerPreflightReady { .. }
-            // A live Tailscale mode change the background serve carried out. Only
-            // the terminal UI asked for it and only the terminal UI has a status
-            // op waiting on it; the browsers on that serve learn about the mode
-            // from the `config.changed` refetch the write already fired.
+            // A live Tailscale mode change: only the terminal UI asked for it and has
+            // a status op waiting; browsers learn from the `config.changed` refetch.
             | EventReaction::TailscaleModeApplied { .. }
-            // GitHub availability flipping. The web half is a peek in
-            // `fanout_reaction` that only nudges browsers to refetch the
-            // bootstrap document carrying `gh_available`; the terminal UI reads
-            // the engine's status live, so neither arm can double anything.
+            // GitHub availability flipping: the web half only nudges browsers to
+            // refetch, and the terminal UI reads the engine's status live.
             | EventReaction::GhAvailabilityChanged { .. }
             | EventReaction::GithubFactsChanged
             | EventReaction::SettingsChanged => FollowupOwner::Drainer,
@@ -272,11 +236,7 @@ pub fn owner_of_reaction(ops: &impl WebFollowupOpsView, reaction: &EventReaction
 }
 
 /// [`FollowupOwner::Web`] when the reaction carries an op id that `in_web_map`
-/// finds, otherwise [`FollowupOwner::Drainer`].
-///
-/// A missing id is `Drainer` rather than an error: the TUI paths pass `None`
-/// for operations they never keyed, and a worker that started something on its
-/// own has no originating request at all.
+/// finds, otherwise [`FollowupOwner::Drainer`]; a worker's own reaction has no id.
 fn owner_by_id(status_op_id: Option<&str>, in_web_map: impl Fn(&str) -> bool) -> FollowupOwner {
     match status_op_id {
         Some(id) if in_web_map(id) => FollowupOwner::Web,
