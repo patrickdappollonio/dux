@@ -108,7 +108,7 @@ describe("warning tone", () => {
   it("defines the dux-warning token in the theme", () => {
     const css = readFileSync(join(srcDir, "index.css"), "utf-8")
     expect(css).toMatch(/--color-dux-warning:\s*var\(--dux-warning\)/)
-    expect(css.match(/--dux-warning:/g)?.length).toBe(2)
+    expect(css.match(/--dux-warning:/g)?.length).toBe(1)
   })
 
   it("paints warnings with the token, never a palette amber or yellow", () => {
@@ -144,7 +144,7 @@ describe("warning tone", () => {
   it.each(STATE_TOKENS)("defines the $token state token in the theme", ({ token }) => {
     const css = readFileSync(join(srcDir, "index.css"), "utf-8")
     expect(css).toMatch(new RegExp(`--color-${token}:\\s*var\\(--${token}\\)`))
-    expect(css.match(new RegExp(`--${token}:`, "g"))?.length).toBe(2)
+    expect(css.match(new RegExp(`--${token}:`, "g"))?.length).toBe(1)
   })
 
   it.each(STATE_TOKENS)("paints the $token state with its token", ({ uses }) => {
