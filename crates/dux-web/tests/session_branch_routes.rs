@@ -717,6 +717,52 @@ async fn branch_pushed_reads_the_clones_remote_tracking_refs() {
     assert_eq!(branch_pushed(f.addr, "nobody").await.0, 404);
 }
 
+/// A rename followed as an operation answers a record that ends when git does,
+/// so a command can wait for the branch rename rather than only its acceptance.
+#[tokio::test]
+async fn a_followed_branch_rename_answers_a_record_that_ends_with_the_git_rename() {
+    let f = boot().await;
+    let (_ws, connection) = events_socket(f.addr).await;
+    let resp = reqwest::Client::new()
+        .patch(format!(
+            "http://{}/api/v1/sessions/duxs?operation=1",
+            f.addr
+        ))
+        .header("x-connection-id", &connection)
+        .json(&serde_json::json!({ "title": "dux/renamed", "rename_branch": true }))
+        .send()
+        .await
+        .expect("send the request");
+    assert_eq!(
+        resp.status().as_u16(),
+        202,
+        "{}",
+        resp.text().await.unwrap_or_default()
+    );
+    let record: serde_json::Value = resp.json().await.expect("the record is JSON");
+    let id = record["id"]
+        .as_str()
+        .expect("the record has an id")
+        .to_string();
+    let final_record: serde_json::Value = reqwest::get(format!(
+        "http://{}/api/v1/operations/{id}?wait_seconds=10",
+        f.addr
+    ))
+    .await
+    .expect("read the record")
+    .json()
+    .await
+    .expect("the record is JSON");
+    assert_eq!(final_record["state"], "succeeded", "{final_record}");
+    assert_eq!(
+        final_record["message"],
+        "Renamed agent and its git branch to \"dux/renamed\". The branch was called \
+         \"dux/made-this\"."
+    );
+    assert!(branches(&f.repo).contains(&"dux/renamed".to_string()));
+    assert_eq!(session_title(f.addr, "duxs").await, serde_json::Value::Null);
+}
+
 /// With the box ticked the web rename runs `git branch -m` through the same
 /// engine path the terminal UI uses: the branch moves, the final says both
 /// names, and no custom title is left behind, so the label follows the branch.
