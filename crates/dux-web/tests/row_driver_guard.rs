@@ -1169,28 +1169,6 @@ async fn one_device_drives_every_tab_of_a_terminal_row() {
         let answer = send(addr, &method, &path, body, As::Nobody).await;
         assert_refused(&format!("{what} from a client with no connection"), &answer);
     }
-    // Placing the row in the sidebar changes no row, from the browser's own
-    // request or as part of a whole sidebar order.
-    let place = json!({ "terminal_id": first, "after_agent": "s1" });
-    let answer = send(
-        addr,
-        &Method::POST,
-        "/api/v1/terminals/place",
-        Some(&place),
-        As::Nobody,
-    )
-    .await;
-    assert_eq!(answer.0, 200, "the browser's placement: {}", answer.1);
-    let order = sidebar_order_placing(addr, &first, None).await;
-    let answer = send(
-        addr,
-        &Method::POST,
-        "/api/v1/sidebar/order",
-        Some(&order),
-        As::Nobody,
-    )
-    .await;
-    assert_eq!(answer.0, 200, "a sidebar order placing it: {}", answer.1);
     let (added, _) = create_terminal_as(addr, &add, As::Page(&firefox_page)).await;
     let (status, body) = send(
         addr,
@@ -1247,6 +1225,50 @@ async fn one_device_drives_every_tab_of_a_terminal_row() {
     )
     .await;
     assert_eq!(status, 204, "a forced close of the row: {body}");
+}
+
+/// Placing a driven terminal row in the sidebar changes no row, from the
+/// browser's own request or as part of a whole sidebar order.
+#[tokio::test]
+async fn placing_a_driven_terminal_row_is_not_a_change_to_it() {
+    let (addr, _tmp) = boot().await;
+    let (first, _) = create_terminal_as(addr, "/api/v1/projects/p1/terminals", As::Nobody).await;
+    let mut firefox = Page::open(addr, FIREFOX).await;
+    let socket = firefox
+        .show(addr, &format!("/ws/projects/p1/terminals/{first}/pty"))
+        .await;
+    firefox.type_into(socket).await;
+    wait_until_driving(addr, &firefox.events, 1).await;
+    let close = send(
+        addr,
+        &Method::DELETE,
+        &format!("/api/v1/projects/p1/terminals/{first}"),
+        None,
+        As::Nobody,
+    )
+    .await;
+    assert_refused("closing the driven row", &close);
+
+    let place = json!({ "terminal_id": first, "after_agent": "s1" });
+    let answer = send(
+        addr,
+        &Method::POST,
+        "/api/v1/terminals/place",
+        Some(&place),
+        As::Nobody,
+    )
+    .await;
+    assert_eq!(answer.0, 200, "the browser's placement: {}", answer.1);
+    let order = sidebar_order_placing(addr, &first, None).await;
+    let answer = send(
+        addr,
+        &Method::POST,
+        "/api/v1/sidebar/order",
+        Some(&order),
+        As::Nobody,
+    )
+    .await;
+    assert_eq!(answer.0, 200, "a sidebar order placing it: {}", answer.1);
 }
 
 /// The driver's own requests go through, one per way a change reaches the
