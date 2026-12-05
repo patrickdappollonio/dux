@@ -64,14 +64,9 @@ pub fn browser_entries(dir: &Path) -> Vec<BrowserEntry> {
     entries
 }
 
-/// Resolve the directory the add-project browser should open at, from config.
-///
-/// Prefers `[defaults] start_directory` when it is set AND currently a directory
-/// (a stale/typo'd path falls through rather than dead-ending the picker on a
-/// non-existent dir), then `$HOME`, then the process working directory, then `.`.
-/// Shared by the TUI picker and the web `/api/v1/browse` fallback so both honor
-/// the same configured value and the same fallback chain. Reads `config` live, so
-/// a reload that swaps `engine.config` is reflected on the next call.
+/// Resolve the directory the add-project browser should open at, from config:
+/// `[defaults] start_directory` when set and a directory, then `$HOME`, then the
+/// process's working directory, then `.`.
 pub fn resolve_start_dir(config: &Config) -> PathBuf {
     config
         .defaults
@@ -92,38 +87,23 @@ pub fn canonical_or_original(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// Whether two stored paths name the same directory on disk.
-///
-/// Canonical, deliberately: two agents can reach one directory by different
-/// spellings (a symlink, a `..` component, a trailing slash), and the callers are
-/// the guards between deleting one agent's worktree and destroying a directory
-/// another agent is running in, where answering "different" is the wrong
-/// direction to be wrong in.
-///
-/// Falls back to the original path when canonicalization fails (a directory
-/// that has already been removed), so two identical strings still match.
+/// Whether two stored paths name the same directory on disk, compared canonically
+/// so a symlink or `..` cannot hide one from a guard; falls back to the strings.
 pub fn same_directory(a: &str, b: &str) -> bool {
     canonical_or_original(Path::new(a)) == canonical_or_original(Path::new(b))
 }
 
-/// Resolve the leading branch for a project. Prefer the remote's default
-/// branch (origin/HEAD) when available, otherwise fall back to whatever
-/// branch is currently checked out. When no current branch is known (detached
-/// HEAD), falls back to "main". Pure helper -- only touches git plumbing.
+/// Resolve the leading branch for a project: the remote's default when available,
+/// else `current_branch`, else `main`.
 pub fn leading_branch_for_project(path: &Path, current_branch: Option<&str>) -> String {
     match git::remote_default_branch(path) {
         Some(default) => default,
-        // No remote default: use the current branch when available, else
-        // fall back to "main" (the same heuristic used in load_projects).
         None => current_branch.map_or_else(|| "main".to_string(), std::string::ToString::to_string),
     }
 }
 
-/// The base a repository gets when it is added as a project:
-/// [`crate::add_project_plan::project_base_at_add`] fed with the repository's
-/// remote default. Every add path records its base through this (or through the
-/// pure rule directly when the default is already resolved), so the "check out
-/// the default branch" box decides the base the same way on both surfaces.
+/// The base a repository gets when it is added as a project, from
+/// [`crate::add_project_plan::project_base_at_add`] and the remote's default.
 pub fn project_base_for_add(
     path: &Path,
     current_branch: Option<&str>,
@@ -136,11 +116,8 @@ pub fn project_base_for_add(
     )
 }
 
-/// What each project or agent directory, as stored, resolves to on disk,
-/// remembered where the resolving already happens off the engine thread
-/// (loading the project list, checking a folder to add, listing a project's
-/// worktrees), so the engine can tell one by its real location, symlinked
-/// spellings included, without touching the filesystem.
+/// What each stored project or agent directory resolves to on disk, remembered
+/// where the resolving already happens off the engine thread.
 fn project_keys() -> &'static std::sync::Mutex<HashMap<String, PathBuf>> {
     static KEYS: std::sync::OnceLock<std::sync::Mutex<HashMap<String, PathBuf>>> =
         std::sync::OnceLock::new();
@@ -158,9 +135,8 @@ pub fn resolve_path_key(stored: &str) -> PathBuf {
     key
 }
 
-/// The real location remembered for `stored`, or `stored` itself when it was
-/// never resolved (a path added through a check is already canonical). In
-/// memory only: safe on the engine thread.
+/// The real location remembered for `stored`, or `stored` itself when it was never
+/// resolved; in memory only, so it is safe on the engine thread.
 pub(crate) fn known_path_key(stored: &str) -> PathBuf {
     project_keys()
         .lock()
@@ -170,14 +146,13 @@ pub(crate) fn known_path_key(stored: &str) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(stored))
 }
 
-/// The check [`crate::engine::Engine::validate_project_add_path`] makes,
-/// against `registered`, the project paths as stored. Blocking: it
-/// canonicalizes and asks git, so a worker runs it.
+/// The check [`crate::engine::Engine::validate_project_add_path`] makes, against
+/// `registered`, the project paths as stored. Blocking: it asks git.
 ///
 /// # Errors
 ///
 /// Returns the user-facing sentence when the path is not a git repository,
-/// sits inside one or inside its git directory, or is already a project.
+/// sits inside one or its git directory, or is already a project.
 pub fn validate_add_path(raw_path: &str, registered: &[String]) -> Result<PathBuf, String> {
     let trimmed = raw_path.trim();
     let path = PathBuf::from(trimmed)
@@ -187,9 +162,8 @@ pub fn validate_add_path(raw_path: &str, registered: &[String]) -> Result<PathBu
         crate::logger::error(&format!("add project rejected for {}", path.display()));
         return Err(format!("\"{}\" is not a git repository.", path.display()));
     }
-    // Fail-open on Indeterminate (a gate, per the CommitState doctrine);
-    // WorkTreeRoot and BareRoot pass (bare adds are shipped behavior).
-    // NotARepo is unreachable after the is_git_repo check above.
+    // Fail open on Indeterminate, and let WorkTreeRoot and BareRoot pass (bare
+    // adds are shipped); NotARepo cannot happen after the check above.
     match git::repo_path_kind(&path) {
         git::RepoPathKind::InsideWorkTree { root } => {
             return Err(format!(
@@ -219,15 +193,13 @@ pub fn validate_add_path(raw_path: &str, registered: &[String]) -> Result<PathBu
     Ok(path)
 }
 
-/// The check [`crate::engine::Engine::validate_project_init_path`] makes,
-/// against `registered`, the project paths as stored. Blocking, like
-/// [`validate_add_path`].
+/// The check [`crate::engine::Engine::validate_project_init_path`] makes, against
+/// `registered`, the project paths as stored. Blocking, like [`validate_add_path`].
 ///
 /// # Errors
 ///
-/// Returns the user-facing sentence when the path is not an existing folder,
-/// is or sits inside a git repository (or its git directory), cannot be
-/// classified, or is already a project.
+/// Returns the sentence when the path is not an existing folder, is or sits
+/// inside a git repository, cannot be classified, or is already a project.
 pub fn validate_init_path(raw_path: &str, registered: &[String]) -> Result<PathBuf, String> {
     let trimmed = raw_path.trim();
     let path = match PathBuf::from(trimmed).canonicalize() {
@@ -310,11 +282,9 @@ pub struct RepositoryProbe {
     pub stay_base: String,
 }
 
-/// Probe `raw_path` for the add-project flows: validated against
-/// `registered` (the project paths as stored), and, for a repository root,
-/// its branch, its branch warning, its kind and whether it has commits. A
-/// folder that is not addable is offered for `git init` when it could be.
-/// Blocking: canonicalize and several git calls.
+/// Probe `raw_path` for the add-project flows, returning a repository's facts or
+/// the refusal; a folder that could not be added is offered for `git init` when
+/// it could be. Blocking: canonicalize and several git calls.
 pub fn probe_add_path(raw_path: &str, registered: &[String]) -> AddPathProbe {
     let path = match validate_add_path(raw_path, registered) {
         Ok(path) => path,
@@ -342,8 +312,7 @@ pub fn probe_add_path(raw_path: &str, registered: &[String]) -> AddPathProbe {
         current_branch: current.map(str::to_string),
         branch_warning: current.and_then(|branch| git::branch_warning_kind(&path, branch)),
         // Only a confirmed unborn HEAD takes the initial-commit path; an
-        // indeterminate git result fails open, so a transient failure never
-        // hijacks a normal add with the commit dialog.
+        // indeterminate result fails open rather than open the commit dialog.
         has_commits: git::repo_commit_state(&path) != git::CommitState::Unborn,
     };
     let stay_base = project_base_for_add(
@@ -360,12 +329,8 @@ pub fn probe_add_path(raw_path: &str, registered: &[String]) -> AddPathProbe {
     })
 }
 
-/// The runtime project list a config reload's worker builds from `store` and
-/// the reloaded `config`, for the apply to adopt. `None` when the database
-/// cannot be read: the reload itself still stands (its sync may already have
-/// written), and the apply builds the list, or keeps the reloaded config
-/// without one, as it does for a worker that builds none. Blocking: call it
-/// off the engine thread.
+/// The runtime project list a config reload builds from `store` and `config`, or
+/// `None` when the database cannot be read. Blocking: off the engine thread.
 pub fn reload_project_list(
     store: &crate::storage::SessionStore,
     config: &Config,
@@ -385,10 +350,8 @@ pub fn reload_project_list(
     }
 }
 
-/// Convert a slice of `ProjectConfig` entries (from SQLite) into runtime `Project` values.
-/// Each project gets its path expanded, its provider resolved (falling back to the global
-/// default), and its current branch read from git. Missing or non-git paths are flagged
-/// with `path_missing = true` and receive an empty `current_branch`.
+/// Convert SQLite `ProjectConfig` entries into runtime `Project` values, each with
+/// its path expanded, provider resolved and current branch read; a missing path is flagged.
 pub fn load_projects<S: std::hash::BuildHasher>(
     project_configs: &[ProjectConfig],
     created_ats: &HashMap<String, chrono::DateTime<chrono::Utc>, S>,
@@ -470,12 +433,8 @@ pub fn classify_project_worktrees(
         .iter()
         .map(|session| {
             (
-                // The directory this agent occupies, which for a standalone agent
-                // is the user's folder: one pointed inside dux's managed area
-                // must read as occupied here, or the worktree manager would offer
-                // to force-remove the ground out from under it. Canonical, so a
-                // symlink cannot hide it. Remembered, so the engine can ask the
-                // same question later without the filesystem.
+                // The directory this agent occupies, canonical and remembered, so a
+                // symlinked standalone folder still reads as occupied here.
                 resolve_path_key(session.directory()),
                 session.id.clone(),
             )
@@ -554,14 +513,8 @@ pub fn run_checkout_project_default_branch_inspection_job(
     let result = git::current_branch_opt(&repo_path)
         .map(|opt_branch| {
             let branch = opt_branch.unwrap_or_default();
-            // The remote's default wins over the stored base: a project added
-            // without the checkout stores the branch it was on, and checking
-            // out "the default" must not mean checking that branch out again.
-            // With no origin at all, the stored base is the best answer dux
-            // has, as it always was. With an origin whose default cannot be
-            // resolved, the default is genuinely unknown and the stored base
-            // may be a feature branch, so the heuristic path answers (and
-            // refuses to switch); a failed probe leans the same safe way.
+            // The remote's default wins over the stored base, so "check out the
+            // default" does not check the stored feature branch out again.
             let target = git::remote_default_branch(&repo_path).or_else(|| {
                 match git::has_origin_remote(&repo_path) {
                     Ok(false) => project.leading_branch.clone(),
@@ -585,13 +538,8 @@ pub fn run_checkout_project_default_branch_inspection_job(
     });
 }
 
-/// Background job for the second phase of the non-default-branch checkout flow:
-/// runs `git switch <target_branch>` in the source repo and reports the outcome
-/// via `WorkerEvent::NonDefaultBranchCheckoutCompleted` so the caller can
-/// continue the selected action or surface the git error. Used by both the TUI
-/// (Add Project "switch first" and checkout-project-default-branch) and the web
-/// engine actor's `drive_checkout_followup`, so the worker-2 spawn logic is
-/// shared rather than duplicated per surface.
+/// Run `git switch <target_branch>` in the source repo and report the outcome as
+/// `NonDefaultBranchCheckoutCompleted`. Shared by the TUI and the web.
 pub fn run_add_project_checkout_job(
     action: NonDefaultBranchAction,
     target_branch: String,
@@ -610,11 +558,8 @@ pub fn run_add_project_checkout_job(
     });
 }
 
-/// Run a checkout job (normally `run_add_project_checkout_job`) so that a panic
-/// inside it still ends the chain: the panic is logged and turned into a failed
-/// `NonDefaultBranchCheckoutCompleted`, because that event is the only thing
-/// that resolves the keyed busy and releases the repository's in-flight key.
-/// Both surfaces spawn their checkout worker through this.
+/// Run a checkout job so that a panic is logged and turned into a failed
+/// `NonDefaultBranchCheckoutCompleted`, the event that resolves the keyed busy.
 pub fn run_checkout_job_reporting_panics(
     action: NonDefaultBranchAction,
     target_branch: String,
@@ -643,10 +588,8 @@ pub fn run_checkout_job_reporting_panics(
     }
 }
 
-/// Background job for the initial-commit-then-add flow: creates an empty
-/// initial commit in the (unborn) source repo and reports the outcome via
-/// `WorkerEvent::InitialCommitCreated`. Shared by the TUI and the web so the
-/// commit runs off the UI/reactor thread.
+/// Create an empty initial commit in the (unborn) source repo and report the outcome
+/// as `InitialCommitCreated`. Shared by the TUI and the web.
 pub fn run_create_initial_commit_job(
     mut add: crate::worker::InitialCommitAdd,
     worker_tx: &Sender<WorkerEvent>,
@@ -654,16 +597,8 @@ pub fn run_create_initial_commit_job(
 ) {
     let result = match git::create_initial_commit(Path::new(&add.path)) {
         Ok(committed_branch) => {
-            // Persist the branch the commit ACTUALLY landed on (create_initial_commit
-            // resolves HEAD itself), and re-derive the leading branch from it: the
-            // pre-commit values on `add` could be stale if HEAD moved concurrently.
-            // Guard the empty case (a Born+detached race yields no branch) so
-            // `leading_branch` degrades to the "main" fallback rather than an
-            // empty string: it MUST be a real branch name (agent creation checks
-            // `local_branch_exists(leading_branch)`). `branch` (the current branch)
-            // is left empty for a detached HEAD on purpose: that's how the whole
-            // codebase represents "detached" (see `load_projects`), and every
-            // consumer guards `current_branch.is_empty()`.
+            // Persist the branch the commit landed on; an empty one falls back to
+            // "main", since agent creation needs a real leading branch.
             let branch_opt = (!committed_branch.is_empty()).then_some(committed_branch.as_str());
             add.leading_branch = leading_branch_for_project(Path::new(&add.path), branch_opt);
             add.branch = committed_branch;
@@ -678,11 +613,8 @@ pub fn run_create_initial_commit_job(
     });
 }
 
-/// Background job for the adopt-a-folder flow: `git init`, seed a starter
-/// `.gitignore`, create the empty initial commit, and report the outcome via
-/// `WorkerEvent::InitialCommitCreated` (the same event as the commit-only
-/// bootstrap, so the completion plumbing is shared). Shared by the TUI and
-/// the web so the git work runs off the UI/reactor thread.
+/// `git init`, seed a starter `.gitignore`, create the initial commit, and report as
+/// `InitialCommitCreated`. Shared by the TUI and the web.
 pub fn run_init_repo_job(
     add: crate::worker::InitialCommitAdd,
     worker_tx: &Sender<WorkerEvent>,
@@ -696,10 +628,8 @@ pub fn run_init_repo_job(
     });
 }
 
-/// Seam-friendly body of [`run_init_repo_job`]: `commit` is injected so tests
-/// can set a local git identity in the just-initialized repo before
-/// delegating to `git::create_initial_commit` (clean CI has no global
-/// identity), without mutating global or process-wide git config.
+/// Seam-friendly body of [`run_init_repo_job`]; `commit` is injected so a test can
+/// set a local git identity first, without touching global git config.
 pub(crate) fn init_repo_and_commit(
     mut add: crate::worker::InitialCommitAdd,
     commit: impl Fn(&Path) -> anyhow::Result<String>,
@@ -746,10 +676,8 @@ pub(crate) fn init_repo_and_commit(
             );
         }
     }
-    // Seed failure is a persistent warning, not fatal: aborting here would
-    // leave an unborn repo whose natural retry (the commit-only rung) never
-    // seeds, funneling the user into exactly the silent seedless outcome the
-    // abort would exist to prevent.
+    // Seed failure is a warning, not fatal: aborting would leave an unborn repo
+    // with no natural retry.
     match crate::gitignore_seed::seed_gitignore(&path) {
         Ok(true) => add.seeded_gitignore = true,
         Ok(false) => {}

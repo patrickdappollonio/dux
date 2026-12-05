@@ -1,35 +1,25 @@
 //! What dux says when one of its background workers falls over or never
 //! starts.
 //!
-//! A poller that dies and comes back, and one that could not be spawned at all,
-//! is said on screen, not only in the log: otherwise the user sees a list that
-//! stopped updating and nothing to say why. Both are facts about the process
-//! rather than about a surface, so they travel the engine's worker lane and
-//! both surfaces say them in the same words.
-//!
-//! The two pollers that answer the same question (the terminal UI's own
-//! changed-files sweep and the web's changes service) share a key, so a process
-//! running both reports one restart rather than two.
+//! These are facts about the process rather than about a surface, so they
+//! travel the engine's worker lane and both surfaces say them in the same words.
 
 use std::collections::{HashMap, HashSet};
 
 use crate::engine::StatusUpdate;
 use crate::statusline::StatusTone;
 
-/// The keyed-status key for one background worker's health. A restart and a
-/// failure to start are outcomes for the same worker, so they replace each
-/// other rather than stacking.
+/// The keyed-status key for one background worker's health: a restart and a
+/// failure to start replace each other rather than stacking.
 pub fn key(label: &str) -> String {
     format!("poller:{label}")
 }
 
-/// The label the changed-files pollers share. There are two of them, the
-/// terminal UI's sweep and the web's changes service, and they keep one list up
-/// to date between them, so one restart is one sentence.
+/// The label the changed-files pollers share, the terminal UI's sweep and the
+/// web's changes service, so one restart is one sentence.
 pub const CHANGED_FILES_LABEL: &str = "changed-files-poller";
 
-/// What a user loses while the changed-files pollers are down. Named here
-/// because both pollers report under it.
+/// What a user loses while the changed-files pollers are down.
 pub const CHANGED_FILES_FEATURE: &str = "changed-file updates";
 
 /// A worker died and dux started it again. `feature` is the consumer-facing
@@ -44,10 +34,6 @@ pub fn restarted(label: &str, feature: &str) -> StatusUpdate {
         ),
     )
 }
-
-// What a user can do about a worker that would not start belongs to the CALL
-// SITE: a worker started once at boot is gone for the run, while one spawned on
-// demand tries again the next time something asks for it.
 
 /// The remedy for a worker spawned once, at startup, that nothing retries.
 pub(crate) const REMEDY_RESTART_DUX: &str = "It stays off until you restart dux.";
@@ -67,9 +53,8 @@ pub(crate) const REMEDY_NEXT_CHANGED_FILES_REFRESH: &str =
 pub(crate) const REMEDY_PR_SYNC: &str = "dux starts it again when you reload your config; otherwise it stays off until you restart \
      dux.";
 
-/// A worker could not be started at all, so the feature behind it is off. What
-/// the user can do about that is `remedy`, which the call site chooses from the
-/// constants above because only it knows whether anything retries.
+/// A worker could not be started, so the feature behind it is off; `remedy` is
+/// the call site's choice from the constants above.
 pub(crate) fn spawn_failed(label: &str, feature: &str, error: &str, remedy: &str) -> StatusUpdate {
     StatusUpdate::keyed(
         key(label),
@@ -78,11 +63,8 @@ pub(crate) fn spawn_failed(label: &str, feature: &str, error: &str, remedy: &str
     )
 }
 
-/// A pull request status was fetched but could not be written to SQLite.
-///
-/// The badge on screen is right, so this is about what survives a restart
-/// rather than about what the user is looking at, and the sentence says so
-/// instead of implying the status itself is wrong.
+/// A pull request status was fetched but could not be written to SQLite; the
+/// badge on screen is right, so this is only about what survives a restart.
 pub(crate) fn pr_status_not_saved(
     session_id: &str,
     agent_label: &str,
@@ -103,30 +85,16 @@ pub(crate) fn pr_status_not_saved(
     )
 }
 
-/// Consecutive failures a poller tolerates before it says anything.
-///
-/// The same number [`crate::changes_status`] uses, and for the same reason: git
-/// fails transiently all the time (an index lock held by the agent's own commit,
-/// a directory mid-rename), so a sentence per blip is noise and a streak is the
-/// signal that something is actually wrong.
+/// Consecutive failures a poller tolerates before it says anything; git fails
+/// transiently often enough that a sentence per blip is noise.
 pub(crate) const WARN_AFTER_FAILURES: u32 = crate::changes_status::ERROR_WARN_THRESHOLD;
 
-/// Consecutive panic-free iterations after which a loop worker reports its next
-/// panic out loud again.
-///
-/// The mirror of [`FailureStreaks::record_success`], and for the same reason: a
-/// body that panics every iteration reports once, because the surfaces have
-/// already replaced that sentence and the log keeps every one of them, while a
-/// worker that ran cleanly for a streak and then broke for a different reason is
-/// news nobody has heard.
+/// Panic-free iterations after which a loop worker reports its next panic again:
+/// a repeat would be noise, and a new failure after a clean streak is news.
 pub(crate) const REARM_AFTER_SUCCESSES: u32 = WARN_AFTER_FAILURES;
 
 /// Per-subject consecutive-failure counting for a poller that repeats the same
-/// question every cycle.
-///
-/// Answers on the CROSSING only, and owes a withdrawal only where a warning was
-/// actually shown, so a blip stays silent and a standing failure is reported
-/// once.
+/// question every cycle; only a warning actually shown is ever withdrawn.
 #[derive(Debug, Default)]
 pub(crate) struct FailureStreaks {
     streaks: HashMap<String, u32>,
@@ -155,11 +123,8 @@ impl FailureStreaks {
 }
 
 /// What one outcome of a streak-counting poller owes the surfaces: a warning
-/// raised on the crossing, or the withdrawal of a warning that was shown, once
-/// the trouble behind it is over.
-///
-/// A withdrawal is silent on both surfaces. The warning said what was wrong
-/// while it was wrong, and the screen working again is the news that it ended.
+/// raised on the crossing, or the withdrawal of one that was shown; a
+/// withdrawal is silent, since the screen working again is the news.
 #[derive(Debug, Clone)]
 pub enum PollerNotice {
     /// Raise this warning.
@@ -194,10 +159,7 @@ pub(crate) fn branch_sync_key(worktree: &str) -> String {
 }
 
 /// Branch sync has failed to read git's current branch in one worktree for a
-/// whole streak, so the branch dux shows for that agent may have drifted.
-///
-/// git's own text is left to dux.log, where every failure is written: it is
-/// the detail someone debugging needs and noise for everyone else.
+/// whole streak; git's own text stays in dux.log rather than on screen.
 pub(crate) fn branch_sync_stuck(worktree: &str) -> StatusUpdate {
     StatusUpdate::keyed(
         branch_sync_key(worktree),

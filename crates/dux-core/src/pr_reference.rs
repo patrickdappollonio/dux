@@ -1,13 +1,8 @@
-//! What a PERSON typed into the pull-request field.
+//! What a person typed into the pull-request field: a PR URL, `owner/repo#123`,
+//! `#123`, a bare number, or a repository address, read by browser rules.
 //!
-//! Deliberately NOT [`crate::git::parse_remote_address`], and the two must
-//! never be merged. A project's configured address is whatever git put in the
-//! repository, so git's own rule applies there and a trailing path segment is
-//! part of the address it would fetch from. This field is pasted from a browser
-//! bar, so a trailing `/issues` or `/security/dependabot` is a route and is
-//! ignored: those all write down the same repository.
-//!
-//! The accepted shapes:
+//! A configured address follows git's rules ([`crate::git::parse_remote_address`]);
+//! this text ignores a trailing route and refuses two readings that disagree.
 //!
 //! ```text
 //! example/application
@@ -18,30 +13,6 @@
 //! https://github.com/example/application/security/dependabot
 //! https://github.com/example/application/this/is/a/made/up/path
 //! ```
-//!
-//! all naming `example/application`, plus the pull-request spellings: a full
-//! PR URL, `owner/repo#123`, `#123` and a bare `123`.
-//!
-//! Parsing never consults [`crate::gh::GithubHostPolicy`]. It is about what the
-//! text SAYS; whether dux may ask `gh` about that host is a separate question,
-//! asked by the callers that have a host to ask about, and by
-//! [`pull_request_clone_offer`] when it turns a parsed reference into an offer.
-//!
-//! # What is refused as ambiguous
-//!
-//! Two shapes read as DIFFERENT repositories under browser rules and under git
-//! rules, with nothing in the text to settle which was meant. Both are refused,
-//! with a message asking for a spelling that has one reading, and neither wants
-//! a heuristic: a wrong repository is silent, and the pull request number goes
-//! with it. If a new shape turns out to be ambiguous, refuse it too.
-//!
-//! * Digits after the colon that read as a port and as an owner:
-//!   `github.com:123/scriptaculous/pull/7`, where `123` is a real GitHub account
-//!   that owns `scriptaculous`. See [`read_colon_form`] for what the text does
-//!   settle.
-//! * A missing scheme separator that is also scp shorthand:
-//!   `https:acme/widget/pull/7`, a browser address that lost its slashes and an
-//!   scp address on a host named `https`. See [`classify`].
 
 use std::collections::BTreeMap;
 
@@ -49,28 +20,22 @@ use crate::gh::{GitProtocol, GithubHostPolicy};
 
 /// A repository, a pull request number, or both, as named by typed text.
 ///
-/// Every field is optional because the spellings differ in what they pin down:
-/// `#123` names a number, `example/app` a repository, `example/app#123` both but
-/// no host. A value with neither a repository nor a number is never produced.
+/// A value with neither a repository nor a number is never produced.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TypedReference {
-    /// Lowercased host, when the text named one; `None` for `owner/repo`,
-    /// `owner/repo#123` and a bare number. A caller must NOT substitute
-    /// `github.com` for `None`, or a checkout that lives only on a company
-    /// server is sent to the wrong place, silently.
+    /// Lowercased host, when the text named one. `None` means the text named
+    /// none; substituting `github.com` would send a company checkout elsewhere.
     pub host: Option<String>,
-    /// `owner/repo` with any `.git` suffix removed, in the case it was typed
-    /// (compare it case-insensitively; it is kept as written so a message can
-    /// echo the user's own spelling back).
+    /// `owner/repo` with any `.git` suffix removed, kept in the case it was
+    /// typed; compare it case-insensitively and echo it back as written.
     pub owner_repo: Option<String>,
     /// The pull-request number, when the text carried one.
     pub number: Option<u64>,
 }
 
 impl TypedReference {
-    /// How to name this reference's repository in a message, `host/owner/repo`
-    /// when a host was given and `owner/repo` when it was not. `None` when the
-    /// text named no repository (a bare number).
+    /// This reference's repository as `host/owner/repo` when a host was given
+    /// and `owner/repo` when not; `None` for a bare number.
     pub fn repository_label(&self) -> Option<String> {
         let owner_repo = self.owner_repo.as_deref()?;
         Some(match self.host.as_deref() {
@@ -82,9 +47,8 @@ impl TypedReference {
     /// Whether this reference names the repository at `host` / `owner_repo`, as
     /// [`crate::git::remote_github_repo`] reports a project's address.
     ///
-    /// The host is compared ONLY when the reference gave one, so `owner/repo#123`
-    /// matches that repository on whatever host a project keeps it on. Both
-    /// sides are compared case-insensitively with any `.git` suffix removed.
+    /// The host is compared only when the reference gave one; both sides ignore
+    /// case and a `.git` suffix.
     pub fn matches(&self, host: &str, owner_repo: &str) -> bool {
         let Some(mine) = self.owner_repo.as_deref() else {
             return false;
@@ -135,16 +99,11 @@ impl PullRequestCloneOffer {
     }
 }
 
-/// The one place that infers a host for a reference that names none, and the one
-/// place that builds a clone address from a reference.
+/// The clone offer for a reference, or `None` when it names no repository or
+/// number, or no allowed host can be settled on.
 ///
-/// There is an offer only for a reference that names a repository and a pull
-/// request number on a host the policy allows. A missing host is `github.com`
-/// when the policy allows it, else the only allowed host, else no offer:
-/// guessing among several could clone the wrong repository. The address follows
-/// `gh repo clone`: `git@host:owner/repo.git` when `gh`'s git protocol for the
-/// host is ssh, `https://host/owner/repo.git` in every other case, including a
-/// host with no recorded protocol (the legacy policy records none).
+/// A missing host is `github.com` when the policy allows it, else the only
+/// allowed host; the address follows `gh repo clone`.
 pub fn pull_request_clone_offer(
     reference: &TypedReference,
     policy: &GithubHostPolicy,
@@ -172,26 +131,22 @@ pub fn pull_request_clone_offer(
     })
 }
 
-/// The address `gh repo clone` would clone `owner_repo` on `host` from:
-/// `git@host:owner/repo.git` when `gh`'s git protocol for the host is ssh,
-/// `https://host/owner/repo.git` otherwise. `host` is lowercase and
-/// `owner_repo` carries no `.git`.
+/// The address `gh repo clone` would use for `owner_repo` on `host`: scp-style
+/// when `gh`'s protocol for the host is ssh, https otherwise.
 pub fn clone_address(
     host: &str,
     owner_repo: &str,
     protocols: &BTreeMap<String, GitProtocol>,
 ) -> String {
-    // `git@host:port:owner/repo.git` is not an address, so a host with a port
-    // is cloned over https whatever its protocol setting says.
+    // `git@host:port:owner/repo.git` is not an address, so a ported host clones over https.
     match protocols.get(host) {
         Some(GitProtocol::Ssh) if !host.contains(':') => format!("git@{host}:{owner_repo}.git"),
         _ => format!("https://{host}/{owner_repo}.git"),
     }
 }
 
-/// The clone offer with the pull request's own facts, as `gh` just reported
-/// them: what a confirmation shows, and what the answer to the folder check
-/// and the submit are built from. Serializes as the resolve answer's `clone`.
+/// The clone offer with the pull request's facts as `gh` reported them,
+/// serialized as the resolve answer's `clone`.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct PullRequestCloneFacts {
     /// The address dux would clone from.
@@ -238,8 +193,7 @@ pub fn look_up_clone_offer(
     offer: PullRequestCloneOffer,
 ) -> Result<PullRequestCloneFacts, String> {
     let target = offer.target();
-    // The two lookups are independent, so they run together and the worst case
-    // stays one bound rather than two.
+    // The two lookups are independent, so they run together under one bound.
     let (metadata, default_branch) = std::thread::scope(|scope| {
         let default_branch = scope.spawn(|| {
             crate::gh::look_up_default_branch(gh_program, &target.host, &target.owner_repo)
@@ -255,8 +209,7 @@ pub fn look_up_clone_offer(
         (metadata, default_branch.join().ok().and_then(Result::ok))
     });
     let metadata = metadata?;
-    // A default branch gh cannot name leaves the offer standing with the
-    // question open: it is asked after the project exists instead.
+    // A default branch `gh` cannot name is asked again once the project exists.
     let review_copy = crate::agent_job::clone_review_copy_outlook(
         &metadata.head_ref_name,
         default_branch.as_deref(),
@@ -276,9 +229,8 @@ pub fn look_up_clone_offer(
     })
 }
 
-/// The confirmation's opening sentence when every project was checked and none
-/// is a checkout of the repository. `repository` is
-/// [`TypedReference::repository_label`] with the host the offer settled on.
+/// The confirmation's opening when every project was checked and none is a
+/// checkout of the repository; `repository` carries the host the offer settled on.
 pub fn pr_clone_offer_prose(repository: &str, number: u64) -> crate::prose::Prose {
     crate::prose::Prose::new()
         .name(repository)
@@ -290,9 +242,8 @@ pub fn pr_clone_offer_prose(repository: &str, number: u64) -> crate::prose::Pros
         .text(".")
 }
 
-/// The same opening when some projects could not be checked, so one of them
-/// may already be a checkout. `summary` is
-/// [`ReferenceResolution::uninspected_summary`].
+/// The same opening when some projects could not be checked and one may already
+/// be a checkout; `summary` is [`ReferenceResolution::uninspected_summary`].
 pub fn pr_clone_offer_incomplete_prose(
     repository: &str,
     number: u64,
@@ -325,15 +276,13 @@ pub fn pr_add_existing_offer_prose(
         .text(".")
 }
 
-/// The one message every unparseable spelling gets. It names the shapes rather
-/// than describing the failure, because the failure is nearly always "that is
-/// not one of these".
+/// The one message every unparseable spelling gets: it names the shapes rather
+/// than describing the failure.
 const UNPARSEABLE: &str =
     "Enter a pull request URL, owner/repo#123, or a PR number. A repository address works too.";
 
-/// The refusal for digits after a colon that read as a port and as an owner. It
-/// names both readings and both unambiguous spellings, because the person who
-/// typed it needs to know what to type instead.
+/// The refusal for digits that read as a port and as an owner, naming both
+/// readings and the spelling that settles each.
 const AMBIGUOUS_PORT_OR_OWNER: &str = "The digits after the colon can be read as a port on the host, or as the repository owner, \
      and the two readings name different repositories. Write the full address so only one \
      reading is possible: https://host/owner/repo/pull/1 when the digits are the owner, or \
@@ -362,9 +311,8 @@ pub fn parse_typed_reference(raw: &str) -> Result<TypedReference, String> {
     if input.is_empty() {
         return Err("Enter a pull request URL, owner/repo#123, or a PR number.".to_string());
     }
-    // A control character cannot be part of a host or a repository name, and
-    // letting one through is how a value that names nothing acquires the shape
-    // of something. Refused before anything is split.
+    // A control character cannot be part of a host or repository name, so a value
+    // carrying one names nothing.
     if input.chars().any(char::is_control) {
         return Err(UNPARSEABLE.to_string());
     }
@@ -449,9 +397,8 @@ struct Parts {
     fragment: Option<String>,
 }
 
-/// Which family of address the text was written in. Only the family matters
-/// here: it decides where the host ends and whether a port belongs to a
-/// transport rather than to the server dux would query.
+/// Which family of address the text was written in, which decides where the
+/// host ends and whether a port belongs to the transport or the server.
 #[derive(Clone, Copy)]
 enum SchemeKind {
     Web,
@@ -462,45 +409,20 @@ enum SchemeKind {
 /// Whether the text is a URL dux should hand to the `url` crate, or one of the
 /// two shapes that are not urls at all and are parsed by hand.
 enum Form {
-    /// A URL, together with the text to hand to the parser. That is normally
-    /// the input itself; a scheme-relative address gets the scheme a browser
-    /// would have supplied for it.
+    /// A URL and the text to hand the parser: the input itself, or a
+    /// scheme-relative address given `https`.
     Url(SchemeKind, String),
     Schemeless,
 }
 
-/// Decide which of the two, refusing a scheme dux does not speak: text carrying
-/// a scheme is a claim about a transport, and one dux cannot honour is refused
-/// rather than reinterpreted through git's scp-like rule, which answered
-/// `ftp://github.com/acme/widget` with the host `ftp`.
-///
-/// http and https are SPECIAL schemes, so a browser reads the authority after
-/// however many slashes are written, and `https:/github.com/acme/widget` and
-/// `https:github.com/acme/widget` have their separator recovered here. Every
-/// other scheme takes an authority only after a literal `://`, so `ssh:acme/x`
-/// reports no host and is refused a moment later.
-///
-/// Recovering the separator is only safe when the text cannot ALSO be scp
-/// shorthand, and that is decided by comparing both readings rather than by
-/// counting slashes: measured on git 2.55.0, `https:/acme/widget` reaches ssh as
-/// the host `https` exactly as `https:acme/widget` does. What separates them is
-/// the OWNER each reading produces, and an owner cannot hold a dot (see
-/// [`looks_like_host`]), so only the browser reading names a repository in
-/// `https:/github.com/acme/widget`, while `https:acme/widget/pull/7` is refused.
-/// A literal `://` is exempt, also measured: git invokes no ssh at all for
-/// `https://acme.invalid/widget`, so a dotless intranet host still parses.
-///
-/// The scheme-relative `//github.com/acme/widget` is given `https`, the scheme
-/// every host dux can ask `gh` about is served over; read as a bare path it
-/// named the repository `github.com/acme`.
+/// Decide whether the text is a URL and which scheme family it belongs to,
+/// refusing a scheme dux does not speak rather than reading it as scp shorthand.
 fn classify(input: &str) -> Result<Form, String> {
     if input.starts_with("//") {
         return Ok(Form::Url(SchemeKind::Web, format!("https:{input}")));
     }
-    // The scheme is whatever precedes the FIRST colon, as a browser reads one.
-    // `git@github.com:acme/widget` is unaffected: its leading run holds an `@`,
-    // so it is not a scheme token. Matched case-insensitively, because this text
-    // is never handed to git.
+    // The scheme is whatever precedes the first colon, as a browser reads one;
+    // `git@github.com:...` is unaffected because its leading run holds an `@`.
     let scheme = input.split_once(':').map_or("", |(scheme, _)| scheme);
     if is_scheme_token(scheme) {
         match scheme.to_ascii_lowercase().as_str() {
@@ -519,23 +441,16 @@ fn classify(input: &str) -> Result<Form, String> {
             _ => {}
         }
     }
-    // Everything else. A scheme token dux does not speak is refused, and only in
-    // the `://` spelling: `github.com:acme/widget` reads as a scheme token too,
-    // and it is scp shorthand rather than a claim about a transport.
+    // A scheme token dux does not speak is refused only in the `://` spelling:
+    // `github.com:acme/widget` is scp shorthand, not a transport claim.
     match input.split_once("://") {
         Some((scheme, _)) if is_scheme_token(scheme) => Err(UNPARSEABLE.to_string()),
         _ => Ok(Form::Schemeless),
     }
 }
 
-/// Whether an `http`/`https` text written WITHOUT the `://` separator names a
-/// repository under both of its readings, which is what makes recovering the
-/// separator a guess rather than a repair.
-///
-/// The browser reading comes from the `url` crate; the scp reading is git's,
-/// the scheme as the host and the rest as the path. The scp reading's owner is
-/// held to the usual rule that an owner cannot be host-shaped, because a reading
-/// whose owner could not exist is not a reading anyone meant.
+/// Whether an `http`/`https` text with no `://` names a repository under both
+/// readings, which makes recovering the separator a guess rather than a repair.
 fn both_readings_name_a_repository_without_a_separator(input: &str) -> bool {
     let Some((_, path)) = input.split_once(':') else {
         return false;
@@ -572,13 +487,8 @@ fn is_scheme_token(scheme: &str) -> bool {
     chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
-/// A scheme-qualified address, parsed by BROWSER rules rather than by splitting
-/// the text by hand.
-///
-/// Hand-splitting reads `https://github.com/acme/widget/../gadget` as
-/// `acme/widget` where a browser reads `acme/gadget`: two different, real
-/// repositories. The crate's normalised host and path segments name the
-/// repository the address names, dot segments and percent escapes and all.
+/// A scheme-qualified address, parsed by browser rules: hand-splitting would
+/// read `.../widget/../gadget` as `acme/widget`, where a browser reads `acme/gadget`.
 fn parse_url_form(input: &str, kind: SchemeKind) -> Result<Parts, String> {
     refuse_authority_git_reads_differently(input, kind)?;
     // A malformed authority (`https://[::1/...`, a space in the host, an empty
@@ -590,15 +500,12 @@ fn parse_url_form(input: &str, kind: SchemeKind) -> Result<Parts, String> {
     if host.is_empty() {
         return Err(UNPARSEABLE.to_string());
     }
-    // Credentials never survive: `host_str` is the host alone, so a pasted token
-    // cannot reach a log line or a match. The crate lowercases a special
-    // scheme's host and leaves an opaque one alone, so lowercase again rather
-    // than depending on which kind this is.
+    // `host_str` is the host alone, so a pasted credential never reaches a log
+    // line or a match; lowercase again because an opaque scheme's host is not.
     let mut host = host.to_ascii_lowercase();
     match kind {
-        // A web port is KEPT: dropping it would match a project on the default
-        // port, which is a different server. `port()` is already `None` for the
-        // scheme's default, so `https://host:443` and `https://host` agree.
+        // A web port is kept, since a port names a different server; `port()` is
+        // already `None` for the scheme's default.
         SchemeKind::Web => {
             if let Some(port) = url.port() {
                 host.push(':');
@@ -608,9 +515,8 @@ fn parse_url_form(input: &str, kind: SchemeKind) -> Result<Parts, String> {
         // An ssh port is the transport's and says nothing about the server's
         // API, so it comes off.
         SchemeKind::Ssh => {
-            // `gh` has never heard of `ssh.github.com`, GitHub's port-443 ssh
-            // endpoint, and neither has a project's configured address once dux
-            // has read it, so the same name is used here.
+            // `gh` and a project's configured address both call GitHub's port-443
+            // ssh endpoint `github.com`.
             if host == "ssh.github.com" {
                 host = "github.com".to_string();
             }
@@ -622,9 +528,7 @@ fn parse_url_form(input: &str, kind: SchemeKind) -> Result<Parts, String> {
     if let Some(raw) = url.path_segments() {
         for segment in raw {
             if segment.is_empty() {
-                // A doubled or trailing slash is simply absent rather than an
-                // empty component. Generous on purpose: an ordinary typing slip
-                // that changes no repository.
+                // A doubled or trailing slash is absent, not an empty component.
                 continue;
             }
             segments.push(decode_component(segment)?);
@@ -638,36 +542,15 @@ fn parse_url_form(input: &str, kind: SchemeKind) -> Result<Parts, String> {
     })
 }
 
-/// Refuse the two authorities where git's own rule differs from the browser
-/// rule this parser otherwise follows, rather than answering for a host the
-/// address does not name.
-///
-/// A browser is the right authority on `https://`, and not on `ssh://` or git's
-/// native protocol, which no browser opens. Where the rules disagree dux cannot
-/// faithfully reproduce git's, so it refuses: the same decision, measured, that
-/// [`crate::git::parse_remote_address`] documents for a configured address.
-///
-/// * A PERCENT in an ssh-family or native-git authority. Git decodes the whole
-///   address and separates host from path AFTERWARDS, so
-///   `ssh://user%2Fx@github.com/acme/widget` reaches ssh as the host `user` and
-///   `git://us%2Fer@host/o/r` looks up the host `us`, while the URL grammar
-///   splits first and answers for a different server. Under http(s) the same
-///   shape moves no boundary, so a percent is left alone there rather than
-///   refusing an ordinary address whose password holds an escape.
-/// * An `@` in a NATIVE git authority. That protocol has no user component,
-///   unlike git's ssh URL syntax, so `git://user@github.com/o/r` looks up
-///   `user@github.com` on port 9418 while the URL grammar answers for
-///   `github.com`. Under ssh a user is legitimate; under http(s) it is
-///   credentials, correctly dropped as credentials.
+/// Refuse an ssh-family or native-git authority holding a percent, or a native
+/// `@`, because git splits host from path after decoding and the browser does not.
 fn refuse_authority_git_reads_differently(input: &str, kind: SchemeKind) -> Result<(), String> {
     let percent_moves_the_boundary = match kind {
         SchemeKind::Ssh | SchemeKind::Git => true,
         SchemeKind::Web => return Ok(()),
     };
-    // The authority has to be read from the ORIGINAL text: the crate has already
-    // split and decoded it, which is the split being questioned. Both schemes
-    // are non-special, so without a literal `://` the crate reports no host and
-    // the address is refused a moment later regardless.
+    // Read the authority from the original text: the crate has already split and
+    // decoded it, which is the split being questioned.
     let Some(authority) = raw_url_authority(input) else {
         return Ok(());
     };
@@ -680,9 +563,8 @@ fn refuse_authority_git_reads_differently(input: &str, kind: SchemeKind) -> Resu
     Ok(())
 }
 
-/// The authority of a scheme-qualified address, sliced out of the ORIGINAL input
-/// so no normalisation can reach it. Userinfo and an IPv6 literal cannot hold an
-/// unescaped `/`, `?` or `#`, so the first of those after the `://` ends it.
+/// The authority of a scheme-qualified address, sliced from the original input so
+/// no normalisation can reach it.
 fn raw_url_authority(input: &str) -> Option<&str> {
     let after_scheme = input.split_once("://")?.1;
     Some(match after_scheme.find(['/', '?', '#']) {
@@ -691,9 +573,8 @@ fn raw_url_authority(input: &str) -> Option<&str> {
     })
 }
 
-/// Percent-decode one path or fragment component, as a browser does. Invalid
-/// UTF-8 is refused rather than lossily substituted: `U+FFFD` would survive
-/// every later check and travel into a name nobody wrote.
+/// Percent-decode one path or fragment component as a browser does; invalid
+/// UTF-8 is refused rather than replaced with `U+FFFD`.
 fn decode_component(raw: &str) -> Result<String, String> {
     percent_encoding::percent_decode_str(raw)
         .decode_utf8()
@@ -701,12 +582,8 @@ fn decode_component(raw: &str) -> Result<String, String> {
         .map_err(|_| UNPARSEABLE.to_string())
 }
 
-/// The two shapes that are NOT urls: git's scp-like shorthand, and the bare
-/// `owner/repo` / `host/owner/repo` a person writes from memory.
-///
-/// Nothing here is percent-decoded, deliberately: a percent in an scp path is a
-/// literal to git, and `owner/repo` is not an address at all, so decoding would
-/// invent an escape the user did not write.
+/// The shapes that are not URLs: git's scp-like shorthand and the bare
+/// `owner/repo`; nothing here is percent-decoded, since git reads `%` literally.
 fn parse_schemeless_form(input: &str) -> Result<Parts, String> {
     // The fragment comes off before the query, because a fragment may itself
     // contain a `?` and that `?` is fragment text rather than a query.
@@ -716,9 +593,8 @@ fn parse_schemeless_form(input: &str) -> Result<Parts, String> {
     };
     let body = body.split('?').next().unwrap_or(body);
 
-    // `[user@]host:path`, git's scp-like shorthand, is ssh by definition. It is
-    // recognised only when the colon comes before any slash, exactly as git
-    // documents, so `example/application:tags` is not mistaken for an address.
+    // `[user@]host:path` is scp shorthand only when the colon precedes any slash,
+    // so `example/application:tags` is not mistaken for an address.
     let (host, path) = match read_colon_form(body) {
         ColonForm::Ambiguous => return Err(AMBIGUOUS_PORT_OR_OWNER.to_string()),
         ColonForm::Scp(authority, path) => (
@@ -726,10 +602,8 @@ fn parse_schemeless_form(input: &str) -> Result<Parts, String> {
             path,
         ),
         ColonForm::NotScp => {
-            // A schemeless value is `owner/repo[/...]` or `host/owner/repo[/...]`,
-            // told apart by the leading segment: a dot, a port or `localhost`
-            // makes it a host, because an owner is letters, digits and hyphens.
-            // So `github.com/example` is a host with its repository missing.
+            // A leading segment with a dot, a port or `localhost` is a host, since
+            // an owner is letters, digits and hyphens.
             let segments = path_segments(body);
             if looks_like_host(segments.first().copied().unwrap_or_default()) {
                 let host = host_from_authority(segments[0], AuthorityForm::Web)?;
@@ -762,28 +636,8 @@ enum ColonForm<'a> {
     Ambiguous,
 }
 
-/// Read a schemeless text's colon as git's scp-like shorthand, as a port, or as
-/// neither because it is both.
-///
-/// The shorthand is `[user@]host:path`, recognised only when the colon precedes
-/// any slash, exactly as git documents, so `example/application:tags` is not
-/// mistaken for an address. A `user@` prefix settles it as scp before any of the
-/// rules below, because no browser address carries one before a port.
-///
-/// An all-digit run is not on its own a port (`123` is a GitHub account and it
-/// owns `scriptaculous`), and neither is "the port reading names a repository",
-/// because a text can satisfy both readings. What decides is which reading
-/// accounts for the whole text:
-///
-/// * The port reading leaves fewer than two segments, so it names no repository:
-///   scp shorthand. `github.com:123/scriptaculous`.
-/// * The port reading leaves exactly an owner and a repository with no route,
-///   while the scp reading has to discard a segment: a port.
-///   `github.com:8443/acme/widget`.
-/// * Both readings leave an owner, a repository and a route: refused.
-///   `github.com:123/scriptaculous/pull/7`. That the route reads `pull/7` is
-///   deliberately not consulted: it guesses at intent rather than reading text,
-///   and a route can be typed onto an address with a port.
+/// Read a schemeless colon as scp shorthand, as a port, or as neither because
+/// both readings name a repository; the reading that uses the whole text wins.
 fn read_colon_form(input: &str) -> ColonForm<'_> {
     let Some(colon) = input.find(':') else {
         return ColonForm::NotScp;
@@ -825,13 +679,8 @@ enum AuthorityForm {
     Web,
 }
 
-/// The host a message and a match should use, from a schemeless authority as
-/// written.
-///
-/// Credentials come off, because a pasted address can carry a token that must
-/// not reach a log line or a match. A port comes off only for the ssh family,
-/// where it is the transport's and says nothing about the server's API; a web
-/// port is KEPT, or the match lands on a different server.
+/// The host a message and a match should use from a schemeless authority:
+/// credentials come off, and a port only for the ssh family, which owns it.
 fn host_from_authority(authority: &str, form: AuthorityForm) -> Result<String, String> {
     let host = match authority.rsplit_once('@') {
         Some((_, host)) => host,
@@ -846,9 +695,8 @@ fn host_from_authority(authority: &str, form: AuthorityForm) -> Result<String, S
     if host.is_empty() || host.chars().any(char::is_whitespace) {
         return Err(UNPARSEABLE.to_string());
     }
-    // `gh` has never heard of `ssh.github.com`, GitHub's port-443 ssh endpoint,
-    // and neither has a project's configured address once dux has read it, so
-    // the same name is used here.
+    // `gh` and a project's configured address both call GitHub's port-443 ssh
+    // endpoint `github.com`.
     if form == AuthorityForm::SshLike && host == "ssh.github.com" {
         return Ok("github.com".to_string());
     }
@@ -862,17 +710,13 @@ fn looks_like_host(segment: &str) -> bool {
 }
 
 /// Split a path into its non-empty segments, so a doubled or trailing slash is
-/// absent rather than an empty component. Generous on purpose: those are typing
-/// slips and none of them changes which repository is named.
+/// absent: those are typing slips that change no repository.
 fn path_segments(path: &str) -> Vec<&str> {
     path.split('/').filter(|part| !part.is_empty()).collect()
 }
 
-/// An owner or a repository name, as far as this parser needs to judge it. Not
-/// GitHub's own, narrower rule: the answer only looks for a project that already
-/// has this address, so the check exists to refuse text that plainly is not a
-/// name. A separator is refused as well as whitespace, because a component is
-/// judged AFTER percent-decoding and `acme%2Fwidget` would pose as two.
+/// An owner or repository name as this parser needs it, not GitHub's narrower
+/// rule; a separator is refused because the name is judged after decoding.
 fn is_repository_component(part: &str) -> bool {
     !part.is_empty()
         && !part
@@ -883,9 +727,8 @@ fn is_repository_component(part: &str) -> bool {
 }
 fn strip_dot_git(value: &str) -> &str {
     let len = value.len();
-    // The boundary check is not decoration. A repository name can hold
-    // multi-byte characters, and slicing four bytes off the end of one panics
-    // before the comparison it was going to feed.
+    // A repository name can hold multi-byte characters, and slicing four bytes
+    // off the end of one panics before the comparison.
     if len > 4 && value.is_char_boundary(len - 4) && value[len - 4..].eq_ignore_ascii_case(".git") {
         &value[..len - 4]
     } else {
@@ -895,9 +738,7 @@ fn strip_dot_git(value: &str) -> &str {
 
 /// Why a project could not be compared against the reference at all.
 ///
-/// These are NOT non-matches: an uninspected project may well be a checkout.
-/// Collapsing the two is how a message asserts that no project is a checkout of
-/// the repository when the only candidate was merely unreadable.
+/// This is not a non-match: an uninspected project may well be a checkout.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Uninspectable {
     /// The project's directory is gone, so there is nothing to ask git about.
@@ -935,11 +776,8 @@ pub struct UninspectedProject {
     pub reason: Uninspectable,
 }
 
-/// What asking every project produced: the ones that ARE checkouts of the
-/// repository, and the ones dux could not ask about.
-///
-/// The second half is the honesty: only a no-match where everything was
-/// inspected licenses a surface to say there is no checkout.
+/// What asking every project produced: the checkouts and the ones dux could not
+/// ask about, since only a complete no-match licenses "there is no checkout".
 #[derive(Clone, Debug, Default)]
 pub struct ReferenceResolution {
     /// The projects that are checkouts of the repository.
@@ -955,11 +793,8 @@ impl ReferenceResolution {
         self.uninspected.is_empty()
     }
 
-    /// A clause naming what dux could not check, for a message that must not
-    /// claim more than it knows. `None` when everything was inspected.
-    ///
-    /// Reasons are grouped rather than listed per project, so a large workspace
-    /// produces a sentence rather than a paragraph.
+    /// A clause naming what dux could not check, for a message that must not claim
+    /// more than it knows; `None` when every project was inspected.
     pub fn uninspected_summary(&self) -> Option<String> {
         if self.uninspected.is_empty() {
             return None;
@@ -984,45 +819,25 @@ impl ReferenceResolution {
 }
 
 /// Which of `projects` are checkouts of the repository `reference` names, and
-/// which of them dux could not ask.
+/// which of them dux could not ask about.
 ///
-/// One `git` call per project, so callers run it on a worker. There is no cache,
-/// deliberately: the answer changes when an address is edited, when git's
-/// rewrite configuration changes, when a project's path moves under the same id
-/// and when an unreadable address is repaired, and dux watches none of those.
-/// Matching uses git's EFFECTIVE, rewritten address, which is what
-/// [`crate::git::resolve_remote_github_repo`] returns and what git would contact.
-///
-/// A project dux could not compare at all is reported as UNINSPECTED rather than
-/// dropped, because "dux cannot tell" is not "this is not a checkout". That
-/// covers a missing path and an unreadable address, and a project on a denied
-/// host only when the reference does not settle the question anyway (see the
-/// rule at the top of the body).
+/// One `git` call per project, so callers run it on a worker, and it is not
+/// cached: an address edit or a git rewrite changes the answer.
 pub fn resolve_reference_projects(
     reference: &TypedReference,
     projects: &[crate::model::Project],
     policy: &crate::gh::GithubHostPolicy,
 ) -> ReferenceResolution {
     let mut resolution = ReferenceResolution::default();
-    // Whether a DENIED project is something dux failed to check, or something
-    // it checked and ruled out.
-    //
-    // A denial means the address read cleanly and its host is not one dux may
-    // ask `gh` about. When the reference names a host dux MAY ask about, a
-    // denied project is on some other host by construction, so the hosts are
-    // known and they differ: a plain non-match, not a failure to check.
-    //
-    // The other two shapes stay uninspected. `owner/repo#123` names no host, so
-    // every host is a candidate; and a reference on a host dux may not ask about
-    // cannot be told apart from a denied project on exactly that host.
+    // A denied project is a plain non-match when the reference names a host dux
+    // may ask about, and uninspected otherwise.
     let reference_host_is_askable = reference
         .host
         .as_deref()
         .is_some_and(|host| policy.allows(host));
     if reference.owner_repo.is_none() {
-        // A bare number names no repository, so there is nothing to resolve.
-        // Reporting every project as uninspected would turn the caller's
-        // explained refusal into a scare.
+        // A bare number names no repository; reporting every project as
+        // uninspected would turn the caller's explained refusal into a scare.
         return resolution;
     }
     for project in projects {
@@ -1058,14 +873,8 @@ pub fn resolve_reference_projects(
 /// [`resolve_reference_projects`] on a worker thread, posting
 /// [`crate::worker::WorkerEvent::PullRequestReferenceResolved`] with the answer.
 ///
-/// Parsing is NOT done here: it is pure and instant, so the surface does it
-/// inline and refuses a bare number or unreadable text without a round trip.
-/// Only a reference that names a repository is worth a git call per project.
-///
-/// When no project has the repository and an offer to clone it is possible, the
-/// pull request is looked up through `gh_program` in the same job, so the
-/// confirmation can show which pull request the user is agreeing to. A lookup
-/// that fails is carried as its own sentence beside the empty match list.
+/// When no project has the repository and a clone offer is possible, the pull
+/// request is looked up through `gh_program` in the same job.
 #[expect(
     clippy::too_many_arguments,
     reason = "every input of the resolution job, handed over once by the surface that starts it"
@@ -1117,7 +926,7 @@ mod tests {
         (reference.host, reference.owner_repo)
     }
 
-    // --- the shapes gc-rust settles ------------------------------------------
+    // --- the shapes the parser settles ----------------------------------------
 
     #[test]
     fn bare_owner_repo_names_a_repository_and_no_host() {
@@ -1371,9 +1180,9 @@ mod tests {
 
     // --- browser URL rules, which the typed side must not diverge from -------
     //
-    // Everything below is a way for hand-splitting to name a DIFFERENT
-    // repository than the text names. That is the exact failure the two-rules
-    // design exists to prevent, so it must not reappear here.
+    // Everything below pins a way hand-splitting would name a DIFFERENT
+    // repository than the text names, which the two-rules design exists to
+    // prevent.
 
     #[test]
     fn a_dot_dot_in_a_url_path_names_the_repository_a_browser_would_open() {
@@ -2297,8 +2106,8 @@ mod independent_typed_parser_check {
             .and_then(|r| r.repository_label())
     }
 
-    /// Round three: text with two valid readings naming different repositories
-    /// must be refused, not decided by a rule of thumb.
+    /// Text with two valid readings naming different repositories must be
+    /// refused, not decided by a rule of thumb.
     #[test]
     fn genuinely_ambiguous_text_is_refused_with_a_way_out() {
         for ambiguous in [
@@ -2340,8 +2149,8 @@ mod independent_typed_parser_check {
         );
     }
 
-    /// Round two of my own cases: authorities git reads differently, browser
-    /// address shapes with no literal `://`, and the numeric-owner ambiguity.
+    /// Authorities git reads differently, browser address shapes with no literal
+    /// `://`, and the numeric-owner ambiguity.
     #[test]
     fn a_typed_address_agrees_with_git_and_with_a_browser() {
         // ssh-family and native git: dux cannot reproduce git's decode-then-split,
@@ -2377,8 +2186,8 @@ mod independent_typed_parser_check {
         );
     }
 
-    /// Round three: the two texts that name two different real repositories
-    /// depending on which of the field's two worlds reads them.
+    /// The two texts that name two different real repositories depending on
+    /// which of the field's two worlds reads them.
     #[test]
     fn a_typed_address_that_reads_two_ways_is_refused_rather_than_answered() {
         // Answered `github.com:123` / `scriptaculous/pull`, dropping the pull
