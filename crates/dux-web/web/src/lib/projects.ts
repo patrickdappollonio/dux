@@ -5,29 +5,18 @@ import { workspaceProjectId } from "@/lib/agentWorkspace"
  * and the reason beneath the project menu's items that need the folder. */
 export const PROJECT_FOLDER_MISSING = "Folder missing"
 
-// The shape both the desktop sidebar and the mobile home screen render from.
 export interface PartitionedProjects {
-  // Sessions grouped under their owning project id, in display order.
   grouped: Map<string, SessionView[]>
-  // Project ids that have at least one agent (active projects first, with any
-  // orphaned project ids (a session whose project is absent) appended so a
-  // session is never dropped).
+  /** Project ids with agents, plus orphaned project ids appended so no session is dropped. */
   withAgents: string[]
-  // Project ids with no agents, sunk below under their own heading.
   withoutAgents: string[]
-  // The drag-reorder payload the server expects: every REAL project id in
-  // display order (agent-bearing first, then agent-less), with orphan ids
-  // excluded: the server has no project record to reorder for a ghost id.
+  /** Display-order real project ids for drag-reorder (excludes orphans, which the server rejects). */
   realOrder: string[]
-  // Resolve a project id to its display name, falling back to a short id slice.
   projectName: (id: string) => string
 }
 
-// Grouping is owned by `dux_core::sidebar` and surfaced as `spine.sidebar`, so this
-// makes no grouping decision of its own: it only projects that model into the shape
-// the components render, and both surfaces group identically by construction.
-// Ordering follows the caller's already reordered lists, since an optimistic
-// drag-reorder is display-only state the server has not confirmed.
+// Projects `dux_core::sidebar` grouping while preserving the caller's `projects`/`sessions`
+// order for optimistic drag-reorders not yet confirmed by the server.
 export function partitionProjects(
   sidebar: SidebarModel | undefined,
   projects: ProjectView[],
@@ -47,18 +36,13 @@ export function partitionProjects(
     }
   })
 
-  // Sessions grouped under their project, in display (reordered) order.
   const grouped = new Map<string, SessionView[]>()
   for (const id of names.keys()) grouped.set(id, [])
   for (const session of sessions) {
-    // A standalone agent belongs to no project, so it joins no group. It is
-    // still in the flat list; it simply has no project row to sit under.
     const projectId = workspaceProjectId(session.workspace)
     if (projectId) grouped.get(projectId)?.push(session)
   }
 
-  // Real projects in display order, partitioned by core's agent-less set; orphan
-  // groups (always with agents) appended after the agent-bearing projects.
   const withAgents: string[] = []
   const withoutAgents: string[] = []
   for (const project of projects) {
@@ -68,8 +52,6 @@ export function partitionProjects(
   }
   withAgents.push(...orphanIds)
 
-  // Order for the reorder payload: real ids only (orphans were appended to
-  // withAgents above; the server rejects ids it has no project record for).
   const orphanSet = new Set(orphanIds)
   const realOrder = [...withAgents, ...withoutAgents].filter(
     (id) => !orphanSet.has(id),

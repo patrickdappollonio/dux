@@ -1,11 +1,5 @@
-// How an editor tab comes to act as the page that opened it.
-//
-// The standalone editor is a page load of its own with no terminal socket, so
-// it drives nothing and the server would refuse its writes while the tab that
-// opened it drives the agent. The opener therefore hands it the ids it acts as
-// (`pageSeat.ts`), over `window.opener`: a message one window sends to exactly
-// one other, both checked to be this origin. Nothing rides the address, the
-// history or storage. A tab opened cold has no opener and is handed nothing.
+// Same-origin `window.opener` handshake so a standalone editor tab can act under
+// its opener's page seat without passing ids through the URL, history, or storage.
 
 import { useEffect, useSyncExternalStore } from "react"
 
@@ -13,22 +7,18 @@ import { fileApi } from "@/lib/fileApi"
 import { rootKey, type EditorRoot } from "@/lib/editorRoot"
 import { actingPageIds, actsForOpener, adoptOpenerPages } from "@/lib/pageSeat"
 
-/// The `rel` of every link that opens the standalone editor in a new tab. A
-/// `_blank` link drops the opener unless told to keep it, and the handshake
-/// needs it; the address is always this app's own.
+/** Required on `_blank` links to the standalone editor: `_blank` drops `window.opener` without `rel="opener"`. */
 export const EDITOR_TAB_REL = "opener"
 
 const ASK = "dux:pages?"
 const TELL = "dux:pages"
 
-/// How long an opener gets to answer before the tab goes on without it.
 const ANSWER_WAIT_MS = 1500
 
 function messageType(data: unknown): unknown {
   return typeof data === "object" && data !== null ? (data as { type?: unknown }).type : undefined
 }
 
-/// Answer a tab this page opened that asks which pages it may act as.
 export function answerOpenedTabs(): () => void {
   const onMessage = (event: MessageEvent) => {
     if (event.origin !== window.location.origin || messageType(event.data) !== ASK) return
@@ -52,13 +42,11 @@ function opener(): Window | null {
   return from != null && !from.closed ? from : null
 }
 
-/// Whether a page that opened this tab is still there to ask.
 export function hasOpener(): boolean {
   return typeof window !== "undefined" && opener() !== null
 }
 
-/// Ask the opener which pages this tab may act as. Resolves true when the
-/// answer differs from what the tab already held, false on the same answer or none.
+/** Resolves true only when the opener returned a different set of page ids than already held. */
 export function askOpenerForPages(): Promise<boolean> {
   const from = hasOpener() ? opener() : null
   if (from === null) return Promise.resolve(false)
@@ -76,13 +64,10 @@ export function askOpenerForPages(): Promise<boolean> {
     }
     const timer = window.setTimeout(() => finish(false), ANSWER_WAIT_MS)
     window.addEventListener("message", onMessage)
-    // Delivered only while the opener is still this origin's page.
     from.postMessage({ type: ASK }, window.location.origin)
   })
 }
 
-/// What the server says of this tab writing under a root while its row is
-/// driven by `owner`: still asking, allowed as the opener's page, or refused.
 export type OpenerVerdict = "asking" | "allowed" | "refused"
 
 type Asked = { owner: string; verdict: OpenerVerdict }
@@ -114,9 +99,8 @@ async function askServer(root: EditorRoot, owner: string): Promise<void> {
   setVerdict(key, { owner, verdict: allowed ? "allowed" : "refused" })
 }
 
-/// The server's word on whether this tab, acting as its opener, may write
-/// under `root` while `owner` drives its row. Null when there is nothing to
-/// ask: nobody else drives (`owner` null), or no page opened this tab.
+/** Server verdict on whether this tab may write under `root` while `owner` drives;
+ * returns `null` when `owner` is null or this tab has no opener. */
 export function useOpenerVerdict(root: EditorRoot, owner: string | null): OpenerVerdict | null {
   const key = rootKey(root)
   const asked = useSyncExternalStore(subscribe, snapshot, snapshot)[key]

@@ -1,50 +1,25 @@
 import { createKeyedRegistry } from "./keyedRegistry"
 
-// What one pane's input group would say, keyed by pty id, for whichever top menu
-// is on screen above it. Only the pane knows the answers, and every menu that
-// must offer them sits outside the pane, so the pane publishes and menus read.
-//
-// A pane publishes only while it owns the input, so a mounted viewer pane cannot
-// shadow a mounted owner pane's answers, and an empty group renders no heading and
-// no separator.
-//
-// Keyed rather than a single slot, on the `attachRegistry` precedent: several
-// panes can be mounted at once, and a menu must read its own rather than
-// whichever mounted last. The key comes from the anchor, the only thing that
-// knows what is under it: a companion terminal's pane publishes under the
-// terminal's id while the menu over it is its agent's, so a scan derived from
-// the menu's subject would find nothing.
+// Per-pty registry of input-group menu gates, published only by the input-owning pane
+// so mounted viewers cannot shadow owners and companion terminals key under their own id.
 
-/// The input group's items for one pane, as gates rather than as rendering.
-/// "Attach a file…" is deliberately not here: `attachRegistry` publishes it
-/// under the same pty id on the same condition, and two registries answering
-/// one question would eventually disagree.
+/** Input-group menu gates for one pane; "Attach a file…" lives in `attachRegistry` under the same pty id. */
 export interface PaneInputGroupGates {
-  /// The typing-surface switch, in whichever direction applies. Present only
-  /// where `compose_bar` is `auto`, which is where a press can take effect.
+  /** Present only when `compose_bar` is `auto`. */
   surfaceSwitch: boolean
-  /// Whether the message box is the live surface, which decides the direction
-  /// the switch row offers.
+  /** Whether the compose box is currently active (sets the switch direction). */
   composeSurface: boolean
-  /// The terminal-keys show/hide toggle, wherever a key row is on offer for
-  /// this device, shown or hidden. A computer renders it as a row of the group;
-  /// a phone renders it as a button in the action cluster instead.
+  /** Offered as a menu row on desktop and an action-cluster button on mobile. */
   keysToggle: boolean
 }
 
-/// The terminal-keys toggle, named for what a press does. One definition so the
-/// menu row and the phone cluster's button cannot disagree about the words.
 export function keysToggleLabel(visible: boolean): string {
   return visible ? "Hide terminal keys" : "Show terminal keys"
 }
 
 const groups = createKeyedRegistry<PaneInputGroupGates>()
 
-/**
- * Publish this pane's input group and return its retirement. Last write wins,
- * and the retirement removes the entry only while it is still the one this call
- * installed, so a replacement pane survives the outgoing pane's late cleanup.
- */
+/** Publishes a pane's gates and returns an identity-scoped cleanup so a late unmount cannot clear a successor. */
 export function registerPaneInputGroup(
   ptyId: string,
   gates: PaneInputGroupGates,
@@ -52,19 +27,12 @@ export function registerPaneInputGroup(
   return groups.register(ptyId, gates)
 }
 
-/**
- * The published group for the first of `ptyIds` that has one, or null. An agent
- * passes its session-slot id plus every tab id; a terminal passes its one id.
- * The scan and its order match `useAttachCapability`, so the attach item and the
- * act behind it cannot come from different panes.
- */
+/** Subscribes to the first published group in `ptyIds`, matching `useAttachCapability`'s scan order. */
 export function usePaneInputGroup(ptyIds: string[]): PaneInputGroupGates | null {
   groups.useVersion()
   return paneInputGroupFor(ptyIds)
 }
 
-/// The same scan without the subscription, for a caller that is not a component
-/// and so does not need the re-render the hook above provides.
 export function paneInputGroupFor(
   ptyIds: string[],
 ): PaneInputGroupGates | null {
