@@ -1,14 +1,6 @@
-//! This surface in the attachment registry ([`dux_core::attachments`]).
-//!
-//! The terminal UI is one connection, attached to exactly the terminals it
-//! drew in its last frame: a selected agent whose pane is off screen protects
-//! nothing. A change asked for elsewhere is refused while it would end a pane
-//! this surface drives; a pane under the take-over card here is in nobody's
-//! way. One asked for here is exempt from this surface's own panes only.
-//! Quitting ends every terminal this surface started, so the quit
-//! confirmation names every other device in the way of one: a device driving
-//! it, or one that lost its connection while driving it
-//! ([`Engine::attached_elsewhere`](dux_core::engine::Engine::attached_elsewhere)).
+//! This surface in the attachment registry ([`dux_core::attachments`]): the TUI is
+//! one connection, attached to exactly the terminals it drew in its last frame,
+//! so a selected agent whose pane is off screen protects nothing.
 
 use super::{
     App, CenterPart, ConfirmFocus, DeleteAgentFocus, PromptState, RecreateWorkingCopyFocus,
@@ -98,10 +90,9 @@ impl App {
         scope
     }
 
-    /// Who stopping `targets` from the running-processes list is judged
-    /// against: every row a target belongs to, because a device with any part
-    /// of a row open is attached to the whole row. Only
-    /// [`Self::kill_running_scope`] is reserved.
+    /// Who stopping `targets` is judged against: every row a target belongs to,
+    /// because a device with any part of a row open is attached to the whole row;
+    /// only [`Self::kill_running_scope`] is reserved.
     pub(super) fn kill_running_judged_scope(
         &self,
         targets: &[RuntimeTargetId],

@@ -1,16 +1,6 @@
-//! Folded folders in the changes pane.
-//!
-//! The changed-files listing reports a wholly untracked folder (and a folder
-//! staged whole) as ONE row with a file count, the way `git status` does. This
-//! module is the terminal UI's half of that: the rows the pane shows once some
-//! of those folders are expanded, the workers that list a folder's contents a
-//! level at a time, and the workers that stage, unstage or delete a whole
-//! folder. Every one of those runs off the UI thread, because a folder can hold
-//! tens of thousands of files.
-//!
-//! Expanded folders are remembered per agent for as long as dux runs, and are
-//! re-listed quietly whenever the pane's own read says a folder's file count
-//! moved, or dropped when the folder is no longer a row at all.
+//! Folded folders in the changes pane: the rows shown once a folder reported
+//! whole is expanded, and the workers that list, stage, unstage or delete one off
+//! the UI thread, since a folder can hold tens of thousands of files.
 
 use super::{
     App, FolderListing, FolderOp, FolderOpDone, ListingStatus, PendingFolderListing,
@@ -94,8 +84,7 @@ enum RowLookup<'a> {
 }
 
 /// Where one row of an expanded section comes from, without borrowing it: the
-/// layout is cached across frames, and the rows are materialized from it on
-/// demand.
+/// layout is cached across frames, and rows are materialized from it on demand.
 #[derive(Clone, Copy, Debug)]
 enum RowSlot {
     /// `files[index]` of the listing itself.
@@ -113,11 +102,9 @@ enum RowSlot {
     Failed { dir: usize, depth: usize },
 }
 
-/// What a cached layout was built from. The revision moves on every new
-/// assignment of the lists (`Engine::set_changed_files`), whatever allocation
-/// the new list happens to live in; the length also catches a list changed in
-/// place, which only tests do; the generation covers every change to the
-/// expansions.
+/// What a cached layout was built from: the agent, the changed-files revision
+/// (which moves on every new assignment), the list length (which also catches an
+/// in-place change only tests make), and the expansion generation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct LayoutKey {
     session: Option<String>,
@@ -352,10 +339,8 @@ impl App {
     }
 
     /// The rows the pane shows for `section`: the listing, with every expanded
-    /// folder's contents under it. `files_index` indexes this.
-    ///
-    /// Every row at once: for the rare readers that need them all (the file
-    /// search, the collapsed rail). A frame draws only its window.
+    /// folder's contents under it, all at once for the file search and the
+    /// collapsed rail; a frame draws only its window.
     pub(crate) fn changes_rows(&self, section: RightSection) -> Vec<ChangesRow<'_>> {
         self.changes_rows_window(section, 0, usize::MAX)
     }
@@ -374,10 +359,9 @@ impl App {
         }
     }
 
-    /// Say what the diff key does on the row under the cursor: on a folder it
-    /// expands or collapses, and on a repository of its own it does nothing,
-    /// so its hint is dropped rather than promising a diff. The key itself is
-    /// whatever the binding says, found by the action rather than by name.
+    /// Name what the diff key does on the row under the cursor: on a folder it
+    /// expands or collapses, and on a repository of its own it does nothing, so
+    /// its hint is dropped; the key itself is found by action, not by name.
     pub(crate) fn name_the_folder_key(&self, hints: &mut Vec<(String, &'static str)>) {
         let diff_key = self.bindings.label_for(Action::OpenDiff);
         let Some(position) = hints.iter().position(|(key, _)| *key == diff_key) else {
@@ -396,9 +380,8 @@ impl App {
     }
 
     /// Enter on a folder row: expand it, or collapse it when it is expanded.
-    /// Answers `false` when the cursor is on a file, so the caller opens its
-    /// diff instead. A folder never gets a diff: that would read a directory as
-    /// a file.
+    /// Answers `false` on a file so the caller opens its diff instead; a folder
+    /// never gets a diff, which would read a directory as a file.
     pub(crate) fn toggle_selected_folder(&mut self) -> bool {
         let Some(row) = self.selected_changes_row() else {
             return false;
@@ -483,9 +466,9 @@ impl App {
         self.clamp_files_cursor();
     }
 
-    /// Ask a worker for one folder's contents. An announced `status` raises a keyed busy
-    /// and a final for it; a quiet refresh of a folder already on screen does
-    /// neither, because the rows it replaces are still there to read.
+    /// Ask a worker for one folder's contents. An announced `status` raises a
+    /// keyed busy and a final for it; a quiet refresh of a folder already on
+    /// screen does neither, because the rows it replaces are still there to read.
     fn spawn_folder_listing(
         &mut self,
         session_id: &str,
@@ -609,8 +592,8 @@ impl App {
             .filter(|entry| entry.pending_seq == Some(pending.seq));
         let Some(entry) = entry else {
             // Collapsed, or asked for again, while the worker ran: nothing on
-            // screen is waiting for this answer, so retire its spinner quietly,
-            // when the spinner is its own.
+            // screen waits for this answer, so retire its spinner quietly when
+            // the spinner is its own.
             if let Some(key) = &status_key {
                 self.status.clear(key, None);
             }
@@ -655,11 +638,9 @@ impl App {
         }
     }
 
-    /// Bring the selected agent's expanded folders in line with the listing
-    /// the pane now shows. A folder that is no longer a folded row is
-    /// forgotten; one whose file count moved is listed again, quietly, with
-    /// its old contents left on screen until the new ones land. Called after
-    /// every changed-files read the pane applies and after every listing.
+    /// Bring the selected agent's expanded folders in line with the listing: a
+    /// folder no longer a folded row is forgotten, and one whose count moved is
+    /// listed again quietly; called after every applied changed-files read and listing.
     pub(crate) fn reconcile_changes_tree(&mut self) {
         let Some(session_id) = self.selected_session().map(|s| s.id.clone()) else {
             return;
@@ -724,9 +705,9 @@ impl App {
         }
     }
 
-    /// Stage, unstage or delete a whole folder on a worker, with a keyed busy
-    /// and a final that says what happened. The changed files are read again
-    /// once it finishes.
+    /// Stage, unstage or delete a whole folder on a worker, with a keyed busy and
+    /// a final that says what happened; the changed files are read again once it
+    /// finishes.
     pub(crate) fn start_folder_op(&mut self, op: FolderOp, folder: &ChangedFile) {
         let Some(session_id) = self.selected_session().map(|s| s.id.clone()) else {
             self.set_error("Select an agent first: a folder belongs to an agent's worktree.");
@@ -749,9 +730,8 @@ impl App {
             ));
             return;
         }
-        // Held for as long as the worker runs, like every other operation in a
-        // worktree: a removal of it waits for this, and one already under way
-        // refuses it.
+        // Held for as long as the worker runs, like every other worktree
+        // operation: a removal waits for it, and one already under way refuses it.
         let what = match op {
             FolderOp::Stage => "stage the folder",
             FolderOp::Unstage => "unstage the folder",
@@ -765,13 +745,9 @@ impl App {
             }
             None => return,
         };
-        // A delete follows the one destructive protocol: the folder is
-        // claimed first, without waiting (a claim already held refuses it at
-        // once), the occupancy question is asked under the claim, and the
-        // worker clears it right before deleting. The claim comes BEFORE any
-        // status is shown for the delete, so a refusal is a plain error with
-        // no busy left open. This is the UI thread: it only claims (in
-        // memory) and asks the engine's own state.
+        // A delete claims the folder first, asks the occupancy question under the
+        // claim, and its worker clears the claim right before deleting; claiming
+        // before any status keeps a refusal a plain error with no busy left open.
         let target = worktree.join(&folder.path);
         let _ui_thread = dux_core::engine::destructive_guard::engine_thread();
         let claim = if op == FolderOp::Delete {
@@ -804,8 +780,8 @@ impl App {
         let (tx, rx) = mpsc::channel();
         let path = folder.path.clone();
         // What lives there (a standalone agent, another agent's worktree, a
-        // project, something dux started) is asked of the engine's state
-        // here; the blocking part of the answer is read on the worker.
+        // project, something dux started) is asked of the engine's state here; the
+        // blocking part of the answer is read on the worker.
         let destructive = self.engine.destructive_check(&target);
         let confirmed = confirmed_entry(folder);
         // In line with every other git change to this worktree, from either
@@ -961,9 +937,8 @@ fn folder_op_busy(op: FolderOp, label: &str, count_words: &str) -> String {
     }
 }
 
-/// What the user confirmed they were deleting; the delete refuses if the
-/// folder is no longer that when it runs. A folder carries the number of files
-/// the dialog said would go, which the delete refuses to exceed.
+/// What the user confirmed they were deleting, which the delete refuses if the
+/// folder is no longer that; the file count is what the delete refuses to exceed.
 fn confirmed_entry(folder: &ChangedFile) -> git::ConfirmedEntry {
     match &folder.kind {
         ChangedFileKind::NestedRepository => git::ConfirmedEntry::Repository,
@@ -1000,10 +975,9 @@ fn run_folder_op(
     }
 }
 
-/// Delete a folder only if live status still calls it untracked. The row was
-/// classified when the dialog opened, and an agent may have staged or
-/// committed inside it since: deleting what is now tracked would destroy work
-/// that exists in no other place.
+/// Deletes a folder only if live status still calls it untracked: the row was
+/// classified when the dialog opened, and deleting what is now tracked would
+/// destroy work that exists nowhere else.
 fn delete_untracked_folder(
     worktree: &Path,
     path: &str,

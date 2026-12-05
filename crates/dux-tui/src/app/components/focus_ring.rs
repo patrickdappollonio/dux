@@ -1,12 +1,6 @@
-//! The focus order of a modal, as data.
-//!
-//! A ring is the declared order of every stop a modal can ever have, each
-//! paired with whether it is reachable right now, and [`next_focus`] walks it.
-//! Conditional stops (a checkbox hidden in some states) are why it exists:
-//! hand-written focus matches multiply arms over them.
-//!
-//! Pure and `App`-free, like the rest of `components`: callers hand in their
-//! own focus enum.
+//! The focus order of a modal, as data: the declared order of every stop a
+//! modal can present, each paired with whether it is reachable right now and
+//! walked by [`next_focus`]. Pure and `App`-free: callers hand in their own enum.
 
 /// Which way a focus or selection move travels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,20 +11,9 @@ pub(crate) enum FocusStep {
     Backward,
 }
 
-/// Where focus goes when the user moves it.
-///
-/// `stops` is the modal's full declared order, every stop it can ever present,
-/// in visual order, paired with whether that stop is reachable in the current
-/// state. `direction` is the direction of travel.
-///
-/// Semantics, in the order they are checked:
-///
-/// 1. No stop is enabled: focus cannot move, so `current` is returned.
-/// 2. `current` is a declared stop: walk from its declared index in the
-///    requested direction, wrapping, and stop at the first enabled entry. This
-///    holds whether or not `current` itself is enabled, which is what gives a
-///    focus stranded on a stop that just disappeared a defined way out.
-/// 3. `current` is not declared at all: return the first enabled stop.
+/// Returns the stop focus moves to from `current` in `direction`, walking
+/// `stops` in order and wrapping to the first reachable one. An undeclared
+/// `current` lands on the first reachable stop; with none reachable it stays put.
 pub(crate) fn next_focus<T: Copy + PartialEq>(
     stops: &[(T, bool)],
     current: T,

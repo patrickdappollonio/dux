@@ -1,9 +1,6 @@
-//! Reusable rounded-border button widget for modal dialogs.
-//!
-//! [`Button`] draws the confirm/cancel row shape: a centered bold label inside
-//! a `Block` with rounded borders, its border and label colors swapped by focus
-//! and intent. Widths come from [`button_width_for`] / [`shared_button_width`]
-//! so a row of buttons stays aligned.
+//! Reusable rounded-border button widget for modal dialogs: a centered bold label
+//! inside a `Block` with rounded borders, its colors swapped by focus and intent;
+//! [`button_width_for`] and [`shared_button_width`] size a row.
 
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
@@ -22,15 +19,15 @@ use crate::theme::Theme;
 pub(crate) const MIN_BUTTON_WIDTH: u16 = 16;
 
 /// Width that fits `label` between two rounded borders with one column of
-/// padding on each side, never narrower than [`MIN_BUTTON_WIDTH`]. Measured in
-/// display columns, the unit the label is drawn in.
+/// padding on each side, never below [`MIN_BUTTON_WIDTH`]; measured in display
+/// columns.
 pub(crate) fn button_width_for(label: &str) -> u16 {
     let label_width = u16::try_from(display_width(label)).unwrap_or(u16::MAX);
     MIN_BUTTON_WIDTH.max(label_width.saturating_add(4))
 }
 
 /// Largest [`button_width_for`] across `labels`, so buttons sharing a row keep
-/// one width and the layout does not shift when a label changes. Returns
+/// one width and the layout does not shift when a label changes;
 /// [`MIN_BUTTON_WIDTH`] for an empty slice.
 pub(crate) fn shared_button_width(labels: &[&str]) -> u16 {
     labels
@@ -43,18 +40,13 @@ pub(crate) fn shared_button_width(labels: &[&str]) -> u16 {
 /// Every modal button is three rows: the rounded ring and the label between.
 pub(crate) const BUTTON_HEIGHT: u16 = 3;
 
-/// The one gap between two buttons that share a row: two columns, the spacing
-/// most dialogs already used, so an imprecise click lands on the gap rather
-/// than on the other button.
+/// The one gap between two buttons that share a row: two columns, so an
+/// imprecise click lands on the gap rather than on the other button.
 pub(crate) const BUTTON_GAP: u16 = 2;
 
-/// Lay out `N` buttons of one `width` side by side, [`BUTTON_GAP`] apart and
-/// centred as a group in `area` with any odd column of slack on the right,
-/// [`BUTTON_HEIGHT`] rows tall from the top of `area`. Size `width` with
-/// [`shared_button_width`] so every button in the row is the same width.
-///
-/// A row wider than `area` starts at its left edge and runs past it; the
-/// caller clips each rect to what it can show (the Confirm frame does).
+/// Lays out `N` buttons of one `width` [`BUTTON_GAP`] apart, centred as a group
+/// in `area` with any odd slack on the right, [`BUTTON_HEIGHT`] rows tall; a row
+/// wider than `area` starts at its left edge and runs past it, so the caller clips.
 pub(crate) fn button_row<const N: usize>(area: Rect, width: u16) -> [Rect; N] {
     let count = u16::try_from(N).unwrap_or(u16::MAX);
     let total = width
@@ -73,8 +65,7 @@ pub(crate) fn button_row<const N: usize>(area: Rect, width: u16) -> [Rect; N] {
 }
 
 /// Visual focus state of a button, mapped at render time to a border and label
-/// color pair. `Disabled` overrides any focus state: set it when the underlying
-/// action cannot be taken right now.
+/// color pair; `Disabled` overrides any focus state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ButtonState {
     Normal,
@@ -82,10 +73,9 @@ pub(crate) enum ButtonState {
     Disabled,
 }
 
-/// Identifier for every modal button that can be activated by mouse. The
-/// conversion from the broader hit-test target `PromptMouseTarget` lives in
-/// `app::input` and returns `None` for non-button targets, so the press
-/// machinery cannot arm a list row, text input, or checkbox.
+/// Identifier for every modal button that can be activated by mouse; `app::input`
+/// converts the broader hit-test target `PromptMouseTarget` to these and returns
+/// `None` for the rest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ButtonPressedTarget {
     RuntimeKillCancel,
@@ -96,7 +86,7 @@ pub(crate) enum ButtonPressedTarget {
     ConfirmKillConfirm,
     ConfirmDeleteCancel,
     ConfirmDeleteConfirm,
-    /// The worktree MANAGER's removal confirmation (distinct from the agent
+    /// The worktree manager's removal confirmation (distinct from the agent
     /// delete above: it removes a worktree nobody holds).
     ConfirmDeleteWorktreeCancel,
     ConfirmDeleteWorktreeConfirm,
@@ -124,12 +114,12 @@ pub(crate) enum ButtonPressedTarget {
     ConfirmRemoveProjectConfirm,
     ConfirmDeleteMacroCancel,
     ConfirmDeleteMacroConfirm,
-    /// The macro EDITOR's own buttons (distinct from the nested delete-confirm
+    /// The macro editor's own buttons (distinct from the nested delete-confirm
     /// above): Cancel abandons the edit, Save writes the macro to config.
     EditMacroCancel,
     EditMacroSave,
-    /// The three `Configure*` modals' shared pair: Cancel abandons the edit,
-    /// Save writes the startup command / environment block.
+    /// The `Configure*` modals' shared pair: Cancel abandons the edit, Save writes
+    /// the startup command / environment block.
     ConfigureFieldCancel,
     ConfigureFieldSave,
     ConfirmQuitCancel,
@@ -148,47 +138,37 @@ pub(crate) enum ButtonPressedTarget {
     ConfigReloadFailedApply,
     AddProjectFailedOk,
     /// The Create-Agent-From-PR modal's secondary action, offered only when no
-    /// project has been chosen: it hands over to the project selector and comes
-    /// back in project-first mode.
+    /// project has been chosen: it hands over to the project selector and returns.
     PullRequestChooseProject,
     CloneChooseExisting,
     /// The standalone name modal's way on to the existing-folder browser.
     StandaloneUseExistingFolder,
     AgentInfoClose,
     StartupCommandLogsClose,
-    /// The first-load modal's two pill buttons. Not drawn by [`Button`] (they
-    /// are one-row accent-filled pills), but they ride the same press machinery.
+    /// The first-load modal's pill buttons. Not drawn by [`Button`] (they are
+    /// one-row accent-filled pills), but they ride the same press machinery.
     FirstLoadPrimary,
     FirstLoadSecondary,
-    /// The take-over card's single button. The card is not a modal (it must not
-    /// block pane or tab navigation), so its press is tracked in a field of its
-    /// own rather than in `App::pressed_button`, which the modal machinery wipes
-    /// on every non-prompt mouse event.
+    /// The take-over card's single button; the card is not a modal, so its press
+    /// is tracked in its own field rather than in `App::pressed_button`.
     TakeOverCard,
     /// The dormant-tab card's single button. Not a modal either, for the same
     /// reason as the take-over card above, and tracked in its own field.
     DormantTabCard,
 }
 
-/// In-flight state for a button the user is currently pressing: `target` is the
-/// button that received the mouse-down, `inside` whether the cursor is still
-/// over it. The release handler fires only when `inside`, so dragging off a
-/// button before release cancels the click.
+/// In-flight state for a button the user is pressing: `target` took the
+/// mouse-down and `inside` says whether the cursor is still over it, since the
+/// release fires only when it is, so dragging off cancels the click.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PressedButton {
     pub(crate) target: ButtonPressedTarget,
     pub(crate) inside: bool,
 }
 
-/// The state a button renders in, from the one it rests in (`resting`: what
-/// keyboard focus and availability make it) and the app-wide press state (set on
-/// mouse-down, cleared on release or any keystroke). A press matching `target`
-/// with the cursor still inside the original button shows the focused look
-/// without changing keyboard focus; dragging off drops the override back to
-/// the resting state.
-///
-/// A disabled button always stays disabled, so one that becomes unactivatable
-/// mid-drag does not pretend it is still armed.
+/// The state a button renders in from the one it rests in and the app-wide press
+/// state: a matching press with the cursor inside shows the focused look without
+/// moving keyboard focus, and a disabled button stays disabled.
 pub(crate) fn button_state_for(
     target: ButtonPressedTarget,
     pressed: Option<PressedButton>,
@@ -203,24 +183,20 @@ pub(crate) fn button_state_for(
     resting
 }
 
-/// Semantic intent of a button. Drives which theme color the focused
-/// border uses, so the user gets a consistent visual signal across modals
-/// (red for destructive, cyan for safe).
+/// Semantic intent of a button, driving the theme color of the focused border:
+/// red for destructive, cyan for safe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ButtonKind {
     /// Safe action: dismissals, applies, navigations. Cyan when focused.
-    /// Use for "Cancel", "Apply", "Use Existing", and any other button
-    /// whose outcome is non-destructive.
     Confirm,
-    /// Destructive action: deletes, quits, anything that loses data or
-    /// skips a safety check. Red when focused. Use for "Delete", "Quit",
-    /// "Discard", "Add Anyway", "Check Out & Add", etc.
+    /// Destructive action: deletes, quits, anything that loses data or skips a
+    /// safety check. Red when focused.
     Danger,
 }
 
 /// Builder-style button widget: owns a label and its focus/intent state and
-/// renders itself given a theme. Width derives from the label via
-/// [`button_width_for`]; use [`shared_button_width`] for equal-width rows.
+/// renders itself given a theme; [`button_width_for`] sizes it and
+/// [`shared_button_width`] squares a row.
 #[derive(Clone, Debug)]
 pub(crate) struct Button<'a> {
     label: &'a str,
@@ -247,9 +223,9 @@ impl<'a> Button<'a> {
         self
     }
 
-    /// Render into `area` using the theme's button colors: a rounded-border
-    /// block 3 rows tall with the label centered on the middle row. The caller
-    /// sizes `area` (see [`Button::width`]); the widget does not clip or wrap.
+    /// Renders into `area`: a rounded-border block 3 rows tall with the label
+    /// centered on the middle row; the caller sizes `area`, and the widget does
+    /// not clip or wrap.
     pub(crate) fn render(self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         let (border_color, fg) = match self.state {
             ButtonState::Focused => match self.kind {
@@ -259,8 +235,7 @@ impl<'a> Button<'a> {
             ButtonState::Normal => (theme.border_normal, theme.hint_desc_fg),
             ButtonState::Disabled => (theme.border_normal, theme.hint_dim_desc_fg),
         };
-        // Disabled buttons drop the BOLD modifier so they visually fade.
-        // Active and idle buttons stay bold to keep the row legible.
+        // Disabled buttons drop BOLD so they fade; the rest stay bold to keep the row legible.
         let mut label_style = Style::default().fg(fg);
         if self.state != ButtonState::Disabled {
             label_style = label_style.add_modifier(Modifier::BOLD);
@@ -272,10 +247,8 @@ impl<'a> Button<'a> {
         let inner = block.inner(area);
         block.render(area, frame.buffer_mut());
         // Centred through the shared helper, not `Alignment::Center`, so the odd
-        // column of slack falls on the right like every other centred thing in
-        // the app. Measured in display columns, the unit `button_width_for`
-        // sizes the button in; a button squeezed narrower than its label (a
-        // clipped row on a narrow screen) cuts it with the shared ellipsis.
+        // column of slack falls on the right; a label too wide for the button is
+        // cut with the shared ellipsis.
         let label = ellipsize_end(self.label, usize::from(inner.width));
         let label_w = u16::try_from(display_width(&label)).unwrap_or(u16::MAX);
         let label_area = Rect {
@@ -401,9 +374,6 @@ mod tests {
 
     #[test]
     fn button_state_for_pressed_inside_returns_focused() {
-        // Holding the mouse on a button with the cursor still inside it
-        // should always render as Focused, regardless of whether keyboard
-        // focus was on it before the press.
         assert_eq!(
             button_state_for(
                 ButtonPressedTarget::ConfirmKillConfirm,
@@ -419,9 +389,6 @@ mod tests {
 
     #[test]
     fn button_state_for_pressed_outside_falls_back_to_focused_signal() {
-        // Drag-out drops the press visual; the underlying focus signal
-        // takes over again so the keyboard-focused button stays
-        // highlighted.
         assert_eq!(
             button_state_for(
                 ButtonPressedTarget::ConfirmKillConfirm,

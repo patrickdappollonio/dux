@@ -1,14 +1,6 @@
 //! Turning the background web server on and off from the terminal UI, and
-//! lending it the engine once per run-loop iteration.
-//!
-//! This is the TUI's half of the seam. The other half is a
-//! [`dux_core::background_serve::BackgroundServeCompanion`] the `dux` binary
-//! installs; this crate depends only on `dux-core` and never learns that a web
-//! layer exists.
-//!
-//! The `start-web-server` flip is a different thing: it swaps the terminal UI
-//! out for the server. These commands keep both up at once. Starting the flip
-//! while the background server serves is refused, naming both ways forward.
+//! lending the companion the engine once per run-loop iteration. The flip swaps
+//! the TUI out for the server; these commands keep both up at once.
 
 use dux_core::engine::EventReaction;
 use dux_core::status_text::StatusText;
@@ -148,12 +140,9 @@ impl App {
         }
     }
 
-    /// The header chip that says a listener is up, or `None` when none is.
-    ///
-    /// Present whenever serving, browsers or not: the chip's first job is to be
-    /// the standing "you are running a listener" signal, and a chip that only
-    /// appeared once somebody connected would hide exactly the state worth knowing
-    /// about. The count is the second job.
+    /// The header chip that says a listener is up, or `None` when none is:
+    /// present whenever serving, browsers or not, because its first job is the
+    /// standing "you are running a listener" signal and its count is the second.
     pub(crate) fn serving_chip(&self) -> Option<String> {
         let companion = self.companion.as_ref()?;
         if !companion.is_serving() {
@@ -188,16 +177,7 @@ impl App {
 
     /// Hand the companion the outcomes of the maintenance sweeps this surface just
     /// ran, so browsers get the exit and close notices and the change gate they
-    /// open.
-    ///
-    /// The sweeps have exactly one runner per process and while serving that
-    /// runner is this surface, so without this lane a browser watching an agent
-    /// die is told nothing until the fingerprint backstop next fires.
-    ///
-    /// Handed over on every iteration while serving, empty sweeps included: the
-    /// companion is the one that decides an empty hand-off is nothing to do, and
-    /// a caller-side skip would make "the drain reports its sweeps" a claim no
-    /// test can pin.
+    /// open; empty sweeps included, since the companion decides that is nothing.
     pub(crate) fn note_companion_maintenance(
         &mut self,
         maintenance: &dux_core::background_serve::DrainedMaintenance,
@@ -213,11 +193,9 @@ impl App {
     /// surface's own follow-up when the companion changed shared state.
     pub(crate) fn service_companion(&mut self) {
         let applies = self.engine.command_applies;
-        // A web-owned follow-up ran during this iteration's drain, which can have
-        // mutated the workspace (the inline project add writes `engine.projects`
-        // from inside the fanout). This surface skipped its own arm for it, so
-        // nothing here has rebuilt: fold it in and clear it whether or not
-        // anything is serving, so the flag never survives into a later iteration.
+        // A web-owned follow-up ran during this iteration's drain and may have
+        // mutated the workspace, so fold it in and clear it whether or not
+        // anything is serving, or the flag would survive into a later iteration.
         let followup_ran = std::mem::take(&mut self.notes.companion_followup_ran);
         // This iteration's drain has run, so an answer a retired serve sent
         // before it went has had its chance to win.
@@ -228,9 +206,8 @@ impl App {
         }
         let outcome = match self.companion.as_mut() {
             Some(companion) if companion.has_core() => {
-                // Tell it what this surface did BEFORE it services, so a keystroke
-                // here reaches a browser on the same iteration rather than waiting
-                // for the fingerprint backstop.
+                // Tell the companion what this surface did before it services, so a
+                // keystroke here reaches a browser this iteration, not the backstop.
                 companion.note_engine_activity(applies);
                 companion.service(&mut self.engine)
             }
@@ -276,21 +253,17 @@ impl App {
         }
     }
 
-    /// Re-derive this surface's view state after the companion changed shared
-    /// state: an agent renamed, reordered or deleted from a browser, a project
-    /// added, a terminal closed.
-    ///
-    /// Without this the sidebar keeps showing the old name indefinitely, because
-    /// nothing on this surface has any reason to rebuild: the change did not come
-    /// through this surface's own event stream.
+    /// Re-derives this surface's view state after the companion changed shared
+    /// state (an agent renamed, reordered or deleted from a browser, a project
+    /// added, a terminal closed), which no event on this surface reports.
     fn refresh_after_companion_mutation(&mut self) {
         self.sync_view_state_from_config();
         // The rebuild keeps both cursors on what they were on, by id.
         self.rebuild_left_items();
         self.clamp_files_cursor();
-        // The entity under the cursor may be gone. Leaving interactive input
-        // pointed at a vanished agent swallows every escape key until the next
-        // tick notices, so drop out of the pane the way an exit does.
+        // The entity under the cursor may be gone, and input pointed at a vanished
+        // agent swallows every escape key until the next tick, so drop out of the
+        // pane the way an exit does.
         if let Some(active) = self.active_terminal_id.clone()
             && !self.engine.companion_terminals.contains_key(&active)
         {
@@ -311,14 +284,9 @@ impl App {
         }
     }
 
-    /// The longest this surface may block waiting for a keystroke.
-    ///
-    /// While the background server is on, the TUI's run loop is also the web
-    /// layer's engine servicer, so this interval IS a browser's request latency.
-    /// The idle 100ms poll would put a remote keystroke up to that far behind, and
-    /// worst case is worse than one interval: the cap restores parity with the
-    /// dedicated actor loop's own 50ms tick. Not serving, the socket-only core
-    /// included, the poll stays uncapped.
+    /// The longest this surface may block waiting for a keystroke. While the
+    /// background server is on, this loop also services the web layer, so the
+    /// interval is a browser's request latency and is capped; not serving, it is not.
     pub(crate) fn max_poll_ms(&self) -> u64 {
         if self.background_server_is_serving() {
             SERVING_POLL_CAP_MS
@@ -327,28 +295,17 @@ impl App {
         }
     }
 
-    /// Start serving the web UI in the background when `[server]
-    /// serve_while_tui` asks for it and nothing is serving yet.
-    ///
-    /// The one start nobody on this keyboard performed, so it passes
-    /// [`BackgroundServerStart::ConfigAtStartup`] and reports as a start the
-    /// config made.
+    /// Start serving the web UI in the background when `[server] serve_while_tui`
+    /// asks for it and nothing is serving yet, reporting as a start the config made.
     pub(crate) fn start_background_server_from_config(&mut self) {
         if self.engine.config.server.serve_while_tui && !self.background_server_is_serving() {
             self.start_background_server(BackgroundServerStart::ConfigAtStartup);
         }
     }
 
-    /// Start serving the web UI in the background of this TUI. `trigger` decides
-    /// the tone of the success outcome and whether this surface keeps what is
-    /// running: see [`BackgroundServerStart`]. It travels with the status op to
-    /// [`Self::apply_background_server_preflight`], where the serve comes up.
-    ///
-    /// The pre-flight (Tailscale detection, then an actual `TcpListener::bind` of
-    /// each address) runs on a worker thread, as the flip's does: `tailscale ip`
-    /// is a subprocess call and must not block the run loop. Binding before
-    /// anything starts keeps a port collision to a status line with the TUI
-    /// untouched.
+    /// Start serving the web UI in the background; `trigger` decides the tone and
+    /// whether this surface keeps what is running. The pre-flight binds each address
+    /// on a worker, so a collision is a status line and the TUI stays untouched.
     pub(crate) fn start_background_server(&mut self, trigger: BackgroundServerStart) {
         if let Err(refusal) = self.try_start_background_server(trigger) {
             self.say_start_refusal(refusal);
@@ -418,11 +375,8 @@ impl App {
                 let where_at = join_urls(urls);
                 match trigger {
                     // Nobody asked for this one: the config did, before the user
-                    // sat down. Lead with the fact and the address, and take the
-                    // warning tone so the line survives the three windows a
-                    // warning gets instead of the one an info does. On a single
-                    // most-recent-wins line, an info here is a message the user
-                    // never sees.
+                    // sat down, so lead with the fact and the address and take the
+                    // warning tone, which holds the line longer than an info does.
                     BackgroundServerStart::ConfigAtStartup => {
                         let trust = match warning {
                             Some(warning) => StatusText::from(warning),
@@ -477,8 +431,8 @@ impl App {
     }
 
     /// A cancelled start whose bind is still on its worker thread, asked for
-    /// again: it is wanted back, so the pre-flight that lands serves after all,
-    /// and its busy (written over by the cancel's line) shows again.
+    /// again: it is wanted back, so the pre-flight that lands serves, and its busy
+    /// shows again.
     fn want_cancelled_start_again(&mut self, trigger: BackgroundServerStart) {
         self.serving.background_wanted = true;
         if let Some(pending) = self.pending_background_server_start.as_mut() {
@@ -488,13 +442,9 @@ impl App {
         }
     }
 
-    /// Run the bind pre-flight on a worker thread, reporting back through
-    /// [`WorkerEvent::BackgroundServerPreflightReady`].
-    ///
-    /// Shares `preflight_server_listeners` with the flip: the two modes bind the
-    /// same LOCAL MODE addresses (loopback plus the machine's Tailscale address),
-    /// and neither ever reads the configurable `[server] host`, so neither can
-    /// open a public listener.
+    /// Runs the bind pre-flight on a worker and reports through
+    /// [`WorkerEvent::BackgroundServerPreflightReady`]; shares
+    /// `preflight_server_listeners` with the flip, so neither binds `[server] host`.
     pub(crate) fn spawn_background_server_preflight(&mut self) -> BackgroundBindSettings {
         let bound_with = self.background_bind_settings();
         let BackgroundBindSettings { port, tailscale } = bound_with;
@@ -552,8 +502,8 @@ impl App {
     }
 
     /// Adopt the pre-flight's listeners and hand them to the companion. For a
-    /// start somebody at this keyboard asked for, the companion is asked to
-    /// claim every running pty before its listeners accept a connection.
+    /// start somebody at this keyboard asked for, the companion first claims every
+    /// running pty, before its listeners accept a connection.
     pub(crate) fn apply_background_server_preflight(
         &mut self,
         result: Result<(Vec<std::net::TcpListener>, Vec<String>), String>,
@@ -561,11 +511,9 @@ impl App {
         startup: dux_core::serve_log::StartupNotes,
     ) {
         self.serving.background_preflight_pending = false;
-        // The user changed their mind while the bind was on its worker thread: a
-        // stop command, or a reload that turned the setting off. Starting now
-        // would serve a listener nobody wants and, worse, PERSIST
-        // `serve_while_tui = true` over the value they just chose. Drop the bound
-        // listeners (which releases the addresses), say so, and write nothing.
+        // The user changed their mind while the bind was on its worker thread (a stop,
+        // or a reload that turned the setting off), so drop the listeners and write
+        // nothing: starting now would persist `serve_while_tui = true` over their choice.
         if !self.serving.background_wanted {
             drop(result);
             self.note_reload_serve_change_done(None);
@@ -580,9 +528,8 @@ impl App {
             return;
         }
         // The config moved past the settings this bind was made with (a reload
-        // that wanted the listener again having also changed the port or the
-        // Tailscale mode): serving it would ignore what the user just chose, so
-        // its listeners are let go and the bind runs again on what is current.
+        // that wanted the listener again also changed the port or Tailscale mode),
+        // so let its listeners go and bind again on what is current.
         let current = self.background_bind_settings();
         if self
             .pending_background_server_start
@@ -615,17 +562,14 @@ impl App {
                     ) {
                         Ok(urls) => {
                             // The serve claimed every running pty for this surface
-                            // before it accepted a connection. A claim transfers a
-                            // pty, so forget the geometry last sent, exactly as a
-                            // launch's claim does: a child something else
-                            // re-gridded would otherwise keep that grid.
+                            // before accepting a connection, and a claim transfers a
+                            // pty, so forget the geometry last sent, as a launch does.
                             if claim_before_serving {
                                 self.forget_sent_pty_sizes();
                             }
-                            // Persist the choice, so a restart comes up the way the
-                            // user left it. Lazy rather than eager: nothing is
-                            // half-done if the write lands late, because the serve
-                            // is already up and the setting only decides startup.
+                            // Persist the choice so a restart comes up the way the
+                            // user left it; lazy rather than eager is fine because the
+                            // serve is already up and the setting only decides startup.
                             self.engine.config.server.serve_while_tui = true;
                             self.engine
                                 .config_writer
@@ -661,11 +605,9 @@ impl App {
     /// Palette action: stop the background web server, leaving every agent
     /// running.
     pub(crate) fn stop_background_server(&mut self) {
-        // A start whose bind pre-flight is still on its worker thread is not
-        // serving yet, so it cannot be stopped: it is CANCELLED. Clearing the
-        // wanted flag is what the pre-flight's apply consults when it lands, and
-        // config is deliberately left alone, because the start never got as far as
-        // writing it.
+        // A start whose bind is still on its worker thread is not serving yet, so
+        // it cannot be stopped: it is cancelled, and config is left alone because
+        // the start never got as far as writing it.
         if !self.background_server_is_serving() && self.serving.background_preflight_pending {
             self.serving.background_wanted = false;
             self.set_info(
@@ -699,9 +641,8 @@ impl App {
     }
 
     /// A mode request queued on a serve runtime that is gone (stopped here, or
-    /// retired on its own) has nobody left to answer it, so answer it as not
-    /// serving rather than leaving its busy for the leak guard to expire and
-    /// the reload that made it holding every later one.
+    /// retired on its own) has nobody left to answer it, so answer it as not serving
+    /// rather than leaving its busy for the leak guard to expire.
     fn answer_tailscale_mode_request_nobody_will_carry(&mut self) {
         if let Some(pending) = self.pending_tailscale_mode_op.take() {
             self.apply_reaction(
@@ -729,10 +670,9 @@ impl App {
         }
     }
 
-    /// Leaving the run loop (a quit or the flip): let go of serving as
-    /// [`Self::stop_background_server_quietly`] does, then release every core
-    /// at once. Stopping the serve first would start a control-socket core
-    /// only for the release to stop it again.
+    /// Leaving the run loop (a quit or the flip): let go of serving, then release
+    /// every core; stopping the serve first would start a control-socket core only
+    /// to stop it again.
     pub(crate) fn release_serving_on_exit(&mut self) {
         self.let_go_of_serving();
         self.release_companion();
@@ -745,18 +685,15 @@ impl App {
         // config, which this deliberately does not touch.
         self.serving.background_wanted = false;
         self.answer_tailscale_mode_request_nobody_will_carry();
-        // Let go of every pty this surface is driving FIRST, while the serve's
-        // buses are still up to carry the news. After the stop there is nothing
-        // left to announce on, and every browser watching one of those ptys would
-        // keep showing a take-over card naming a terminal that stopped serving.
+        // Let go of every pty this surface is driving first, while the serve's
+        // buses still carry the news; after the stop a browser watching one would
+        // keep a take-over card naming a terminal that stopped serving.
         self.release_owned_ptys();
     }
 
-    /// Palette action: open the `[server] tailscale` picker.
-    ///
-    /// The command always exists, whether or not anything is serving: with no
-    /// listener up it saves the choice for next time, and the picker's footer
-    /// says which of the two is about to happen.
+    /// Palette action: open the `[server] tailscale` picker. The command always
+    /// exists, whether or not anything is serving: with no listener up it saves the
+    /// choice for next time, which the picker's footer says.
     pub(crate) fn open_set_tailscale_mode_prompt(&mut self) {
         use dux_core::config::TailscaleMode;
         let current = self.engine.config.server.tailscale_mode();
@@ -811,12 +748,9 @@ impl App {
         self.save_and_apply_tailscale_mode(mode);
     }
 
-    /// Save `[server] tailscale` and apply it to whatever is serving.
-    ///
-    /// The write happens either way and FIRST, so the choice survives whatever
-    /// the listener does with it. Lazy rather than eager, matching the sibling
-    /// server preferences: the serve has already acted by the time the file
-    /// lands, and the saved value only decides what the next run does.
+    /// Save `[server] tailscale` and apply it to whatever is serving. The write
+    /// happens either way and first, so the choice survives whatever the listener
+    /// does with it; lazy like the sibling preferences, it only decides the next run.
     pub(crate) fn save_and_apply_tailscale_mode(&mut self, mode: dux_core::config::TailscaleMode) {
         self.engine.config.server.tailscale = mode.as_str().to_string();
         self.engine
@@ -827,28 +761,22 @@ impl App {
             self.ask_companion_for_tailscale_mode(mode);
             return;
         }
-        // Nothing is serving, so there is no second half. The flip's status
-        // screen has no palette, so a flip in progress cannot reach this at all;
-        // the web Preferences row is the way to change the mode from there.
+        // Nothing is serving, so there is no second half; a flip in progress has no
+        // palette, so the web Preferences row is the way to change the mode there.
         let report = dux_core::config::TailscaleModeOutcome::NotServing.report(mode);
         self.set_info(report.message);
     }
 
-    /// Ask the background server to apply `mode` and open the status op its
-    /// outcome resolves.
-    ///
-    /// Fire and forget on purpose: applying `yes` runs a bounded address
-    /// detection, and this runs on the terminal UI's run loop, which is also the
-    /// serve's engine servicer. The answer arrives as
-    /// [`WorkerEvent::TailscaleModeApplied`].
+    /// Asks the background server to apply `mode` and open the status op its outcome
+    /// resolves. Fire and forget: applying `yes` runs a bounded address detection,
+    /// and the answer arrives as [`WorkerEvent::TailscaleModeApplied`].
     pub(crate) fn ask_companion_for_tailscale_mode(
         &mut self,
         mode: dux_core::config::TailscaleMode,
     ) {
-        // A request already in flight is superseded by this one, and the serve
-        // loop answers it as such. Resolve the op it is holding now rather than
-        // dropping it, or its busy would sit open until the leak guard expires it.
-        // That also settles a request a retired serve still owed an answer for.
+        // A request already in flight is superseded by this one: resolve the op it
+        // is holding rather than dropping it, or its busy would sit open until the
+        // leak guard expires it.
         self.tailscale_answer_from = TailscaleAnswerFrom::Serve;
         if let Some(previous) = self.pending_tailscale_mode_op.take() {
             self.apply_reaction(
@@ -897,12 +825,8 @@ impl App {
             self.apply_reaction(op.resolve(&outcome).into_reaction());
         } else {
             // No op waiting: the serve answered a request this surface no longer
-            // remembers (a stop and start across it, say). Say it anyway rather
-            // than swallowing a listener change nobody asked about, and say it on
-            // the lane both surfaces drain: with nobody waiting on it this is a
-            // fact about the process rather than an answer owed to this screen,
-            // and a browser reaching dux over the tailnet is as affected as the
-            // terminal in front of it.
+            // remembers, so say it on the lane both surfaces drain, since it is a fact
+            // about the process rather than an answer owed to this screen.
             let report = outcome.report(mode);
             let tone = if report.warning {
                 dux_core::statusline::StatusTone::Warning
@@ -967,18 +891,13 @@ impl App {
         self.ask_companion_for_tailscale_mode(mode);
     }
 
-    /// Honor an `[server] serve_while_tui` change that arrived through a config
-    /// reload, in both directions.
-    ///
-    /// The setting is the startup default AND a live switch, so a reload that
-    /// flips it has to act rather than wait for the next start: a user who edits
-    /// the file to turn the listener off has asked for the listener to go away.
+    /// Honor an `[server] serve_while_tui` change from a config reload in both
+    /// directions: the setting is the startup default and a live switch, so a user
+    /// who edits the file to turn the listener off has asked for it to go away.
     pub(crate) fn apply_serve_while_tui_setting(&mut self, wanted: ServeWanted) {
-        // A wanted start still in its bind pre-flight counts as on: otherwise a reload
-        // that turns the setting off looks like it has nothing to do, and the
-        // pre-flight lands afterwards and starts serving anyway.
-        // A cancelled one, still binding, counts as off, so turning the setting
-        // back on wants it again.
+        // A wanted start still in its bind pre-flight counts as on, and a cancelled
+        // one counts as off, so a reload turning the setting off or back on acts on
+        // what is really happening.
         let on = self.background_server_is_serving()
             || (self.serving.background_preflight_pending && self.serving.background_wanted);
         match (on, (wanted == ServeWanted::On)) {
@@ -1055,28 +974,9 @@ fn sentence(text: &str) -> String {
     format!("{}.", text.trim().trim_end_matches('.'))
 }
 
-/// What asked for the background server to start.
-///
-/// This decides two things about a start that succeeds, and nothing about one
-/// that fails or is cancelled, which reads the same whoever asked.
-///
-/// The tone of the outcome. The startup autostart is the one start nobody
-/// performed, so its outcome takes the warning tone, which holds the
-/// most-recent-wins status line longer than an info would; an info at boot clears
-/// before the user has sat down to read that a listener came up.
-///
-/// And which ptys this surface keeps. A `UserRequest` claims every agent tab and
-/// terminal running when the serve comes up, before its listeners accept any
-/// connection, so no browser tab already reconnecting can get in first: until
-/// then this surface was the only one that could drive any of them, and the user
-/// was typing into one a second earlier, so leaving them free would cover every
-/// pane with `Running in the background` before any browser exists. The startup
-/// autostart claims nothing, like the auto-reopen sweep that runs beside it, so
-/// a browser can pick any of it up. Neither claim steals from another device.
-///
-/// A reload that flips the setting to true is a `UserRequest`: editing the file is
-/// an act the user has just taken, and they are looking at the screen when it
-/// lands.
+/// What asked for the background server to start, deciding a successful start's
+/// status tone and whether this surface keeps the ptys running when the serve comes
+/// up: the autostart claims nothing and warns, and a user request claims all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BackgroundServerStart {
     /// `[server] serve_while_tui = true` at startup, before anybody touched
@@ -1087,16 +987,13 @@ pub(crate) enum BackgroundServerStart {
     UserRequest,
 }
 
-/// The verdict source for one drained batch's origin routing.
-///
-/// A snapshot rather than a live read, because the web layer's follow-ups consume
-/// the pending-op entries the verdict depends on and they run first. See
-/// [`dux_core::engine::WebFollowupOps`].
+/// The verdict source for one drained batch's origin routing: a snapshot rather
+/// than a live read, because the web layer's follow-ups consume the pending-op
+/// entries the verdict depends on and they run first.
 pub(crate) enum CompanionRouting {
-    /// Nothing is serving, so every reaction belongs to this surface. Also the
-    /// answer when the engine's web pending-op maps still hold entries from a flip
-    /// that came back: the serve is over, the ops are not, and skipping then would
-    /// leave a reaction nobody handles at all.
+    /// Nothing is serving, so every reaction belongs to this surface; also the
+    /// answer when web pending-op maps still hold entries from a flip that came
+    /// back, since skipping then would leave a reaction nobody handles.
     NotServing,
     /// Serving: route against the ids that were in flight when the batch was
     /// drained.
@@ -1116,31 +1013,22 @@ impl CompanionRouting {
     }
 }
 
-/// The status key the background server's own lifecycle messages ride on, so a
-/// self-retirement replaces whatever the last one said instead of queueing behind
-/// it.
+/// The status key the background server's lifecycle messages ride on, so a
+/// self-retirement replaces whatever the last one said instead of queueing.
 pub(crate) const BACKGROUND_SERVER_STATUS_KEY: &str = "background-server";
 
-/// The poll-interval cap while the background server is on, in milliseconds.
-///
-/// A web request waits for the TUI's next loop iteration, so this interval is the
-/// browser's added latency. 33ms is the cadence the TUI already polls at while a
-/// row animates, so it is a proven-comfortable floor rather than a new number,
-/// and it is under the dedicated actor loop's own 50ms tick.
+/// The poll-interval cap while the background server is on, in milliseconds: a web
+/// request waits for the next loop iteration, and 33ms matches the animation cadence
+/// while staying under the dedicated actor loop's 50ms tick.
 pub(crate) const SERVING_POLL_CAP_MS: u64 = 33;
 
-/// The port a serve is reachable on, rendered for the header chip as ":8080".
-///
-/// The port rather than a whole address, because every leg of a serve is on the
-/// same one and a header crumb has no room for two addresses. Read back from the
-/// URLs the serve reported rather than from config, so an ephemeral port is
-/// reported as what was actually bound. `None` when no URL carries a port, which
-/// leaves the chip saying "serving" and nothing it cannot back up.
+/// The port a serve is reachable on, rendered for the header chip as `:8080`: the
+/// port rather than a whole address, read back from the URLs the serve reported, and
+/// `None` when no URL carries one.
 fn serving_port_label(urls: &[String]) -> Option<String> {
     // Every leg of a serve is on the same port, so the first URL that carries a
-    // readable one answers for all of them. Searching rather than taking the first
-    // URL only: if one ever arrives without a port, the answer is the port the
-    // others agree on, not silence.
+    // readable one answers for all; search rather than take the first URL, so one
+    // without a port does not silence the others.
     urls.iter().find_map(|url| {
         let port = url.rsplit_once(':').map(|(_, port)| port)?;
         let port = port.trim_end_matches('/');
@@ -1151,12 +1039,9 @@ fn serving_port_label(urls: &[String]) -> Option<String> {
     })
 }
 
-/// The serving chip's text: where it is serving, and how many browsers are on it.
-///
-/// Browsers, not tabs: every tab of one browser profile counts once, and a private
-/// window or a second browser counts again. Zero says only that a listener exists,
-/// because "0 browsers" is a number nobody needs and the chip is already carrying
-/// that fact by being there at all.
+/// The serving chip's text: where it is serving and how many browsers are on it,
+/// counting browsers rather than tabs, with zero showing no count because the chip's
+/// presence already says a listener exists.
 fn serving_chip_label(glyph: &str, port: Option<&str>, browsers: usize) -> String {
     let where_at = match port {
         Some(port) => format!("serving {port}"),
@@ -1172,12 +1057,9 @@ fn serving_chip_label(glyph: &str, port: Option<&str>, browsers: usize) -> Strin
     }
 }
 
-/// Render a serve's addresses for a status line. Comma-separated, because there
-/// are at most two of them (loopback and the Tailscale leg).
+/// Render a serve's addresses for a status line, comma-separated.
 fn join_urls(urls: &[String]) -> String {
     if urls.is_empty() {
-        // Should not happen (a serve without an address is not a serve), but a
-        // status line saying nothing is worse than one saying it does not know.
         return "an address dux could not read back".to_string();
     }
     urls.join(", ")
