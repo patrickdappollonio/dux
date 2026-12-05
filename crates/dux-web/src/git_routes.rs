@@ -450,6 +450,27 @@ async fn begin_git_change(
     Ok((worktree, turn, hold))
 }
 
+/// [`begin_git_change`] for a change to a session's files.
+async fn begin_files_change(
+    state: &AppState,
+    session_id: String,
+) -> Result<
+    (
+        PathBuf,
+        dux_core::changes_lane::Turn,
+        dux_core::worktree_ops::WorktreeOpGuard,
+    ),
+    RouteRejection,
+> {
+    begin_git_change(
+        state,
+        session_id,
+        dux_core::worktree_ops::WorktreeOpKind::GitChange,
+        "change files in it",
+    )
+    .await
+}
+
 /// Take this request's place in `worktree`'s lane and wait for its turn, taken as the
 /// request arrives so every check sees the tree earlier changes left.
 async fn lane_turn(worktree: &Path) -> Result<dux_core::changes_lane::Turn, RouteRejection> {
@@ -528,12 +549,7 @@ async fn stage(
         return unknown_session();
     }
     let session_id = id.clone();
-    let (worktree, turn, hold) = match begin_git_change(
-        &state,
-        id,
-        dux_core::worktree_ops::WorktreeOpKind::GitChange,
-        "change files in it",
-    )
+    let (worktree, turn, hold) = match begin_files_change(&state, id)
     .await
     {
         Ok(begun) => begun,
@@ -630,12 +646,7 @@ async fn discard(
         return unknown_session();
     }
     let session_id = id.clone();
-    let (worktree, turn, hold) = match begin_git_change(
-        &state,
-        id,
-        dux_core::worktree_ops::WorktreeOpKind::GitChange,
-        "change files in it",
-    )
+    let (worktree, turn, hold) = match begin_files_change(&state, id)
     .await
     {
         Ok(begun) => begun,
@@ -943,12 +954,7 @@ async fn files_op(
         )
             .into_response();
     }
-    let (worktree, turn, hold) = match begin_git_change(
-        &state,
-        session_id.clone(),
-        dux_core::worktree_ops::WorktreeOpKind::GitChange,
-        "change files in it",
-    )
+    let (worktree, turn, hold) = match begin_files_change(&state, session_id.clone())
     .await
     {
         Ok(begun) => begun,
@@ -1007,12 +1013,7 @@ async fn file_op<F>(
 where
     F: FnOnce(PathBuf, String) -> anyhow::Result<()> + Send + 'static,
 {
-    let (worktree, turn, hold) = match begin_git_change(
-        &state,
-        session_id.clone(),
-        dux_core::worktree_ops::WorktreeOpKind::GitChange,
-        "change files in it",
-    )
+    let (worktree, turn, hold) = match begin_files_change(&state, session_id.clone())
     .await
     {
         Ok(begun) => begun,
