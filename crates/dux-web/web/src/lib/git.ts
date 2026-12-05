@@ -4,6 +4,7 @@
 import { apiFetch } from "./apiFetch"
 import { getConnectionId } from "./connection"
 import { isRowDriven } from "./rowDriven"
+import { refusalDetail } from "./refusalDetail"
 
 export class GitRequestError extends Error {
   readonly status: number
@@ -15,8 +16,7 @@ export class GitRequestError extends Error {
 }
 
 async function refusal(resp: Response): Promise<GitRequestError> {
-  const detail = (await resp.text().catch(() => "")).trim()
-  return new GitRequestError(detail || `request failed (${resp.status})`, resp.status)
+  return new GitRequestError(await refusalDetail(resp), resp.status)
 }
 
 async function postGit(

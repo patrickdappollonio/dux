@@ -2,6 +2,7 @@ import { apiFetch, rethrowAuthInterruption } from "./apiFetch"
 import { SetChangedError } from "./configApi"
 import { getConnectionId } from "./connection"
 import type { ProseSegment } from "./prose"
+import { refusalDetail } from "./refusalDetail"
 
 export { SetChangedError }
 
@@ -109,8 +110,7 @@ export const providersApi = {
       throw new Error("Could not reach the server.", { cause: e })
     }
     if (!resp.ok) {
-      const detail = (await resp.text().catch(() => "")).trim()
-      throw statusError(detail || `request failed (${resp.status})`, resp.status)
+      throw statusError(await refusalDetail(resp), resp.status)
     }
     return (await resp.json()) as ProvidersSnapshot
   },

@@ -5,6 +5,7 @@ import type { DropPasteProfile } from "./fileDrop"
 import { type GithubHosts, normalizeGithubHosts } from "./cloneDirName"
 import type { FlatSortKey } from "./flatList"
 import type { MacroView } from "./types"
+import { refusalDetail } from "./refusalDetail"
 
 // Mirrors the server's snake_case bootstrap JSON; optional fields may be omitted by older servers.
 export interface Bootstrap {
@@ -168,9 +169,8 @@ export async function fetchBootstrap(): Promise<Bootstrap> {
     throw new BootstrapFetchError("Could not reach the server.", 0)
   }
   if (!resp.ok) {
-    const detail = (await resp.text().catch(() => "")).trim()
     throw new BootstrapFetchError(
-      detail || `request failed (${resp.status})`,
+      await refusalDetail(resp),
       resp.status,
     )
   }

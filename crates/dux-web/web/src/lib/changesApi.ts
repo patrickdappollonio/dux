@@ -3,6 +3,7 @@
 import { apiFetch, rethrowAuthInterruption } from "./apiFetch"
 import { changesRequestTimeoutMs } from "./connectionTiming"
 import type { ChangedFileView } from "./types"
+import { refusalDetail } from "./refusalDetail"
 
 export interface SessionChangesResponse {
   rev: number
@@ -107,10 +108,9 @@ async function fetchJsonWithDeadline<T>(
       throw stopped(new ChangesFetchError("Could not reach the server.", 0))
     }
     if (!resp.ok) {
-      const detail = (await resp.text().catch(() => "")).trim()
       throw stopped(
         new ChangesFetchError(
-          detail || `request failed (${resp.status})`,
+          await refusalDetail(resp),
           resp.status,
           parseRetryAfter(resp.headers.get("retry-after")),
         ),

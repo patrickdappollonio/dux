@@ -6,6 +6,7 @@ import { rootApiBase, type EditorRoot } from "@/lib/editorRoot"
 import type { DirEntry } from "@/lib/fileTree"
 import type { WorktreeEntryInfo } from "@/lib/fileInfo"
 import type { SaveEncoding } from "@/lib/editorEncoding"
+import { refusalDetail } from "./refusalDetail"
 
 // Why a text cannot be saved in its encoding without changing bytes nobody
 // edited. Mirrors the Rust `Unwritable`.
@@ -203,10 +204,9 @@ async function postFile<T>(path: string, body: Record<string, unknown>): Promise
         })
       }
     }
-    const detail = (await resp.text().catch(() => "")).trim()
     throw new FileApiError(
       resp.status,
-      detail || `request failed (${resp.status})`,
+      await refusalDetail(resp),
     )
   }
   return (await resp.json()) as T
@@ -223,10 +223,9 @@ async function postFileNoContent(
     body: JSON.stringify(body),
   })
   if (!resp.ok) {
-    const detail = (await resp.text().catch(() => "")).trim()
     throw new FileApiError(
       resp.status,
-      detail || `request failed (${resp.status})`,
+      await refusalDetail(resp),
     )
   }
 }

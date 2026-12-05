@@ -4,6 +4,7 @@
 import { apiFetch, rethrowAuthInterruption } from "./apiFetch"
 import { getConnectionId } from "./connection"
 import type { ReleaseNotesView } from "./bootstrapApi"
+import { refusalDetail } from "./refusalDetail"
 
 function headers(): Record<string, string> {
   const h: Record<string, string> = { "content-type": "application/json" }
@@ -40,8 +41,7 @@ export const firstLoadApi = {
       throw new Error("Could not reach the server.", { cause: e })
     }
     if (!resp.ok) {
-      const detail = (await resp.text().catch(() => "")).trim()
-      throw new Error(detail || `request failed (${resp.status})`)
+      throw new Error(await refusalDetail(resp))
     }
   },
 
@@ -59,9 +59,8 @@ export const firstLoadApi = {
       throw new ReleaseNotesFetchError("Could not reach the server.", 0)
     }
     if (!resp.ok) {
-      const detail = (await resp.text().catch(() => "")).trim()
       throw new ReleaseNotesFetchError(
-        detail || `request failed (${resp.status})`,
+        await refusalDetail(resp),
         resp.status,
       )
     }

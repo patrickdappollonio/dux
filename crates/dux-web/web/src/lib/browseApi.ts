@@ -2,6 +2,7 @@
 
 import { apiFetch, rethrowAuthInterruption } from "./apiFetch"
 import type { DirEntryView, ProjectShortcutListView } from "./types"
+import { refusalDetail } from "./refusalDetail"
 
 async function get<T>(path: string): Promise<T> {
   let resp: Response
@@ -12,8 +13,7 @@ async function get<T>(path: string): Promise<T> {
     throw new Error("Could not reach the server.", { cause: e })
   }
   if (!resp.ok) {
-    const detail = (await resp.text().catch(() => "")).trim()
-    throw new Error(detail || `request failed (${resp.status})`)
+    throw new Error(await refusalDetail(resp))
   }
   return (await resp.json()) as T
 }
@@ -33,8 +33,7 @@ async function post<T>(path: string, body: unknown): Promise<T> {
     throw new Error("Could not reach the server.", { cause: e })
   }
   if (!resp.ok) {
-    const detail = (await resp.text().catch(() => "")).trim()
-    throw new Error(detail || `request failed (${resp.status})`)
+    throw new Error(await refusalDetail(resp))
   }
   return (await resp.json()) as T
 }

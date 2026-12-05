@@ -5,6 +5,7 @@ import { apiFetch, rethrowAuthInterruption } from "./apiFetch"
 import { getConnectionId } from "./connection"
 import type { SettingValue } from "./settingsDescriptors"
 import type { MacroView } from "./types"
+import { refusalDetail } from "./refusalDetail"
 
 // Matched verbatim against plain-text save refusals so the editor can style its
 // command chip; pinned to the server via `fixed_sentences_cross_language.json`.
@@ -80,8 +81,7 @@ async function request(method: string, path: string, body: unknown): Promise<Res
     throw new Error("Could not reach the server.", { cause: e })
   }
   if (!resp.ok) {
-    const detail = (await resp.text().catch(() => "")).trim()
-    throw new Error(detail || `request failed (${resp.status})`)
+    throw new Error(await refusalDetail(resp))
   }
   return resp
 }
@@ -164,8 +164,7 @@ export const configApi = {
       throw new Error("Could not reach the server.", { cause: e })
     }
     if (!resp.ok) {
-      const detail = (await resp.text().catch(() => "")).trim()
-      throw new Error(detail || `request failed (${resp.status})`)
+      throw new Error(await refusalDetail(resp))
     }
     return resp.json()
   },
@@ -194,8 +193,7 @@ export const configApi = {
       throw new Error("Could not reach the server.", { cause: e })
     }
     if (!resp.ok) {
-      const detail = (await resp.text().catch(() => "")).trim()
-      throw new Error(detail || `request failed (${resp.status})`)
+      throw new Error(await refusalDetail(resp))
     }
     const body = (await resp.json()) as { content: string; token: string }
     return { content: body.content, token: body.token }
